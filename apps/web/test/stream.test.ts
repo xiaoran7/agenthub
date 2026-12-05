@@ -5,6 +5,8 @@ import {
   SseDecoder,
   backoffMs,
   followContentStream,
+  openContentStream,
+  parseCursorComment,
   streamBatchAffectsSession,
   streamBatchAffectsSnapshot,
 } from "../src/lib/stream";
@@ -221,4 +223,108 @@ test("followContentStream ignores duplicate unsubscribe calls without tearing do
 
   unsub2();
   assert.equal(abortedCount, 1);
+});
+
+test("parseCursorComment and SseDecoder extract : cursor <n> comments without emitting frames", () => {
+  assert.equal(parseCursorComment(": cursor 0"), 0);
+  assert.equal(parseCursorComment(": cursor 481"), 481);
+  assert.equal(parseCursorComment(":keepalive"), null);
+  assert.equal(parseCursorComment(": cursor -5"), null);
+  assert.equal(parseCursorComment("data: 123"), null);
+
+  const decoder = new SseDecoder();
+  assert.deepEqual(decoder.push(": cursor 19\n\n: keepalive\n\n"), []);
+  assert.deepEqual(decoder.takeCursorComments(), [19]);
+  assert.deepEqual(decoder.takeCursorComments(), []);
+});
+
+test("openContentStream initializes after from : cursor <n>, resets on rollback/400, and reconciles on reconnect", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const requestedUrls: string[] = [];
+  const batches: Array<
+    readonly { event: string; data: string; id?: string }[]
+  > = [];
+  let doneResolve: (() => void) | undefined;
+  const allStepsDone = new Promise<void>((resolve) => {
+    doneResolve = resolve;
+  });
+
+  const makeStreamResponse = (payload: string) => {
+    const encoded = new TextEncoder().encode(payload);
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(encoded);
+          ctrl.close();
+        },
+      }),
+      {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream",
+          "x-agenthub-replay-epoch": "original-store",
+        },
+      },
+    );
+  };
+
+  let callIndex = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    callIndex += 1;
+    if (callIndex === 1) {
+      return makeStreamResponse(": cursor 42\n\n");
+    }
+    if (callIndex === 2) {
+      return makeStreamResponse(": cursor 7\n\n");
+    }
+    if (callIndex === 3) {
+      return makeStreamResponse(
+        'id: 90\nevent: remote\ndata: {"cursor":90}\n\n',
+      );
+    }
+    if (callIndex === 4) {
+      return new Response('{"error":"cursor_epoch_changed"}', { status: 400 });
+    }
+    doneResolve?.();
+    return await new Promise<Response>((_res, reject) => {
+      init?.signal?.addEventListener(
+        "abort",
+        () => reject(new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const handle = openContentStream({
+    gatewayBase: "http://127.0.0.1:49998",
+    event: "remote",
+    onChange: (frames) => {
+      batches.push(frames);
+    },
+  });
+
+  await allStepsDone;
+  handle.close();
+
+  assert.deepEqual(requestedUrls.slice(0, 5), [
+    "http://127.0.0.1:49998/v3/remote/stream",
+    "http://127.0.0.1:49998/v3/remote/stream?after=42&epoch=original-store",
+    "http://127.0.0.1:49998/v3/remote/stream",
+    "http://127.0.0.1:49998/v3/remote/stream?after=90&epoch=original-store",
+    "http://127.0.0.1:49998/v3/remote/stream",
+  ]);
+  assert.equal(
+    batches.some((b) => b.length === 0),
+    true,
+  );
+  assert.equal(
+    batches.some((b) => b.length === 1 && b[0]?.id === "90"),
+    true,
+  );
 });

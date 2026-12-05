@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use super::*;
 
 pub struct AcpPermissionOption {
@@ -18,12 +20,26 @@ pub struct PendingPromptInfo {
     pub session_id: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct AcpPendingTool {
+    pub id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub item_type: String,
+    pub name: String,
+    pub command: Option<String>,
+    pub path: Option<String>,
+    pub input: Option<String>,
+}
+
 pub struct AcpAppServer {
     pub(crate) program: String,
     pub(crate) child: Child,
     pub(crate) stdin: BufWriter<ChildStdin>,
     pub(crate) receiver: Receiver<ProtocolRead>,
     pub(crate) reader: Option<JoinHandle<()>>,
+    pub(crate) stderr_reader: Option<JoinHandle<()>>,
+    pub(crate) stderr_buf: Arc<Mutex<String>>,
     pub(crate) pending_messages: VecDeque<Value>,
     pub(crate) next_request_id: u64,
     pub(crate) response_timeout: Duration,
@@ -31,6 +47,7 @@ pub struct AcpAppServer {
     pub(crate) pending_prompts: HashMap<u64, PendingPromptInfo>,
     pub(crate) pending_permissions: HashMap<String, PendingPermissionRequest>,
     pub(crate) active_turns: HashMap<String, String>,
+    pub(crate) active_tools: HashMap<String, AcpPendingTool>,
     pub(crate) eof_reached: bool,
     pub(crate) deferred_read_error: Option<CollectorError>,
 }

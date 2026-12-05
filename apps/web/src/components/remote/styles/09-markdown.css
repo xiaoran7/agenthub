@@ -221,8 +221,18 @@
 .remote-md-table-wrapper {
   overflow-x: auto;
   margin: var(--md-space-2) 0;
+  background: var(--remote-raised);
   border: 1px solid var(--remote-line);
-  border-radius: 8px;
+  border-radius: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--remote-line-strong) transparent;
+}
+.remote-md-table-wrapper::-webkit-scrollbar {
+  height: 6px;
+}
+.remote-md-table-wrapper::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--remote-line-strong);
 }
 .remote-md-table {
   width: 100%;
@@ -240,8 +250,14 @@
 }
 .remote-md-table td {
   padding: 8px 12px;
+  min-width: 84px;
   border-bottom: 1px solid var(--remote-line);
   color: var(--remote-secondary);
+  vertical-align: top;
+}
+.remote-md-table code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .remote-md-table tr:last-child td {
   border-bottom: none;

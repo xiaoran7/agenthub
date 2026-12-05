@@ -1,6 +1,9 @@
 /* ================= CDS 侧边栏底部 ================= */
 .remote-sidebar-footer {
   margin-top: auto;
+  position: relative;
+  z-index: 2;
+  background: var(--cds-surface-0, var(--remote-sidebar));
   color: var(--cds-text-muted, var(--remote-muted));
   font-size: 12px;
   display: flex;
@@ -216,7 +219,7 @@
   background: var(--cds-surface-2, var(--remote-hover));
   border-color: var(--remote-terracotta);
   transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(217, 119, 87, 0.12);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--cds-clay) 14%, transparent);
 }
 .remote-welcome-chip:active {
   transform: scale(0.98);
@@ -244,11 +247,18 @@
   margin: 14px auto 0;
   padding: 11px 18px;
   border: 1px solid rgba(198, 125, 40, 0.35);
-  background: rgba(198, 125, 40, 0.08);
+  background: #fbf6ec;
+  position: relative;
+  z-index: 3;
   color: var(--remote-ink);
   font-size: 13px;
   border-radius: var(--radius-md, 10px);
   box-sizing: border-box;
+}
+[data-theme="dark"] .remote-notice,
+:root[data-theme="dark"] .remote-notice {
+  background: #231f18;
+  border-color: rgba(246, 200, 95, 0.34);
 }
 .remote-notice button[aria-label="关闭提示"] {
   display: grid;
@@ -271,7 +281,7 @@
 .remote-notice-spinner {
   width: 14px;
   height: 14px;
-  border: 2px solid rgba(217, 119, 87, 0.2);
+  border: 2px solid color-mix(in srgb, var(--cds-clay) 24%, transparent);
   border-top-color: var(--remote-terracotta);
   border-radius: 50%;
   animation: remote-spin 0.8s linear infinite;

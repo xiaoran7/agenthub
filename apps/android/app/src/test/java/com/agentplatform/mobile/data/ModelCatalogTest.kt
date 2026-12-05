@@ -257,7 +257,36 @@ class ModelCatalogTest {
         assertEquals(EngineKind.ANTIGRAVITY, engineOfSession("antigravity_abc", null))
         assertEquals(EngineKind.DEEPSEEK_HARNESS, engineOfSession("deepseek_abc", null))
         assertEquals(EngineKind.PLUGIN, engineOfSession("grok_abc", null))
+        assertEquals(EngineKind.PLUGIN, engineOfSession("acp_abc", null))
+        assertEquals(EngineKind.PLUGIN, engineOfSession("zcode_abc", null))
         assertEquals(EngineKind.CODEX, engineOfSession("opaque", null))
+    }
+
+    @Test
+    fun `gemini_cli does not inherit zcode models and acp and zcode labels resolve cleanly`() {
+        val catalog =
+            ModelCatalog(
+                flat = emptyList(),
+                agents =
+                    mapOf(
+                        "zcode" to listOf(CatalogModel("glm-5", "GLM 5")),
+                        "acp" to listOf(CatalogModel("acp-model", "ACP Model")),
+                    ),
+            )
+        assertEquals(
+            emptyList<CatalogModel>(),
+            modelsForEngine(catalog, EngineKind.PLUGIN, "gemini_cli", "gemini_1"),
+        )
+        assertEquals(
+            listOf(CatalogModel("glm-5", "GLM 5")),
+            modelsForEngine(catalog, EngineKind.PLUGIN, "zcode", "zcode_1"),
+        )
+        assertEquals(
+            listOf(CatalogModel("acp-model", "ACP Model")),
+            modelsForEngine(catalog, EngineKind.PLUGIN, "acp", "acp_1"),
+        )
+        assertEquals("ACP", displayEngineLabel(EngineKind.PLUGIN, "acp_1", null))
+        assertEquals("ZCode", displayEngineLabel(EngineKind.PLUGIN, "zcode_1", null))
     }
 
     // ------------------------------------------------------------ matching ids

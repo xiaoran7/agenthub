@@ -7,8 +7,8 @@ import { RemoteContentStore } from "../src/remote-store.js";
 
 test("bootstrap ready frame updates host_generation without blanking prior discovery, models, or workspace_labels", () => {
   const dir = mkdtempSync(join(tmpdir(), "agenthub-bootstrap-ready-"));
+  const store = new RemoteContentStore(join(dir, "remote.db"));
   try {
-    const store = new RemoteContentStore(join(dir, "remote.db"));
     const owner = "owner-1";
     const runner = "dev_runner_fastboot";
 
@@ -128,6 +128,7 @@ test("bootstrap ready frame updates host_generation without blanking prior disco
     assert.deepEqual(afterScan.discovery, { candidates: [] });
     assert.deepEqual(afterScan.workspaces, ["ws-Desktop-aaaa1111aaaa1111"]);
   } finally {
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -16,6 +16,7 @@ pub(crate) const INDEX_PRUNE_AGE_MS: i64 = 3_600_000;
 
 const FREELIST_VACUUM_THRESHOLD: i64 = 64;
 const INCREMENTAL_VACUUM_PAGES: usize = 64;
+const USAGE_INDEX_SCHEMA_VERSION: i64 = 3;
 
 #[cfg(test)]
 static TEST_INDEX_DB_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -203,10 +204,29 @@ impl UsageIndexDb {
              CREATE INDEX IF NOT EXISTS idx_usage_records_t ON usage_records(t);
              COMMIT;",
         )?;
+        let user_version: i64 = connection.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+        if user_version < USAGE_INDEX_SCHEMA_VERSION {
+            connection.execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 DELETE FROM usage_records;
+                 DELETE FROM indexed_files;
+                 PRAGMA user_version = {USAGE_INDEX_SCHEMA_VERSION};
+                 COMMIT;"
+            ))?;
+        }
         Ok(Self { connection })
     }
 
+    fn is_current_schema(&self) -> bool {
+        self.connection
+            .query_row("PRAGMA user_version;", [], |r| r.get::<_, i64>(0))
+            .is_ok_and(|v| v >= USAGE_INDEX_SCHEMA_VERSION)
+    }
+
     pub(crate) fn load_manifest(&self) -> rusqlite::Result<HashMap<PathBuf, IndexedFileMeta>> {
+        if !self.is_current_schema() {
+            return Ok(HashMap::new());
+        }
         let mut stmt = self.connection.prepare(
             "SELECT path, source, file_len, modified_ms, min_t, max_t FROM indexed_files",
         )?;
@@ -328,6 +348,9 @@ impl UsageIndexDb {
         min_since_ms: i64,
         exclude_hot: &HashSet<PathBuf>,
     ) -> rusqlite::Result<Vec<LedgerRecord>> {
+        if !self.is_current_schema() {
+            return Ok(Vec::new());
+        }
         let mut stmt = self.connection.prepare(
             "SELECT file_path, t, asked, agent, provider, model, session, cwd,
                     input, output, cache_read, cache_write, duration_ms, error,
@@ -549,10 +572,10 @@ pub(crate) fn compact_and_spill_cold() {
                 guard
                     .codex
                     .iter()
-                    .filter(|(p, (_, recs))| {
-                        !recs.is_empty() || !guard.cold_manifest.contains_key(*p)
+                    .filter(|(p, (_, history))| {
+                        !history.calls.is_empty() || !guard.cold_manifest.contains_key(*p)
                     })
-                    .map(|(p, (m, recs))| (p, m.len, m.modified_ms, recs.as_slice())),
+                    .map(|(p, (m, history))| (p, m.len, m.modified_ms, history.calls.as_slice())),
                 &guard.cold_manifest,
                 now_ms,
                 &mut spill_batch,
@@ -626,11 +649,11 @@ pub(crate) fn compact_and_spill_cold() {
                     }
                 }
                 "codex" => {
-                    if let Some((mark, recs)) = guard.codex.get_mut(&item.path)
+                    if let Some((mark, history)) = guard.codex.get_mut(&item.path)
                         && mark.len == item.file_len
                         && mark.modified_ms == item.modified_ms
                     {
-                        *recs = Vec::new();
+                        *history = CodexCallHistory::default();
                         guard.cold_manifest.insert(
                             item.path,
                             IndexedFileMeta {

@@ -142,6 +142,35 @@ pub fn resolve_bound_gateway_server(identity_path: &std::path::Path) -> Option<S
     }
 }
 
+pub fn resolve_bound_gateway_list(
+    identity_path: &std::path::Path,
+    field: &str,
+    cli_overrides: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in cli_overrides {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    let binding_path = agenthub_runner::device_name::binding_path_for_identity(identity_path);
+    if let Ok(content) = fs::read_to_string(&binding_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
+        && let Some(items) = val.get(field).and_then(|v| v.as_array())
+    {
+        for item in items {
+            if let Some(s) = item.as_str().map(str::trim)
+                && !s.is_empty()
+                && !out.iter().any(|existing| existing == s)
+            {
+                out.push(s.to_string());
+            }
+        }
+    }
+    out
+}
+
 pub fn resolve_or_create_default_identity() -> DeviceIdentity {
     resolve_or_create_identity_at(&default_identity_path())
 }

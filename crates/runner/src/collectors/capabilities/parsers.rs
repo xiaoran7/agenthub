@@ -68,6 +68,8 @@ pub(crate) fn has_executable_scripts(dir: &Path) -> bool {
     false
 }
 
+const MAX_CAPABILITY_JSON_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Parses MCP servers from a JSON file (e.g. .mcp.json, ~/.claude.json, ~/.claude/settings.json).
 pub fn parse_mcp_from_json_file(
     path: &Path,
@@ -75,12 +77,8 @@ pub fn parse_mcp_from_json_file(
     agent_name: &str,
     out: &mut Vec<McpServerItem>,
 ) {
-    let Ok(content) = fs::read_to_string(path) else {
-        return;
-    };
-
-    let Ok(val) =
-        serde_json::from_str::<Value>(crate::collectors::antigravity::strip_utf8_bom(&content))
+    let Ok(Some(val)) =
+        crate::collectors::read_bounded_json_de::<Value>(path, MAX_CAPABILITY_JSON_BYTES, "mcp")
     else {
         return;
     };
@@ -312,13 +310,11 @@ fn unescape_toml_str(s: &str) -> String {
 
 /// Parses lifecycle execution hooks from Claude Code settings (~/.claude/settings.json).
 pub fn parse_hooks_from_claude_settings(path: &Path, out: &mut Vec<HookItem>) {
-    let Ok(content) = fs::read_to_string(path) else {
-        return;
-    };
-
-    let Ok(val) =
-        serde_json::from_str::<Value>(crate::collectors::antigravity::strip_utf8_bom(&content))
-    else {
+    let Ok(Some(val)) = crate::collectors::read_bounded_json_de::<Value>(
+        path,
+        MAX_CAPABILITY_JSON_BYTES,
+        "claude-hooks",
+    ) else {
         return;
     };
 
@@ -372,11 +368,11 @@ pub fn parse_hooks_from_claude_settings(path: &Path, out: &mut Vec<HookItem>) {
 
 /// Parses hooks from Codex hooks.json (~/.codex/hooks.json).
 pub fn parse_hooks_from_codex_file(path: &Path, out: &mut Vec<HookItem>) {
-    let Ok(content) = fs::read_to_string(path) else {
-        return;
-    };
-
-    let Ok(val) = serde_json::from_str::<Value>(&content) else {
+    let Ok(Some(val)) = crate::collectors::read_bounded_json_de::<Value>(
+        path,
+        MAX_CAPABILITY_JSON_BYTES,
+        "codex-hooks",
+    ) else {
         return;
     };
 
@@ -563,14 +559,14 @@ pub fn register_agenthub_mcp_server(
     }
 
     let mcp_path = agenthub_dir.join("mcp.json");
-    let mut doc: Value = if mcp_path.is_file() {
-        fs::read_to_string(&mcp_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({ "mcpServers": {} }))
-    } else {
-        json!({ "mcpServers": {} })
-    };
+    let mut doc: Value = crate::collectors::read_bounded_json_de::<Value>(
+        &mcp_path,
+        MAX_CAPABILITY_JSON_BYTES,
+        "agenthub-mcp",
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| json!({ "mcpServers": {} }));
 
     let servers = doc
         .get_mut("mcpServers")
@@ -602,7 +598,8 @@ pub fn register_agenthub_mcp_server(
 
     let serialized =
         serde_json::to_string_pretty(&doc).map_err(|e| format!("json_serialize_error: {}", e))?;
-    fs::write(&mcp_path, serialized).map_err(|e| format!("write_mcp_json_error: {}", e))?;
+    crate::device::write_private_file(&mcp_path, serialized.as_bytes(), ".mcp-", true)
+        .map_err(|e| format!("write_mcp_json_error: {}", e))?;
     invalidate_capabilities_cache();
 
     let redacted_headers: HashMap<String, String> = headers

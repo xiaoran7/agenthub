@@ -21,6 +21,7 @@ import {
   syncEvent,
   type DeviceRow,
 } from "../postgres-helpers.js";
+import { isBatchTimestampFresh } from "../store-schemas.js";
 import {
   GatewayStoreError,
   sessionStatusChange,
@@ -576,13 +577,18 @@ export class PostgresDeviceIngestRepo {
 
         const acceptedSequence =
           newEvents.at(-1)?.sequence ?? Number(device.last_sequence);
-        await sql`
-          UPDATE agent_platform_devices
-          SET
-            last_seen_at = ${receivedAt},
-            last_sequence = ${acceptedSequence}
-          WHERE device_id = ${batch.device_id}
-        `;
+        if (
+          newEvents.length > 0 ||
+          isBatchTimestampFresh(batch.created_at, receivedAt.getTime())
+        ) {
+          await sql`
+            UPDATE agent_platform_devices
+            SET
+              last_seen_at = ${receivedAt},
+              last_sequence = ${acceptedSequence}
+            WHERE device_id = ${batch.device_id}
+          `;
+        }
         return {
           accepted: newEvents.length,
           owner_id: device.owner_id,
@@ -683,11 +689,16 @@ export class PostgresDeviceIngestRepo {
         `;
         accepted += 1;
       }
-      await sql`
-        UPDATE agent_platform_devices
-        SET last_seen_at = ${receivedAt}
-        WHERE device_id = ${batch.device_id}
-      `;
+      if (
+        accepted > 0 ||
+        isBatchTimestampFresh(batch.checked_at, receivedAt.getTime())
+      ) {
+        await sql`
+          UPDATE agent_platform_devices
+          SET last_seen_at = ${receivedAt}
+          WHERE device_id = ${batch.device_id}
+        `;
+      }
       const rows = await sql<AuthSnapshotRow[]>`
         SELECT device_id, agent_type, checked_at, received_at, snapshot_data
         FROM agent_platform_auth_snapshots

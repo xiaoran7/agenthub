@@ -226,7 +226,7 @@ pub(crate) fn app_layout_json(port: u16, csrf_token: &str) -> String {
         "storage": {
             "theme": "agenthub_theme", "view": "agenthub_view",
             "layout": "agenthub_layout", "sideWidth": "agenthub_side_w",
-            "closedGroups": "agenthub_closed_groups",
+            "sessionAgentFilter": "agenthub_session_agent",
             "customGateway": "agenthub_custom_gateway", "sideNav": "agenthub_side_nav",
             "settingsTab": "agenthub_settings_tab", "pollMs": "agenthub_poll_ms",
             "motion": "agenthub_motion",

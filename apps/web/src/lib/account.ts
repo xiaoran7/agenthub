@@ -114,10 +114,21 @@ export class AccountApiError extends Error {
   }
 }
 
+const AUTH_REQUEST_TIMEOUT_MS = 12_000;
+
+function authTimeoutSignal(): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS)
+    : undefined;
+}
+
 export async function currentAccount(): Promise<AccountView | undefined> {
+  const signal = authTimeoutSignal();
   const response = await fetch("/v1/auth/me", {
     cache: "no-store",
     credentials: "same-origin",
+    ...(signal ? { signal } : {}),
   });
   if (response.status === 401) return undefined;
   return accountResponse(response);
@@ -260,9 +271,11 @@ export interface AuthStatusResponse {
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  const signal = authTimeoutSignal();
   const response = await fetch("/v1/auth/status", {
     cache: "no-store",
     credentials: "same-origin",
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw await accountError(response);
   return (await response.json()) as AuthStatusResponse;
@@ -277,6 +290,12 @@ export async function setupAdmin(input: {
 }
 
 export function accountErrorMessage(error: unknown): string {
+  if (error instanceof DOMException && error.name === "TimeoutError") {
+    return "连接服务器超时，请检查网络后重试";
+  }
+  if (error instanceof Error && error.name === "TimeoutError") {
+    return "连接服务器超时，请检查网络后重试";
+  }
   if (!(error instanceof AccountApiError)) return "账户服务暂时不可用";
   const messages: Record<string, string> = {
     admin_already_exists: "系统管理员已被初始化，请直接登录",
@@ -302,24 +321,24 @@ export function accountErrorMessage(error: unknown): string {
     userinfo_failed: "读取 OAuth 用户资料失败",
     oauth_unsupported: "OAuth 身份认证暂未启用",
     invalid_device_code: "设备授权码无效或已过期",
-    team_plan_required: "需要 Team 方案才能邀请成员",
+    team_plan_required: "当前实例未开启团队成员邀请",
     team_invitee_unavailable: "这个邮箱尚未注册 AgentHub",
     team_member_exists: "这个用户已经在当前工作区",
     team_invitation_exists: "这个用户已有待接受邀请",
-    team_member_limit_reached: "团队席位已用完",
+    team_member_limit_reached: "工作区成员数量已达上限",
     team_permission_denied: "当前角色不能执行这个团队操作",
     invalid_team_invitation: "团队邀请无效或已经过期",
     team_invitation_not_found: "团队邀请不存在或已撤销",
     workspace_not_found: "工作区不存在或你已不再是成员",
     invalid_audit_query: "审计记录查询参数无效",
-    billing_unavailable: "订阅支付暂未配置",
-    billing_provider_failed: "支付服务暂时不可用，请稍后重试",
-    billing_portal_required: "请通过订阅管理入口调整当前方案",
-    billing_customer_unavailable: "当前账户还没有可管理的订阅",
-    billing_provider_mismatch: "当前订阅由其他支付服务管理",
-    invalid_billing_plan: "订阅方案无效",
-    invalid_billing_signature: "支付回调签名无效",
-    invalid_billing_event: "支付回调内容无效",
+    billing_unavailable: "当前自托管实例未启用计费服务",
+    billing_provider_failed: "计费服务暂时不可用，请稍后重试",
+    billing_portal_required: "当前实例不支持在线变更配置",
+    billing_customer_unavailable: "当前账户没有关联外部计费记录",
+    billing_provider_mismatch: "当前账户关联的外部服务不匹配",
+    invalid_billing_plan: "配置参数无效",
+    invalid_billing_signature: "回调签名无效",
+    invalid_billing_event: "回调内容无效",
   };
   return messages[error.code] ?? "账户操作失败，请稍后重试";
 }
@@ -328,12 +347,14 @@ async function accountRequest<T = AccountView>(
   url: string,
   body: object,
 ): Promise<T> {
+  const signal = authTimeoutSignal();
   const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
     credentials: "same-origin",
     cache: "no-store",
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw await accountError(response);
   return (await response.json()) as T;

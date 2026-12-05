@@ -68,6 +68,7 @@ pub(crate) fn serve(
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
+    let active_subscriptions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut first = true;
     while !stopped.load(Ordering::Acquire) {
         let access = PIPE_ACCESS_DUPLEX
@@ -81,7 +82,7 @@ pub(crate) fn serve(
                 endpoint.as_ptr(),
                 access,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                16,
+                64,
                 MAX_DAEMON_FRAME_BYTES as u32,
                 MAX_DAEMON_FRAME_BYTES as u32,
                 0,
@@ -109,18 +110,39 @@ pub(crate) fn serve(
         }
         first = false;
         let handle = OwnedWinHandle(handle);
-        let connected = unsafe { ConnectNamedPipe(handle.0, ptr::null_mut()) } != 0
-            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-        if !connected {
-            return Err(io::Error::last_os_error()).context("ipc_pipe_connect_failed");
+        let connect_rc = unsafe { ConnectNamedPipe(handle.0, ptr::null_mut()) };
+        if connect_rc == 0 {
+            let last_err = unsafe { GetLastError() };
+            if last_err != ERROR_PIPE_CONNECTED {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                // ERROR_NO_DATA (232): client disconnected before ConnectNamedPipe completed.
+                // ERROR_OPERATION_ABORTED (995) / ERROR_NO_SYSTEM_RESOURCES (1450): transient.
+                const WIN_ERROR_NO_DATA: u32 = 232;
+                const WIN_ERROR_OPERATION_ABORTED: u32 = 995;
+                const WIN_ERROR_NO_SYSTEM_RESOURCES: u32 = 1450;
+                if matches!(
+                    last_err,
+                    WIN_ERROR_NO_DATA | WIN_ERROR_OPERATION_ABORTED | WIN_ERROR_NO_SYSTEM_RESOURCES
+                ) {
+                    if last_err == WIN_ERROR_NO_SYSTEM_RESOURCES {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    continue;
+                }
+                return Err(io::Error::from_raw_os_error(last_err as i32))
+                    .context("ipc_pipe_connect_failed");
+            }
         }
         let worker_handler = handler.clone();
         let worker_stopped = stopped.clone();
+        let sub_counter = active_subscriptions.clone();
         thread::spawn(move || {
             let raw = handle.0;
             std::mem::forget(handle);
             let mut stream = unsafe { File::from_raw_handle(raw as RawHandle) };
-            let _ = serve_connection(&mut stream, worker_handler, worker_stopped);
+            let _ = serve_connection(&mut stream, worker_handler, worker_stopped, &sub_counter);
             unsafe {
                 FlushFileBuffers(raw);
                 DisconnectNamedPipe(raw);

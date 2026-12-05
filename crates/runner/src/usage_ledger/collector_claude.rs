@@ -73,26 +73,33 @@ pub(crate) fn claude_transcript_roots() -> Vec<(PathBuf, &'static str)> {
         push(cfg, "claude_code");
     }
 
+    fn scan_cowork_dirs(dir: &Path, depth: usize, push: &mut impl FnMut(PathBuf, &'static str)) {
+        if depth > 5 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|k| k.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("local_") {
+                push(path.join(".claude"), "claude_desktop");
+                continue;
+            }
+            if !name.starts_with('.') {
+                scan_cowork_dirs(&path, depth + 1, push);
+            }
+        }
+    }
+
     for desktop_dir in claude_desktop_data_dirs() {
         let sessions_root = desktop_dir.join("local-agent-mode-sessions");
-        let Ok(lvl1) = fs::read_dir(&sessions_root) else {
-            continue;
-        };
-        for d1 in lvl1.flatten() {
-            let Ok(lvl2) = fs::read_dir(d1.path()) else {
-                continue;
-            };
-            for d2 in lvl2.flatten() {
-                let Ok(lvl3) = fs::read_dir(d2.path()) else {
-                    continue;
-                };
-                for d3 in lvl3.flatten() {
-                    let name = d3.file_name().to_string_lossy().to_string();
-                    if name.starts_with("local_") {
-                        push(d3.path().join(".claude"), "claude_desktop");
-                    }
-                }
-            }
+        if sessions_root.is_dir() {
+            scan_cowork_dirs(&sessions_root, 0, &mut push);
         }
     }
 
@@ -251,12 +258,6 @@ struct AssistantLine {
     /// The error kind of a failed call (`rate_limit`, `server_error`, …).
     #[serde(default)]
     error: Option<String>,
-    /// True on a subagent's lines: its own transcript, not the conversation's.
-    #[serde(default, rename = "isSidechain")]
-    sidechain: bool,
-    /// The subagent a line belongs to, when it is one.
-    #[serde(default, rename = "agentId")]
-    agent_id: Option<String>,
     #[serde(default)]
     message: Option<AssistantMessage>,
 }
@@ -451,10 +452,7 @@ pub(crate) fn read_transcript_incremental(
             continue;
         }
         let agent = if state.default_agent == "claude_desktop"
-            || parsed
-                .entrypoint
-                .as_deref()
-                .is_some_and(|e| e.starts_with("claude-desktop"))
+            || parsed.entrypoint.as_deref() == Some("claude-desktop")
         {
             "claude_desktop"
         } else {
@@ -517,14 +515,12 @@ pub(crate) fn read_transcript_incremental(
             cost: if failed {
                 0.0
             } else {
-                calc_cost(
+                calc_cost_split(
                     &model,
-                    usage
-                        .input_tokens
-                        .saturating_add(usage.cache_read_input_tokens)
-                        .saturating_add(cache_write),
+                    usage.input_tokens,
                     usage.output_tokens,
                     usage.cache_read_input_tokens,
+                    cache_write,
                 )
             },
             retried: false,
@@ -592,12 +588,10 @@ pub(crate) fn line_timestamp_ms(line: &[u8]) -> Option<i64> {
 }
 
 pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
+    if needle.is_empty() {
         return None;
     }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 /// Does the line hold this byte sequence? A small memchr so a scan of the
@@ -623,7 +617,7 @@ pub(crate) fn read_bounded_ledger_line<R: BufRead>(
         if available.is_empty() {
             return Ok((total, false, oversized));
         }
-        match available.iter().position(|&b| b == b'\n') {
+        match memchr::memchr(b'\n', available) {
             Some(at) => {
                 let slice = &available[..at];
                 if !oversized && buf.len().saturating_add(slice.len()) <= limit {
@@ -673,7 +667,7 @@ pub(crate) fn read_bounded_ledger_line_with_tail<R: BufRead>(
         if available.is_empty() {
             return Ok((total, false, oversized, last_non_ws));
         }
-        match available.iter().position(|&b| b == b'\n') {
+        match memchr::memchr(b'\n', available) {
             Some(at) => {
                 let slice = &available[..at];
                 update_tail(slice, &mut last_non_ws);

@@ -1,9 +1,58 @@
 use super::*;
 use crate::plugins::RemotePluginCommand;
 
+const PLUGIN_WORKER_QUEUE_CAP: usize = 8;
+
 pub(crate) struct PluginCommandTaskResult {
     pub(crate) epoch: u64,
     pub(crate) frame: Value,
+}
+
+struct PluginWorkItem {
+    epoch: u64,
+    cmd: Box<RemotePluginCommand>,
+}
+
+/// Single-threaded bounded worker pool (capacity 8) for remote plugin operations
+/// so bursts or slow downloads never spawn unbounded OS threads or stall the Runner loop.
+pub(crate) struct PluginWorkerPool {
+    tx: SyncSender<PluginWorkItem>,
+}
+
+impl PluginWorkerPool {
+    pub(crate) fn start(result_tx: mpsc::Sender<PluginCommandTaskResult>) -> Self {
+        Self::start_with_runner(result_tx, execute_plugin_work_item)
+    }
+
+    fn start_with_runner(
+        result_tx: mpsc::Sender<PluginCommandTaskResult>,
+        runner: impl Fn(u64, &RemotePluginCommand) -> PluginCommandTaskResult + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<PluginWorkItem>(PLUGIN_WORKER_QUEUE_CAP);
+        let _ = thread::Builder::new()
+            .name("runner-plugin-0".to_string())
+            .spawn(move || {
+                while let Ok(item) = rx.recv() {
+                    let result = runner(item.epoch, &item.cmd);
+                    if result_tx.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+        Self { tx }
+    }
+
+    pub(crate) fn submit(
+        &self,
+        epoch: u64,
+        cmd: Box<RemotePluginCommand>,
+    ) -> std::result::Result<(), Box<RemotePluginCommand>> {
+        self.tx
+            .try_send(PluginWorkItem { epoch, cmd })
+            .map_err(|err| match err {
+                mpsc::TrySendError::Full(item) | mpsc::TrySendError::Disconnected(item) => item.cmd,
+            })
+    }
 }
 
 pub(crate) fn build_plugin_state_frame(
@@ -23,11 +72,26 @@ pub(crate) fn build_plugin_state_frame(
     })
 }
 
-pub(crate) fn spawn_plugin_command_task(
+fn execute_plugin_work_item(epoch: u64, cmd: &RemotePluginCommand) -> PluginCommandTaskResult {
+    let outcome = crate::plugins::handle_remote_plugin_command(cmd);
+    let payload = build_plugin_state_frame(
+        cmd.request_id.as_deref(),
+        &outcome.registry_url,
+        &outcome.plugins,
+        outcome.ok,
+        outcome.error.as_deref(),
+    );
+    PluginCommandTaskResult {
+        epoch,
+        frame: payload,
+    }
+}
+
+pub(crate) fn handle_plugin_command_frame(
     epoch: u64,
     frame: &Value,
-    send_tx: &SyncSender<NetworkSend>,
-    result_tx: &mpsc::Sender<PluginCommandTaskResult>,
+    queue_control: &mut impl FnMut(NetworkSend),
+    plugin_pool: Option<&PluginWorkerPool>,
 ) {
     let cmd = match serde_json::from_value::<RemotePluginCommand>(frame.clone()) {
         Ok(cmd) => cmd,
@@ -36,37 +100,95 @@ pub(crate) fn spawn_plugin_command_task(
             let (plugins, reg_url) = crate::plugins::list_local_plugins_view_cached();
             let msg = format!("invalid_plugin_command:{err}");
             let payload = build_plugin_state_frame(req_id, &reg_url, &plugins, false, Some(&msg));
-            let _ = send_tx.try_send(NetworkSend::Control(epoch, payload));
+            queue_control(NetworkSend::Control(epoch, payload));
             return;
         }
     };
 
-    if cmd.action == "install"
-        && let Some(pid) = cmd.plugin_id.as_deref()
-    {
-        let (views, reg_url) = crate::plugins::list_local_plugins_view_cached();
-        let downloading = crate::plugins::downloading_plugin_state_frame(
-            &views,
-            pid,
-            cmd.request_id.as_deref(),
-            &reg_url,
-        );
-        let _ = send_tx.try_send(NetworkSend::Control(epoch, downloading));
+    if let Some(pool) = plugin_pool {
+        let is_install_pid = (cmd.action == "install")
+            .then(|| cmd.plugin_id.clone())
+            .flatten();
+        let req_id = cmd.request_id.clone();
+        match pool.submit(epoch, Box::new(cmd)) {
+            Ok(()) => {
+                if let Some(pid) = is_install_pid {
+                    let (views, reg_url) = crate::plugins::list_local_plugins_view_cached();
+                    let downloading = crate::plugins::downloading_plugin_state_frame(
+                        &views,
+                        &pid,
+                        req_id.as_deref(),
+                        &reg_url,
+                    );
+                    queue_control(NetworkSend::Control(epoch, downloading));
+                }
+            }
+            Err(rejected) => {
+                let (plugins, reg_url) = crate::plugins::list_local_plugins_view_cached();
+                let busy = build_plugin_state_frame(
+                    rejected.request_id.as_deref(),
+                    &reg_url,
+                    &plugins,
+                    false,
+                    Some("plugin_busy"),
+                );
+                queue_control(NetworkSend::Control(epoch, busy));
+            }
+        }
+        return;
     }
 
-    let tx = result_tx.clone();
-    thread::spawn(move || {
-        let outcome = crate::plugins::handle_remote_plugin_command(&cmd);
-        let payload = build_plugin_state_frame(
-            cmd.request_id.as_deref(),
-            &outcome.registry_url,
-            &outcome.plugins,
-            outcome.ok,
-            outcome.error.as_deref(),
-        );
-        let _ = tx.send(PluginCommandTaskResult {
-            epoch,
-            frame: payload,
+    // Synchronous fallback for isolated unit tests without a worker pool.
+    let result = execute_plugin_work_item(epoch, &cmd);
+    queue_control(NetworkSend::Control(epoch, result.frame));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_plugin_pool_returns_plugin_busy_when_queue_is_full() {
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let (res_tx, _res_rx) = mpsc::channel();
+        let pool = PluginWorkerPool::start_with_runner(res_tx, move |epoch, cmd| {
+            let _ = entered_tx.try_send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            PluginCommandTaskResult {
+                epoch,
+                frame: json!({
+                    "type": "plugin_state",
+                    "request_id": cmd.request_id,
+                    "ok": true,
+                }),
+            }
         });
-    });
+
+        let first = json!({"type": "plugin_command", "action": "list", "request_id": "req-0"});
+        let mut out = Vec::new();
+        handle_plugin_command_frame(1, &first, &mut |msg| out.push(msg), Some(&pool));
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        for idx in 1..=PLUGIN_WORKER_QUEUE_CAP {
+            let f = json!({"type": "plugin_command", "action": "list", "request_id": format!("req-{idx}")});
+            handle_plugin_command_frame(1, &f, &mut |msg| out.push(msg), Some(&pool));
+        }
+        assert!(out.is_empty());
+
+        let overflow =
+            json!({"type": "plugin_command", "action": "list", "request_id": "req-overflow"});
+        handle_plugin_command_frame(1, &overflow, &mut |msg| out.push(msg), Some(&pool));
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            NetworkSend::Control(_, payload) => {
+                assert_eq!(payload["ok"], false);
+                assert_eq!(payload["error"], "plugin_busy");
+                assert_eq!(payload["request_id"], "req-overflow");
+            }
+            _ => panic!("expected Control frame"),
+        }
+
+        let _ = release_tx.send(());
+    }
 }

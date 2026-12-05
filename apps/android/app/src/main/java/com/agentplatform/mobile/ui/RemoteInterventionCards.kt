@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -54,21 +55,41 @@ import org.json.JSONObject
 // Intervention banners: TurnFailureCard, ApprovalCard, DiffPreview, QuestionCard
 // =========================================================================
 
+internal fun formatTurnFailureMessage(raw: String, retrying: Boolean): String {
+    val clean = readableText(raw).trim()
+    if (clean.isEmpty()) return if (retrying) "正在尝试重新连接…" else "请求未完成，请稍后重试。"
+    val lower = clean.lowercase()
+    return when {
+        lower.contains("reconnecting") && lower.contains("waiting for network") ->
+            "网络波动，正在自动重连…"
+        lower.contains("waiting for network") ->
+            "正在等待网络恢复…"
+        lower.startsWith("reconnecting") -> {
+            val attempt = Regex("(\\d+\\s*/\\s*\\d+)").find(clean)?.value
+            if (attempt != null) "正在尝试重新连接（$attempt）…" else "正在尝试重新连接…"
+        }
+        else -> clean
+    }
+}
+
 @Composable
 internal fun TurnFailureCard(
     failure: TurnFailure,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val accent = if (failure.retrying) OrcaColors.accentAmber else OrcaColors.accentRed
+    val heading = if (failure.retrying) "连接重试中" else "这一轮没有完成"
+    val detail = formatTurnFailureMessage(failure.message, failure.retrying)
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(OrcaRadius.card),
-        color = OrcaColors.accentRed.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, OrcaColors.accentRed.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.34f)),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = OrcaSpace.md, vertical = OrcaSpace.sm),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -76,22 +97,38 @@ internal fun TurnFailureCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OrcaStatusDot(OrcaColors.accentRed, 6.dp)
+                    OrcaStatusDot(accent, 6.dp)
                     Text(
-                        text = "这一轮没有完成",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = OrcaColors.accentRed,
+                        text = heading,
+                        style =
+                            MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                OrcaTextAction(label = "关闭", onClick = onDismiss)
+                OrcaCompactBannerAction(
+                    label = "关闭",
+                    color = accent,
+                    onClick = onDismiss,
+                )
             }
             Text(
-                text = readableText(failure.message),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                text = detail,
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -503,7 +540,7 @@ private fun SelectionBox(selected: Boolean) {
                 ),
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) OrcaCheckIcon(Color.White, 11.dp)
+        if (selected) OrcaCheckIcon(OrcaColors.onBright, 11.dp)
     }
 }
 

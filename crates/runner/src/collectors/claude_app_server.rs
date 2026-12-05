@@ -70,6 +70,8 @@ impl ClaudeProcessSession {
             "stream-json".to_string(),
             "--verbose".to_string(),
             "--include-partial-messages".to_string(),
+            "--permission-prompt-tool".to_string(),
+            "stdio".to_string(),
         ];
 
         let validated_resume_id = match resume_session_id.map(str::trim).filter(|s| !s.is_empty()) {

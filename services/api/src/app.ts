@@ -4,7 +4,7 @@ import { ContractError } from "@agent-pulse/contracts";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyWebsocket from "@fastify/websocket";
 
-import { AccountError } from "./accounts.js";
+import { AccountError, SessionAuthenticator } from "./accounts.js";
 import {
   dispatchWaitingPushNotifications,
   registerV1StreamRoute,
@@ -16,7 +16,11 @@ import {
   registerRemoteRoutes,
   type RemoteControlHooks,
 } from "./remote-routes.js";
-import { enforceCookieCsrf } from "./security-guards.js";
+import { RemoteStoreError } from "./remote-store.js";
+import {
+  enforceCookieCsrf,
+  isTrustedDirectProxyAddress,
+} from "./security-guards.js";
 import {
   GatewayStoreError,
   InMemoryGatewayStore,
@@ -44,6 +48,9 @@ export function createGatewayApp(
     options.bindingCodeFactory ?? (() => randomBytes(32).toString("base64url"));
   const broker = options.broker ?? new ChangeBroker();
   const authenticator = options.authenticator ?? new RejectingAuthenticator();
+  if (authenticator instanceof SessionAuthenticator) {
+    authenticator.bindDefaultClock(now);
+  }
   const loginRateLimitSecret = options.loginRateLimitSecret ?? randomBytes(32);
   // One presence set for both surfaces: the v3 stream marks a Runner online,
   // and the v1 device list reads the same answer.
@@ -72,7 +79,9 @@ export function createGatewayApp(
   const fastifyTrustProxy =
     typeof trustProxyOption === "number"
       ? trustProxyOption > 0
-        ? (_address: string, hop: number) => hop < trustProxyOption
+        ? (address: string, hop: number) =>
+            hop < trustProxyOption &&
+            (hop > 0 || isTrustedDirectProxyAddress(address))
         : false
       : trustProxyOption;
   const app = Fastify({
@@ -118,6 +127,19 @@ export function createGatewayApp(
       void reply.status(status).send({ error: error.code });
       return;
     }
+    if (error instanceof RemoteStoreError) {
+      const status =
+        error.code === "device_not_found" || error.code === "session_not_found"
+          ? 404
+          : error.code === "workspace_permission_denied" ||
+              error.code === "plugin_permission_denied"
+            ? 403
+            : error.code === "runner_owner_conflict"
+              ? 409
+              : 400;
+      void reply.status(status).send({ error: error.code });
+      return;
+    }
     const statusCode =
       typeof error === "object" &&
       error !== null &&
@@ -146,9 +168,9 @@ export function createGatewayApp(
     void reply.status(500).send({ error: "internal_error" });
   });
 
-  // Native JSONL permits 16 MiB; leave room for the Remote envelope.
+  // Enforce a 5 MiB ceiling at the ws parser; authenticated Remote v3 frames cap at 4 MiB.
   void app.register(fastifyWebsocket, {
-    options: { maxPayload: 17 * 1024 * 1024 },
+    options: { maxPayload: 5 * 1024 * 1024 },
   });
   let remoteHooks: RemoteControlHooks | undefined;
   const invalidateAllStreamAuth = (): void => {

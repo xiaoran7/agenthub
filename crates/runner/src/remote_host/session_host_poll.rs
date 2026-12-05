@@ -29,16 +29,21 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             }
             events.push(evt);
         }
+        self.reconcile_codex_transport_loss();
         let now = Instant::now();
         self.recheck_codex_release(now);
         self.release_idle_control(now);
+        self.reclaim_idle_codex(now);
         if let Some(home) = crate::collectors::home_dir() {
-            events.extend(self.live_mirror.poll_sessions(
-                &home,
-                &self.generation,
-                &self.sessions,
-                now,
-            ));
+            let mirrored =
+                self.live_mirror
+                    .poll_sessions(&home, &self.generation, &self.sessions, now);
+            for binding in mirrored.iter().filter_map(|event| event.binding.as_ref()) {
+                if let Some(session) = self.sessions.get_mut(&binding.hub_session_id) {
+                    session.execution_state = binding.execution_state;
+                }
+            }
+            events.extend(mirrored);
         }
         Ok(events)
     }
@@ -100,35 +105,48 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     binding.execution_state = turn_state(&params["turn"]["status"]);
                 }
                 // Delayed events for an older turn must not end a newer turn.
-                "turn/completed" => {
+                "turn/completed"
                     if params["turn"]["id"].as_str() == binding.current_turn_id.as_deref()
-                        || binding.current_turn_id.is_none()
-                    {
-                        binding.execution_state = turn_state(&params["turn"]["status"]);
-                        binding.current_turn_id = None;
-                        if let Some(since) =
-                            self.control_idle_since.get_mut(&binding.hub_session_id)
-                        {
-                            *since = Instant::now();
-                        }
-                        self.approvals.retain(|_, approval| {
-                            approval.hub_session_id != binding.hub_session_id
-                        });
-                        self.questions
-                            .retain(|_, q| q.hub_session_id != binding.hub_session_id);
-                        self.live_mirror
-                            .defer_after_local_turn(&binding.hub_session_id, Instant::now());
+                        || binding.current_turn_id.is_none() =>
+                {
+                    binding.execution_state = turn_state(&params["turn"]["status"]);
+                    binding.current_turn_id = None;
+                    if let Some(since) = self.control_idle_since.get_mut(&binding.hub_session_id) {
+                        *since = Instant::now();
                     }
-                    if let Some(real_id) = params.get("realSessionId").and_then(Value::as_str) {
-                        let real_id = real_id.trim();
-                        if !real_id.is_empty() && binding.provider_session_id != real_id {
+                    self.approvals
+                        .retain(|_, approval| approval.hub_session_id != binding.hub_session_id);
+                    self.questions
+                        .retain(|_, q| q.hub_session_id != binding.hub_session_id);
+                    self.live_mirror
+                        .defer_after_local_turn(&binding.hub_session_id, Instant::now());
+                    if let Some(real_id) = params
+                        .get("realSessionId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty() && *id != binding.provider_session_id)
+                    {
+                        if self
+                            .native_to_hub
+                            .get(real_id)
+                            .is_some_and(|owner| owner != &binding.hub_session_id)
+                        {
+                            self.transport
+                                .reconcile_native_id(&binding.provider_session_id, None);
+                            binding.control_connected = false;
+                            self.control_idle_since.remove(&binding.hub_session_id);
+                            self.newly_created.remove(&binding.hub_session_id);
+                        } else {
+                            self.transport
+                                .reconcile_native_id(&binding.provider_session_id, Some(real_id));
                             self.native_to_hub.remove(&binding.provider_session_id);
-                            binding.provider_session_id = real_id.to_string();
+                            binding.provider_session_id = real_id.to_owned();
                             self.native_to_hub
-                                .insert(real_id.to_string(), binding.hub_session_id.clone());
+                                .insert(real_id.to_owned(), binding.hub_session_id.clone());
                         }
                     }
                 }
+                "turn/completed" => {}
                 "serverRequest/resolved" => {
                     if let Some(id) = self.approvals.iter().find_map(|(id, approval)| {
                         (approval.hub_session_id == binding.hub_session_id
@@ -451,6 +469,78 @@ fn is_ephemeral_provider_noise(kind: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::is_ephemeral_provider_noise;
+    use crate::remote_host::{MultiProviderTransport, NativeSessionHost, SessionBinding, json};
+    use std::path::Path;
+
+    #[test]
+    fn native_identity_promotion_cannot_steal_a_different_session_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = NativeSessionHost::new(
+            MultiProviderTransport::new(None),
+            vec![dir.path().to_owned()],
+        )
+        .unwrap();
+        let generation = host.generation().to_owned();
+        let binding = |hub: &str, native: &str, workspace: &Path| SessionBinding {
+            hub_session_id: hub.into(),
+            provider_session_id: native.into(),
+            workspace_path: workspace.to_owned(),
+            host_generation: generation.clone(),
+            control_connected: false,
+            execution_state: crate::remote_host::ExecutionState::Idle,
+            current_turn_id: None,
+        };
+        let temp = "antigravity_temporary";
+        let real = "antigravity_discovered";
+        host.transport
+            .antigravity_cached_models
+            .insert(temp.into(), "temporary-model".into());
+        host.transport
+            .antigravity_cached_models
+            .insert(real.into(), "discovered-model".into());
+        host.restore_detached(vec![
+            binding("original", temp, dir.path()),
+            binding("discovered", real, dir.path()),
+        ]);
+        host.sessions.get_mut("original").unwrap().control_connected = true;
+        host.consume(json!({
+            "method": "turn/started", "params": {
+                "threadId": temp, "turn": { "id": "first", "status": "inProgress" }
+            }
+        }));
+        host.transport
+            .antigravity_buffered_events
+            .lock()
+            .unwrap()
+            .push_back(json!({
+                "method": "turn/completed", "params": {
+                    "threadId": temp, "realSessionId": real,
+                    "turn": { "id": "first", "status": "completed" }
+                }
+            }));
+        let terminal = host
+            .poll()
+            .unwrap()
+            .into_iter()
+            .find(|event| event.kind == "turn/completed")
+            .unwrap();
+        assert_eq!(terminal.hub_session_id.as_deref(), Some("original"));
+        assert!(!terminal.binding.unwrap().control_connected);
+        let marker = host.consume(json!({
+            "method": "item/agentMessage/delta", "params": { "threadId": real, "delta": "marker" }
+        }));
+        assert_eq!(marker.hub_session_id.as_deref(), Some("discovered"));
+        assert_eq!(host.sessions["original"].provider_session_id, temp);
+        assert_eq!(host.sessions["discovered"].provider_session_id, real);
+        assert!(!host.transport.antigravity_cached_models.contains_key(temp));
+        assert_eq!(
+            host.transport
+                .antigravity_cached_models
+                .get(real)
+                .map(String::as_str),
+            Some("discovered-model"),
+        );
+    }
 
     #[test]
     fn json_approval_diff_redacts_nested_paths_and_stays_valid_json_within_budget() {

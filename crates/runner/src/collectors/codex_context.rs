@@ -2,11 +2,11 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     fmt, fs,
-    io::{BufRead, BufReader, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, ToSql};
 use serde::Deserialize;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
@@ -27,6 +27,21 @@ pub fn collect_codex_session_contexts(
 pub fn collect_codex_session_contexts_from(
     database: &Path,
     limit: u32,
+) -> Result<Vec<LocalSessionContext>, CollectorError> {
+    load_codex_session_contexts(database, limit, None)
+}
+
+pub(crate) fn lookup_codex_session_context_from(
+    database: &Path,
+    session_id: &str,
+) -> Result<Option<LocalSessionContext>, CollectorError> {
+    Ok(load_codex_session_contexts(database, 1, Some(session_id))?.pop())
+}
+
+fn load_codex_session_contexts(
+    database: &Path,
+    limit: u32,
+    session_id: Option<&str>,
 ) -> Result<Vec<LocalSessionContext>, CollectorError> {
     let program = "Codex local context".to_owned();
     let connection = Connection::open_with_flags(
@@ -59,27 +74,33 @@ pub fn collect_codex_session_contexts_from(
     let sandbox = super::codex::optional_column(&columns, &["sandbox_policy", "sandbox_mode"]);
     let tokens = super::codex::optional_column(&columns, &["tokens_used"]);
     let rollout = super::codex::optional_column(&columns, &["rollout_path"]);
-    let archived_filter = if columns.contains("archived") {
-        " WHERE archived = 0"
-    } else {
-        ""
-    };
     let order_by = ["recency_at_ms", "recency_at", "updated_at_ms", "updated_at"]
         .into_iter()
         .find(|column| columns.contains(*column))
         .unwrap_or("id");
+    let filter = if session_id.is_some() {
+        "WHERE id=?1 LIMIT 1".to_owned()
+    } else {
+        format!("ORDER BY {order_by} DESC LIMIT ?1")
+    };
     let sql = format!(
-        "SELECT id, {title}, {model}, {effort}, {approval}, {sandbox}, {tokens}, {rollout} FROM threads{archived_filter} ORDER BY {order_by} DESC LIMIT ?1"
+        "SELECT id, {title}, {model}, {effort}, {approval}, {sandbox}, {tokens}, {rollout} FROM threads {filter}"
     );
     let root = database.parent().unwrap_or_else(|| Path::new("."));
+    let rollout_index = super::codex_rollout::discover_codex_rollout_index(root);
     let mut statement = connection
         .prepare(&sql)
         .map_err(|source| CollectorError::Database {
             program: program.clone(),
             source,
         })?;
+    let limit = i64::from(limit);
+    let parameter: &dyn ToSql = match &session_id {
+        Some(id) => id,
+        None => &limit,
+    };
     let rows = statement
-        .query_map([i64::from(limit)], |row| {
+        .query_map([parameter], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1).unwrap_or_default(),
@@ -127,10 +148,13 @@ pub fn collect_codex_session_contexts_from(
         context.session_total_tokens = tokens
             .and_then(|value| u64::try_from(value).ok())
             .filter(|value| *value > 0);
-        if let Some(rollout_path) = rollout_path {
-            let _ =
-                apply_codex_rollout_context(root, Path::new(&rollout_path), &mut context, &program);
-        }
+        let _ = apply_codex_rollout_context(
+            root,
+            rollout_path.as_deref().map(Path::new),
+            &rollout_index,
+            &mut context,
+            &program,
+        );
         contexts.push(context);
     }
     Ok(contexts)
@@ -198,43 +222,10 @@ fn codex_sandbox_label(value: &str) -> Option<String> {
         .or_else(|| metadata_label(value, MAX_CONFIG_VALUE_CHARS))
 }
 
-pub(crate) fn apply_codex_rollout_context_cached(
-    root: &Path,
-    rollout_path: &Path,
-) -> Option<LocalSessionContext> {
-    let clean_str = super::codex_enrich::strip_windows_verbatim(&rollout_path.to_string_lossy());
-    let clean_rel = Path::new(&clean_str);
-    let root_canon = dunce::canonicalize(root).ok()?;
-    let candidate = if clean_rel.is_absolute() {
-        clean_rel.to_owned()
-    } else {
-        root_canon.join(clean_rel)
-    };
-    let candidate = dunce::canonicalize(candidate).ok()?;
-    if !candidate.starts_with(&root_canon) || !candidate.is_file() {
-        return None;
-    }
-    let meta = fs::metadata(&candidate).ok()?;
-    let len = meta.len();
-    let mtime = meta.modified().ok();
-    if let Ok(guard) = super::codex_enrich::rollout_ctx_cache().read()
-        && let Some((c_len, c_mtime, cached)) = guard.get(&candidate)
-        && *c_len == len
-        && *c_mtime == mtime
-    {
-        return Some(cached.clone());
-    }
-    let mut ctx = LocalSessionContext::new(crate::domain::AgentType::Codex, String::new());
-    apply_codex_rollout_context(root, &candidate, &mut ctx, "Codex rollout cache").ok()?;
-    if let Ok(mut guard) = super::codex_enrich::rollout_ctx_cache().write() {
-        guard.insert(candidate, (len, mtime, ctx.clone()));
-    }
-    Some(ctx)
-}
-
 fn apply_codex_rollout_context(
     root: &Path,
-    rollout_path: &Path,
+    rollout_path: Option<&Path>,
+    rollout_index: &std::collections::HashMap<String, std::path::PathBuf>,
     context: &mut LocalSessionContext,
     program: &str,
 ) -> Result<(), CollectorError> {
@@ -242,23 +233,59 @@ fn apply_codex_rollout_context(
         program: program.to_owned(),
         source,
     })?;
-    let clean_str = super::codex_enrich::strip_windows_verbatim(&rollout_path.to_string_lossy());
-    let clean_path = Path::new(&clean_str);
-    let candidate = if clean_path.is_absolute() {
-        clean_path.to_owned()
-    } else {
-        root.join(clean_path)
-    };
-    let Ok(candidate) = dunce::canonicalize(candidate) else {
+    let clean_str =
+        rollout_path.map(|p| super::codex_enrich::strip_windows_verbatim(&p.to_string_lossy()));
+    let resolved = clean_str
+        .as_deref()
+        .map(|s| {
+            let p = Path::new(s);
+            if p.is_absolute() {
+                p.to_owned()
+            } else {
+                root.join(p)
+            }
+        })
+        .and_then(|cand| {
+            dunce::canonicalize(&cand)
+                .ok()
+                .filter(|c| c.starts_with(&root) && c.is_file())
+                .or_else(|| {
+                    super::codex_rollout::rollout_twin_path(&cand)
+                        .and_then(|twin| dunce::canonicalize(twin).ok())
+                        .filter(|c| c.starts_with(&root) && c.is_file())
+                })
+        })
+        .or_else(|| {
+            super::codex_rollout::resolve_codex_rollout_path(
+                &root,
+                clean_str.as_deref(),
+                &context.agent_session_id,
+                rollout_index,
+            )
+            .and_then(|p| dunce::canonicalize(p).ok())
+            .filter(|c| c.starts_with(&root) && c.is_file())
+        });
+    let Some(candidate) = resolved else {
         return Ok(());
     };
-    if !candidate.starts_with(&root) || !candidate.is_file() {
-        return Ok(());
-    }
     let file = fs::File::open(&candidate).map_err(|source| CollectorError::Io {
         program: program.to_owned(),
         source,
     })?;
+    if candidate
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".zst"))
+    {
+        let Ok(decoder) = zstd::stream::Decoder::new(BufReader::new(file)) else {
+            return Ok(());
+        };
+        const MAX_ZST_CONTEXT_BYTES: u64 = 128 * 1024 * 1024;
+        let mut reader = BufReader::new(decoder.take(MAX_ZST_CONTEXT_BYTES));
+        let max_bytes = LOCAL_CONTEXT_HEAD_BYTES.saturating_add(LOCAL_CONTEXT_TAIL_BYTES);
+        scan_codex_context_region(&mut reader, max_bytes, context, program)?;
+        return Ok(());
+    }
     let length = file
         .metadata()
         .map_err(|source| CollectorError::Io {

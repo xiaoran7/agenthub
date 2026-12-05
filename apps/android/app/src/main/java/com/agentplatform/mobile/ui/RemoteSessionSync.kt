@@ -2,15 +2,28 @@ package com.agentplatform.mobile.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import com.agentplatform.mobile.data.AgentGateway
 import com.agentplatform.mobile.data.AttachmentReader
 import com.agentplatform.mobile.data.AttachmentResult
 import com.agentplatform.mobile.data.EventWindow
-import com.agentplatform.mobile.data.RemoteBinding
 import com.agentplatform.mobile.data.GatewayException
+import com.agentplatform.mobile.data.GatewayStreamHub
+import com.agentplatform.mobile.data.GatewayStreamSignal
+import com.agentplatform.mobile.data.RemoteBinding
 import com.agentplatform.mobile.data.RemoteAttachment
 import com.agentplatform.mobile.data.RemoteCommandRecord
 import com.agentplatform.mobile.data.RemoteEvent
+import com.agentplatform.mobile.data.DiscoveryCandidate
 import com.agentplatform.mobile.data.SessionDetail
 import com.agentplatform.mobile.data.describeGatewayError
 import com.agentplatform.mobile.data.optNullableString
@@ -18,9 +31,7 @@ import com.agentplatform.mobile.data.optStringOrEmpty
 import com.agentplatform.mobile.data.summarizeAttachmentResults
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.coroutineContext
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +39,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,20 +67,34 @@ internal suspend fun runRemoteSessionStream(
     currentCommands: () -> List<RemoteCommandRecord>,
     onCommandsUpdated: (List<RemoteCommandRecord>) -> Unit,
     onDetailBindingUpdated: (RemoteBinding?) -> Unit,
+    onDetailProviderUpdated: (String?) -> Unit = {},
     onEventsUpdated: (List<RemoteEvent>) -> Unit,
     onSeeded: () -> Unit,
     onSeedError: (String) -> Unit,
     onAuthExpired: () -> Unit = {},
-) = coroutineScope {
+) = withContext(Dispatchers.Default) {
+    coroutineScope {
     var seededOnce = initiallySeeded
     var failures = 0
     var lastDetailCursor = -1L
+    var lastDeliveredBinding: RemoteBinding? = null
     val sseLive = AtomicBoolean(false)
     val reconcilePending = AtomicBoolean(false)
     val gapDetected = AtomicBoolean(false)
     val gapVersion = AtomicLong(0L)
     val signals = Channel<SessionSyncSignal>(capacity = 256)
     var sseJob: Job? = null
+
+    suspend fun onMain(block: () -> Unit) {
+        withContext(Dispatchers.Main.immediate) { block() }
+    }
+
+    suspend fun deliverBinding(binding: RemoteBinding?) {
+        if (binding != lastDeliveredBinding) {
+            lastDeliveredBinding = binding
+            onMain { onDetailBindingUpdated(binding) }
+        }
+    }
 
     fun requestReconcile() {
         reconcilePending.set(true)
@@ -90,110 +118,67 @@ internal suspend fun runRemoteSessionStream(
         if (sseJob != null) return
         sseJob =
             launch {
-                var sseCursor = startAfter
-                var attempt = 0
-                while (isActive) {
-                    val cancelled = AtomicBoolean(false)
-                    val closer = AtomicReference<(() -> Unit)?>(null)
-                    val job = coroutineContext[Job]
-                    val reg =
-                        job?.invokeOnCompletion {
-                            cancelled.set(true)
-                            val closeFn = closer.getAndSet(null)
-                            if (closeFn != null) {
-                                Dispatchers.IO.dispatch(
-                                    EmptyCoroutineContext,
-                                    Runnable { runCatching { closeFn() } },
-                                )
+                try {
+                    GatewayStreamHub.subscribe(
+                        config = gateway.appConfig,
+                        startAfterHint = startAfter,
+                    ).collect { signal ->
+                        when (signal) {
+                            is GatewayStreamSignal.Connected -> {
+                                sseLive.set(signal.connected)
+                                if (signal.reconnected) requestReconcile()
                             }
-                        }
-                    var connectedAtMs = 0L
-                    var authExpired = false
-                    var forbiddenMessage: String? = null
-                    try {
-                        withContext(Dispatchers.IO) {
-                            gateway.streamEvents(
-                                after = sseCursor,
-                                shouldContinue = { !cancelled.get() && job?.isActive == true },
-                                onOpen = { closeFn ->
-                                    closer.set(closeFn)
-                                    if (cancelled.get() || job?.isActive != true) {
-                                        closer.getAndSet(null)?.invoke()
+                            is GatewayStreamSignal.Cursor -> {
+                                if (signal.rollback) markGapDetected()
+                            }
+                            GatewayStreamSignal.Resync -> markGapDetected()
+                            is GatewayStreamSignal.AuthFailure -> {
+                                if (signal.status == 401) {
+                                    onMain { onAuthExpired() }
+                                    return@collect
+                                }
+                                if (signal.status == 403) {
+                                    onMain { onSeedError(describeGatewayError(signal.error)) }
+                                }
+                            }
+                            is GatewayStreamSignal.Frame -> {
+                                val frame = signal.frame
+                                if (frame.overflowed) {
+                                    markGapDetected()
+                                    return@collect
+                                }
+                                if (frame.event != "remote") return@collect
+                                if (frame.runnerId != null && frame.runnerId != runnerId) {
+                                    return@collect
+                                }
+                                val ev = frame.remoteEvent
+                                if (ev != null && ev.payloadType == "event") {
+                                    val evHub = ev.event?.optNullableString("hub_session_id").orEmpty()
+                                    if (evHub.isNotEmpty() && evHub != hubId) return@collect
+                                    if (gapDetected.get()) {
+                                        requestReconcile()
+                                        return@collect
                                     }
-                                },
-                                onConnected = { streamUp ->
-                                    sseLive.set(streamUp)
-                                    if (streamUp) connectedAtMs = System.currentTimeMillis()
-                                },
-                                onFrame = { frame ->
-                                    if (frame.cursor > sseCursor) sseCursor = frame.cursor
-                                    if (frame.overflowed) {
-                                        markGapDetected()
-                                        return@streamEvents
-                                    }
-                                    if (frame.event != "remote") return@streamEvents
-                                    if (frame.runnerId != null && frame.runnerId != runnerId) {
-                                        return@streamEvents
-                                    }
-                                    val ev = frame.remoteEvent
-                                    if (ev != null && ev.payloadType == "event") {
-                                        val evHub = ev.event?.optNullableString("hub_session_id").orEmpty()
-                                        if (evHub.isNotEmpty() && evHub != hubId) return@streamEvents
-                                        if (gapDetected.get()) {
-                                            requestReconcile()
-                                            return@streamEvents
-                                        }
-                                        if (ev.cursor > 0L) {
-                                            if (signals.trySend(SessionSyncSignal.DirectEvent(ev)).isSuccess) {
-                                                if (ev.eventKind == "turn/completed") {
-                                                    requestReconcile()
-                                                }
-                                                return@streamEvents
+                                    if (ev.cursor > 0L) {
+                                        if (signals.trySend(SessionSyncSignal.DirectEvent(ev)).isSuccess) {
+                                            if (ev.eventKind == "turn/completed") {
+                                                requestReconcile()
                                             }
-                                            markGapDetected()
-                                            return@streamEvents
+                                            return@collect
                                         }
-                                    } else if (ev != null && ev.payloadType == "receipt") {
-                                        val rHub = ev.receipt?.optNullableString("hub_session_id").orEmpty()
-                                        if (rHub.isNotEmpty() && rHub != hubId) return@streamEvents
+                                        markGapDetected()
+                                        return@collect
                                     }
-                                    requestReconcile()
-                                },
-                            )
-                        }
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (failure: Exception) {
-                        if (failure is GatewayException) {
-                            when (failure.status) {
-                                401 -> authExpired = true
-                                403 -> forbiddenMessage = describeGatewayError(failure)
+                                } else if (ev != null && ev.payloadType == "receipt") {
+                                    val rHub = ev.receipt?.optNullableString("hub_session_id").orEmpty()
+                                    if (rHub.isNotEmpty() && rHub != hubId) return@collect
+                                }
+                                requestReconcile()
                             }
                         }
-                    } finally {
-                        sseLive.set(false)
-                        reg?.dispose()
-                        closer.getAndSet(null)?.let { closeFn ->
-                            Dispatchers.IO.dispatch(
-                                EmptyCoroutineContext,
-                                Runnable { runCatching { closeFn() } },
-                            )
-                        }
                     }
-                    if (authExpired) {
-                        onAuthExpired()
-                        break
-                    }
-                    if (forbiddenMessage != null) {
-                        onSeedError(forbiddenMessage)
-                    }
-                    if (!isActive) break
-                    if (connectedAtMs > 0L && System.currentTimeMillis() - connectedAtMs >= 10_000L) {
-                        attempt = 0
-                    }
-                    attempt += 1
-                    val backoffMs = minOf(1_000L shl minOf(attempt - 1, 4), 15_000L)
-                    delay(backoffMs)
+                } finally {
+                    sseLive.set(false)
                 }
             }
     }
@@ -210,8 +195,9 @@ internal suspend fun runRemoteSessionStream(
                     if (!seededOnce) {
                         val detail =
                             withContext(Dispatchers.IO) { gateway.fetchSession(runnerId, hubId) }
-                        onCommandsUpdated(detail.commands)
-                        onDetailBindingUpdated(detail.binding)
+                        onMain { onCommandsUpdated(detail.commands) }
+                        deliverBinding(detail.binding)
+                        if (!detail.provider.isNullOrBlank()) onMain { onDetailProviderUpdated(detail.provider) }
                         lastDetailCursor = detail.cursor
                         seedResume(gateway, runnerId, hubId, detail, window) { progressive ->
                             onEventsUpdated(progressive)
@@ -220,20 +206,23 @@ internal suspend fun runRemoteSessionStream(
                         if (gapVersion.get() == gapTokenBeforeReconcile) {
                             gapDetected.set(false)
                         }
-                        onSeeded()
-                        onSeedError("")
+                        onMain {
+                            onSeeded()
+                            onSeedError("")
+                        }
                         activity = true
                         ensureSseStarted(maxOf(lastDetailCursor, window.cursor))
                     } else {
                         val detail =
                             withContext(Dispatchers.IO) { gateway.fetchSession(runnerId, hubId) }
                         if (detail.commands != currentCommands()) {
-                            onCommandsUpdated(detail.commands)
+                            onMain { onCommandsUpdated(detail.commands) }
                             activity = true
                         }
-                        onDetailBindingUpdated(detail.binding)
+                        deliverBinding(detail.binding)
+                        if (!detail.provider.isNullOrBlank()) onMain { onDetailProviderUpdated(detail.provider) }
 
-                        if (detail.cursor < lastDetailCursor) {
+                        if (detail.replayEpoch != window.replayEpoch || detail.cursor < lastDetailCursor) {
                             seedResume(gateway, runnerId, hubId, detail, window) { progressive ->
                                 onEventsUpdated(progressive)
                             }
@@ -245,22 +234,24 @@ internal suspend fun runRemoteSessionStream(
                                 val before = window.cursor
                                 val page =
                                     withContext(Dispatchers.IO) {
-                                        gateway.fetchEventsPage(runnerId, hubId, before, limit = 1000)
+                                        gateway.fetchEventsPage(runnerId, hubId, before, limit = 1000, replayEpoch = detail.replayEpoch)
                                     }
                                 if (page.truncated) {
                                     truncated = true
                                     break
                                 }
                                 if (!window.append(page.events) || window.cursor <= before) break
-                                activity = true
+                                onEventsUpdated(window.snapshot())
+                                activity = false
+                                if (page.events.size < 1000) break
                             }
                             if (truncated) {
                                 val freshDetail =
                                     withContext(Dispatchers.IO) { gateway.fetchSession(runnerId, hubId) }
                                 if (freshDetail.commands != currentCommands()) {
-                                    onCommandsUpdated(freshDetail.commands)
+                                    onMain { onCommandsUpdated(freshDetail.commands) }
                                 }
-                                onDetailBindingUpdated(freshDetail.binding)
+                                deliverBinding(freshDetail.binding)
                                 seedResume(gateway, runnerId, hubId, freshDetail, window) { progressive ->
                                     onEventsUpdated(progressive)
                                 }
@@ -275,25 +266,28 @@ internal suspend fun runRemoteSessionStream(
                         }
                     }
                     failures = 0
-                    onSeedError("")
+                    onMain { onSeedError("") }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (failure: Exception) {
                     if (failure is GatewayException && failure.status == 401) {
-                        onAuthExpired()
+                        onMain { onAuthExpired() }
                         break
                     }
                     if (failure is GatewayException && failure.status == 403) {
                         failures += 1
-                        onSeedError(describeGatewayError(failure))
-                    } else if (failure is GatewayException && failure.code == "invalid_cursor") {
-                        window.reset(initialCursor = 0L, batch = emptyList())
+                        onMain { onSeedError(describeGatewayError(failure)) }
+                    } else if (failure is GatewayException &&
+                        failure.code in setOf("invalid_cursor", "cursor_epoch_changed")
+                    ) {
+                        window.clear()
                         lastDetailCursor = -1L
                         seededOnce = false
-                        continue
+                        failures += 1
+                        if (failures == 1) continue
                     } else {
                         failures += 1
-                        if (failures >= 3) onSeedError(describeGatewayError(failure))
+                        if (failures >= 3) onMain { onSeedError(describeGatewayError(failure)) }
                     }
                 }
                 if (activity) onEventsUpdated(window.snapshot())
@@ -356,7 +350,7 @@ internal suspend fun runRemoteSessionStream(
                     val latestBindingJson =
                         directBatch.asReversed().firstNotNullOfOrNull { it.event?.optJSONObject("binding") }
                     if (latestBindingJson != null) {
-                        onDetailBindingUpdated(RemoteBinding.parse(latestBindingJson))
+                        deliverBinding(RemoteBinding.parse(latestBindingJson))
                     }
                 }
             } else if (!seededOnce && directBatch.isNotEmpty()) {
@@ -368,6 +362,7 @@ internal suspend fun runRemoteSessionStream(
         sseJob?.cancel()
         wakeBridgeJob.cancel()
         signals.close()
+    }
     }
 }
 
@@ -384,11 +379,11 @@ private suspend fun seedResume(
     window.reset(initialCursor = start, batch = emptyList())
     while (true) {
         var before = window.cursor
-        var page = gateway.fetchEventsPage(runnerId, hubId, before, limit = 1000)
+        var page = gateway.fetchEventsPage(runnerId, hubId, before, limit = 1000, replayEpoch = detail.replayEpoch)
         if (page.truncated && before > 0L) {
             window.reset(initialCursor = 0L, batch = emptyList())
             before = 0L
-            page = gateway.fetchEventsPage(runnerId, hubId, 0L, limit = 1000)
+            page = gateway.fetchEventsPage(runnerId, hubId, 0L, limit = 1000, replayEpoch = detail.replayEpoch)
         }
         if (!window.append(page.events) || window.cursor <= before) break
         val snapshot = window.snapshot()
@@ -396,6 +391,7 @@ private suspend fun seedResume(
             onProgress(snapshot)
         }
     }
+    window.replayEpoch = detail.replayEpoch
 }
 
 internal fun RemoteAttachment.estimatedDecodedBytes(): Long =
@@ -481,8 +477,97 @@ internal suspend fun readPickedAttachments(
 internal data class ParsedTranscriptState(
     val baseConversation: List<TranscriptItem> = emptyList(),
     val baseBlocks: List<ConversationBlock> = emptyList(),
+    val visibleBaseBlocks: List<ConversationBlock> = emptyList(),
+    val flattenedBase: FlattenedTranscript = FlattenedTranscript(),
     val signals: SessionSignals = SessionSignals(emptyList(), emptyList(), null, null),
 )
+
+@Stable
+internal class IsolatedTranscriptHolder(
+    val liveBlocksState: State<List<ConversationBlock>>,
+    val liveFlattenedState: State<FlattenedTranscript>,
+    val signals: SessionSignals,
+    val userRowCount: Int,
+    val baseLastUserIdx: Int,
+    val baseAnsweredSincePrompt: Boolean,
+    val hasStreamingUserPrompt: Boolean,
+    val baseConvForOptimistic: List<TranscriptItem>,
+)
+
+@Composable
+internal fun rememberIsolatedTranscriptState(
+    gateway: AgentGateway,
+    runnerId: String,
+    hubId: String,
+    eventsFlow: StateFlow<List<RemoteEvent>>,
+    commandsFlow: StateFlow<List<RemoteCommandRecord>>,
+    live: Boolean,
+    activeTurnId: String?,
+    hostGeneration: String,
+    candidate: DiscoveryCandidate?,
+    showToolActivity: Boolean,
+    hasOptimisticPrompts: Boolean,
+): IsolatedTranscriptHolder {
+    val transcriptFold = remember(gateway, runnerId, hubId) { IncrementalTranscriptFold() }
+    val signalFold = remember(gateway, runnerId, hubId) { SessionSignalFold(hubId) }
+    val flattenCache = remember(gateway, runnerId, hubId) { TranscriptFlattenCache() }
+    val liveBlocksState = remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<ConversationBlock>()) }
+    val liveFlattenedState = remember(gateway, runnerId, hubId) { mutableStateOf(FlattenedTranscript()) }
+    var signals by remember(gateway, runnerId, hubId) { mutableStateOf(SessionSignals(emptyList(), emptyList(), null, null)) }
+    var userRowCount by remember(gateway, runnerId, hubId) { mutableIntStateOf(0) }
+    var baseLastUserIdx by remember(gateway, runnerId, hubId) { mutableIntStateOf(-1) }
+    var baseAnsweredSincePrompt by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
+    var hasStreamingUserPrompt by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
+    var baseConvForOptimistic by remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<TranscriptItem>()) }
+    val latestHasOptimistic by rememberUpdatedState(hasOptimisticPrompts)
+
+    LaunchedEffect(transcriptFold, flattenCache, live, activeTurnId, hostGeneration, candidate, showToolActivity) {
+        combine(eventsFlow, commandsFlow) { frames, records -> frames to records }
+            .conflate()
+            .collect { (frames, records) ->
+                val result = withContext(Dispatchers.Default) {
+                    val baseItems = transcriptFold.update(frames, records, hubId, live, activeTurnId, hostGeneration)
+                    val baseBlocks = groupTranscript(baseItems)
+                    val visibleBase = if (showToolActivity) baseBlocks else hideToolActivity(baseBlocks)
+                    val flattenedBase = flattenCache.flatten(visibleBase)
+                    val nextSignals = signalFold.update(frames, candidate)
+                    val nextUserCount = baseItems.count { it.kind == TranscriptKind.USER }
+                    val nextLastUser = baseItems.indexOfLast { it.kind == TranscriptKind.USER }
+                    val nextAnswered =
+                        nextLastUser >= 0 && baseItems.drop(nextLastUser + 1).any { it.kind == TranscriptKind.ASSISTANT }
+                    val nextStreamingUser = baseItems.any { it.kind == TranscriptKind.USER && it.streaming }
+                    Triple(
+                        ParsedTranscriptState(baseItems, baseBlocks, visibleBase, flattenedBase, nextSignals),
+                        nextUserCount to nextLastUser,
+                        nextAnswered to nextStreamingUser,
+                    )
+                }
+                val (parsedNext, counts, flags) = result
+                val (nextUserCount, nextLastUser) = counts
+                val (nextAnswered, nextStreamingUser) = flags
+                liveBlocksState.value = parsedNext.visibleBaseBlocks
+                liveFlattenedState.value = parsedNext.flattenedBase
+                if (parsedNext.signals != signals) signals = parsedNext.signals
+                if (nextUserCount != userRowCount) userRowCount = nextUserCount
+                if (nextLastUser != baseLastUserIdx) baseLastUserIdx = nextLastUser
+                if (nextAnswered != baseAnsweredSincePrompt) baseAnsweredSincePrompt = nextAnswered
+                if (nextStreamingUser != hasStreamingUserPrompt) hasStreamingUserPrompt = nextStreamingUser
+                if (latestHasOptimistic || nextUserCount != baseConvForOptimistic.count { it.kind == TranscriptKind.USER }) {
+                    baseConvForOptimistic = parsedNext.baseConversation
+                }
+            }
+    }
+    return IsolatedTranscriptHolder(
+        liveBlocksState = liveBlocksState,
+        liveFlattenedState = liveFlattenedState,
+        signals = signals,
+        userRowCount = userRowCount,
+        baseLastUserIdx = baseLastUserIdx,
+        baseAnsweredSincePrompt = baseAnsweredSincePrompt,
+        hasStreamingUserPrompt = hasStreamingUserPrompt,
+        baseConvForOptimistic = baseConvForOptimistic,
+    )
+}
 
 internal data class OptimisticPrompt(
     val id: String,
@@ -490,6 +575,7 @@ internal data class OptimisticPrompt(
     val neededUserRows: Int,
     val createdAt: Long = System.currentTimeMillis(),
     val clientCmdId: String? = null,
+    val createdUnseeded: Boolean = false,
 )
 
 internal const val OPTIMISTIC_PROMPT_TTL_MS = 90_000L
@@ -507,6 +593,8 @@ internal data class RejectedCommandOutcome(
     val errorMessage: String?,
     val prunedPromptText: String?,
     val prunedPrompts: List<RejectedPromptRef> = emptyList(),
+    val latestCode: String? = null,
+    val latestAction: String? = null,
 )
 
 internal fun pruneRejectedOptimisticPrompts(
@@ -556,7 +644,14 @@ internal fun evaluateRejectedCommands(
         }
     }
     if (!announceErrors || unseen.isEmpty()) {
-        return RejectedCommandOutcome(newIds, null, null)
+        val latest = unseen.lastOrNull()
+        return RejectedCommandOutcome(
+            newIds = newIds,
+            errorMessage = null,
+            prunedPromptText = null,
+            latestCode = latest?.receipt?.optNullableString("code"),
+            latestAction = latest?.action,
+        )
     }
     val latest = unseen.last()
     val code = latest.receipt?.optNullableString("code")
@@ -585,5 +680,29 @@ internal fun evaluateRejectedCommands(
         } else {
             prunedPrompts.lastOrNull()?.text?.takeIf { it.isNotBlank() }
         }
-    return RejectedCommandOutcome(newIds, message, promptText, prunedPrompts)
+    return RejectedCommandOutcome(
+        newIds = newIds,
+        errorMessage = message,
+        prunedPromptText = promptText,
+        prunedPrompts = prunedPrompts,
+        latestCode = code,
+        latestAction = latest.action,
+    )
 }
+
+/**
+ * Viewing a detached session must stay strictly read-only (`ConnectMode.PREVIEW`)
+ * for every agent (Codex, Antigravity, Claude Code, ACP/plugins) so inspecting a
+ * conversation never triggers `thread/resume`, spawns child servers, or interferes
+ * with desktop sessions. Control is acquired lazily only when the user explicitly
+ * sends a prompt (`acquire_control = true`) or taps reconnect.
+ */
+@Suppress("UNUSED_PARAMETER")
+internal fun shouldAutoReconnectSession(
+    seeded: Boolean,
+    canReconnect: Boolean,
+    codexSession: Boolean,
+    reconnecting: Boolean,
+    lastAttemptKey: String,
+    currentKey: String,
+): Boolean = false

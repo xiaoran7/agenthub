@@ -666,6 +666,19 @@ class SessionTranscriptTest {
         assertEquals(latestContextUsage(events, "hub-one"), signals.usage)
     }
 
+    @Test
+    fun `signal fold applies deltas and resets on a replaced event window`() {
+        val initial = usageFrame("hub-one", used = 9_000, window = 200_000, cursor = 1)
+        val otherSession = usageFrame("hub-two", used = 4_000, window = 50_000, cursor = 2)
+        val replacement = usageFrame("hub-one", used = 1_000, window = 25_000, cursor = 1)
+        val fold = SessionSignalFold("hub-one")
+
+        assertEquals(ContextUsage(9_000, 200_000), fold.update(listOf(initial)).usage)
+        assertEquals(ContextUsage(9_000, 200_000), fold.update(listOf(initial, otherSession)).usage)
+        assertEquals(ContextUsage(1_000, 25_000), fold.update(listOf(replacement, otherSession)).usage)
+        assertNull(fold.update(listOf(otherSession)).usage)
+    }
+
     // ---------------------------------------------------------------------
     // A repeated prompt is confirmed by count, never by text
     // ---------------------------------------------------------------------
@@ -784,5 +797,89 @@ class SessionTranscriptTest {
         assertEquals(1, answered.size)
         assertEquals("你好", answered.first().text)
         assertEquals("user:turn-9", answered.first().id)
+    }
+
+    @Test
+    fun `unanswered prompt does not duplicate a live userMessage already arrived via SSE`() {
+        val liveUser =
+            completed(
+                JSONObject()
+                    .put("id", "item-u1")
+                    .put("type", "userMessage")
+                    .put("text", "你好"),
+                cursor = 1,
+            )
+        val items =
+            buildTranscript(
+                listOf(liveUser),
+                listOf(unansweredPrompt("cmd-1", "你好")),
+                "hub-one",
+                live = true,
+            )
+
+        assertEquals(1, items.count { it.kind == TranscriptKind.USER })
+        assertEquals("你好", items.single().text)
+    }
+
+    @Test
+    fun `antigravity multi-turn deltas with bare itemId stay in separate bubbles`() {
+        val events =
+            listOf(
+                envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "turn-1")), cursor = 1),
+                delta("antigravity_msg", "第一轮回复", cursor = 2),
+                envelope("turn/completed", JSONObject().put("turn", JSONObject().put("id", "turn-1")), cursor = 3),
+                envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "turn-2")), cursor = 4),
+                delta("antigravity_msg", "第二轮回复", cursor = 5),
+                envelope("turn/completed", JSONObject().put("turn", JSONObject().put("id", "turn-2")), cursor = 6),
+            )
+        val assistants =
+            buildTranscript(events, emptyList(), "hub-one").filter { it.kind == TranscriptKind.ASSISTANT }
+        assertEquals(listOf("第一轮回复", "第二轮回复"), assistants.map { it.text })
+    }
+
+    @Test
+    fun `unseeded optimistic prompt settles when live userMessage already arrived`() {
+        val liveUser = TranscriptItem(id = "item-u1", kind = TranscriptKind.USER, text = "检查状态", history = false)
+        val prompt =
+            OptimisticPrompt(
+                id = "opt-1",
+                text = "检查状态",
+                neededUserRows = 1,
+                clientCmdId = "cmd-1",
+                createdUnseeded = true,
+            )
+        val pending =
+            filterPendingOptimisticPrompts(
+                prompts = listOf(prompt),
+                baseConversation = listOf(liveUser),
+                commands = listOf(unansweredPrompt("cmd-1", "检查状态")),
+                seeded = false,
+            )
+        assertTrue(pending.isEmpty())
+        assertEquals(1, countAlreadyLandedUnseededLiveMatches(listOf(prompt), listOf(liveUser)))
+    }
+
+    @Test
+    fun `running tool card settles to completed once session is no longer active`() {
+        val events =
+            listOf(
+                envelope(
+                    "item/started",
+                    JSONObject().put(
+                        "item",
+                        JSONObject()
+                            .put("id", "agy_tool_1_1")
+                            .put("type", "commandExecution")
+                            .put("name", "run_command")
+                            .put("status", "running"),
+                    ),
+                    cursor = 1,
+                ),
+            )
+        val whileLive = buildTranscript(events, emptyList(), "hub-one", live = true)
+        assertEquals(ToolState.RUNNING, whileLive.single { it.kind == TranscriptKind.TOOL }.state)
+
+        val onceIdle = buildTranscript(events, emptyList(), "hub-one", live = false)
+        assertEquals(ToolState.COMPLETED, onceIdle.single { it.kind == TranscriptKind.TOOL }.state)
     }
 }

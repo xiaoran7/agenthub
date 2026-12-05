@@ -1,3 +1,4 @@
+use super::antigravity_preview::AntigravityPreview;
 use super::*;
 use crate::conversation::TranscriptFileFingerprint;
 
@@ -30,6 +31,7 @@ struct MirrorEntry {
 #[derive(Debug, Default)]
 pub(crate) struct LiveTranscriptMirror {
     entries: HashMap<String, MirrorEntry>,
+    antigravity: AntigravityPreview,
 }
 
 impl LiveTranscriptMirror {
@@ -40,6 +42,7 @@ impl LiveTranscriptMirror {
         usage: Option<(u64, Option<u64>)>,
         now: Instant,
     ) {
+        self.antigravity.forget(hub_session_id);
         let items_hash = crate::collectors::json_sha256(&Value::Array(items.to_vec()));
         self.entries.insert(
             hub_session_id.to_owned(),
@@ -55,7 +58,37 @@ impl LiveTranscriptMirror {
         );
     }
 
+    /// Seeds restored sessions with the last `history/snapshot` hash persisted
+    /// before Runner restarted so transcript progress that landed during downtime
+    /// is emitted immediately on the first poll instead of silently absorbed.
+    pub(crate) fn seed_persisted_hashes(
+        &mut self,
+        hashes: HashMap<String, [u8; 32]>,
+        now: Instant,
+    ) {
+        for (hub_id, items_hash) in hashes {
+            self.entries.insert(
+                hub_id,
+                MirrorEntry {
+                    file_fingerprints: Vec::new(),
+                    last_items_hash: Some(items_hash),
+                    baseline_seeded: true,
+                    last_usage: None,
+                    missing_streak: 0,
+                    next_check_at: now,
+                    active_until: None,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn remove_session(&mut self, hub_session_id: &str) {
+        self.entries.remove(hub_session_id);
+        self.antigravity.forget(hub_session_id);
+    }
+
     pub(crate) fn defer_after_local_turn(&mut self, hub_session_id: &str, now: Instant) {
+        self.antigravity.forget(hub_session_id);
         let entry = self
             .entries
             .entry(hub_session_id.to_owned())
@@ -91,15 +124,31 @@ impl LiveTranscriptMirror {
             if checked >= MAX_MIRROR_CHECKS_PER_POLL {
                 break;
             }
-            // Never mirror while Runner itself owns an active turn on this session.
+            // Never mirror while Runner itself owns an active turn or is releasing control.
+            // Detached read-only previews (`!control_connected`) MUST keep mirroring even
+            // while the desktop agent reports `Running`.
             if binding.current_turn_id.is_some()
-                || matches!(
-                    binding.execution_state,
-                    ExecutionState::Running
-                        | ExecutionState::AwaitingPermission
-                        | ExecutionState::AwaitingInput
-                        | ExecutionState::ReleasingControl
-                )
+                || binding.execution_state == ExecutionState::ReleasingControl
+                || (binding.control_connected
+                    && matches!(
+                        binding.execution_state,
+                        ExecutionState::Running
+                            | ExecutionState::AwaitingPermission
+                            | ExecutionState::AwaitingInput
+                    ))
+            {
+                continue;
+            }
+
+            let provider = provider_for_session_id(&binding.provider_session_id);
+            // Only file-backed native providers with O(1) stat fingerprints may run on
+            // the synchronous 1 s main-loop mirror tick. Plugin/ACP providers have no
+            // file fingerprints and would spawn subprocesses every second.
+            if matches!(provider, AgentType::Plugin(_)) {
+                continue;
+            }
+            if matches!(provider, AgentType::Codex)
+                && !super::session_control::is_codex_thread_id(&binding.provider_session_id)
             {
                 continue;
             }
@@ -122,7 +171,6 @@ impl LiveTranscriptMirror {
             }
             checked += 1;
 
-            let provider = provider_for_session_id(&binding.provider_session_id);
             let changed = crate::conversation::load_session_conversation_if_changed(
                 home,
                 provider.clone(),
@@ -146,6 +194,9 @@ impl LiveTranscriptMirror {
                     entry.last_items_hash = Some(items_hash);
                     entry.baseline_seeded = true;
                     if was_seeded && content_changed {
+                        if matches!(provider, AgentType::Antigravity) {
+                            self.antigravity.forget(hub_id);
+                        }
                         // Keep `binding: None` so mirrored transcript updates
                         // stream directly to open session views without triggering
                         // global `/v3/remote/sessions` list reloads.
@@ -229,6 +280,9 @@ impl LiveTranscriptMirror {
             }
         }
 
+        if !cfg!(test) {
+            emitted.extend(self.antigravity.poll(generation, sessions, now));
+        }
         emitted
     }
 }
@@ -238,6 +292,8 @@ pub(crate) fn provider_for_session_id(id: &str) -> AgentType {
         AgentType::ClaudeCode
     } else if id.starts_with("antigravity_") {
         AgentType::Antigravity
+    } else if id.starts_with("acp_") {
+        AgentType::Plugin("acp".to_string())
     } else if let Some(plugin) = crate::plugins::find_enabled_plugin_for_session(id) {
         AgentType::Plugin(plugin.id)
     } else {
@@ -386,5 +442,203 @@ mod tests {
         let items = events[0].raw["params"]["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["text"], json!("first turn on desktop"));
+    }
+
+    #[test]
+    fn persisted_hash_emits_snapshot_when_transcript_finished_during_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let codex_sessions = home.path().join(".codex").join("sessions");
+        std::fs::create_dir_all(&codex_sessions).unwrap();
+
+        let changed_id = "33333333-4444-5555-6666-777777777777";
+        let unchanged_id = "44444444-5555-6666-7777-888888888888";
+        let changed_file = codex_sessions.join(format!("rollout-2026-11-26-{changed_id}.jsonl"));
+        let unchanged_file =
+            codex_sessions.join(format!("rollout-2026-11-26-{unchanged_id}.jsonl"));
+
+        let write_user = |id: &str, text: &str| {
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session_meta", "payload": {"id": id}}),
+                json!({
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": text}]
+                    }
+                })
+            )
+        };
+        std::fs::write(
+            &changed_file,
+            write_user(changed_id, "question before restart"),
+        )
+        .unwrap();
+        std::fs::write(
+            &unchanged_file,
+            write_user(unchanged_id, "already up to date"),
+        )
+        .unwrap();
+
+        let pre_changed = crate::conversation::load_session_conversation_with_workspace(
+            home.path(),
+            AgentType::Codex,
+            changed_id,
+            Some(workspace.path()),
+        );
+        let pre_unchanged = crate::conversation::load_session_conversation_with_workspace(
+            home.path(),
+            AgentType::Codex,
+            unchanged_id,
+            Some(workspace.path()),
+        );
+        let mut persisted = HashMap::new();
+        persisted.insert(
+            "hub-changed".to_owned(),
+            crate::collectors::json_sha256(&Value::Array(pre_changed)),
+        );
+        persisted.insert(
+            "hub-unchanged".to_owned(),
+            crate::collectors::json_sha256(&Value::Array(pre_unchanged)),
+        );
+
+        // Desktop finishes the turn while Runner is down.
+        let reply = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "completed while runner restarted"}]
+            }
+        });
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&changed_file)
+            .unwrap();
+        writeln!(file, "{reply}").unwrap();
+        file.flush().unwrap();
+
+        let mut sessions = HashMap::new();
+        for (hub, native) in [("hub-changed", changed_id), ("hub-unchanged", unchanged_id)] {
+            sessions.insert(
+                hub.to_owned(),
+                SessionBinding {
+                    hub_session_id: hub.to_owned(),
+                    provider_session_id: native.to_owned(),
+                    workspace_path: workspace.path().to_path_buf(),
+                    control_connected: false,
+                    execution_state: ExecutionState::Unknown,
+                    current_turn_id: None,
+                    host_generation: "gen-2".into(),
+                },
+            );
+        }
+
+        let mut mirror = LiveTranscriptMirror::default();
+        let t0 = Instant::now();
+        mirror.seed_persisted_hashes(persisted, t0);
+
+        let events = mirror.poll_sessions(home.path(), "gen-2", &sessions, t0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].hub_session_id.as_deref(), Some("hub-changed"));
+        assert_eq!(events[0].kind, "history/snapshot");
+        let items = events[0].raw["params"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["text"], json!("completed while runner restarted"));
+
+        // Second poll emits nothing for either session.
+        let t1 = t0 + MIRROR_CALM_INTERVAL + Duration::from_millis(10);
+        assert!(
+            mirror
+                .poll_sessions(home.path(), "gen-2", &sessions, t1)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn detached_running_preview_still_mirrors_and_plugin_sessions_are_skipped() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let codex_sessions = home.path().join(".codex").join("sessions");
+        std::fs::create_dir_all(&codex_sessions).unwrap();
+
+        let thread_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let transcript = codex_sessions.join(format!("rollout-2026-11-26-{thread_id}.jsonl"));
+        let line1 = json!({"type": "session_meta", "payload": {"id": thread_id}});
+        let line2 = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "initial prompt"}]
+            }
+        });
+        std::fs::write(&transcript, format!("{line1}\n{line2}\n")).unwrap();
+
+        let initial_items = crate::conversation::load_session_conversation_with_workspace(
+            home.path(),
+            AgentType::Codex,
+            thread_id,
+            Some(workspace.path()),
+        );
+        let mut mirror = LiveTranscriptMirror::default();
+        let t0 = Instant::now();
+        mirror.seed_from_items("hub-running-preview", &initial_items, None, t0);
+
+        let line3 = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "streamed while desktop running"}]
+            }
+        });
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(f, "{line3}").unwrap();
+        f.flush().unwrap();
+
+        let mut sessions = HashMap::new();
+        sessions.insert(
+            "hub-running-preview".to_owned(),
+            SessionBinding {
+                hub_session_id: "hub-running-preview".to_owned(),
+                provider_session_id: thread_id.to_owned(),
+                workspace_path: workspace.path().to_path_buf(),
+                control_connected: false,
+                execution_state: ExecutionState::Running,
+                current_turn_id: None,
+                host_generation: "gen-1".into(),
+            },
+        );
+        sessions.insert(
+            "hub-acp-plugin".to_owned(),
+            SessionBinding {
+                hub_session_id: "hub-acp-plugin".to_owned(),
+                provider_session_id: "acp_demo_1".to_owned(),
+                workspace_path: workspace.path().to_path_buf(),
+                control_connected: false,
+                execution_state: ExecutionState::Idle,
+                current_turn_id: None,
+                host_generation: "gen-1".into(),
+            },
+        );
+
+        assert_eq!(
+            provider_for_session_id("acp_demo_1"),
+            AgentType::Plugin("acp".to_string())
+        );
+        let t1 = t0 + MIRROR_CALM_INTERVAL + Duration::from_millis(10);
+        let events = mirror.poll_sessions(home.path(), "gen-1", &sessions, t1);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].hub_session_id.as_deref(),
+            Some("hub-running-preview")
+        );
+        assert!(!mirror.entries.contains_key("hub-acp-plugin"));
     }
 }

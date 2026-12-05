@@ -22,29 +22,37 @@ pub(crate) fn send_json_bytes_with_etag(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: {etag}\r\nCache-Control: no-cache, must-revalidate\r\n{SECURITY_HEADERS}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(header.as_bytes())?;
-    if !body.is_empty() {
+    write_http_frame(stream, header.as_bytes(), body)?;
+    Ok(())
+}
+
+fn write_http_frame(stream: &mut TcpStream, header: &[u8], body: &[u8]) -> anyhow::Result<()> {
+    if body.is_empty() {
+        stream.write_all(header)?;
+    } else if body.len() <= 64 * 1024 {
+        let mut combined = Vec::with_capacity(header.len() + body.len());
+        combined.extend_from_slice(header);
+        combined.extend_from_slice(body);
+        stream.write_all(&combined)?;
+    } else {
+        stream.write_all(header)?;
         stream.write_all(body)?;
     }
-    stream.flush()?;
     let _ = stream.shutdown(std::net::Shutdown::Write);
     Ok(())
 }
 
-pub(crate) fn send_json_response_etag<T: Serialize>(
-    stream: &mut TcpStream,
-    req_headers: &HashMap<String, String>,
-    data: &T,
-) -> anyhow::Result<()> {
-    let body = serde_json::to_vec(data)?;
-    let etag = format!("\"dash-{:016x}\"", fnv1a64(&body));
-    if req_headers
-        .get("if-none-match")
-        .is_some_and(|v| v.trim() == etag)
+pub(crate) fn format_windows_explorer_select_raw_arg(target: &Path) -> Option<String> {
+    let rendered = target.to_str()?;
+    if rendered.is_empty()
+        || rendered.contains('"')
+        || rendered.contains('\r')
+        || rendered.contains('\n')
+        || rendered.contains('\0')
     {
-        return send_not_modified(stream, &etag);
+        return None;
     }
-    send_json_bytes_with_etag(stream, &etag, &body)
+    Some(format!("/select,\"{rendered}\""))
 }
 
 pub(crate) fn send_json_response_with_etag<T: Serialize>(
@@ -264,14 +272,7 @@ fn send_response_with_headers(
         header.push_str(&format!("Cache-Control: {}\r\n", cc));
     }
     header.push_str("\r\n");
-
-    stream.write_all(header.as_bytes())?;
-    if !body.is_empty() {
-        stream.write_all(body)?;
-    }
-    stream.flush()?;
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    Ok(())
+    write_http_frame(stream, header.as_bytes(), body)
 }
 
 pub(crate) const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
@@ -292,19 +293,22 @@ pub(crate) fn read_bounded_line(
 ) -> std::io::Result<BoundedLine> {
     let mut buf = Vec::with_capacity(256);
     loop {
-        let Some(time_left) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "request header deadline exceeded",
-            ));
-        };
-        if time_left.is_zero() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "request header deadline exceeded",
-            ));
+        // Fast path: avoid kernel `setsockopt(SO_RCVTIMEO)` when data is already buffered.
+        if reader.buffer().is_empty() {
+            let Some(time_left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "request header deadline exceeded",
+                ));
+            };
+            if time_left.is_zero() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "request header deadline exceeded",
+                ));
+            }
+            let _ = reader.get_ref().set_read_timeout(Some(time_left));
         }
-        let _ = reader.get_ref().set_read_timeout(Some(time_left));
         let available = match reader.fill_buf() {
             Ok(slice) => slice,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -329,7 +333,7 @@ pub(crate) fn read_bounded_line(
                 String::from_utf8_lossy(&buf).into_owned(),
             ));
         }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+        if let Some(pos) = memchr::memchr(b'\n', available) {
             let take = pos + 1;
             if buf.len() + take > max_bytes + 1 {
                 reader.consume(take);

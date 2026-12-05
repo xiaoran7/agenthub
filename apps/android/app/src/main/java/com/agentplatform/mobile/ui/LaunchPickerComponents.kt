@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,8 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agentplatform.mobile.data.EffortLevel
@@ -91,10 +95,13 @@ internal fun AgentEngineCardGrid(
             ) {
                 pair.forEach { option ->
                     val selected = option.wire == selectedWire
+                    val isLight = LocalAppearance.current.light
+                    val selectedSurface =
+                        OrcaColors.accentBlue
+                            .copy(alpha = if (isLight) 0.08f else 0.16f)
+                            .compositeOver(OrcaColors.bgPanel)
                     val cardBg by animateColorAsState(
-                        targetValue =
-                            if (selected) OrcaColors.accentBlue.copy(alpha = 0.11f)
-                            else OrcaColors.bgPanel,
+                        targetValue = if (selected) selectedSurface else OrcaColors.bgPanel,
                         animationSpec = tween(MotionTokens.Quick),
                         label = "engine-card-bg",
                     )
@@ -107,7 +114,10 @@ internal fun AgentEngineCardGrid(
                     )
                     Surface(
                         onClick = { onSelect(option) },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 66.dp),
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 66.dp),
                         shape = RoundedCornerShape(OrcaRadius.card),
                         color = cardBg,
                         border = BorderStroke(if (selected) 1.5.dp else 1.dp, cardBorder),
@@ -146,11 +156,12 @@ internal fun AgentEngineCardGrid(
                                     text =
                                         if (option.engine == EngineKind.PLUGIN) "ACP 插件"
                                         else "原生引擎",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     color =
                                         if (selected) OrcaColors.accentBlue
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (selected) {
@@ -176,42 +187,19 @@ internal fun AgentEngineCardGrid(
     }
 }
 
-private val QUICK_START_PROMPTS =
-    listOf(
-        "检查当前目录 git status 并汇报最新进展",
-        "运行项目测试并排查失败项",
-        "梳理核心目录结构与主要入口",
-    )
-
 @Composable
-internal fun LaunchQuickPromptChips(
-    onPick: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LazyRow(
+internal fun AgentEngineSkeletonGrid(modifier: Modifier = Modifier) {
+    Column(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
+        verticalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
     ) {
-        items(QUICK_START_PROMPTS, key = { it }) { snippet ->
-            Surface(
-                onClick = { onPick(snippet) },
-                modifier = Modifier.minimumInteractiveComponentSize(),
-                shape = RoundedCornerShape(OrcaRadius.pill),
-                color = OrcaColors.bgPanel,
-                border = BorderStroke(1.dp, OrcaColors.borderSubtle),
+        repeat(2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
             ) {
-                Text(
-                    text = snippet,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier =
-                        Modifier
-                            .padding(horizontal = 13.dp, vertical = 8.dp)
-                            .widthIn(max = 240.dp),
-                )
+                Box(Modifier.weight(1f)) { SkeletonBlock(66.dp) }
+                Box(Modifier.weight(1f)) { SkeletonBlock(66.dp) }
             }
         }
     }
@@ -225,46 +213,53 @@ internal fun LaunchDockChip(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.minimumInteractiveComponentSize(),
-        shape = RoundedCornerShape(OrcaRadius.pill),
-        color =
-            if (highlighted) OrcaColors.accentBlue.copy(alpha = 0.12f)
-            else OrcaColors.bgRaised,
-        border =
-            BorderStroke(
-                1.dp,
-                if (highlighted) OrcaColors.accentBlue.copy(alpha = 0.5f)
-                else OrcaColors.borderSubtle,
-            ),
+    Box(
+        modifier = Modifier.heightIn(min = 38.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = value,
-                style =
-                    MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Surface(
+                onClick = onClick,
+                enabled = enabled,
+                modifier = Modifier.heightIn(min = 34.dp),
+                shape = RoundedCornerShape(OrcaRadius.pill),
                 color =
-                    if (highlighted) OrcaColors.accentBlue
-                    else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 96.dp),
-            )
-            OrcaChevronDown(MaterialTheme.colorScheme.onSurfaceVariant, 9.dp)
+                    if (highlighted) OrcaColors.accentBlue.copy(alpha = 0.12f)
+                    else OrcaColors.bgRaised,
+                border =
+                    BorderStroke(
+                        1.dp,
+                        if (highlighted) OrcaColors.accentBlue.copy(alpha = 0.5f)
+                        else OrcaColors.borderSubtle,
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = value,
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        color =
+                            if (highlighted) OrcaColors.accentBlue
+                            else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 96.dp),
+                    )
+                    OrcaChevronDown(MaterialTheme.colorScheme.onSurfaceVariant, 9.dp)
+                }
+            }
         }
     }
 }

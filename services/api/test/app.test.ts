@@ -356,8 +356,19 @@ test("persistent binding codes expire and revoked devices keep history but canno
         headers: { "x-user-id": "user-1" },
       })
     ).json().sessions.length,
+    0,
+    "revoked devices must be hidden from active session list",
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: "GET",
+        url: `/v1/sessions/events?device_id=${fixture.device_id}&agent_type=${fixture.events[0]!.agent_type}&agent_session_id=${fixture.events[0]!.agent_session_id}`,
+        headers: { "x-user-id": "user-1" },
+      })
+    ).json().events.length,
     1,
-    "soft revocation must preserve monitoring history",
+    "soft revocation must preserve stored session event history",
   );
   const rejectedBatch = await app.inject({
     method: "POST",
@@ -424,6 +435,17 @@ test("persistent binding codes expire and revoked devices keep history but canno
   });
   assert.equal(reactivatedDevices.json().devices[0].revoked, false);
   assert.equal(reactivatedDevices.json().devices[0].online, true);
+  assert.equal(
+    (
+      await app.inject({
+        method: "GET",
+        url: "/v1/sessions",
+        headers: { "x-user-id": "user-1" },
+      })
+    ).json().sessions.length,
+    1,
+    "reactivating a soft-revoked device restores its stored session",
+  );
 
   await app.close();
 });

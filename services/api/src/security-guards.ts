@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 
 import { ContractError } from "@agent-pulse/contracts";
+import { parseIpv6Groups } from "./remote-plugin-ssrf.js";
 import type { FastifyRequest } from "fastify";
 import { AccountError } from "./account-helpers.js";
 import type { PushSubscription } from "./push.js";
@@ -242,6 +243,45 @@ export class ScryptSemaphore {
 }
 
 export const scryptSemaphore = new ScryptSemaphore(8);
+
+function isTrustedLocalOrPrivateIpv4(a: number, b: number): boolean {
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+export function isTrustedDirectProxyAddress(address: string): boolean {
+  const clean = address
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .split("%")[0]!
+    .toLowerCase();
+  if (!clean) return false;
+  const kind = isIP(clean);
+  if (kind === 4) {
+    const [a, b] = clean.split(".").map(Number);
+    return isTrustedLocalOrPrivateIpv4(a!, b!);
+  }
+  if (kind === 6 || clean.includes(":")) {
+    const g = parseIpv6Groups(clean);
+    if (!g) return false;
+    const zeroHead = g.slice(0, 5).every((v) => v === 0);
+    if (zeroHead && g[5] === 0 && g[6] === 0 && g[7] === 1) return true;
+    if (
+      zeroHead &&
+      (g[5] === 0xffff || (g[5] === 0 && (g[6]! !== 0 || g[7]! > 1)))
+    ) {
+      return isTrustedLocalOrPrivateIpv4(g[6]! >> 8, g[6]! & 0xff);
+    }
+    const first = g[0]!;
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+  }
+  return false;
+}
 
 export function resolveTrustProxyConfig(
   host: string,

@@ -10,17 +10,6 @@
        magpie's internal/gui/assets/app.css. Only app-specific composition is
        added below, in the same idiom. See README.md § 开源引用与上游溯源.
        ========================================================================== */
-        /* ==========================================================================
-           AgentHub Runner — embedded web console.
-           Layered directly on magpie's design system and layout primitives.
-           magpie — https://github.com/yetone/magpie
-           MIT License, Copyright (c) 2026 yetone
-           Design tokens, the 46px header, the fixed sidebar with grouped nav labels,
-           the self-scrolling .view, .list/.row/.row.stat, .stats/.kpi, .led-strip,
-           .chips/.segs, .text/.icon buttons, .modal/.dialog and .editor come from
-           magpie's internal/gui/assets/app.css. Only app-specific composition is
-           added below, in the same idiom. See README.md § 开源引用与上游溯源.
-           ========================================================================== */
         :root {
           /* the type scale the whole console is built on: the window is laid out
              for reading, not for squeezing — every size below is a step of it */
@@ -43,7 +32,7 @@
           --line-2: #ededf1;
           --fg: #1c1c21;
           --fg-2: #4b4b53;
-          --muted: #85858d;
+          --muted: #5f5f68;
           --faint: #b9b9c2;
           --accent: #4f46e5;
           --accent-soft: #eeedfd;
@@ -174,7 +163,7 @@
     .logo svg { display: block; }
     .seg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: inline-flex; padding: 2px; border-radius: 8px; }
     .seg > .thumb, #navTopSlot > .thumb { position: absolute; top: 2px; bottom: 2px; left: 0; width: 0; border-radius: 6px; background: var(--seg-thumb); box-shadow: var(--seg-edge); pointer-events: none; transition: translate var(--dur-3) var(--ease-spring), width var(--dur-3) var(--ease-spring); }
-    .seg button { position: relative; z-index: 1; height: 24px; padding: 0 12px; border-radius: 6px; font-size: var(--fs-body); color: var(--ctl-fg); transition: color .18s var(--ease), transform var(--dur-2) var(--ease-spring); }
+    .seg button { position: relative; z-index: 1; height: 28px; padding: 0 12px; border-radius: 6px; font-size: var(--fs-body); color: var(--ctl-fg); transition: color .18s var(--ease), transform var(--dur-2) var(--ease-spring); }
     .seg button:active { transform: scale(.96); }
     .seg button.on { color: var(--fg); }
     .seg button:hover:not(.on) { color: var(--fg-2); }
@@ -183,7 +172,7 @@
        the sheet's switches are short and read as one strip) */
     .segs { position: relative; display: inline-flex; padding: 2px; border-radius: 8px; background: var(--seg-track); align-self: flex-start; }
     .segs .opt, .segs .seg-btn {
-      position: relative; z-index: 1; white-space: nowrap; height: 24px; padding: 0 11px;
+      position: relative; z-index: 1; white-space: nowrap; height: 28px; padding: 0 12px;
       border-radius: 6px; font-size: var(--fs-note); color: var(--muted);
       transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
     }
@@ -322,7 +311,7 @@
     :root.no-side .side-toggle .st-pane { opacity: .85; }
 
     /* ---- views ------------------------------------------------------------- */
-    .view { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 16px 8px; display: none; flex-direction: column; }
+    .view { scrollbar-gutter: stable; flex: 1; min-height: 0; overflow-y: auto; padding: 2px 16px 8px; display: none; flex-direction: column; }
     .view.active { display: flex; }
     /* a switch is a view transition (switchView), so nothing here animates on
        its own: an animation on the arriving page would be caught at its first
@@ -403,7 +392,7 @@
        tags keep their natural width: they are already capped by .tag.cap */
     .row .sub.flow > span:not(.tag) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mono { font-family: var(--code); font-size: var(--fs-note); }
-    .inp { height: 27px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); font-size: var(--fs-body); outline: none; min-width: 0; user-select: text; -webkit-user-select: text; transition: border-color var(--dur-2) var(--ease), box-shadow var(--dur-3) var(--ease-spring), background var(--dur-2) var(--ease); }
+    .inp { height: 32px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); font-size: var(--fs-body); outline: none; min-width: 0; user-select: text; -webkit-user-select: text; transition: border-color var(--dur-2) var(--ease), box-shadow var(--dur-3) var(--ease-spring), background var(--dur-2) var(--ease); }
     .inp:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); outline: none; }
     .inp::placeholder { color: var(--faint); }
 
@@ -489,7 +478,7 @@
     .status.warn { color: var(--amber); }
 
     /* ---- modal ------------------------------------------------------------- */
-    .modal { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; padding: 28px 24px; background: rgba(0, 0, 0, .28); -webkit-backdrop-filter: blur(8px) saturate(1.1); backdrop-filter: blur(8px) saturate(1.1); opacity: 0; visibility: hidden; transition: opacity var(--dur-2) var(--ease), visibility 0s linear var(--dur-2); }
+    .modal { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 28px 24px; background: rgba(0, 0, 0, .28); -webkit-backdrop-filter: blur(8px) saturate(1.1); backdrop-filter: blur(8px) saturate(1.1); opacity: 0; visibility: hidden; transition: opacity var(--dur-2) var(--ease), visibility 0s linear var(--dur-2); }
     .modal.open { opacity: 1; visibility: visible; transition: opacity var(--dur-2) var(--ease), visibility 0s; }
     .modal { padding: 16px 24px 24px; }
     .modal .dialog { width: min(600px, 100%); min-width: 0; max-height: 100%; overflow-y: auto; border-radius: 14px; background: var(--card); box-shadow: 0 0 0 1px var(--line), 0 24px 60px rgba(0, 0, 0, .32), 0 2px 8px rgba(0, 0, 0, .12); display: flex; flex-direction: column; transform: translateY(8px) scale(.985); transition: transform var(--dur-3) var(--ease-spring); }

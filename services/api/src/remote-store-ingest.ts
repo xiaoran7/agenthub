@@ -1,6 +1,7 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
+  isRemoteWorkspaceId,
   parseRemoteBinding,
   parseRemoteReady,
   type AgentPlugin,
@@ -13,6 +14,19 @@ import {
   updateSingleRunnerPluginStatus,
   upsertRunnerPluginsRow,
 } from "./remote-plugins.js";
+import {
+  MAX_RECEIPTED_COMMANDS_PER_RUNNER,
+  pruneReceiptedRunnerCommands,
+  safeJsonParse,
+} from "./remote-store-bounds.js";
+import {
+  clearPrunedResumePointersInSqlite,
+  isResumeApprovalsPayload,
+  isResumeTranscriptPayload,
+  upsertApprovalsResumeInSqlite,
+  upsertTranscriptResumeInSqlite,
+  type FrameCommitNotification,
+} from "./remote-store-cache.js";
 import {
   RemoteStoreError,
   dehydrateRemoteCommandBody,
@@ -31,12 +45,24 @@ export type CachedRunnerHello = {
   owner: string;
   full: Record<string, unknown> | null;
   thin: Record<string, unknown> | null;
+  discoveryProviders?: Map<string, string>;
 };
+
+export type DynamicWorkspaceOverlay = {
+  owner: string;
+  generation: string;
+  entries: Map<string, string | undefined>;
+};
+
+export type RunnerEventSize = { count: number; bytes: number };
 
 export interface RemoteIngestContext {
   readonly retention: number;
-  readonly runnerEventCounts: Map<string, number>;
+  readonly retentionBytes: number;
+  readonly maxReceiptedCommands?: number;
+  readonly runnerEventSizes: Map<string, RunnerEventSize>;
   readonly runnerHelloCache: Map<string, CachedRunnerHello>;
+  readonly dynamicWorkspaces?: Map<string, DynamicWorkspaceOverlay>;
   stmt(sql: string): StatementSync;
   register(owner: string, runner: string): void;
   watermarks(runner: string): {
@@ -56,9 +82,53 @@ export interface RemoteIngestContext {
     bindings: readonly RemoteBinding[],
   ): void;
   saveBinding(owner: string, runner: string, binding: RemoteBinding): void;
+  deleteBinding(owner: string, runner: string, hub: string): void;
   cacheRunnerHello(runner: string, entry: CachedRunnerHello): void;
+  onFrameCommitted?: (info: FrameCommitNotification) => void;
   notify(owner: string): void;
   notifyPlugins(owner: string, runner: string): void;
+}
+
+function trimRunnerEvents(
+  ctx: RemoteIngestContext,
+  runner: string,
+  frameBytes: number,
+): { size: RunnerEventSize; prunedThrough?: number } {
+  const previous = ctx.runnerEventSizes.get(runner);
+  const size = previous
+    ? { count: previous.count + 1, bytes: previous.bytes + frameBytes }
+    : (ctx
+        .stmt(
+          "SELECT COUNT(*) AS count, COALESCE(SUM(COALESCE(payload_bytes, octet_length(payload))),0) AS bytes FROM remote_events WHERE runner=?",
+        )
+        .get(runner) as RunnerEventSize);
+  if (size.count <= ctx.retention && size.bytes <= ctx.retentionBytes) {
+    return { size };
+  }
+  const oldest = ctx
+    .stmt(
+      "SELECT id, COALESCE(payload_bytes, octet_length(payload)) AS bytes FROM remote_events WHERE runner=? ORDER BY id",
+    )
+    .iterate(runner) as Iterable<{ id: number; bytes: number }>;
+  let through: number | undefined;
+  for (const row of oldest) {
+    if (
+      size.count <= 1 ||
+      (size.count <= ctx.retention && size.bytes <= ctx.retentionBytes)
+    ) {
+      break;
+    }
+    through = row.id;
+    size.count -= 1;
+    size.bytes -= row.bytes;
+  }
+  if (through !== undefined) {
+    ctx
+      .stmt("DELETE FROM remote_events WHERE runner=? AND id<=?")
+      .run(runner, through);
+    clearPrunedResumePointersInSqlite((sql) => ctx.stmt(sql), runner, through);
+  }
+  return through !== undefined ? { size, prunedThrough: through } : { size };
 }
 
 export function receiveRemoteFrame(
@@ -70,7 +140,8 @@ export function receiveRemoteFrame(
   activeGeneration?: string,
 ): number {
   ctx.register(owner, runner);
-  let committedCount: number | undefined;
+  let committedSize: RunnerEventSize | undefined;
+  let commitNotification: FrameCommitNotification | undefined;
   let helloMutated = false;
   let storedHello: Record<string, unknown> | null = null;
   let pluginsMutated = false;
@@ -90,7 +161,7 @@ export function receiveRemoteFrame(
         }
         if (
           !isDeepStrictEqual(
-            JSON.parse(String(old.payload)),
+            safeJsonParse(String(old.payload), null),
             storableFrame(payload),
           )
         ) {
@@ -101,6 +172,7 @@ export function receiveRemoteFrame(
       if (seq !== watermarks.received + 1)
         throw new RemoteStoreError("sequence_gap");
       let binding: RemoteBinding | undefined;
+      let detachHub: string | null = null;
       let hub: string | null = null;
       if (payload.type === "event") {
         requireOnlyKeys(payload, ["type", "event"], "invalid_event");
@@ -148,27 +220,54 @@ export function receiveRemoteFrame(
           binding.host_generation !== activeGeneration
         )
           binding = undefined;
+        if (
+          event.kind === "session_detached" &&
+          hub !== null &&
+          (activeGeneration === undefined ||
+            event.host_generation === activeGeneration)
+        ) {
+          detachHub = hub;
+        }
       } else if (payload.type === "receipt") {
-        requireOnlyKeys(payload, ["type", "receipt"], "invalid_receipt");
+        requireOnlyKeys(
+          payload,
+          ["type", "receipt", "receipt_replay"],
+          "invalid_receipt",
+        );
+        if (
+          payload.receipt_replay !== undefined &&
+          payload.receipt_replay !== true
+        )
+          throw new RemoteStoreError("invalid_receipt");
         const receipt = parseRemoteReceipt(payload.receipt);
         const queued = ctx
-          .stmt("SELECT body FROM remote_commands WHERE runner=? AND cmd_id=?")
+          .stmt(
+            "SELECT body,receipt FROM remote_commands WHERE runner=? AND cmd_id=?",
+          )
           .get(runner, receipt.client_cmd_id);
         if (!queued) throw new RemoteStoreError("unknown_command_receipt");
         const rawBody = String(queued.body);
-        const command = JSON.parse(rawBody) as RemoteCommand;
+        const command = safeJsonParse<RemoteCommand | null>(rawBody, null);
+        if (!command) throw new RemoteStoreError("unknown_command_receipt");
         if (receipt.hub_session_id !== command.hub_session_id)
           throw new RemoteStoreError("receipt_session_conflict");
         hub = command.hub_session_id;
-        if (receipt.result?.binding) binding = receipt.result.binding;
-        if (binding && binding.hub_session_id !== hub)
+        const reportedBinding = receipt.result?.binding;
+        if (reportedBinding && reportedBinding.hub_session_id !== hub)
           throw new RemoteStoreError("binding_conflict");
-        if (
-          binding &&
-          activeGeneration !== undefined &&
-          binding.host_generation !== activeGeneration
-        )
-          binding = undefined;
+        if (payload.receipt_replay !== true && queued.receipt === null) {
+          if (
+            reportedBinding &&
+            (activeGeneration === undefined ||
+              reportedBinding.host_generation === activeGeneration)
+          )
+            binding = reportedBinding;
+          if (
+            receipt.status === "accepted" &&
+            receipt.result?.detached === true
+          )
+            detachHub = hub;
+        }
         const dehydrated = dehydrateRemoteCommandBody(rawBody);
         ctx
           .stmt(
@@ -180,6 +279,11 @@ export function receiveRemoteFrame(
             runner,
             receipt.client_cmd_id,
           );
+        pruneReceiptedRunnerCommands(
+          (sql) => ctx.stmt(sql),
+          runner,
+          ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
+        );
       } else if (payload.type === "ready") {
         let ready: RemoteReady;
         try {
@@ -212,7 +316,22 @@ export function receiveRemoteFrame(
           }
           ctx.writeBindings(owner, runner, updates);
           const existingHello = loadExistingRunnerHello(ctx, owner, runner);
-          const mergedHello = mergeBootstrapReadyHello(payload, existingHello);
+          const overlay = ctx.dynamicWorkspaces?.get(runner);
+          if (
+            overlay &&
+            (overlay.owner !== owner ||
+              overlay.generation !== ready.host_generation)
+          ) {
+            ctx.dynamicWorkspaces?.delete(runner);
+          }
+          const mergedHello = applyDynamicWorkspaceOverlay(
+            mergeBootstrapReadyHello(payload, existingHello),
+            overlay &&
+              overlay.owner === owner &&
+              overlay.generation === ready.host_generation
+              ? overlay
+              : undefined,
+          );
           storedHello = mergedHello;
           ctx
             .stmt(
@@ -258,7 +377,8 @@ export function receiveRemoteFrame(
       } else {
         validateRemoteMetaFrame(payload);
       }
-      if (binding) ctx.saveBinding(owner, runner, binding);
+      if (detachHub) ctx.deleteBinding(owner, runner, detachHub);
+      else if (binding) ctx.saveBinding(owner, runner, binding);
       if (
         payload.type === "host_lost" &&
         (activeGeneration === undefined ||
@@ -275,37 +395,59 @@ export function receiveRemoteFrame(
           })),
         );
       }
-      ctx
+      const storable = storableFrame(payload);
+      const storedPayload = JSON.stringify(storable);
+      const payloadBytes = Buffer.byteLength(storedPayload);
+      const insertResult = ctx
         .stmt(
-          "INSERT INTO remote_events(owner,runner,runner_seq,hub,payload) VALUES (?,?,?,?,?)",
+          "INSERT INTO remote_events(owner,runner,runner_seq,hub,payload,payload_bytes) VALUES (?,?,?,?,?,?)",
         )
-        .run(owner, runner, seq, hub, JSON.stringify(storableFrame(payload)));
-      let count = ctx.runnerEventCounts.get(runner);
-      if (count === undefined) {
-        const row = ctx
-          .stmt("SELECT COUNT(*) AS cnt FROM remote_events WHERE runner=?")
-          .get(runner) as { cnt: number } | undefined;
-        count = Number(row?.cnt ?? 0);
-      } else {
-        count += 1;
+        .run(owner, runner, seq, hub, storedPayload, payloadBytes);
+      const eventId = Number(insertResult.lastInsertRowid);
+      const isTranscriptResume =
+        hub !== null && isResumeTranscriptPayload(storable);
+      const isApprovalsResume =
+        hub === null && isResumeApprovalsPayload(storable);
+      if (isTranscriptResume && hub !== null) {
+        upsertTranscriptResumeInSqlite(
+          (sql) => ctx.stmt(sql),
+          owner,
+          runner,
+          hub,
+          eventId,
+        );
       }
-      if (count > ctx.retention) {
-        const excess = count - ctx.retention;
-        const deleted = ctx
-          .stmt(
-            "DELETE FROM remote_events WHERE id IN (SELECT id FROM remote_events WHERE runner=? ORDER BY id ASC LIMIT ?)",
-          )
-          .run(runner, excess);
-        count -= Number(deleted.changes);
+      if (isApprovalsResume) {
+        upsertApprovalsResumeInSqlite(
+          (sql) => ctx.stmt(sql),
+          owner,
+          runner,
+          eventId,
+        );
       }
-      committedCount = count;
+      const trimmed = trimRunnerEvents(ctx, runner, payloadBytes);
+      committedSize = trimmed.size;
+      commitNotification = {
+        owner,
+        runner,
+        hub,
+        eventId,
+        rawPayload: storedPayload,
+        payloadBytes,
+        isTranscriptResume,
+        isApprovalsResume,
+        prunedThrough: trimmed.prunedThrough,
+      };
       ctx
         .stmt("UPDATE remote_runners SET received=? WHERE runner=?")
         .run(seq, runner);
       return seq;
     });
-    if (committedCount !== undefined) {
-      ctx.runnerEventCounts.set(runner, committedCount);
+    if (committedSize !== undefined) {
+      ctx.runnerEventSizes.set(runner, committedSize);
+    }
+    if (commitNotification !== undefined) {
+      ctx.onFrameCommitted?.(commitNotification);
     }
     if (helloMutated) {
       const helloToCache = storedHello ?? payload;
@@ -321,7 +463,7 @@ export function receiveRemoteFrame(
     ctx.notify(owner);
     return receivedWatermark;
   } catch (error) {
-    ctx.runnerEventCounts.delete(runner);
+    ctx.runnerEventSizes.delete(runner);
     if (helloMutated) ctx.runnerHelloCache.delete(runner);
     throw error;
   }
@@ -358,8 +500,48 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
   if (!runnerColumns.some((column) => column.name === "device_name")) {
     db.exec("ALTER TABLE remote_runners ADD COLUMN device_name TEXT");
   }
+  const sessionColumns = db
+    .prepare("PRAGMA table_info(remote_sessions)")
+    .all() as Array<{ name: string }>;
+  if (!sessionColumns.some((column) => column.name === "privileged")) {
+    db.exec(
+      "ALTER TABLE remote_sessions ADD COLUMN privileged INTEGER NOT NULL DEFAULT 0",
+    );
+  }
   db.exec(
-    "CREATE INDEX IF NOT EXISTS remote_command_session ON remote_commands(runner,hub,seq)",
+    `CREATE TABLE IF NOT EXISTS remote_privileged_sessions (
+       owner TEXT NOT NULL,
+       runner TEXT NOT NULL,
+       hub TEXT NOT NULL,
+       native TEXT,
+       PRIMARY KEY(runner,hub)
+     );
+     CREATE INDEX IF NOT EXISTS remote_priv_native ON remote_privileged_sessions(owner,runner,native);
+     CREATE INDEX IF NOT EXISTS remote_command_session ON remote_commands(runner,hub,seq);
+     CREATE INDEX IF NOT EXISTS remote_event_owner_runner_id ON remote_events(owner,runner,id);
+     CREATE TABLE IF NOT EXISTS remote_resume_points (
+       owner TEXT NOT NULL,
+       runner TEXT NOT NULL,
+       hub TEXT NOT NULL,
+       transcript_cursor INTEGER,
+       PRIMARY KEY(owner,runner,hub)
+     );
+     CREATE INDEX IF NOT EXISTS remote_resume_points_runner ON remote_resume_points(runner);
+     CREATE TABLE IF NOT EXISTS remote_runner_resume (
+       owner TEXT NOT NULL,
+       runner TEXT NOT NULL,
+       approvals_cursor INTEGER,
+       PRIMARY KEY(owner,runner)
+     );`,
+  );
+  const eventColumns = db
+    .prepare("PRAGMA table_info(remote_events)")
+    .all() as Array<{ name: string }>;
+  if (!eventColumns.some((column) => column.name === "payload_bytes")) {
+    db.exec("ALTER TABLE remote_events ADD COLUMN payload_bytes INTEGER");
+  }
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS remote_event_runner_bytes ON remote_events(runner,id,payload_bytes);",
   );
 }
 
@@ -381,11 +563,14 @@ export function findRemoteResumePoint(
     try {
       const parsed = JSON.parse(row.payload) as {
         type?: unknown;
-        event?: { kind?: unknown };
+        event?: { kind?: unknown; raw?: { params?: { items?: unknown } } };
       };
+      const items = parsed?.event?.raw?.params?.items;
       if (
         parsed?.type === "event" &&
-        parsed.event?.kind === "history/snapshot"
+        parsed.event?.kind === "history/snapshot" &&
+        Array.isArray(items) &&
+        items.length > 0
       ) {
         transcript = Number(row.id);
         break;
@@ -439,6 +624,99 @@ function loadExistingRunnerHello(
   }
 }
 
+const MAX_WORKSPACES = 512;
+
+export function recordDynamicWorkspaceOverlay(
+  overlays: Map<string, DynamicWorkspaceOverlay>,
+  owner: string,
+  runner: string,
+  generation: string,
+  workspaceId: string,
+  label?: string,
+): { valid: boolean; cleanLabel?: string | undefined } {
+  if (!isRemoteWorkspaceId(workspaceId)) return { valid: false };
+  const cleanLabel =
+    label && !label.includes("\0") && label.trim() !== ""
+      ? label.trim().slice(0, 160)
+      : undefined;
+  let overlay = overlays.get(runner);
+  if (
+    !overlay ||
+    overlay.owner !== owner ||
+    overlay.generation !== generation
+  ) {
+    overlay = { owner, generation, entries: new Map() };
+    overlays.set(runner, overlay);
+  }
+  if (
+    !overlay.entries.has(workspaceId) &&
+    overlay.entries.size >= MAX_WORKSPACES
+  ) {
+    const oldest = overlay.entries.keys().next().value;
+    if (oldest !== undefined) overlay.entries.delete(oldest);
+  }
+  overlay.entries.set(workspaceId, cleanLabel);
+  return { valid: true, cleanLabel };
+}
+
+export function applyAuthorizedWorkspaceToHello(
+  existing: Record<string, unknown>,
+  workspaceId: string,
+  label?: string,
+): Record<string, unknown> {
+  if (!isRemoteWorkspaceId(workspaceId)) return existing;
+  const nextHello: Record<string, unknown> = { ...existing };
+  const workspaces = Array.isArray(existing.workspaces)
+    ? existing.workspaces.filter((w): w is string => typeof w === "string")
+    : [];
+  if (!workspaces.includes(workspaceId)) {
+    if (workspaces.length >= MAX_WORKSPACES) {
+      workspaces.pop();
+    }
+    workspaces.unshift(workspaceId);
+  }
+  nextHello.workspaces = workspaces.slice(0, MAX_WORKSPACES);
+  const cleanLabel = label?.trim();
+  if (cleanLabel && !cleanLabel.includes("\0")) {
+    const prevLabels =
+      existing.workspace_labels &&
+      typeof existing.workspace_labels === "object" &&
+      !Array.isArray(existing.workspace_labels)
+        ? (existing.workspace_labels as Record<string, unknown>)
+        : {};
+    const mergedLabels: Record<string, unknown> = {
+      ...prevLabels,
+      [workspaceId]: cleanLabel.slice(0, 160),
+    };
+    const keys = Object.keys(mergedLabels);
+    if (keys.length > MAX_WORKSPACES) {
+      const keep = new Set(nextHello.workspaces as string[]);
+      const pruned: Record<string, unknown> = {};
+      for (const k of keys) {
+        if (keep.has(k) && Object.keys(pruned).length < MAX_WORKSPACES) {
+          pruned[k] = mergedLabels[k];
+        }
+      }
+      nextHello.workspace_labels = pruned;
+    } else {
+      nextHello.workspace_labels = mergedLabels;
+    }
+  }
+  return nextHello;
+}
+
+function applyDynamicWorkspaceOverlay(
+  hello: Record<string, unknown>,
+  overlay: DynamicWorkspaceOverlay | undefined,
+): Record<string, unknown> {
+  if (!overlay || overlay.entries.size === 0) return hello;
+  let current = hello;
+  for (const [workspaceId, label] of overlay.entries) {
+    current = applyAuthorizedWorkspaceToHello(current, workspaceId, label);
+  }
+  return current;
+}
+
 /**
  * When a freshly booted Runner publishes a fast bootstrap `ready` frame before
  * its background `CatalogWorker` finishes scanning models and local sessions,
@@ -455,6 +733,9 @@ function mergeBootstrapReadyHello(
   if (merged.models == null && previous.models != null) {
     merged.models = previous.models;
   }
+  if (merged.available_agents === null && previous.available_agents != null) {
+    merged.available_agents = previous.available_agents;
+  }
   if (merged.discovery == null && previous.discovery != null) {
     merged.discovery = previous.discovery;
     if (Array.isArray(previous.workspaces)) {
@@ -465,6 +746,7 @@ function mergeBootstrapReadyHello(
         nextWs.filter((w): w is string => typeof w === "string"),
       );
       for (const ws of previous.workspaces) {
+        if (nextWs.length >= MAX_WORKSPACES) break;
         if (typeof ws === "string" && !seen.has(ws)) {
           seen.add(ws);
           nextWs.push(ws);
@@ -483,10 +765,14 @@ function mergeBootstrapReadyHello(
         !Array.isArray(merged.workspace_labels)
           ? (merged.workspace_labels as Record<string, unknown>)
           : {};
-      merged.workspace_labels = {
-        ...(previous.workspace_labels as Record<string, unknown>),
-        ...nextLabels,
-      };
+      const combined: Record<string, unknown> = { ...nextLabels };
+      for (const [k, v] of Object.entries(
+        previous.workspace_labels as Record<string, unknown>,
+      )) {
+        if (Object.keys(combined).length >= MAX_WORKSPACES) break;
+        if (!(k in combined)) combined[k] = v;
+      }
+      merged.workspace_labels = combined;
     }
   }
   return merged;

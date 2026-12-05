@@ -184,6 +184,7 @@ pub(crate) fn read_claude_session_context(
     Ok(result)
 }
 
+#[cfg(test)]
 pub(crate) fn scan_claude_context_region(
     reader: &mut impl BufRead,
     byte_limit: u64,
@@ -246,6 +247,7 @@ fn scan_claude_context_region_with_tracker(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn apply_claude_context_line(line: &str, context: &mut LocalSessionContext) {
     apply_claude_context_line_with_tracker(line, context, None);
 }
@@ -390,6 +392,7 @@ fn apply_claude_context_line_with_tracker(
 
 /// Bounded extractor for oversized JSONL lines that exceed METADATA_MAX_LINE_BYTES.
 /// Uses head and tail slices to extract model, stop_reason and usage without parsing MBs of JSON.
+#[cfg(test)]
 pub(crate) fn apply_oversized_claude_record(
     head: &str,
     tail: &str,

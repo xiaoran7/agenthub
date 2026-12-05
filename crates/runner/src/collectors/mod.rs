@@ -15,6 +15,8 @@ pub mod claude_app_server;
 pub use claude_app_server::*;
 pub mod claude_context;
 pub(crate) use claude_context::*;
+#[cfg(windows)]
+mod claude_liveness;
 pub mod claude_metadata;
 pub(crate) use claude_metadata::*;
 pub mod claude_prompt;
@@ -29,10 +31,13 @@ pub mod codex_context;
 pub use codex_context::*;
 pub mod codex_enrich;
 pub use codex_enrich::*;
+pub mod codex_rollout;
 pub mod codex_trash;
 pub use codex_trash::*;
 pub mod codex_app_server;
 pub use codex_app_server::*;
+pub mod codex_shared;
+pub use codex_shared::set_codex_shared_options;
 pub mod common;
 pub use common::*;
 pub mod context_usage;
@@ -257,6 +262,7 @@ pub struct ClaudeTranscriptEntry {
     pub session_id: String,
     pub cwd: String,
     pub title: Option<String>,
+    pub prompt_title: Option<String>,
     pub started_at_ms: Option<i64>,
     pub last_activity_at_ms: Option<i64>,
     /// False when the transcript holds no assistant output at all. A session
@@ -264,16 +270,20 @@ pub struct ClaudeTranscriptEntry {
     /// a `custom-title.json`, so it otherwise looks identical to a real one in
     /// the sidebar while Claude Code's own `/resume` list hides it.
     pub has_output: bool,
+    /// True when the transcript has a meaningful title/prompt or non-zero usage (Magpie parity).
+    pub has_activity: bool,
     pub model: Option<String>,
+    pub input_tokens: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub context_used_tokens: u64,
     pub context_window_tokens: u64,
     pub request_count: u64,
     /// True when the transcript was written by Claude Desktop rather than the
-    /// Coding Assistant CLI. Both write to the same store; each line's
-    /// `entrypoint` is the only reliable discriminator.
+    /// Claude Code CLI. Both write to the same store; exact `entrypoint == "claude-desktop"`
+    /// or Cowork directory location is the discriminator (Magpie parity).
     pub desktop: bool,
 }
 
@@ -284,9 +294,13 @@ pub struct ClaudeRemoteSessionEntry {
     pub title: Option<String>,
     pub last_activity_at_ms: i64,
     pub model: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     #[serde(default)]
     pub context_used_tokens: u64,
     #[serde(default)]
@@ -324,9 +338,13 @@ pub struct ClaudeSubagentEntry {
     pub depth: u32,
     pub last_activity_at_ms: i64,
     pub model: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     pub request_count: u64,
 }
 
@@ -345,5 +363,6 @@ pub fn invalidate_session_caches_for_refresh() {
     if let Ok(mut guard) = codex_threads_cache().write() {
         *guard = None;
     }
+    workspace::invalidate_workspace_cache();
     forget_store_snapshots();
 }

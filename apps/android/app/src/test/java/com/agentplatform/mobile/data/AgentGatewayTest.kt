@@ -3,6 +3,13 @@ package com.agentplatform.mobile.data
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -21,13 +28,105 @@ class AgentGatewayTest {
     private val value43 = "A".repeat(43)
 
     @Test
-    fun `gateway rejects non-loopback cleartext HTTP but allows HTTPS and localhost`() {
+    fun `gateway rejects public cleartext HTTP but allows HTTPS, localhost, Tailnet and LAN`() {
         assertThrows(IllegalArgumentException::class.java) {
             AgentGateway(AppConfig(gatewayBase = "http://gateway.example.com"))
         }
         AgentGateway(AppConfig(gatewayBase = "https://gateway.example.com"))
         AgentGateway(AppConfig(gatewayBase = "http://127.0.0.1:3101"))
         AgentGateway(AppConfig(gatewayBase = "http://[::1]:3101"))
+        AgentGateway(AppConfig(gatewayBase = "http://100.64.10.20:3101"))
+        AgentGateway(AppConfig(gatewayBase = "https://host.tailnet.ts.net:3443"))
+        AgentGateway(AppConfig(gatewayBase = "http://192.168.1.50:3101"))
+        AgentGateway(AppConfig(gatewayBase = "http://workstation.local:3101"))
+    }
+
+    @Test
+    fun `gateway automatically fails over from unreachable primary to fallback endpoint`() {
+        val deadPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { fallbackServer ->
+            val fallbackPort = fallbackServer.localPort
+            val worker =
+                Thread {
+                    fallbackServer.accept().use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val bodyBytes = """{"needs_setup":false}""".toByteArray()
+                        val response =
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+                                .toByteArray() + bodyBytes
+                        sock.getOutputStream().use { out ->
+                            out.write(response)
+                            out.flush()
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw =
+                AgentGateway(
+                    AppConfig(
+                        gatewayBase = "http://127.0.0.1:$deadPort",
+                        fallbackGatewayBase = "http://127.0.0.1:$fallbackPort",
+                        accessToken = "tok",
+                    ),
+                )
+            assertEquals(false, gw.needsSetup())
+            assertEquals("http://127.0.0.1:$fallbackPort", gw.activeGatewayBase)
+            worker.join(3_000)
+        }
+    }
+
+    @Test
+    fun `stream hub resumes on fallback after primary starts a stream and closes it`() {
+        val loopback = InetAddress.getLoopbackAddress()
+        ServerSocket(0, 2, loopback).use { primary ->
+            ServerSocket(0, 2, loopback).use { fallback ->
+                val fallbackRequest = AtomicReference<String>()
+                fun serve(server: ServerSocket, cursor: Long, attempts: Int) = thread(isDaemon = true) {
+                    repeat(attempts) {
+                        val accepted = runCatching { server.accept() }.getOrNull() ?: return@thread
+                        accepted.use { socket ->
+                            socket.soTimeout = 3_000
+                            val reader = socket.getInputStream().bufferedReader()
+                            val request = reader.readLine()
+                            if (server === fallback) fallbackRequest.set(request)
+                            while (reader.readLine()?.isNotEmpty() == true) Unit
+                            val payload = "event: remote\nid: $cursor\ndata: {\"cursor\":$cursor}\n\n"
+                            val headers =
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                                    "Content-Length: ${payload.length}\r\nConnection: close\r\n\r\n"
+                            socket.getOutputStream().write((headers + payload).toByteArray())
+                        }
+                    }
+                }
+                serve(primary, cursor = 1, attempts = 2)
+                serve(fallback, cursor = 2, attempts = 1)
+                val hub = GatewayStreamHubRegistry(backoffMs = { 0L })
+                val config =
+                    AppConfig(
+                        gatewayBase = "http://127.0.0.1:${primary.localPort}",
+                        fallbackGatewayBase = "http://127.0.0.1:${fallback.localPort}",
+                        accessToken = "fixture",
+                    )
+                val cursors =
+                    runBlocking {
+                        withTimeout(5_000) {
+                            hub.subscribe(config)
+                                .filterIsInstance<GatewayStreamSignal.Frame>()
+                                .take(2)
+                                .toList()
+                                .map { it.frame.cursor }
+                        }
+                    }
+                assertEquals(listOf(1L, 2L), cursors)
+                assertEquals("GET /v3/remote/stream?after=1 HTTP/1.1", fallbackRequest.get())
+            }
+        }
     }
 
     @Test
@@ -269,5 +368,228 @@ class AgentGatewayTest {
         assertNull(parser.feedLine(": heartbeat"))
         assertNull(parser.feedLine("retry: 1000"))
         assertNull(parser.feedLine(""))
+    }
+
+    @Test
+    fun `sse line parser surfaces server cursor comments without dropping frames`() {
+        val parser = SseLineParser()
+        val frame = parser.feedLine(": cursor 128")
+        assertNotNull(frame)
+        assertEquals("cursor", frame?.event)
+        assertEquals(128L, frame?.cursor)
+        assertNull(parser.feedLine(": cursor not-a-number"))
+        assertNull(parser.feedLine(": cursor 0"))
+    }
+
+    @Test
+    fun `listRemoteDirs allows double-dot query value while still guarding path traversal`() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            var receivedPath = ""
+            val worker =
+                Thread {
+                    server.accept().use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        receivedPath = reader.readLine().orEmpty()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val payload = """{"ok":true,"current_path":"C:/work/foo..bar","display_path":"C:/work/foo..bar","entries":[]}"""
+                        val bodyBytes = payload.toByteArray()
+                        val response =
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+                                .toByteArray() + bodyBytes
+                        sock.getOutputStream().use { out ->
+                            out.write(response)
+                            out.flush()
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig(gatewayBase = "http://127.0.0.1:$port", accessToken = "tok"))
+            val listing = gw.listRemoteDirs("runner-1", path = "C:/work/foo..bar", prefix = "..")
+            worker.join(3_000)
+            assertTrue(listing.ok)
+            assertEquals("C:/work/foo..bar", listing.currentPath)
+            assertTrue(receivedPath.contains("/v3/remote/runners/runner-1/fs/dirs?"))
+        }
+    }
+
+    @Test
+    fun `filterCompatibleGatewayBases skips http fallback when secure cookie is sole credential`() {
+        val cookieOnly =
+            AppConfig(
+                gatewayBase = "https://platform.example.com",
+                fallbackGatewayBase = "http://100.64.0.5:3101",
+                sessionCookie = "${AgentGateway.SECURE_COOKIE}=${"a".repeat(43)}",
+            ).normalized()
+        assertEquals(listOf("https://platform.example.com"), filterCompatibleGatewayBases(cookieOnly))
+
+        val httpsFallback =
+            cookieOnly.copy(fallbackGatewayBase = "https://backup.example.com").normalized()
+        assertEquals(
+            listOf("https://platform.example.com", "https://backup.example.com"),
+            filterCompatibleGatewayBases(httpsFallback),
+        )
+
+        val withBearer = cookieOnly.copy(accessToken = "tok-123").normalized()
+        assertEquals(
+            listOf("https://platform.example.com", "http://100.64.0.5:3101"),
+            filterCompatibleGatewayBases(withBearer),
+        )
+    }
+
+    @Test
+    fun `transient 503 on GET retries once on fresh socket and succeeds`() {
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            var calls = 0
+            val worker =
+                Thread {
+                    repeat(2) { idx ->
+                        server.accept().use { sock ->
+                            calls += 1
+                            val reader = sock.getInputStream().bufferedReader()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val response =
+                                if (idx == 0) {
+                                    val body = """{"error":"gateway_unreachable"}""".toByteArray()
+                                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                        .toByteArray() + body
+                                } else {
+                                    val body = """{"runners":[],"sessions":[]}""".toByteArray()
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                        .toByteArray() + body
+                                }
+                            sock.getOutputStream().use { out ->
+                                out.write(response)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig(gatewayBase = "http://127.0.0.1:$port", accessToken = "tok"))
+            val snap = gw.fetchSnapshot()
+            worker.join(4_000)
+            assertEquals(2, calls)
+            assertEquals(0, snap.hosts.size)
+        }
+    }
+
+    @Test
+    fun `probeGatewayHealth measures reachability and bounds large health bodies`() {
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val worker =
+                Thread {
+                    repeat(2) {
+                        server.accept().use { sock ->
+                            val reader = sock.getInputStream().bufferedReader()
+                            val requestLine = reader.readLine().orEmpty()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val body =
+                                if (requestLine.contains("/health")) {
+                                    "x".repeat(32 * 1024).toByteArray()
+                                } else {
+                                    """{"user":{"user_id":"u1","email":"t@example.com","display_name":"Tanner"}}""".toByteArray()
+                                }
+                            val response =
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                    .toByteArray() + body
+                            sock.getOutputStream().use { out ->
+                                out.write(response)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val cfg = AppConfig(gatewayBase = "http://127.0.0.1:$port", accessToken = "tok")
+            val probe = probeGatewayHealth(cfg, Snapshot.Empty)
+            worker.join(4_000)
+            assertEquals(1, probe.endpoints.size)
+            assertEquals(EndpointProbeState.REACHABLE, probe.endpoints[0].state)
+            assertTrue((probe.endpoints[0].latencyMs ?: 0L) >= 1L)
+            assertTrue(probe.authOk)
+        }
+    }
+
+    @Test
+    fun `semantic runner 503 and 504 gateway errors do not trigger client retries`() {
+        val cases = listOf(
+            503 to "runner_offline",
+            504 to "insights_action_timeout",
+        )
+        for ((status, code) in cases) {
+            ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+                val port = server.localPort
+                var calls = 0
+                val worker =
+                    Thread {
+                        server.accept().use { sock ->
+                            calls += 1
+                            val reader = sock.getInputStream().bufferedReader()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val body = "{\"error\":\"$code\"}".toByteArray()
+                            val response =
+                                "HTTP/1.1 $status Error\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                    .toByteArray() + body
+                            sock.getOutputStream().use { out ->
+                                out.write(response)
+                                out.flush()
+                            }
+                        }
+                    }
+                worker.isDaemon = true
+                worker.start()
+
+                val gw = AgentGateway(AppConfig(gatewayBase = "http://127.0.0.1:$port", accessToken = "tok"))
+                val thrown = assertThrows(GatewayException::class.java) {
+                    gw.fetchRunnerUsage("dev_runner_1", UsagePeriod.DAYS_7)
+                }
+                worker.join(3_000)
+                assertEquals(1, calls)
+                assertEquals(status, thrown.status)
+                assertEquals(code, thrown.code)
+            }
+        }
+    }
+
+    @Test
+    fun `sse line parser decodes presence and plugins events with runner id and no remote event`() {
+        val parser = SseLineParser()
+        assertNull(parser.feedLine("event: presence"))
+        assertNull(parser.feedLine("data: {\"runner\":\"dev_abc\",\"online\":true}"))
+        val presence = parser.feedLine("")
+        assertNotNull(presence)
+        assertEquals("presence", presence?.event)
+        assertEquals(0L, presence?.cursor)
+        assertEquals("dev_abc", presence?.runnerId)
+        assertNull(presence?.remoteEvent)
+
+        assertNull(parser.feedLine("event: plugins"))
+        assertNull(parser.feedLine("data: {\"runner\":\"dev_xyz\"}"))
+        val plugins = parser.feedLine("")
+        assertNotNull(plugins)
+        assertEquals("plugins", plugins?.event)
+        assertEquals("dev_xyz", plugins?.runnerId)
+        assertNull(plugins?.remoteEvent)
     }
 }

@@ -40,7 +40,7 @@ export const CORE_LAUNCH_AGENTS = [
   { value: "codex", label: "Codex", catalog: ["codex"] },
   {
     value: "claude_code",
-    label: "Coding Assistant",
+    label: "Claude Code",
     catalog: ["claude_code"],
   },
   { value: "antigravity", label: "Antigravity", catalog: ["antigravity"] },
@@ -52,11 +52,37 @@ export interface LaunchAgentSpec {
   catalog: readonly string[];
 }
 
-export function formatSessionTokens(tokens?: number | null): string | null {
+export function formatCompactTokenCount(tokens?: number | null): string | null {
   if (tokens === null || tokens === undefined || tokens <= 0) return null;
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M tok`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k tok`;
-  return `${tokens} tok`;
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return String(tokens);
+}
+
+export function formatSessionTokens(tokens?: number | null): string | null {
+  const compact = formatCompactTokenCount(tokens);
+  return compact ? `${compact} tok` : null;
+}
+
+export function formatSessionTokenDetail(item: {
+  totalTokens?: number | null | undefined;
+  inputTokens?: number | null | undefined;
+  completionTokens?: number | null | undefined;
+  cacheReadTokens?: number | null | undefined;
+  cacheWriteTokens?: number | null | undefined;
+}): string {
+  const parts: string[] = [];
+  const total = formatCompactTokenCount(item.totalTokens);
+  const input = formatCompactTokenCount(item.inputTokens);
+  const cacheWrite = formatCompactTokenCount(item.cacheWriteTokens);
+  const output = formatCompactTokenCount(item.completionTokens);
+  const cache = formatCompactTokenCount(item.cacheReadTokens);
+  if (total) parts.push(`净消耗 ${total}`);
+  if (input) parts.push(`输入 ${input}`);
+  if (cacheWrite) parts.push(`缓存写 ${cacheWrite}`);
+  if (output) parts.push(`输出 ${output}`);
+  if (cache) parts.push(`${cacheWrite ? "缓存读" : "缓存"} ${cache}`);
+  return parts.join(" · ");
 }
 
 export type ToolKind = "command" | "read" | "search" | "edit" | "web" | "tool";

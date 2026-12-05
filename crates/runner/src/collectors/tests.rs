@@ -1261,7 +1261,11 @@ fn codex_enrichment_folds_subagents_strips_verbatim_paths_and_reads_cached_input
     assert_eq!(root["status"]["type"], "idle");
     assert_eq!(root["last_activity_at_ms"], 1_794_976_694_563_i64);
     assert_eq!(root["model"], "gpt-6.1-sol");
-    assert_eq!(root["total_tokens"], 122_400);
+    // Subagent `sub-bohr` (14_000 tokens_used) is folded into parent totals.
+    assert_eq!(root["input_tokens"], 26_000);
+    assert_eq!(root["prompt_tokens"], 134_000);
+    assert_eq!(root["completion_tokens"], 2_400);
+    assert_eq!(root["total_tokens"], 28_400);
     assert_eq!(root["cache_read_tokens"], 108_000);
     assert_eq!(root["context_used_tokens"], 50_800);
     assert_eq!(root["context_window_tokens"], 475_000);
@@ -1536,6 +1540,23 @@ fn lookup_session_context_usage_resolves_antigravity_and_codex_state_n() {
         "{\"step_index\":0,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":12000,\"output_tokens\":300,\"cache_read_tokens\":4000}\n",
     )
     .unwrap();
+    let transcript = ag_logs.join("transcript.jsonl");
+    let older = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(older)
+        .unwrap();
+    let brain = ag_logs.ancestors().nth(3).unwrap();
+    for index in 0..200 {
+        let newer = brain
+            .join(format!("other-{index}"))
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&newer).unwrap();
+        fs::File::create(newer.join("transcript.jsonl")).unwrap();
+    }
 
     let ag_usage = lookup_session_context_usage(
         home,
@@ -1559,6 +1580,12 @@ fn lookup_session_context_usage_resolves_antigravity_and_codex_state_n() {
     conn.execute(
         "INSERT INTO threads (id, cwd, title, tokens_used, updated_at) VALUES ('cx-thread-6', '/tmp/ws', 'Hi', 42000, 1700000000)",
         [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE ids(number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM ids WHERE number < 200)
+         INSERT INTO threads
+         SELECT 'other-' || number, '/tmp/ws', 'Other', 800, 1700000001 FROM ids;",
     )
     .unwrap();
     drop(conn);
@@ -1623,14 +1650,14 @@ fn oversized_claude_line_ignores_tool_use_fields_and_synthetic_model() {
 #[test]
 fn bounded_message_usage_preserves_nonzero_figures_when_zero_follows() {
     let mut usage = BoundedMessageUsage::default();
-    usage.record("msg_1".to_owned(), (500, 100, 200));
-    usage.record("msg_1".to_owned(), (0, 0, 0));
-    assert_eq!(usage.totals(), (500, 100, 200));
+    usage.record("msg_1".to_owned(), (300, 100, 200, 0));
+    usage.record("msg_1".to_owned(), (0, 0, 0, 0));
+    assert_eq!(usage.detailed_totals(), (300, 500, 100, 200, 0));
     assert_eq!(usage.request_count, 1);
 
-    usage.record("msg_2".to_owned(), (0, 0, 0));
-    usage.record("msg_2".to_owned(), (300, 40, 10));
-    assert_eq!(usage.totals(), (800, 140, 210));
+    usage.record("msg_2".to_owned(), (0, 0, 0, 0));
+    usage.record("msg_2".to_owned(), (290, 40, 10, 0));
+    assert_eq!(usage.detailed_totals(), (590, 800, 140, 210, 0));
     assert_eq!(usage.request_count, 2);
 }
 #[test]
@@ -1648,4 +1675,332 @@ fn claude_process_start_fails_fast_on_invalid_resume_session_id() {
         matches!(err, CollectorError::Protocol { ref code, .. } if code == "invalid_session_id"),
         "expected invalid_session_id protocol error, got: {err:?}"
     );
+}
+
+#[test]
+fn cmd_shim_guard_rejects_unsafe_dynamic_args_across_all_agents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cancelled = AtomicBool::new(false);
+
+    for (agent, binary_name, opts, prompt) in [
+        (
+            crate::domain::AgentType::ClaudeCode,
+            "claude.cmd",
+            TurnOptions {
+                model: Some("claude-sonnet&calc"),
+                session_exists: Some(true),
+                ..TurnOptions::default()
+            },
+            "hello",
+        ),
+        (
+            crate::domain::AgentType::Codex,
+            "codex.cmd",
+            TurnOptions {
+                permission_mode: Some("plan|whoami"),
+                ..TurnOptions::default()
+            },
+            "hello",
+        ),
+        (
+            crate::domain::AgentType::Antigravity,
+            "agy.cmd",
+            TurnOptions {
+                session_exists: Some(false),
+                ..TurnOptions::default()
+            },
+            "safe & unsafe",
+        ),
+    ] {
+        let shim_path = tmp.path().join(binary_name);
+        let turn_err = run_agent_session_turn_streaming(
+            agent.clone(),
+            &shim_path,
+            Some(tmp.path()),
+            "sess_1",
+            prompt,
+            opts.clone(),
+            Duration::from_secs(1),
+            &cancelled,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(turn_err, CollectorError::Protocol { ref code, .. } if code == "unsafe_cmd_shim_argument"),
+            "expected unsafe_cmd_shim_argument for {binary_name} turn, got: {turn_err:?}"
+        );
+
+        let start_err = run_agent_session_start_streaming(
+            agent,
+            &shim_path,
+            tmp.path(),
+            prompt,
+            opts,
+            Duration::from_secs(1),
+            &cancelled,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(start_err, CollectorError::Protocol { ref code, .. } if code == "unsafe_cmd_shim_argument"),
+            "expected unsafe_cmd_shim_argument for {binary_name} start, got: {start_err:?}"
+        );
+    }
+}
+
+#[test]
+fn codex_collects_archived_zst_rollouts_with_session_index_titles_and_net_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let archived_dir = dir.path().join("archived_sessions");
+    fs::create_dir_all(&archived_dir).unwrap();
+    let zst_path = archived_dir.join("rollout-2026-11-29T10-00-00-thr-arch-1.jsonl.zst");
+    let raw_jsonl = concat!(
+        "{\"type\":\"session_meta\",\"timestamp\":\"2026-11-29T10:00:00Z\",\"payload\":{\"id\":\"thr-arch-1\",\"cwd\":\"D:\\\\ClaudeSpace\"}}\n",
+        "{\"type\":\"turn_context\",\"timestamp\":\"2026-11-29T10:00:01Z\",\"payload\":{\"model\":\"gpt-6.2-astra\",\"effort\":\"high\"}}\n",
+        "{\"type\":\"event_msg\",\"timestamp\":\"2026-11-29T10:00:05Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"model_context_window\":400000,\"last_token_usage\":{\"input_tokens\":90000,\"cached_input_tokens\":80000,\"output_tokens\":1500,\"total_tokens\":91500},\"total_token_usage\":{\"input_tokens\":1000000,\"cached_input_tokens\":900000,\"output_tokens\":20000,\"total_tokens\":1020000}}}}\n"
+    );
+    let compressed = zstd::stream::encode_all(raw_jsonl.as_bytes(), 1).unwrap();
+    fs::write(&zst_path, compressed).unwrap();
+    fs::write(
+        dir.path().join("session_index.jsonl"),
+        "{\"id\":\"thr-arch-1\",\"thread_name\":\"排查历史压缩归档会话\"}\n",
+    )
+    .unwrap();
+
+    let db_path = dir.path().join("state_5.sqlite");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE threads (
+            id TEXT PRIMARY KEY,
+            cwd TEXT NOT NULL,
+            title TEXT,
+            source TEXT NOT NULL,
+            model TEXT,
+            tokens_used INTEGER,
+            rollout_path TEXT,
+            updated_at INTEGER,
+            updated_at_ms INTEGER,
+            archived INTEGER DEFAULT 0
+        );
+        INSERT INTO threads VALUES
+            ('thr-arch-1', 'D:\\ClaudeSpace', '# Files mentioned by the user', 'vscode', NULL, 1020000, '{}', 1795946405, 1795946405000, 1);",
+        zst_path.display().to_string().replace('\\', "\\\\")
+    ))
+    .unwrap();
+    drop(conn);
+
+    clear_codex_enrichment_cache();
+    let local = collect_codex_local_threads_from(&db_path, 100).unwrap();
+    let data = local["data"].as_array().unwrap();
+    assert_eq!(data.len(), 1, "archived thread must be included");
+    assert_eq!(data[0]["archived"], true);
+    assert_eq!(data[0]["title"], "排查历史压缩归档会话");
+    assert_eq!(data[0]["model"], "gpt-6.2-astra");
+    assert_eq!(data[0]["input_tokens"], 100_000);
+    assert_eq!(data[0]["completion_tokens"], 20_000);
+    assert_eq!(data[0]["cache_read_tokens"], 900_000);
+    assert_eq!(data[0]["total_tokens"], 120_000);
+
+    let index = crate::collectors::codex_enrich::load_codex_enrichment_from_db(&db_path);
+    let row = index.get("thr-arch-1").expect("enriched archived row");
+    assert!(row.archived);
+    assert_eq!(row.title.as_deref(), Some("排查历史压缩归档会话"));
+    assert_eq!(row.input_tokens, 100_000);
+    assert_eq!(row.total_tokens, 120_000);
+    assert_eq!(row.cache_read_tokens, 900_000);
+    // Archived .jsonl.zst file mtime (now) must NOT clobber the historical SQLite/event timestamp.
+    let local_ts = data[0]["last_activity_at_ms"].as_i64().unwrap();
+    assert!(
+        local_ts < 1_796_000_000_000,
+        "mtime leaked into local thread ts: {local_ts}"
+    );
+}
+
+#[test]
+fn codex_rollout_utf8_filename_and_cache_write_net_total() {
+    // Multi-byte UTF-8 character crossing byte offset 20 must never panic.
+    let id = crate::collectors::codex_rollout::extract_codex_rollout_thread_id(
+        "rollout-中文测试文件名-超过二十字节-abc.jsonl",
+    );
+    assert!(id.is_some());
+
+    let temp = tempfile::tempdir().unwrap();
+    let rollout = temp
+        .path()
+        .join("rollout-2026-11-29T10-00-00-thr-cw-1.jsonl");
+    fs::write(
+        &rollout,
+        concat!(
+            r#"{"timestamp":"2026-11-29T10:00:00Z","type":"session_meta","payload":{"id":"thr-cw-1","cwd":"/repo"}}"#, "\n",
+            r#"{"timestamp":"2026-11-29T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100000,"cached_input_tokens":80000,"cache_write_input_tokens":15000,"output_tokens":2000}}}}"#, "\n"
+        ),
+    )
+    .unwrap();
+    let sum = crate::collectors::codex_rollout::read_codex_rollout_summary_cached(&rollout)
+        .expect("summary");
+    assert_eq!(sum.input_tokens, 5_000);
+    assert_eq!(sum.cache_write_tokens, 15_000);
+    assert_eq!(sum.cache_read_tokens, 80_000);
+    assert_eq!(sum.completion_tokens, 2_000);
+    // Net total includes uncached input + cache write + output, excluding cache reads.
+    assert_eq!(sum.net_total_tokens, 22_000);
+}
+
+#[test]
+fn codex_rollout_summary_preserves_deduplication_across_appends_and_rewrites() {
+    use std::io::Write;
+
+    use crate::collectors::codex_rollout::read_codex_rollout_summary_cached;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("rollout-incremental.jsonl");
+    let initial = r#"{"type":"token_usage_record","payload":{"response_id":"first","usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":10}}}"#;
+    let pending = r#"{"type":"token_usage_record","payload":{"response_id":"second","usage":{"input_tokens":50,"output_tokens":5}}}"#;
+    fs::write(&path, format!("{initial}\n")).unwrap();
+    assert_eq!(
+        read_codex_rollout_summary_cached(&path)
+            .unwrap()
+            .net_total_tokens,
+        30,
+    );
+
+    let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    write!(writer, "{initial}\n{}", &pending[..pending.len() - 2]).unwrap();
+    assert_eq!(
+        read_codex_rollout_summary_cached(&path)
+            .unwrap()
+            .request_count,
+        1,
+    );
+
+    writeln!(writer, "{}", &pending[pending.len() - 2..]).unwrap();
+    drop(writer);
+    let summary = read_codex_rollout_summary_cached(&path).unwrap();
+    assert_eq!(summary.request_count, 2);
+    assert_eq!(summary.net_total_tokens, 85);
+
+    fs::write(&path, format!("{pending}\n")).unwrap();
+    let summary = read_codex_rollout_summary_cached(&path).unwrap();
+    assert_eq!(summary.request_count, 1);
+    assert_eq!(summary.net_total_tokens, 55);
+
+    fs::write(&path, format!("{initial}\n{}\n", " ".repeat(512))).unwrap();
+    let summary = read_codex_rollout_summary_cached(&path).unwrap();
+    assert_eq!(summary.request_count, 1);
+    assert_eq!(summary.net_total_tokens, 30);
+}
+
+#[test]
+fn codex_enrich_folds_subagent_tokens_into_parent() {
+    use crate::collectors::codex_enrich::{
+        CodexEnrichmentRow, enrich_codex_thread_items_with_index,
+    };
+    let mut index = std::collections::HashMap::new();
+    index.insert(
+        "parent-1".to_owned(),
+        CodexEnrichmentRow {
+            cwd: "/repo".to_owned(),
+            last_activity_at_ms: 1_700_000_000_000,
+            input_tokens: 1_000,
+            prompt_tokens: 11_000,
+            completion_tokens: 200,
+            cache_read_tokens: 10_000,
+            cache_write_tokens: 0,
+            total_tokens: 1_200,
+            request_count: 2,
+            ..CodexEnrichmentRow::default()
+        },
+    );
+    index.insert(
+        "child-1".to_owned(),
+        CodexEnrichmentRow {
+            cwd: "/repo".to_owned(),
+            last_activity_at_ms: 1_700_000_050_000,
+            input_tokens: 500,
+            prompt_tokens: 5_500,
+            completion_tokens: 100,
+            cache_read_tokens: 5_000,
+            cache_write_tokens: 50,
+            total_tokens: 650,
+            request_count: 3,
+            parent_id: Some("parent-1".to_owned()),
+            subagent_depth: 1,
+            subagent_kind: Some("research".to_owned()),
+            ..CodexEnrichmentRow::default()
+        },
+    );
+    let mut items = vec![
+        serde_json::json!({"id": "parent-1", "provider": "codex", "cwd": "/repo"}),
+        serde_json::json!({"id": "child-1", "provider": "codex", "cwd": "/repo"}),
+    ];
+    enrich_codex_thread_items_with_index(&mut items, &index);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "parent-1");
+    assert_eq!(items[0]["input_tokens"], 1_500);
+    assert_eq!(items[0]["prompt_tokens"], 16_500);
+    assert_eq!(items[0]["completion_tokens"], 300);
+    assert_eq!(items[0]["cache_read_tokens"], 15_000);
+    assert_eq!(items[0]["cache_write_tokens"], 50);
+    assert_eq!(items[0]["total_tokens"], 1_850);
+    assert_eq!(items[0]["request_count"], 5);
+    assert_eq!(items[0]["last_activity_at_ms"], 1_700_000_050_000_i64);
+}
+
+#[test]
+fn claude_jsonl_running_detector_distinguishes_inflight_and_completed_turns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let active_file = dir.path().join("active.jsonl");
+    fs::write(
+        &active_file,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check status\"}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"tool_use\"}}\n",
+            "{\"type\":\"attachment\"}\n",
+            "{\"type\":\"api-request\"}\n"
+        ),
+    )
+    .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&active_file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(45))
+        .unwrap();
+    assert!(claude::is_claude_jsonl_running(&active_file));
+
+    let done_file = dir.path().join("done.jsonl");
+    fs::write(
+        &done_file,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check status\"}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\"}}\n",
+            "{\"type\":\"cost-state\"}\n"
+        ),
+    )
+    .unwrap();
+    assert!(!claude::is_claude_jsonl_running(&done_file));
+}
+
+#[test]
+fn claude_jsonl_running_detector_handles_long_and_incomplete_records() {
+    let directory = tempfile::tempdir().unwrap();
+    let transcript = directory.path().join("session.jsonl");
+    let terminal = serde_json::json!({
+        "type": "assistant",
+        "message": {"stop_reason": "end_turn", "content": "done"},
+    });
+    let long_user = serde_json::json!({
+        "type": "user",
+        "message": {"content": "q".repeat(64 * 1024)},
+    });
+    let long_terminal = serde_json::json!({
+        "type": "assistant",
+        "message": {"stop_reason": "end_turn", "content": "a".repeat(64 * 1024)},
+    });
+    fs::write(&transcript, format!("{terminal}\n{long_user}\n")).unwrap();
+    assert!(claude::is_claude_jsonl_running(&transcript));
+    fs::write(&transcript, format!("{long_user}\n{long_terminal}\n")).unwrap();
+    assert!(!claude::is_claude_jsonl_running(&transcript));
+    fs::write(&transcript, format!("{terminal}\n{{\"type\":\"user")).unwrap();
+    assert!(claude::is_claude_jsonl_running(&transcript));
 }

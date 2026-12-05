@@ -497,4 +497,172 @@ class SessionTreeTest {
         val statuses = buildSessionFeed(tree, null, "", false, SessionFeedGrouping.STATUS, now, zone)
         assertEquals(listOf("空闲", "电脑离线"), statuses.map { it.label })
     }
+
+    @Test
+    fun `detached online active session displays neutral resume label and auto-reconnects non-codex once per generation`() {
+        val zone = ZoneId.of("UTC")
+        val now = LocalDate.of(2026, 11, 26)
+        val agId = "antigravity_4cb9387f-bf80-4ca8-ab06-15137d342eb3"
+        val workspace = "/workspace/demo"
+        val detachedSession = session(
+            runnerId = "primary",
+            hubId = "hub-ag-detached",
+            providerSessionId = agId,
+            workspace = workspace,
+            state = ExecutionState.UNKNOWN,
+            online = true,
+            controlConnected = false,
+        )
+        val snapshot = Snapshot(
+            cursor = 0L,
+            hosts = listOf(
+                host(
+                    "primary",
+                    "主力机",
+                    online = true,
+                    candidates = listOf(
+                        candidate(
+                            agId,
+                            "antigravity",
+                            workspace,
+                            "路由器排查",
+                            now.atStartOfDay(zone).plusHours(2).toInstant().toEpochMilli(),
+                        ),
+                    ),
+                ),
+            ),
+            sessions = listOf(detachedSession),
+        )
+        val feed = buildSessionFeed(buildSessionTree(snapshot), null, "", false, SessionFeedGrouping.STATUS, now, zone)
+        assertEquals(listOf("待续接"), feed.map { it.label })
+
+        // Viewing any detached session stays strictly read-only; never auto-resume on open.
+        assertFalse(
+            shouldAutoReconnectSession(
+                seeded = true,
+                canReconnect = true,
+                codexSession = false,
+                reconnecting = false,
+                lastAttemptKey = "",
+                currentKey = "hub-ag-detached|gen-2",
+            ),
+        )
+        assertFalse(
+            shouldAutoReconnectSession(
+                seeded = true,
+                canReconnect = true,
+                codexSession = false,
+                reconnecting = false,
+                lastAttemptKey = "hub-ag-detached|gen-2",
+                currentKey = "hub-ag-detached|gen-2",
+            ),
+        )
+        assertFalse(
+            shouldAutoReconnectSession(
+                seeded = true,
+                canReconnect = true,
+                codexSession = false,
+                reconnecting = false,
+                lastAttemptKey = "hub-ag-detached|gen-2",
+                currentKey = "hub-ag-detached|gen-3",
+            ),
+        )
+        assertFalse(
+            shouldAutoReconnectSession(
+                seeded = true,
+                canReconnect = true,
+                codexSession = true,
+                reconnecting = false,
+                lastAttemptKey = "",
+                currentKey = "hub-codex|gen-2",
+            ),
+        )
+
+        // Command builders and HostDevice capability parsing for session_release.
+        assertEquals("release_control", com.agentplatform.mobile.data.releaseControlCommand().getString("action"))
+        assertEquals("detach_session", com.agentplatform.mobile.data.detachSessionCommand().getString("action"))
+        val parsedHost = HostDevice.parse(
+            org.json.JSONObject()
+                .put("runner_id", "r-release")
+                .put("online", true)
+                .put("revoked", false)
+                .put("session_release", true),
+        )
+        assertTrue(parsedHost?.sessionRelease == true)
+    }
+
+    @Test
+    fun `newly created and running active sessions appear at top of today instead of unknown date`() {
+        val today = LocalDate.of(2026, 11, 28)
+        val zone = ZoneId.of("Asia/Shanghai")
+        val oldMs = today.minusDays(3).atStartOfDay(zone).plusHours(10).toInstant().toEpochMilli()
+        val snapshot =
+            Snapshot(
+                cursor = 1,
+                hosts =
+                    listOf(
+                        host(
+                            "primary",
+                            "工作电脑",
+                            candidates = listOf(candidate("codex_old", "codex", "/w", "旧候选", oldMs)),
+                        ),
+                    ),
+                sessions =
+                    listOf(
+                        session(
+                            runnerId = "primary",
+                            hubId = "hub-fresh",
+                            providerSessionId = "antigravity_new",
+                            workspace = "/w",
+                            state = ExecutionState.RUNNING,
+                            online = true,
+                            controlConnected = true,
+                        ),
+                    ),
+            )
+        val feed = buildSessionFeed(buildSessionTree(snapshot), null, "", false, SessionFeedGrouping.DATE, today, zone)
+        assertEquals(listOf("今天", "11月25日"), feed.map { it.label })
+        val topEntry = feed.first().entries.single().entry as TreeEntry.Active
+        assertEquals("hub-fresh", topEntry.hubSessionId)
+    }
+
+    @Test
+    fun `folder path detects filesystem roots and localizes Gateway fs error codes`() {
+        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("/"))
+        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("D:"))
+        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("D:/"))
+        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("C:\\"))
+        assertFalse(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("D:/Claudespace"))
+        assertFalse(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("/home/tanner"))
+
+        val localized =
+            com.agentplatform.mobile.data.describeFsFailure(
+                com.agentplatform.mobile.data.GatewayException(400, "workspace_path_forbidden"),
+                "默认错误",
+            )
+        assertEquals("该系统敏感目录不允许作为工作区", localized)
+    }
+
+    @Test
+    fun `transient refresh failures keep hosts online until consecutive threshold is reached`() {
+        val onlineHost = host("primary", "工作电脑", online = true)
+        val onlineSession = session("primary", "hub-1", "antigravity_1", "/w", online = true)
+        val snapshot = Snapshot(cursor = 7, hosts = listOf(onlineHost), sessions = listOf(onlineSession))
+
+        val afterOne = com.agentplatform.mobile.degradeSnapshotAfterRefreshFailure(snapshot, 1)
+        assertTrue(afterOne.hosts.single().online)
+        assertTrue(afterOne.sessions.single().online)
+
+        val afterTwo = com.agentplatform.mobile.degradeSnapshotAfterRefreshFailure(snapshot, 2)
+        assertTrue(afterTwo.hosts.single().online)
+        assertTrue(afterTwo.sessions.single().online)
+
+        val afterThree =
+            com.agentplatform.mobile.degradeSnapshotAfterRefreshFailure(
+                snapshot,
+                com.agentplatform.mobile.OFFLINE_AFTER_REFRESH_FAILURES,
+            )
+        assertFalse(afterThree.hosts.single().online)
+        assertFalse(afterThree.sessions.single().online)
+    }
 }

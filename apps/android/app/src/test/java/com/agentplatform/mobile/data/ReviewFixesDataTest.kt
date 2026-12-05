@@ -7,6 +7,7 @@ import java.security.InvalidKeyException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -153,7 +154,7 @@ class ReviewFixesDataTest {
 
             val gw = AgentGateway(AppConfig("http://127.0.0.1:$port", accessToken = "tok"))
             val frames = mutableListOf<SseFrame>()
-            gw.streamEvents(after = 9L, onConnected = {}, onFrame = { frames += it })
+            runBlocking { gw.streamEvents(after = 9L, onConnected = {}, onFrame = { frames += it }) }
             worker.join(3_000)
 
             assertEquals(2, frames.size)
@@ -467,13 +468,59 @@ class ReviewFixesDataTest {
         val gw = AgentGateway(AppConfig("http://127.0.0.1:1", accessToken = "tok"))
         var connected = false
         val frames = mutableListOf<SseFrame>()
-        gw.streamEvents(
-            after = 0L,
-            onConnected = { connected = it },
-            onFrame = { frames += it },
-            shouldContinue = { false },
-        )
+        runBlocking {
+            gw.streamEvents(
+                after = 0L,
+                onConnected = { connected = it },
+                onFrame = { frames += it },
+                shouldContinue = { false },
+            )
+        }
         assertFalse(connected)
         assertTrue(frames.isEmpty())
+    }
+
+    @Test
+    fun `streamEvents rejects non-SSE 200 HTML response without reporting connected`() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val worker =
+                Thread {
+                    server.accept().use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val resp =
+                            ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html>portal</html>")
+                                .toByteArray()
+                        sock.getOutputStream().use { out ->
+                            out.write(resp)
+                            out.flush()
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig("http://127.0.0.1:$port", accessToken = "tok"))
+            var everConnected = false
+            var threw = false
+            try {
+                runBlocking {
+                    gw.streamEvents(
+                        after = 0L,
+                        onConnected = { if (it) everConnected = true },
+                        onFrame = {},
+                    )
+                }
+            } catch (_: java.io.IOException) {
+                threw = true
+            }
+            worker.join(3_000)
+            assertTrue(threw)
+            assertFalse(everConnected)
+        }
     }
 }

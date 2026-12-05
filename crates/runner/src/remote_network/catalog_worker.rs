@@ -2,6 +2,7 @@ use super::*;
 use crate::remote_host::MultiProviderTransport;
 
 const CATALOG_RPC_TIMEOUT: Duration = Duration::from_secs(12);
+const CATALOG_IDLE_TTL: Duration = Duration::from_secs(60);
 const MAX_CATALOG_WAITERS: usize = 32;
 
 pub(crate) struct CatalogDiscovery {
@@ -29,52 +30,96 @@ pub(crate) struct CatalogWorker {
 
 impl CatalogWorker {
     pub(crate) fn new(binary: Option<PathBuf>, workspaces: Vec<PathBuf>) -> Self {
-        let mut host = None;
-        Self::spawn(move || {
-            let read = || -> Result<_, String> {
-                let codex = binary
-                    .as_ref()
-                    .and_then(|path| CodexAppServer::start_catalog(path, CATALOG_RPC_TIMEOUT).ok());
-                NativeSessionHost::new(MultiProviderTransport::new(codex), workspaces.clone())
-                    .map_err(|error| error.code)
-            };
-            if host.is_none() {
-                match read() {
-                    Ok(created) => host = Some(created),
-                    Err(code) => {
-                        return CatalogSnapshot {
-                            models: Err(code.clone()),
-                            discovery: Err(code),
-                        };
+        let host = std::sync::Arc::new(std::sync::Mutex::new(
+            None::<NativeSessionHost<MultiProviderTransport>>,
+        ));
+        let idle_host = host.clone();
+        Self::spawn_with_idle_ttl(
+            CATALOG_IDLE_TTL,
+            move || {
+                let read = || -> Result<_, String> {
+                    let codex = binary.as_ref().and_then(|path| {
+                        CodexAppServer::start_catalog(path, CATALOG_RPC_TIMEOUT).ok()
+                    });
+                    NativeSessionHost::new(MultiProviderTransport::new(codex), workspaces.clone())
+                        .map_err(|error| error.code)
+                };
+                let mut guard = host.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.is_none() {
+                    match read() {
+                        Ok(created) => *guard = Some(created),
+                        Err(code) => {
+                            return CatalogSnapshot {
+                                models: Err(code.clone()),
+                                discovery: Err(code),
+                            };
+                        }
                     }
                 }
-            }
-            let metadata = host.as_mut().expect("catalog host initialized");
-            let models = metadata.models().map_err(|error| error.code);
-            let discovered = metadata.discover();
-            let reconnect = discovered
-                .as_ref()
-                .is_err_and(|error| error.outcome_unknown);
-            let discovery = discovered
-                .map(|raw| CatalogDiscovery {
-                    raw,
-                    workspaces: metadata.discovered_workspaces().clone(),
-                })
-                .map_err(|error| error.code);
-            if reconnect {
-                host = None;
-            }
-            CatalogSnapshot { models, discovery }
-        })
+                let metadata = guard.as_mut().expect("catalog host initialized");
+                let models = metadata.models().map_err(|error| error.code);
+                let discovered = metadata.discover();
+                let reconnect = discovered
+                    .as_ref()
+                    .is_err_and(|error| error.outcome_unknown);
+                let discovery = discovered
+                    .map(|raw| CatalogDiscovery {
+                        raw,
+                        workspaces: metadata.discovered_workspaces().clone(),
+                    })
+                    .map_err(|error| error.code);
+                if reconnect {
+                    *guard = None;
+                }
+                CatalogSnapshot { models, discovery }
+            },
+            move || {
+                if let Ok(mut guard) = idle_host.lock() {
+                    *guard = None;
+                }
+            },
+        )
     }
 
-    fn spawn(mut refresh: impl FnMut() -> CatalogSnapshot + Send + 'static) -> Self {
+    #[cfg(test)]
+    fn spawn(refresh: impl FnMut() -> CatalogSnapshot + Send + 'static) -> Self {
+        Self::spawn_with_idle_ttl(CATALOG_IDLE_TTL, refresh, || {})
+    }
+
+    fn spawn_with_idle_ttl(
+        idle_ttl: Duration,
+        mut refresh: impl FnMut() -> CatalogSnapshot + Send + 'static,
+        mut on_idle: impl FnMut() + Send + 'static,
+    ) -> Self {
         let (send, requests) = mpsc::sync_channel(1);
         let (results, receive) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
-            while requests.recv().is_ok() {
-                if results.send(refresh()).is_err() {
-                    break;
+            let mut active = false;
+            loop {
+                let next = if active {
+                    requests.recv_timeout(idle_ttl)
+                } else {
+                    requests
+                        .recv()
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                };
+                match next {
+                    Ok(()) => {
+                        active = true;
+                        if results.send(refresh()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        active = false;
+                        on_idle();
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if active {
+                            on_idle();
+                        }
+                        break;
+                    }
                 }
             }
         });
@@ -151,13 +196,26 @@ impl Drop for CatalogWorker {
 
 impl CatalogDiscovery {
     pub(crate) fn apply(&self, host: &mut NativeSessionHost<MultiProviderTransport>) {
-        host.discovered_workspaces.clone_from(&self.workspaces);
+        host.discovered_workspaces.clear();
+        for (key, path) in &self.workspaces {
+            let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if !is_forbidden_workspace_dir(&resolved) && !is_forbidden_workspace_dir(path) {
+                host.discovered_workspaces.insert(key.clone(), path.clone());
+            }
+        }
         if let Some(candidates) = self.raw["candidates"].as_array() {
             for item in candidates {
                 if let (Some(id), Some(cwd)) = (
                     item["provider_session_id"].as_str(),
                     item["workspace_path"].as_str(),
                 ) {
+                    let cwd_path = std::path::Path::new(cwd);
+                    let resolved =
+                        dunce::canonicalize(cwd_path).unwrap_or_else(|_| cwd_path.to_path_buf());
+                    if is_forbidden_workspace_dir(&resolved) || is_forbidden_workspace_dir(cwd_path)
+                    {
+                        continue;
+                    }
                     host.transport.remember_discovered_session(
                         id,
                         cwd,
@@ -214,5 +272,56 @@ mod tests {
             discovery.try_recv().unwrap().unwrap(),
             json!({"candidates": []})
         );
+    }
+
+    #[test]
+    fn idle_catalog_worker_releases_cached_host_and_rebuilds_on_next_request() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let idle_releases = Arc::new(AtomicUsize::new(0));
+        let idle_releases_cb = idle_releases.clone();
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let refreshes_cb = refreshes.clone();
+        let mut catalog = CatalogWorker::spawn_with_idle_ttl(
+            Duration::from_millis(30),
+            move || {
+                refreshes_cb.fetch_add(1, Ordering::SeqCst);
+                CatalogSnapshot {
+                    models: Ok(json!({"data": []})),
+                    discovery: Ok(CatalogDiscovery {
+                        raw: json!({"candidates": []}),
+                        workspaces: HashMap::new(),
+                    }),
+                }
+            },
+            move || {
+                idle_releases_cb.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(catalog.request());
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while catalog.take_result().is_none() {
+            assert!(Instant::now() < deadline, "first refresh timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+
+        let release_deadline = Instant::now() + Duration::from_secs(1);
+        while idle_releases.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < release_deadline,
+                "idle timeout did not release catalog host"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(catalog.request());
+        let second_deadline = Instant::now() + Duration::from_secs(1);
+        while catalog.take_result().is_none() {
+            assert!(Instant::now() < second_deadline, "second refresh timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(refreshes.load(Ordering::SeqCst), 2);
     }
 }

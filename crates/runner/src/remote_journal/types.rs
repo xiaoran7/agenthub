@@ -2,11 +2,11 @@ use super::*;
 
 pub(crate) const DEFAULT_MAX_LOCAL_EVENTS: i64 = 10_000;
 pub(crate) const MAX_CONFIGURED_LOCAL_EVENTS: i64 = 100_000;
+pub(crate) const DEFAULT_MAX_LOCAL_EVENT_BYTES: i64 = 64 * 1024 * 1024;
+pub(crate) const MAX_CONFIGURED_LOCAL_EVENT_BYTES: i64 = 256 * 1024 * 1024;
 /// Bound on a projected provider error message. A stack-trace-sized payload would
 /// otherwise travel to every subscribed client on every reconnect.
 pub(crate) const MAX_ERROR_MESSAGE_CHARS: usize = 2_048;
-
-type Result<T> = std::result::Result<T, JournalError>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {

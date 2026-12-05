@@ -90,16 +90,6 @@ fn read_json_bom_safe(path: &Path) -> Option<Value> {
     serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(&raw)).ok()
 }
 
-fn json_string_at(val: &Value, pointers: &[&str]) -> Option<String> {
-    pointers.iter().find_map(|ptr| {
-        val.pointer(ptr)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    })
-}
-
 fn make_detail(
     endpoint: String,
     source: impl Into<String>,

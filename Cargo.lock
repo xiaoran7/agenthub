@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "agenthub-runner"
-version = "2.8.10"
+version = "2.8.39"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -52,6 +52,7 @@ dependencies = [
  "hmac",
  "keyring",
  "libc",
+ "memchr",
  "rand_core 0.6.4",
  "rcgen",
  "rusqlite",

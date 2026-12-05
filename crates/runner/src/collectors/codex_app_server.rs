@@ -4,7 +4,7 @@ use std::{
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
-    thread::{self, JoinHandle},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -12,20 +12,37 @@ use serde_json::{Value, json};
 
 use super::{
     BoundedLine, ChildJob, CollectorError, DEFAULT_COLLECTOR_TIMEOUT, MAX_PROTOCOL_LINE_BYTES,
-    ProtocolRead, configure_process_group, read_bounded_line, resolve_codex_app_server_binary,
+    ProtocolRead,
+    codex_shared::{
+        ManagedHubGuard, SharedCodexTarget, WsFrameWriter, build_unix_proxy_command,
+        connect_loopback_ws_channel, connect_or_spawn_managed_hub, resolve_shared_target,
+        spawn_stdio_reader,
+    },
+    configure_process_group, read_bounded_line, resolve_codex_app_server_binary,
     sanitize_protocol_message,
 };
 
+enum CodexTransport {
+    StdioChild {
+        child: Child,
+        stdin: BufWriter<ChildStdin>,
+        reader: Option<JoinHandle<()>>,
+        job: Option<ChildJob>,
+    },
+    LoopbackWs {
+        writer: WsFrameWriter,
+        managed_hub: Option<ManagedHubGuard>,
+    },
+}
+
 pub struct CodexAppServer {
     program: String,
-    child: Child,
-    stdin: BufWriter<ChildStdin>,
+    transport: CodexTransport,
     receiver: Receiver<ProtocolRead>,
-    reader: Option<JoinHandle<()>>,
     pending_messages: VecDeque<Value>,
     next_request_id: u64,
     response_timeout: Duration,
-    job: Option<ChildJob>,
+    shared: bool,
 }
 
 impl CodexAppServer {
@@ -57,6 +74,37 @@ impl CodexAppServer {
         Self::start_mode(binary, response_timeout, false, true)
     }
 
+    /// Connects directly to an already-listening loopback `codex app-server` WebSocket URL.
+    pub fn connect_shared_ws(
+        ws_url: &str,
+        interactive: bool,
+        response_timeout: Duration,
+    ) -> Result<Self, CollectorError> {
+        let program = format!("codex-ws({ws_url})");
+        let (sender, receiver) = mpsc::channel();
+        let writer = connect_loopback_ws_channel(ws_url, &program, sender)?;
+        let mut server = Self {
+            program,
+            transport: CodexTransport::LoopbackWs {
+                writer,
+                managed_hub: None,
+            },
+            receiver,
+            pending_messages: VecDeque::new(),
+            next_request_id: 1,
+            response_timeout,
+            shared: true,
+        };
+        server.initialize(interactive)?;
+        Ok(server)
+    }
+
+    /// True when attached to a multi-client shared `codex app-server` endpoint
+    /// rather than an exclusive per-Runner `stdio://` child process.
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+
     fn start_mode(
         binary: impl AsRef<Path>,
         response_timeout: Duration,
@@ -71,7 +119,61 @@ impl CodexAppServer {
         } else {
             None
         };
-        let mut command = build_codex_app_server_command(&binary, gateway.as_ref());
+
+        if let Some(target) = resolve_shared_target(interactive, use_gateway) {
+            match target {
+                SharedCodexTarget::WebSocket(ws_url) => {
+                    return Self::connect_shared_ws(&ws_url, interactive, response_timeout);
+                }
+                SharedCodexTarget::UnixSocket(sock_path) => {
+                    let command = build_unix_proxy_command(&binary, &sock_path, gateway.as_ref());
+                    return Self::spawn_command(
+                        command,
+                        program,
+                        response_timeout,
+                        interactive,
+                        true,
+                    );
+                }
+                SharedCodexTarget::ManagedHub => {
+                    let (sender, receiver) = mpsc::channel();
+                    if let Some((writer, managed_hub)) = connect_or_spawn_managed_hub(
+                        &binary,
+                        &program,
+                        gateway.as_ref(),
+                        interactive,
+                        sender,
+                    )? {
+                        let mut server = Self {
+                            program,
+                            transport: CodexTransport::LoopbackWs {
+                                writer,
+                                managed_hub,
+                            },
+                            receiver,
+                            pending_messages: VecDeque::new(),
+                            next_request_id: 1,
+                            response_timeout,
+                            shared: true,
+                        };
+                        server.initialize(interactive)?;
+                        return Ok(server);
+                    }
+                }
+            }
+        }
+
+        let command = build_codex_app_server_command(&binary, gateway.as_ref());
+        Self::spawn_command(command, program, response_timeout, interactive, false)
+    }
+
+    fn spawn_command(
+        mut command: Command,
+        program: String,
+        response_timeout: Duration,
+        interactive: bool,
+        shared: bool,
+    ) -> Result<Self, CollectorError> {
         let mut child = command.spawn().map_err(|source| CollectorError::Start {
             program: program.clone(),
             source,
@@ -96,18 +198,20 @@ impl CodexAppServer {
             .ok_or_else(|| CollectorError::MissingStdio {
                 program: program.clone(),
             })?;
-        let (sender, receiver) = mpsc::channel();
-        let reader = thread::spawn(move || read_protocol(stdout, sender));
+        let (receiver, reader) = spawn_stdio_reader(stdout);
         let mut server = Self {
             program,
-            child,
-            stdin: BufWriter::new(stdin),
+            transport: CodexTransport::StdioChild {
+                child,
+                stdin: BufWriter::new(stdin),
+                reader: Some(reader),
+                job: Some(job),
+            },
             receiver,
-            reader: Some(reader),
             pending_messages: VecDeque::new(),
             next_request_id: 1,
             response_timeout,
-            job: Some(job),
+            shared,
         };
         server.initialize(interactive)?;
         Ok(server)
@@ -195,9 +299,6 @@ impl CodexAppServer {
                 });
             }
             let message = self.read_message(request_id, remaining)?;
-            // Server-to-client requests and notifications carry a `method` and
-            // use an id namespace independent from ours; a colliding numeric id
-            // must not be mistaken for the response to this request.
             if message.get("method").is_some()
                 || message.get("id").and_then(Value::as_u64) != Some(request_id)
             {
@@ -260,19 +361,24 @@ impl CodexAppServer {
     }
 
     fn send(&mut self, message: &Value) -> Result<(), CollectorError> {
-        serde_json::to_writer(&mut self.stdin, message).map_err(|source| {
-            CollectorError::InvalidJson {
-                program: self.program.clone(),
-                source,
+        match &mut self.transport {
+            CodexTransport::StdioChild { stdin, .. } => {
+                serde_json::to_writer(&mut *stdin, message).map_err(|source| {
+                    CollectorError::InvalidJson {
+                        program: self.program.clone(),
+                        source,
+                    }
+                })?;
+                stdin
+                    .write_all(b"\n")
+                    .and_then(|_| stdin.flush())
+                    .map_err(|source| CollectorError::Io {
+                        program: self.program.clone(),
+                        source,
+                    })
             }
-        })?;
-        self.stdin
-            .write_all(b"\n")
-            .and_then(|_| self.stdin.flush())
-            .map_err(|source| CollectorError::Io {
-                program: self.program.clone(),
-                source,
-            })
+            CodexTransport::LoopbackWs { writer, .. } => writer.send_json(message, &self.program),
+        }
     }
 
     /// Answer a server request in its own ID namespace; never allocate a new ID.
@@ -281,7 +387,16 @@ impl CodexAppServer {
     }
 
     pub fn drain_messages(&mut self) -> Result<Vec<Value>, CollectorError> {
-        let mut messages: Vec<Value> = self.pending_messages.drain(..).collect();
+        let mut messages = Vec::new();
+        self.drain_messages_into(&mut messages)?;
+        Ok(messages)
+    }
+
+    pub(crate) fn drain_messages_into(
+        &mut self,
+        messages: &mut Vec<Value>,
+    ) -> Result<(), CollectorError> {
+        messages.extend(self.pending_messages.drain(..));
         loop {
             match self.receiver.try_recv() {
                 Ok(ProtocolRead::Message(message)) => messages.push(message),
@@ -309,7 +424,7 @@ impl CodexAppServer {
                         request_id: self.next_request_id,
                     });
                 }
-                Err(TryRecvError::Empty) => return Ok(messages),
+                Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Disconnected) => {
                     return Err(CollectorError::ReaderStopped {
                         program: self.program.clone(),
@@ -373,11 +488,24 @@ fn build_codex_app_server_command(
 
 impl Drop for CodexAppServer {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.job.take();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+        match &mut self.transport {
+            CodexTransport::StdioChild {
+                child, reader, job, ..
+            } => {
+                let _ = child.kill();
+                let _ = child.wait();
+                job.take();
+                if let Some(reader) = reader.take() {
+                    let _ = reader.join();
+                }
+            }
+            CodexTransport::LoopbackWs {
+                writer,
+                managed_hub,
+            } => {
+                writer.shutdown();
+                managed_hub.take();
+            }
         }
     }
 }
@@ -416,6 +544,10 @@ pub(crate) fn read_protocol(stdout: impl Read, sender: mpsc::Sender<ProtocolRead
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collectors::codex_shared::validate_loopback_ws_url;
+    use std::net::TcpListener;
+    use std::thread;
+    use tungstenite::{Message, accept};
 
     #[test]
     fn build_codex_app_server_command_injects_explicit_gateway() {
@@ -461,5 +593,164 @@ mod tests {
             int_envs.get("OPENAI_API_KEY").map(String::as_str),
             Some("sk-codex-test")
         );
+    }
+
+    #[test]
+    fn validate_loopback_ws_url_enforces_strict_loopback_boundary() {
+        assert!(validate_loopback_ws_url("ws://127.0.0.1:4512", "codex").is_ok());
+        assert!(validate_loopback_ws_url("http://127.0.0.1:4512", "codex").is_ok());
+        assert!(validate_loopback_ws_url("ws://[::1]:4512", "codex").is_ok());
+        assert!(validate_loopback_ws_url("ws://192.168.1.20:4512", "codex").is_err());
+        assert!(validate_loopback_ws_url("ws://0.0.0.0:4512", "codex").is_err());
+        assert!(validate_loopback_ws_url("ws://example.com:4512", "codex").is_err());
+        assert!(validate_loopback_ws_url("wss://127.0.0.1:4512", "codex").is_err());
+        assert!(validate_loopback_ws_url("ws://user:pass@127.0.0.1:4512", "codex").is_err());
+    }
+
+    #[test]
+    fn connect_shared_ws_shares_single_server_across_two_clients() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server_thread = thread::spawn(move || {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().expect("accept client");
+                handles.push(thread::spawn(move || {
+                    let mut ws = accept(stream).expect("ws handshake");
+                    while let Ok(msg) = ws.read() {
+                        match msg {
+                            Message::Text(text) => {
+                                let req: Value = serde_json::from_str(text.as_str()).unwrap();
+                                let Some(method) = req.get("method").and_then(Value::as_str) else {
+                                    continue;
+                                };
+                                if method == "initialized" {
+                                    continue;
+                                }
+                                let id = req.get("id").cloned().unwrap_or(json!(1));
+                                let result = match method {
+                                    "initialize" => json!({"serverInfo": {"name": "mock-codex"}}),
+                                    "thread/resume" => json!({
+                                        "thread": {"id": req["params"]["threadId"], "turns": []}
+                                    }),
+                                    "thread/unsubscribe" => json!({"status": "unsubscribed"}),
+                                    _ => json!({"ok": true}),
+                                };
+                                ws.send(Message::Text(
+                                    json!({"id": id, "result": result}).to_string().into(),
+                                ))
+                                .unwrap();
+                                if method == "thread/resume" {
+                                    ws.send(Message::Text(
+                                        json!({
+                                            "method": "item/agentMessage/delta",
+                                            "params": {
+                                                "threadId": req["params"]["threadId"],
+                                                "delta": "shared-stream-ok"
+                                            }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .unwrap();
+                                }
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+
+        let ws_url = format!("ws://127.0.0.1:{port}");
+        let mut cli_client =
+            CodexAppServer::connect_shared_ws(&ws_url, true, Duration::from_secs(3)).unwrap();
+        let mut runner_client =
+            CodexAppServer::connect_shared_ws(&ws_url, true, Duration::from_secs(3)).unwrap();
+        assert!(cli_client.is_shared());
+        assert!(runner_client.is_shared());
+
+        let tid = "019f0000-1111-7222-8333-444444444444";
+        let cli_res = cli_client
+            .request("thread/resume", json!({"threadId": tid}))
+            .unwrap();
+        let run_res = runner_client
+            .request("thread/resume", json!({"threadId": tid}))
+            .unwrap();
+        assert_eq!(cli_res["thread"]["id"], tid);
+        assert_eq!(run_res["thread"]["id"], tid);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_delta = false;
+        while Instant::now() < deadline && !saw_delta {
+            for ev in runner_client.drain_messages().unwrap() {
+                if ev.get("method").and_then(Value::as_str) == Some("item/agentMessage/delta") {
+                    saw_delta = true;
+                }
+            }
+            if !saw_delta {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert!(saw_delta, "expected live notification over shared ws");
+
+        drop(cli_client);
+        drop(runner_client);
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn shared_codex_keeps_completion_before_eof() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut connection = accept(stream).unwrap();
+            let initialize = connection.read().unwrap().into_text().unwrap();
+            let request: Value = serde_json::from_str(initialize.as_str()).unwrap();
+            connection
+                .send(Message::Text(
+                    json!({"id": request["id"], "result": {"serverInfo": {"name": "fixture"}}})
+                        .to_string()
+                        .into(),
+                ))
+                .unwrap();
+            connection.read().unwrap();
+        });
+        let mut codex =
+            CodexAppServer::connect_shared_ws(&url, true, Duration::from_secs(5)).unwrap();
+        server.join().unwrap();
+        let (send, events) = mpsc::channel();
+        codex.receiver = events;
+        let thread_id = uuid::Uuid::new_v4().to_string();
+        send.send(ProtocolRead::Message(json!({
+            "method": "turn/started",
+            "params": {"threadId": thread_id, "turn": {"id": "fixture-turn", "status": "inProgress"}}
+        })))
+        .unwrap();
+        send.send(ProtocolRead::Message(json!({
+            "method": "item/agentMessage/delta",
+            "params": {"threadId": thread_id, "turnId": "fixture-turn", "delta": "final text"}
+        })))
+        .unwrap();
+        send.send(ProtocolRead::Message(json!({
+            "method": "turn/completed",
+            "params": {"threadId": thread_id, "turn": {"id": "fixture-turn", "status": "completed"}}
+        })))
+        .unwrap();
+        send.send(ProtocolRead::Eof).unwrap();
+
+        use crate::remote_host::{MultiProviderTransport, NativeTransport};
+        let mut transport = MultiProviderTransport::new(Some(codex));
+        let events = transport.drain().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1]["params"]["delta"], "final text");
+        assert_eq!(events[2]["params"]["turn"]["status"], "completed");
+        assert!(transport.take_codex_transport_loss());
+        assert!(transport.drain().unwrap().is_empty());
     }
 }

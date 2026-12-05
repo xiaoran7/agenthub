@@ -359,6 +359,8 @@ fn error_events_without_a_known_shape_are_dropped_rather_than_guessed() {
 #[cfg(test)]
 mod inbound_journal_tests {
     use super::*;
+    use crate::remote_host::{ConnectMode, NativeError, RemoteAction};
+    use std::path::PathBuf;
 
     fn command(id: &str, generation: &str) -> RemoteCommand {
         RemoteCommand {
@@ -447,6 +449,91 @@ mod inbound_journal_tests {
     }
 
     #[test]
+    fn restart_after_a_native_write_before_receipt_never_runs_it_twice() {
+        struct NativeWrite(PathBuf);
+
+        impl NativeTransport for NativeWrite {
+            fn request(
+                &mut self,
+                method: &str,
+                _: Value,
+            ) -> std::result::Result<Value, NativeError> {
+                use std::io::Write;
+                assert_eq!(method, "thread/start");
+                let mut output = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.0)
+                    .unwrap();
+                writeln!(output, "synthetic native history").unwrap();
+                output.sync_all().unwrap();
+                Ok(json!({"thread": {"id": "claude_fixture-native", "status": {"type": "idle"}}}))
+            }
+
+            fn respond(&mut self, _: Value, _: Value) -> std::result::Result<(), NativeError> {
+                unreachable!()
+            }
+
+            fn drain(&mut self) -> std::result::Result<Vec<Value>, NativeError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap();
+        let history = workspace.join("fixture-native.txt");
+        let journal_path = workspace.join("fixture-remote.db");
+        let mut host =
+            NativeSessionHost::new(NativeWrite(history.clone()), vec![workspace.clone()]).unwrap();
+        let mut journal = RemoteJournal::open(&journal_path).unwrap();
+        let mut command = command("receipt-lost", host.generation());
+        let RemoteAction::Connect {
+            mode,
+            workspace_path,
+            provider_session_id,
+            agent_type,
+            ..
+        } = &mut command.command
+        else {
+            unreachable!()
+        };
+        *mode = ConnectMode::Create;
+        *workspace_path =
+            crate::privacy::workspace_id_for_path(&workspace.to_string_lossy()).into();
+        *provider_session_id = None;
+        *agent_type = Some("claude_code".into());
+
+        assert!(matches!(
+            journal.begin_inbound_command(1, &command).unwrap(),
+            BeginInboundCommand::New
+        ));
+        assert_eq!(host.handle_command(command.clone()).status, "accepted");
+        drop(host);
+        drop(journal);
+
+        let host = NativeSessionHost::new(NativeWrite(history.clone()), vec![workspace]).unwrap();
+        let journal = RemoteJournal::open(&journal_path).unwrap();
+        let mut recovered = DurableHost::new(host, journal).unwrap();
+        let receipt = recovered
+            .handle_inbound_command(1, command.clone())
+            .unwrap();
+        assert_eq!(receipt.status, "indeterminate");
+        assert_eq!(
+            receipt.code.as_deref(),
+            Some("previous_execution_unconfirmed")
+        );
+        assert_eq!(
+            recovered.handle_inbound_command(1, command).unwrap(),
+            receipt
+        );
+        assert_eq!(recovered.journal.received_command_seq().unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(history).unwrap(),
+            "synthetic native history\n"
+        );
+    }
+
+    #[test]
     fn a_different_command_inside_the_applied_range_still_fails() {
         // A mismatch the Host has already acknowledged is a real protocol
         // fault, not a rebuilt journal, and must keep fencing the transport.
@@ -457,6 +544,37 @@ mod inbound_journal_tests {
             journal.begin_inbound_command(1, &conflict),
             Err(JournalError::InvalidAck)
         ));
+    }
+
+    #[test]
+    fn receipt_replay_only_enqueues_the_durable_outcome_once() {
+        let (_dir, mut journal) = open();
+        let original = command("cmd-applied", "generation-one");
+        apply(&mut journal, 1, &original);
+        journal.replay_inbound_receipt(1, &original).unwrap();
+        assert_eq!(journal.pending(0, 10).unwrap().len(), 1);
+        journal.mark_sent_through(1).unwrap();
+        journal.acknowledge(1).unwrap();
+
+        for _ in 0..2 {
+            journal.replay_inbound_receipt(1, &original).unwrap();
+        }
+        let frames = journal.pending(1, 10).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].1["receipt_replay"], true);
+        assert_eq!(
+            frames[0].1["receipt"],
+            projected_remote_receipt(&receipt("cmd-applied"))
+        );
+        assert!(matches!(
+            journal.replay_inbound_receipt(2, &original),
+            Err(JournalError::InvalidAck)
+        ));
+        assert!(matches!(
+            journal.replay_inbound_receipt(1, &command("cmd-other", "generation-one")),
+            Err(JournalError::InvalidAck)
+        ));
+        assert_eq!(journal.received_command_seq().unwrap(), 1);
     }
 
     #[test]
@@ -544,7 +662,7 @@ mod inbound_journal_tests {
     fn journal_rejects_negative_watermark_and_inbound_resets() {
         let (_dir, mut journal) = open();
         assert!(matches!(
-            journal.reset_watermarks_and_outbox(-1),
+            journal.rebase_outbox_after_gateway_rewind(-1, &json!({"type":"ready"})),
             Err(JournalError::InvalidAck)
         ));
         assert!(matches!(
@@ -624,6 +742,538 @@ mod inbound_journal_tests {
             encoded_cmd.len() <= MAX_PROJECTED_FRAME_BYTES,
             "projected commandExecution exceeded frame cap: {}",
             encoded_cmd.len()
+        );
+    }
+
+    #[test]
+    fn mirror_snapshot_hashes_persist_and_backfill_from_local_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("journal.db");
+        let mut journal = RemoteJournal::open(&db).unwrap();
+
+        let binding_a = SessionBinding {
+            hub_session_id: "hub-a".into(),
+            provider_session_id: "antigravity_aaa".into(),
+            workspace_path: dir.path().to_path_buf(),
+            control_connected: false,
+            execution_state: ExecutionState::Unknown,
+            current_turn_id: None,
+            host_generation: "gen-1".into(),
+        };
+        let binding_b = SessionBinding {
+            hub_session_id: "hub-b".into(),
+            provider_session_id: "antigravity_bbb".into(),
+            workspace_path: dir.path().to_path_buf(),
+            control_connected: false,
+            execution_state: ExecutionState::Unknown,
+            current_turn_id: None,
+            host_generation: "gen-1".into(),
+        };
+        let items_a = json!([{"role":"user","kind":"message","content":"hi a"}]);
+        let items_b = json!([{"role":"user","kind":"message","content":"hi b"}]);
+        let payload_a = json!({
+            "type": "event",
+            "event": {
+                "kind": "history/snapshot",
+                "hub_session_id": "hub-a",
+                "raw": {"method": "history/snapshot", "params": {"items": items_a}}
+            }
+        });
+        let payload_b = json!({
+            "type": "event",
+            "event": {
+                "kind": "history/snapshot",
+                "hub_session_id": "hub-b",
+                "raw": {"method": "history/snapshot", "params": {"items": items_b}}
+            }
+        });
+
+        journal
+            .append_batch(&[
+                BatchedAppend {
+                    local: &payload_a,
+                    remote: None,
+                    bindings: std::slice::from_ref(&binding_a),
+                },
+                BatchedAppend {
+                    local: &payload_b,
+                    remote: None,
+                    bindings: std::slice::from_ref(&binding_b),
+                },
+            ])
+            .unwrap();
+
+        // Simulate upgrading an older DB where hub-b has local_events but no session_mirror_state row.
+        journal
+            .connection
+            .execute("DELETE FROM session_mirror_state WHERE hub_id='hub-b'", [])
+            .unwrap();
+
+        let hashes = journal.load_mirror_snapshot_hashes().unwrap();
+        assert_eq!(
+            hashes.get("hub-a").copied(),
+            Some(crate::collectors::json_sha256(&items_a))
+        );
+        assert_eq!(
+            hashes.get("hub-b").copied(),
+            Some(crate::collectors::json_sha256(&items_b))
+        );
+        // Backfilled row is now persisted in session_mirror_state.
+        let stored_count: i64 = journal
+            .connection
+            .query_row("SELECT COUNT(*) FROM session_mirror_state", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored_count, 2);
+    }
+
+    #[test]
+    fn detach_session_receipt_deletes_persisted_binding_and_mirror_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("journal.db");
+        let mut journal = RemoteJournal::open(&db).unwrap();
+
+        let binding = SessionBinding {
+            hub_session_id: "hub-detach".into(),
+            provider_session_id: "claude_detach-1".into(),
+            workspace_path: dir.path().to_path_buf(),
+            control_connected: false,
+            execution_state: ExecutionState::Unknown,
+            current_turn_id: None,
+            host_generation: "gen-1".into(),
+        };
+        let snap = json!({
+            "type": "event",
+            "event": {
+                "kind": "history/snapshot",
+                "hub_session_id": "hub-detach",
+                "raw": {"method": "history/snapshot", "params": {"items": [{"role":"user","kind":"message","content":"hi"}]}}
+            }
+        });
+        journal
+            .append_local(&snap, std::slice::from_ref(&binding))
+            .unwrap();
+        assert_eq!(journal.bindings().unwrap().len(), 1);
+
+        let cmd = RemoteCommand {
+            client_cmd_id: "cmd-detach-1".into(),
+            hub_session_id: "hub-detach".into(),
+            host_generation: Some("gen-1".into()),
+            command: crate::remote_host::RemoteAction::DetachSession,
+        };
+        journal.begin_inbound_command(1, &cmd).unwrap();
+        let receipt = CommandReceipt {
+            client_cmd_id: "cmd-detach-1".into(),
+            hub_session_id: "hub-detach".into(),
+            status: "accepted".into(),
+            code: None,
+            result: Some(json!({ "detached": true })),
+        };
+        journal.finish_inbound_command(1, &receipt, &[]).unwrap();
+
+        assert!(journal.bindings().unwrap().is_empty());
+        assert!(journal.load_mirror_snapshot_hashes().unwrap().is_empty());
+        let outbox = journal.pending(0, 10).unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].1["receipt"]["result"]["detached"], json!(true));
+    }
+
+    #[test]
+    fn projects_reasoning_tool_deltas_file_change_and_normalizes_array_output() {
+        let reasoning_delta = crate::remote_host::HostEvent {
+            event_id: "ev-r".into(),
+            host_generation: "gen-1".into(),
+            hub_session_id: Some("hub-1".into()),
+            provider_session_id: Some("ag-1".into()),
+            kind: "item/reasoning/delta".into(),
+            raw: json!({
+                "method": "item/reasoning/delta",
+                "params": {"itemId": "antigravity_reason:turn-1", "turnId": "turn-1", "delta": "先检查配置"}
+            }),
+            binding: None,
+            approval_id: None,
+            approval: None,
+            question_id: None,
+            question: None,
+        };
+        let proj_r = projected_remote_event(&reasoning_delta).unwrap();
+        assert_eq!(
+            proj_r["event"]["raw"]["params"],
+            json!({"itemId": "antigravity_reason:turn-1", "turnId": "turn-1", "delta": "先检查配置"})
+        );
+
+        let file_change = crate::remote_host::HostEvent {
+            event_id: "ev-f".into(),
+            host_generation: "gen-1".into(),
+            hub_session_id: Some("hub-1".into()),
+            provider_session_id: Some("ag-1".into()),
+            kind: "item/completed".into(),
+            raw: json!({
+                "method": "item/completed",
+                "params": {
+                    "item": {
+                        "id": "fc-1",
+                        "type": "fileChange",
+                        "path": "src/app.ts",
+                        "status": "completed",
+                        "diff": "+ok"
+                    }
+                }
+            }),
+            binding: None,
+            approval_id: None,
+            approval: None,
+            question_id: None,
+            question: None,
+        };
+        let proj_f = projected_remote_event(&file_change).unwrap();
+        assert_eq!(
+            proj_f["event"]["raw"]["params"]["item"]["type"],
+            "fileChange"
+        );
+        assert_eq!(proj_f["event"]["raw"]["params"]["item"]["diff"], "+ok");
+
+        let cmd_arr = crate::remote_host::HostEvent {
+            event_id: "ev-c".into(),
+            host_generation: "gen-1".into(),
+            hub_session_id: Some("hub-1".into()),
+            provider_session_id: Some("ag-1".into()),
+            kind: "item/completed".into(),
+            raw: json!({
+                "method": "item/completed",
+                "params": {
+                    "item": {
+                        "id": "cmd-1",
+                        "type": "commandExecution",
+                        "command": ["git", "status"],
+                        "output": [{"text": "clean"}],
+                        "toolName": "Bash",
+                        "exitCode": 0
+                    }
+                }
+            }),
+            binding: None,
+            approval_id: None,
+            approval: None,
+            question_id: None,
+            question: None,
+        };
+        let proj_c = projected_remote_event(&cmd_arr).unwrap();
+        let item = &proj_c["event"]["raw"]["params"]["item"];
+        assert_eq!(item["command"], json!("git status"));
+        assert_eq!(item["output"], json!("clean"));
+        assert_eq!(item["toolName"], json!("Bash"));
+        assert_eq!(item["exitCode"], json!(0));
+    }
+
+    #[test]
+    fn quarantine_poison_outbox_frame_strips_raw_then_replaces_without_dropping_receipts() {
+        let (_dir, mut journal) = open();
+        journal
+            .enqueue_remote(&json!({
+                "type": "event",
+                "event": {
+                    "event_id": "ev-poison",
+                    "host_generation": "gen-1",
+                    "kind": "item/completed",
+                    "raw": {"params": {"bad": true}}
+                }
+            }))
+            .unwrap();
+        journal
+            .enqueue_remote(&json!({
+                "type": "receipt",
+                "receipt": {
+                    "client_cmd_id": "cmd-1",
+                    "hub_session_id": "hub-1",
+                    "status": "accepted",
+                    "code": null,
+                    "result": null
+                }
+            }))
+            .unwrap();
+
+        // First quarantine strips `raw` while preserving event metadata.
+        assert!(
+            journal
+                .quarantine_poison_outbox_frame(1, "invalid_event")
+                .unwrap()
+        );
+        let rows = journal.pending(0, 10).unwrap();
+        assert_eq!(rows[0].0, 1);
+        assert!(rows[0].1["event"].get("raw").is_none());
+        assert_eq!(rows[0].1["event"]["event_id"], json!("ev-poison"));
+
+        // Second quarantine replaces raw-less poison event with safe marker.
+        assert!(
+            journal
+                .quarantine_poison_outbox_frame(1, "invalid_event")
+                .unwrap()
+        );
+        let rows2 = journal.pending(0, 10).unwrap();
+        assert_eq!(rows2[0].1["event"]["kind"], json!("outbox/quarantined"));
+
+        assert!(
+            !journal
+                .quarantine_poison_outbox_frame(2, "unknown_command_receipt")
+                .unwrap()
+        );
+        let rows3 = journal.pending(0, 10).unwrap();
+        assert_eq!(rows3[1].1["type"], json!("receipt"));
+    }
+
+    #[test]
+    fn orphan_receipt_can_be_replaced_on_wire_and_replayed_from_the_journal() {
+        let (_dir, mut journal) = open();
+        let command = command("cmd-orphaned", "generation-one");
+        let receipt = receipt("cmd-orphaned");
+        journal.begin_inbound_command(1, &command).unwrap();
+        let seq = journal.finish_inbound_command(1, &receipt, &[]).unwrap();
+        assert!(
+            !journal
+                .quarantine_poison_outbox_frame(seq, "invalid_receipt")
+                .unwrap()
+        );
+        assert!(
+            journal
+                .quarantine_poison_outbox_frame(seq, "unknown_command_receipt")
+                .unwrap()
+        );
+        let pending = journal.pending(0, 10).unwrap();
+        assert_eq!(pending[0].0, seq);
+        assert_eq!(pending[0].1["event"]["kind"], "outbox/quarantined");
+        journal.reset_inbound_command_seq(0).unwrap();
+        let BeginInboundCommand::CompleteExisting(recovered) =
+            journal.begin_inbound_command(1, &command).unwrap()
+        else {
+            panic!("retry must recover the stored receipt");
+        };
+        assert_eq!(json!(recovered), json!(receipt));
+    }
+
+    #[test]
+    fn projects_tool_call_started_and_completed_items() {
+        let mk = |kind: &str, item: serde_json::Value| crate::remote_host::HostEvent {
+            event_id: format!("ev-{kind}"),
+            host_generation: "gen-1".into(),
+            hub_session_id: Some("hub-1".into()),
+            provider_session_id: Some("ag-1".into()),
+            kind: kind.into(),
+            raw: json!({"method": kind, "params": {"item": item}}),
+            binding: None,
+            approval_id: None,
+            approval: None,
+            question_id: None,
+            question: None,
+        };
+        let started = projected_remote_event(&mk(
+            "item/started",
+            json!({
+                "id": "agy_tool_1_0",
+                "type": "toolCall",
+                "name": "view_file",
+                "tool": "view_file",
+                "input": "index.html",
+                "status": "running"
+            }),
+        ))
+        .unwrap();
+        assert_eq!(
+            started["event"]["raw"]["params"]["item"]["type"],
+            json!("toolCall")
+        );
+        assert_eq!(
+            started["event"]["raw"]["params"]["item"]["name"],
+            json!("view_file")
+        );
+        assert_eq!(
+            started["event"]["raw"]["params"]["item"]["input"],
+            json!("index.html")
+        );
+
+        let completed = projected_remote_event(&mk(
+            "item/completed",
+            json!({
+                "id": "agy_tool_1_0",
+                "type": "toolCall",
+                "name": "view_file",
+                "tool": "view_file",
+                "input": "index.html",
+                "output": "<!doctype html>",
+                "status": "completed"
+            }),
+        ))
+        .unwrap();
+        assert_eq!(
+            completed["event"]["raw"]["params"]["item"]["type"],
+            json!("toolCall")
+        );
+        assert_eq!(
+            completed["event"]["raw"]["params"]["item"]["output"],
+            json!("<!doctype html>")
+        );
+        assert_eq!(
+            completed["event"]["raw"]["params"]["item"]["status"],
+            json!("completed")
+        );
+    }
+
+    fn snapshot_event(hub_id: &str, text: &str) -> Value {
+        json!({
+            "type": "event",
+            "event": {
+                "kind": "history/snapshot",
+                "hub_session_id": hub_id,
+                "raw": {
+                    "method": "history/snapshot",
+                    "params": {
+                        "items": [{"role": "assistant", "kind": "message", "text": text}]
+                    }
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn repeated_history_snapshots_deduplicate_per_session_in_local_events() {
+        let (_dir, mut journal) = open();
+        let big = "a".repeat(8 * 1024);
+        for i in 0..10 {
+            journal
+                .append_local(&snapshot_event("hub-a", &format!("{i}:{big}")), &[])
+                .unwrap();
+        }
+        journal
+            .append_local(&snapshot_event("hub-b", &format!("b:{big}")), &[])
+            .unwrap();
+
+        let count: i64 = journal
+            .connection
+            .query_row("SELECT COUNT(*) FROM local_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            count, 2,
+            "only one latest history/snapshot should be retained per session"
+        );
+        let tracked: i64 = journal
+            .connection
+            .query_row(
+                "SELECT total_bytes FROM local_event_stats WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let actual: i64 = journal
+            .connection
+            .query_row(
+                "SELECT COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) FROM local_events",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tracked, actual);
+    }
+
+    #[test]
+    fn local_events_byte_cap_trims_oldest_rows_and_triggers_snapshot_required() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("capped.db");
+        let mut journal =
+            RemoteJournal::open_with_retention_limits(&db, 10_000, 12 * 1024).unwrap();
+        let blob = "x".repeat(4 * 1024);
+        for i in 0..8 {
+            journal
+                .append_local(&json!({"type": "event", "seq": i, "blob": blob}), &[])
+                .unwrap();
+        }
+        let actual_bytes: i64 = journal
+            .connection
+            .query_row(
+                "SELECT COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) FROM local_events",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            actual_bytes <= 12 * 1024,
+            "local_events should obey byte budget, got {actual_bytes}"
+        );
+        assert!(matches!(
+            journal.events_after(1, 32).unwrap(),
+            EventsAfter::SnapshotRequired { .. }
+        ));
+
+        // Even a single oversized event (> budget) is retained as the newest row.
+        let giant = "z".repeat(20 * 1024);
+        let latest = journal
+            .append_local(&json!({"type": "event", "giant": giant}), &[])
+            .unwrap();
+        let count: i64 = journal
+            .connection
+            .query_row("SELECT COUNT(*) FROM local_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(journal.latest_event_cursor().unwrap(), latest);
+    }
+
+    #[test]
+    fn startup_compacts_oversized_legacy_local_events_and_reclaims_disk_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("legacy_bloated.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE remote_commands (cmd_id TEXT PRIMARY KEY, command_json TEXT NOT NULL, receipt_json TEXT);
+                 CREATE TABLE remote_sessions (hub_id TEXT PRIMARY KEY, native_id TEXT NOT NULL UNIQUE, binding_json TEXT NOT NULL);
+                 CREATE TABLE remote_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, payload_json TEXT NOT NULL);
+                 CREATE TABLE local_events (cursor INTEGER PRIMARY KEY AUTOINCREMENT, payload_json TEXT NOT NULL);
+                 CREATE TABLE remote_watermarks (singleton INTEGER PRIMARY KEY CHECK(singleton=1), sent INTEGER NOT NULL, acked INTEGER NOT NULL);
+                 INSERT INTO remote_watermarks VALUES (1,0,0);
+                 CREATE TABLE remote_inbound (singleton INTEGER PRIMARY KEY CHECK(singleton=1), received INTEGER NOT NULL);
+                 INSERT INTO remote_inbound VALUES (1,0);
+                 CREATE TABLE remote_inbound_commands (seq INTEGER PRIMARY KEY, cmd_id TEXT NOT NULL, command_json TEXT NOT NULL);
+                 CREATE TABLE remote_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), device_id TEXT NOT NULL, server TEXT NOT NULL);",
+            )
+            .unwrap();
+            let big = "m".repeat(32 * 1024);
+            let tx = conn.unchecked_transaction().unwrap();
+            for i in 0..40 {
+                let ev = snapshot_event("hub-legacy", &format!("{i}:{big}"));
+                tx.execute(
+                    "INSERT INTO local_events(payload_json) VALUES (?1)",
+                    [serde_json::to_string(&ev).unwrap()],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+        }
+        let size_before = std::fs::metadata(&db).unwrap().len();
+        assert!(
+            size_before > 1_000_000,
+            "legacy db should be > 1 MiB before compaction"
+        );
+
+        let journal = RemoteJournal::open_with_retention_limits(&db, 10_000, 128 * 1024).unwrap();
+        let quick_check: String = journal
+            .connection
+            .query_row("PRAGMA quick_check;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(quick_check, "ok");
+        let count: i64 = journal
+            .connection
+            .query_row("SELECT COUNT(*) FROM local_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(journal);
+
+        let size_after = std::fs::metadata(&db).unwrap().len();
+        assert!(
+            size_after < size_before / 4,
+            "compacted db should shrink substantially: before={size_before}, after={size_after}"
         );
     }
 }

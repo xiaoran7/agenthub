@@ -1,4 +1,8 @@
-import type { DiscoveryCandidate, RemoteEvent } from "./remote-types";
+import type {
+  DiscoveryCandidate,
+  RemoteCommandRecord,
+  RemoteEvent,
+} from "./remote-types";
 
 const REDACTED_PATH = "[local_path_redacted]";
 
@@ -7,13 +11,24 @@ const REDACTED_PATH = "[local_path_redacted]";
  *
  * `neededUserRows` is an absolute threshold fixed when the prompt is sent: the
  * transcript must carry at least this many user rows before this prompt counts
- * as absorbed.
+ * as absorbed. Prompts created while `seeded === false` mark `createdUnseeded`
+ * so their row threshold can rebase once the initial history snapshot lands.
  */
 export interface OptimisticPrompt {
   id: string;
   text: string;
   createdAt: number;
   neededUserRows: number;
+  createdUnseeded?: boolean | undefined;
+}
+
+export interface OptimisticSettlementOptions {
+  /** Whether the initial session detail + history fetch has completed. */
+  seeded?: boolean | undefined;
+  /** Latest session command records from `detail.commands`. */
+  commands?: readonly RemoteCommandRecord[] | undefined;
+  /** Currently rendered transcript item IDs (e.g. unanswered `client_cmd_id`). */
+  renderedItemIds?: ReadonlySet<string> | undefined;
 }
 
 /** Past this an unconfirmed prompt is a ghost, not a pending send. */
@@ -36,22 +51,75 @@ export function nextOptimisticPromptNeeded(
   return Math.max(head, behindQueue);
 }
 
+function hasCommandObservedPrompt(
+  promptId: string,
+  commands?: readonly RemoteCommandRecord[],
+  renderedItemIds?: ReadonlySet<string>,
+): boolean {
+  if (renderedItemIds?.has(promptId)) return true;
+  if (!commands || commands.length === 0) return false;
+  const match = commands.find((c) => c.command.client_cmd_id === promptId);
+  if (!match) return false;
+  if (match.receipt !== null && match.receipt.status !== "accepted") {
+    return true;
+  }
+  return match.receipt?.status === "accepted";
+}
+
+export function rebaseOptimisticPromptsAfterSeed(
+  prompts: OptimisticPrompt[],
+  seededUserRowCount: number,
+): OptimisticPrompt[] {
+  let changed = false;
+  let unseededOffset = 0;
+  const next = prompts.map((prompt) => {
+    if (!prompt.createdUnseeded) return prompt;
+    unseededOffset += 1;
+    const rebasedNeeded = Math.max(
+      prompt.neededUserRows,
+      seededUserRowCount + unseededOffset,
+    );
+    changed = true;
+    return {
+      ...prompt,
+      neededUserRows: rebasedNeeded,
+      createdUnseeded: false,
+    };
+  });
+  return changed ? next : prompts;
+}
+
 export function pendingOptimisticPrompts(
   prompts: OptimisticPrompt[],
   userItems: Array<{ kind: string }>,
+  options?: OptimisticSettlementOptions,
 ): OptimisticPrompt[] {
+  const seeded = options?.seeded ?? true;
   const userRowCount = userItems.filter((item) => item.kind === "user").length;
-  return prompts.filter(
-    (prompt) => !optimisticPromptLanded(prompt.neededUserRows, userRowCount),
-  );
+  return prompts.filter((prompt) => {
+    if (
+      hasCommandObservedPrompt(
+        prompt.id,
+        options?.commands,
+        options?.renderedItemIds,
+      )
+    ) {
+      return false;
+    }
+    if (!seeded || prompt.createdUnseeded) {
+      return true;
+    }
+    return !optimisticPromptLanded(prompt.neededUserRows, userRowCount);
+  });
 }
 
 export function pruneOptimisticPrompts(
   prompts: OptimisticPrompt[],
   userItems: Array<{ kind: string }>,
   now: number,
+  options?: OptimisticSettlementOptions,
 ): { visible: OptimisticPrompt[]; kept: OptimisticPrompt[] } {
-  const kept = pendingOptimisticPrompts(prompts, userItems).filter(
+  const kept = pendingOptimisticPrompts(prompts, userItems, options).filter(
     (prompt) => now - prompt.createdAt <= OPTIMISTIC_PROMPT_TTL_MS,
   );
   return { visible: kept, kept };
@@ -204,6 +272,7 @@ export async function remoteRequest<T>(
   timeoutMs = 25000,
   userId?: string,
   externalSignal?: AbortSignal,
+  priority?: "high" | "low" | "auto",
 ): Promise<T> {
   const controller = new AbortController();
   let timedOut = false;
@@ -232,8 +301,9 @@ export async function remoteRequest<T>(
           : { "x-user-id": userId }),
       },
       signal: controller.signal,
+      ...(priority ? { priority } : {}),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    } as RequestInit);
     rawText = await response.text();
   } catch (err) {
     if (timedOut) {
@@ -340,6 +410,23 @@ export function remoteError(error: unknown): string {
     acp_session_not_found: "本机找不到这个 ACP 会话。",
     antigravity_not_available: "本机没有可用的 Antigravity 客户端或后台服务。",
     antigravity_session_not_found: "本机找不到这个 Antigravity 会话。",
+    fs_action_timeout: "读取电脑目录超时，请稍后重试。",
+    invalid_fs_path: "目录路径格式无效。",
+    invalid_fs_prefix: "目录筛选前缀无效。",
+    invalid_folder_name: "文件夹名称包含非法字符或系统保留名。",
+    folder_already_exists: "同名文件夹已存在。",
+    path_not_found: "目标目录不存在或已被移动。",
+    not_a_directory: "所选路径不是文件夹。",
+    permission_denied: "电脑端无权限访问该目录。",
+    workspace_path_forbidden: "该系统敏感目录不允许作为工作区。",
+    fs_busy: "电脑端正在处理其他目录请求，请稍候重试。",
+    connection_replaced: "电脑端连接正在重连，请稍候重试。",
+    insights_action_timeout: "读取电脑用量或能力超时，请稍后重试。",
+    insights_permission_denied: "当前账号角色无权查看该电脑的用量与能力配置。",
+    insights_busy: "电脑端正在汇总用量与能力，请稍候重试。",
+    usage_indexing: "电脑正在整理历史用量，请稍后刷新。",
+    invalid_insights_result: "电脑端返回的洞察数据格式无效。",
+    invalid_usage_period: "不支持的统计周期。",
   };
   return (
     messages[error instanceof Error ? error.message : ""] ??

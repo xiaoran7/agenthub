@@ -76,7 +76,7 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
         </span>
         <div>
           <h3 id="audit-settings">审计记录</h3>
-          <p>追踪账户安全、订阅和当前工作区的管理动作。</p>
+          <p>追踪账户安全与当前工作区的管理动作。</p>
         </div>
         <div className="audit-scope-switch" aria-label="审计范围">
           {(["account", "workspace"] as const).map((scope) => (

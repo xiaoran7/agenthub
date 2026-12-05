@@ -224,6 +224,53 @@ pub(crate) fn find_executable(name: &str, relative_hints: &[&str]) -> (bool, Opt
     found
 }
 
+/// Resolves the Claude Code CLI executable, combining standard `PATH`/npm lookup
+/// with provider-managed desktop/MSIX installs (e.g. Windows Store Claude Desktop
+/// `claude-code/<version>/claude.exe`) without spawning a child process.
+pub(crate) fn find_claude_executable() -> (bool, Option<String>) {
+    let hints: &[&str] = &[r"AppData\Roaming\npm\claude.cmd", r".local\bin\claude"];
+    let direct = find_executable("claude", hints);
+    if direct.0 {
+        return direct;
+    }
+    let mut best: Option<(Option<crate::agent_binary::AgentCliVersion>, PathBuf)> = None;
+    for candidate in crate::agent_binary::claude_candidates().candidates() {
+        if !candidate.path.is_file() {
+            continue;
+        }
+        let ver = candidate
+            .path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .and_then(crate::agent_binary::AgentCliVersion::parse);
+        let replace = match &best {
+            None => true,
+            Some((best_ver, _)) => ver > *best_ver,
+        };
+        if replace {
+            best = Some((ver, candidate.path.clone()));
+        }
+    }
+    let found = match best {
+        Some((_, path)) => (true, Some(path.to_string_lossy().to_string())),
+        None => (false, None),
+    };
+    if found.0
+        && let Ok(mut guard) = executable_cache().write()
+    {
+        guard.insert("claude".to_string(), (Instant::now(), found.clone()));
+    }
+    found
+}
+
+pub(crate) fn find_codex_executable() -> (bool, Option<String>) {
+    find_executable(
+        "codex",
+        &[r"AppData\Roaming\npm\codex.cmd", r".local\bin\codex"],
+    )
+}
+
 fn find_executable_in_paths(
     name: &str,
     paths: impl IntoIterator<Item = PathBuf>,

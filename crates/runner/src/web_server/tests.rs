@@ -224,6 +224,23 @@ fn test_parse_path_and_query() {
     assert!(query_empty.is_empty());
 }
 
+const TEST_AUTH_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn test_web_config(port: u16, token: Option<&str>) -> (tempfile::TempDir, WebServerConfig) {
+    let dir = tempfile::tempdir().expect("tempdir for web server test");
+    let cfg = WebServerConfig {
+        port,
+        open_browser: false,
+        identity_path: dir.path().join("runner-identity.json"),
+        auth_token: token.map(str::to_owned),
+    };
+    (dir, cfg)
+}
+
+fn bearer_header() -> String {
+    format!("Bearer {TEST_AUTH_TOKEN}")
+}
+
 fn extract_csrf_from_root(root_html: &str) -> String {
     let marker = r#"<script id="app-layout-data" type="application/json">"#;
     let start = root_html.find(marker).expect("AppLayout in html") + marker.len();
@@ -240,18 +257,15 @@ fn extract_csrf_from_root(root_html: &str) -> String {
 fn test_web_server_serves_html_and_api() {
     let stopped = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(MockHandler);
-
-    let config = WebServerConfig {
-        port: 14200,
-        open_browser: false,
-        identity_path: crate::device_name::default_identity_path(),
-    };
+    let (_tmp, config) = test_web_config(0, Some(TEST_AUTH_TOKEN));
 
     let bound_port = serve(config, handler, stopped.clone()).expect("server should bind");
+    let bearer = bearer_header();
 
     // 测试请求 /api/status
     let url = format!("http://127.0.0.1:{}/api/status", bound_port);
     let resp = ureq::get(&url)
+        .header("Authorization", &bearer)
         .call()
         .expect("should connect to web server");
     assert_eq!(resp.status().as_u16(), 200);
@@ -259,6 +273,7 @@ fn test_web_server_serves_html_and_api() {
     // 测试请求 / 返回内置 HTML
     let root_url = format!("http://127.0.0.1:{}/", bound_port);
     let mut root_resp = ureq::get(&root_url)
+        .header("Authorization", &bearer)
         .call()
         .expect("should connect to root html");
     assert_eq!(root_resp.status().as_u16(), 200);
@@ -268,13 +283,15 @@ fn test_web_server_serves_html_and_api() {
     // 测试 GET /api/capabilities
     let cap_url = format!("http://127.0.0.1:{}/api/capabilities", bound_port);
     let cap_resp = ureq::get(&cap_url)
+        .header("Authorization", &bearer)
         .call()
         .expect("should connect to /api/capabilities");
     assert_eq!(cap_resp.status().as_u16(), 200);
 
-    // 测试 POST /api/capabilities/sync (需携带 CSRF + JSON Content-Type)
+    // 测试 POST /api/capabilities/sync (需携带鉴权 + CSRF + JSON Content-Type)
     let sync_url = format!("http://127.0.0.1:{}/api/capabilities/sync", bound_port);
     let sync_resp = ureq::post(&sync_url)
+        .header("Authorization", &bearer)
         .header("X-AgentHub-Csrf", &csrf)
         .content_type("application/json")
         .send("{}")
@@ -294,11 +311,7 @@ fn the_change_stream_answers_with_events_and_follows_publishes() {
 
     let stopped = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(MockHandler);
-    let config = WebServerConfig {
-        port: 14400,
-        open_browser: false,
-        identity_path: crate::device_name::default_identity_path(),
-    };
+    let (_tmp, config) = test_web_config(0, Some(TEST_AUTH_TOKEN));
     let port = serve(config, handler, stopped.clone()).expect("server should bind");
 
     let mut stream =
@@ -306,9 +319,12 @@ fn the_change_stream_answers_with_events_and_follows_publishes() {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    stream
-        .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        .unwrap();
+    write!(
+        stream,
+        "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {}\r\n\r\n",
+        bearer_header()
+    )
+    .unwrap();
 
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -378,13 +394,10 @@ fn the_change_stream_answers_with_events_and_follows_publishes() {
 fn a_foreign_origin_cannot_post_to_the_daemon() {
     let stopped = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(MockHandler);
-    let config = WebServerConfig {
-        port: 14300,
-        open_browser: false,
-        identity_path: crate::device_name::default_identity_path(),
-    };
+    let (_tmp, config) = test_web_config(0, Some(TEST_AUTH_TOKEN));
     let port = serve(config, handler, stopped.clone()).expect("server should bind");
     let url = format!("http://127.0.0.1:{}/api/capabilities/sync", port);
+    let bearer = bearer_header();
 
     let agent = ureq::Agent::config_builder()
         .max_idle_connections(0)
@@ -413,6 +426,7 @@ fn a_foreign_origin_cannot_post_to_the_daemon() {
 
     let root_html = agent
         .get(&format!("http://127.0.0.1:{port}/"))
+        .header("Authorization", &bearer)
         .call()
         .unwrap()
         .body_mut()
@@ -420,10 +434,11 @@ fn a_foreign_origin_cannot_post_to_the_daemon() {
         .unwrap();
     let csrf = extract_csrf_from_root(&root_html);
 
-    // the console's own origin, and a caller that sends no origin at all (with CSRF + JSON)
+    // the console's own origin, and a caller that sends no origin at all (with auth + CSRF + JSON)
     for origin in [Some(format!("http://127.0.0.1:{port}")), None] {
         let mut req = agent
             .post(&url)
+            .header("Authorization", &bearer)
             .header("X-AgentHub-Csrf", &csrf)
             .content_type("application/json");
         if let Some(origin) = origin {
@@ -436,6 +451,7 @@ fn a_foreign_origin_cannot_post_to_the_daemon() {
     // Missing CSRF token or wrong Content-Type must be rejected before routing
     let missing_csrf = agent
         .post(&url)
+        .header("Authorization", &bearer)
         .header("Origin", &format!("http://127.0.0.1:{port}"))
         .content_type("application/json")
         .send("{}");
@@ -443,6 +459,7 @@ fn a_foreign_origin_cannot_post_to_the_daemon() {
 
     let wrong_ct = agent
         .post(&url)
+        .header("Authorization", &bearer)
         .header("Origin", &format!("http://127.0.0.1:{port}"))
         .header("X-AgentHub-Csrf", &csrf)
         .content_type("text/plain")
@@ -452,12 +469,14 @@ fn a_foreign_origin_cannot_post_to_the_daemon() {
     // DNS rebinding Host or cross-site Sec-Fetch-Site must be blocked
     let rebind_host = agent
         .get(&format!("http://127.0.0.1:{port}/api/status"))
+        .header("Authorization", &bearer)
         .header("Host", "evil.example:4200")
         .call();
     assert!(matches!(rebind_host, Err(ureq::Error::StatusCode(403))));
 
     let cross_fetch = agent
         .get(&format!("http://127.0.0.1:{port}/api/status"))
+        .header("Authorization", &bearer)
         .header("Sec-Fetch-Site", "cross-site")
         .call();
     assert!(matches!(cross_fetch, Err(ureq::Error::StatusCode(403))));
@@ -487,16 +506,14 @@ fn cached_agent_installations_exposes_antigravity_slot() {
 fn plugin_routes_expose_local_state_and_validate_inputs() {
     let stopped = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(MockHandler);
-    let config = WebServerConfig {
-        port: 14321,
-        open_browser: false,
-        identity_path: crate::device_name::default_identity_path(),
-    };
+    let (_tmp, config) = test_web_config(0, Some(TEST_AUTH_TOKEN));
     let port = serve(config, handler, stopped.clone()).expect("server should bind");
     let agent = ureq::Agent::new_with_defaults();
+    let bearer = bearer_header();
 
     let list_resp: serde_json::Value = agent
         .get(&format!("http://127.0.0.1:{port}/api/plugins"))
+        .header("Authorization", &bearer)
         .call()
         .expect("/api/plugins should respond")
         .body_mut()
@@ -510,6 +527,7 @@ fn plugin_routes_expose_local_state_and_validate_inputs() {
         .get(&format!(
             "http://127.0.0.1:{port}/api/plugins/icon/nonexistent-plugin"
         ))
+        .header("Authorization", &bearer)
         .call();
     assert!(matches!(missing_icon, Err(ureq::Error::StatusCode(404))));
 
@@ -543,11 +561,7 @@ fn plugin_routes_expose_local_state_and_validate_inputs() {
 fn oversized_content_length_returns_413_without_oom() {
     let stopped = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(MockHandler);
-    let config = WebServerConfig {
-        port: 14320,
-        open_browser: false,
-        identity_path: crate::device_name::default_identity_path(),
-    };
+    let (_tmp, config) = test_web_config(0, Some(TEST_AUTH_TOKEN));
     let port = serve(config, handler, stopped.clone()).expect("server should bind");
 
     let mut conn = TcpStream::connect(("127.0.0.1", port)).expect("connect");
@@ -600,11 +614,7 @@ fn cursor_paginated_events_endpoint_returns_json_instead_of_sse() {
             code: "not_implemented".into(),
         },
     });
-    let config = WebServerConfig {
-        port: 14325,
-        open_browser: false,
-        identity_path: crate::device_name::default_identity_path(),
-    };
+    let (_tmp, config) = test_web_config(0, Some(TEST_AUTH_TOKEN));
     let port = serve(config, handler, stopped.clone()).expect("server should bind");
     let agent = ureq::Agent::new_with_defaults();
 
@@ -612,6 +622,7 @@ fn cursor_paginated_events_endpoint_returns_json_instead_of_sse() {
         .get(&format!(
             "http://127.0.0.1:{port}/api/events?after=42&limit=10"
         ))
+        .header("Authorization", &bearer_header())
         .header("Accept", "application/json")
         .call()
         .expect("cursor events request should succeed");
@@ -687,11 +698,7 @@ fn dashboard_cache_clears_ghost_sessions_once_store_is_ready_and_empty() {
 fn http_server_rejects_duplicate_security_headers_and_enforces_slowloris_deadline() {
     let stopped = Arc::new(AtomicBool::new(false));
     let handler: Arc<dyn DaemonRequestHandler> = Arc::new(MockHandler);
-    let config = WebServerConfig {
-        port: 14326,
-        open_browser: false,
-        identity_path: crate::device_name::default_identity_path(),
-    };
+    let (_tmp, config) = test_web_config(0, Some(TEST_AUTH_TOKEN));
     let port = serve(config, handler, stopped.clone()).expect("server should bind");
 
     // Duplicate `Host` header must be rejected with 400 Bad Request.
@@ -752,4 +759,275 @@ fn http_server_rejects_duplicate_security_headers_and_enforces_slowloris_deadlin
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     assert!(start.elapsed() < Duration::from_secs(2));
     let _ = client_thread.join();
+}
+
+#[test]
+fn unauthenticated_requests_are_rejected_and_root_hides_csrf() {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let handler: Arc<dyn DaemonRequestHandler> = Arc::new(MockHandler);
+    let (tmp, config) = test_web_config(0, None);
+    let port = serve(config, handler, stopped.clone()).expect("server should bind");
+
+    let token_path = tmp.path().join("local-web.token");
+    let persisted = std::fs::read_to_string(&token_path)
+        .expect("local-web.token should be written beside identity_path");
+    assert_eq!(persisted.trim().len(), 64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&token_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "local-web.token must be 0600 on Unix");
+    }
+
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+
+    for path in [
+        "/api/status",
+        "/api/conversation?session_id=abc&agent=claude",
+        "/api/events",
+    ] {
+        let mut res = agent
+            .get(&format!("http://127.0.0.1:{port}{path}"))
+            .call()
+            .unwrap();
+        assert_eq!(
+            res.status().as_u16(),
+            401,
+            "{path} must return 401 without auth"
+        );
+        let json_body: serde_json::Value = res.body_mut().read_json().unwrap();
+        assert_eq!(json_body["error"], "unauthorized");
+    }
+
+    let mut shutdown_res = agent
+        .post(&format!("http://127.0.0.1:{port}/api/shutdown"))
+        .content_type("application/json")
+        .send("{}")
+        .unwrap();
+    assert_eq!(shutdown_res.status().as_u16(), 401);
+    let shutdown_json: serde_json::Value = shutdown_res.body_mut().read_json().unwrap();
+    assert_eq!(shutdown_json["error"], "unauthorized");
+    assert!(
+        !stopped.load(Ordering::Relaxed),
+        "unauthenticated shutdown must not stop daemon"
+    );
+
+    let mut root_res = agent
+        .get(&format!("http://127.0.0.1:{port}/"))
+        .call()
+        .unwrap();
+    assert_eq!(root_res.status().as_u16(), 200);
+    let root_body = root_res.body_mut().read_to_string().unwrap();
+    assert!(
+        !root_body.contains("csrfToken") && !root_body.contains("app-layout-data"),
+        "unauthenticated GET / must never leak csrfToken or dashboard layout"
+    );
+    assert!(root_body.contains("local-web.token"));
+    assert!(root_body.contains("/auth/unlock"));
+
+    // Static icons and stylesheets remain accessible for the unlock page & browser chrome.
+    for asset in ["/favicon.ico", "/icon.svg", "/dashboard.css"] {
+        let res = agent
+            .get(&format!("http://127.0.0.1:{port}{asset}"))
+            .call()
+            .unwrap();
+        assert_eq!(
+            res.status().as_u16(),
+            200,
+            "static asset {asset} should return 200"
+        );
+    }
+
+    stopped.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn bootstrap_and_unlock_set_strict_httponly_cookie_for_console_and_api() {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let handler: Arc<dyn DaemonRequestHandler> = Arc::new(MockHandler);
+    let (tmp, config) = test_web_config(0, None);
+    let port = serve(config, handler, stopped.clone()).expect("server should bind");
+    let token = std::fs::read_to_string(tmp.path().join("local-web.token"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+
+    let bad_boot = agent
+        .get(&format!(
+            "http://127.0.0.1:{port}/auth/bootstrap?token=wrong"
+        ))
+        .call()
+        .unwrap();
+    assert_eq!(bad_boot.status().as_u16(), 401);
+
+    let boot = agent
+        .get(&format!(
+            "http://127.0.0.1:{port}/auth/bootstrap?token={token}"
+        ))
+        .call()
+        .unwrap();
+    assert_eq!(boot.status().as_u16(), 302);
+    assert_eq!(
+        boot.headers().get("location").and_then(|v| v.to_str().ok()),
+        Some("/")
+    );
+    assert_eq!(
+        boot.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let set_cookie = boot
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .expect("Set-Cookie header present")
+        .to_string();
+    assert!(set_cookie.starts_with("agenthub_local_session="));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Path=/"));
+    assert!(!set_cookie.contains(&token));
+
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+    let mut authed_root = agent
+        .get(&format!("http://127.0.0.1:{port}/"))
+        .header("Cookie", &cookie_pair)
+        .call()
+        .unwrap();
+    assert_eq!(authed_root.status().as_u16(), 200);
+    let root_html = authed_root.body_mut().read_to_string().unwrap();
+    let csrf = extract_csrf_from_root(&root_html);
+
+    let status_res = agent
+        .get(&format!("http://127.0.0.1:{port}/api/status"))
+        .header("Cookie", &cookie_pair)
+        .call()
+        .unwrap();
+    assert_eq!(status_res.status().as_u16(), 200);
+
+    let sync_res = agent
+        .post(&format!("http://127.0.0.1:{port}/api/capabilities/sync"))
+        .header("Cookie", &cookie_pair)
+        .header("X-AgentHub-Csrf", &csrf)
+        .content_type("application/json")
+        .send("{}")
+        .unwrap();
+    assert_eq!(sync_res.status().as_u16(), 200);
+
+    // POST /auth/unlock JSON flow also mints the session cookie.
+    let unlock_res = agent
+        .post(&format!("http://127.0.0.1:{port}/auth/unlock"))
+        .content_type("application/json")
+        .send(&serde_json::json!({ "token": token }).to_string())
+        .unwrap();
+    assert_eq!(unlock_res.status().as_u16(), 200);
+    assert!(
+        unlock_res
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|c| c.contains("HttpOnly") && c.contains("SameSite=Strict"))
+    );
+
+    stopped.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn occupied_port_fails_closed_without_incrementing() {
+    let blocker = TcpListener::bind("127.0.0.1:0").expect("bind blocker");
+    let occupied_port = blocker.local_addr().unwrap().port();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let handler: Arc<dyn DaemonRequestHandler> = Arc::new(MockHandler);
+    let (_tmp, config) = test_web_config(occupied_port, Some(TEST_AUTH_TOKEN));
+
+    let err = serve(config, handler, stopped).expect_err("occupied port must fail closed");
+    assert!(
+        err.to_string()
+            .contains(&format!("failed_to_bind_web_server_port_{occupied_port}")),
+        "unexpected error: {err}"
+    );
+    drop(blocker);
+}
+
+#[test]
+fn explorer_select_raw_arg_quotes_commas_and_spaces_and_rejects_quotes() {
+    assert_eq!(
+        format_windows_explorer_select_raw_arg(Path::new(
+            r"C:\Users\alice\Downloads\usage, 2026 (final).csv"
+        )),
+        Some(r#"/select,"C:\Users\alice\Downloads\usage, 2026 (final).csv""#.to_string())
+    );
+    assert_eq!(
+        format_windows_explorer_select_raw_arg(Path::new(r#"C:\bad"quote\file.csv"#)),
+        None
+    );
+    assert_eq!(
+        format_windows_explorer_select_raw_arg(Path::new("C:\\bad\nline\\file.csv")),
+        None
+    );
+}
+
+#[test]
+fn dashboard_summary_share_pct_uses_net_total_denominator() {
+    let resp = crate::daemon_protocol::DaemonResponse::Discovery(json!({
+        "candidates": [
+            {
+                "provider_session_id": "s1",
+                "provider": "codex",
+                "model": "gpt-6.2-astra",
+                "input_tokens": 600_000,
+                "prompt_tokens": 50_600_000,
+                "completion_tokens": 150_000,
+                "cache_read_tokens": 50_000_000,
+                "total_tokens": 750_000,
+                "request_count": 5
+            },
+            {
+                "provider_session_id": "s2",
+                "provider": "claude_code",
+                "model": "claude-opus-4-6",
+                "input_tokens": 50_000,
+                "cache_write_tokens": 150_000,
+                "prompt_tokens": 10_200_000,
+                "completion_tokens": 50_000,
+                "cache_read_tokens": 10_000_000,
+                "total_tokens": 250_000,
+                "request_count": 3
+            }
+        ]
+    }));
+    let stats = aggregate_dashboard_sessions(&resp);
+    assert_eq!(stats.usage_summary["total_tokens"], 1_000_000);
+    let models = stats.usage_summary["models"].as_array().unwrap();
+    let model_share_sum: f64 = models
+        .iter()
+        .map(|m| m["share_pct"].as_f64().unwrap())
+        .sum();
+    assert!(
+        (model_share_sum - 100.0).abs() < 0.2,
+        "got {model_share_sum}"
+    );
+    assert_eq!(models[0]["share_pct"].as_f64().unwrap(), 75.0);
+    assert_eq!(models[1]["share_pct"].as_f64().unwrap(), 25.0);
+}
+
+#[test]
+fn dashboard_agent_tabs_use_safe_dataset_handler_and_group_aria() {
+    let js = dashboard_js_embedded();
+    assert!(js.contains("selectSessionAgent(this.dataset.agent)"));
+    assert!(!js.contains("selectSessionAgent('${safeId}')"));
+    assert!(js.contains("aria-pressed=\"${on}\""));
+    assert!(INDEX_HTML.contains("id=\"sessionAgentTabs\" role=\"group\""));
 }

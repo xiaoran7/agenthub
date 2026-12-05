@@ -15,6 +15,7 @@
   /* 品牌强调文字色：#1f6a57 在白底上对比度 6.2:1，在 #e6f5f0 浅薄荷底上 5.5:1，稳过 WCAG AA */
   --cds-clay-ink: #1f6a57;
   --cds-clay-hover: #1d5e4c; /* 森绿悬停加深态 */
+  --cds-on-clay: #ffffff; /* 品牌主色上的高对比前景 */
   --cds-clay-light: #e6f5f0; /* 极浅薄荷背景色 */
   --cds-clay-soft: rgba(38, 120, 97, 0.11);
 
@@ -132,6 +133,7 @@
   /* Qoder 林墨暗底高对比薄荷绿文字：#8ee5a1 在 #0f1110 上对比度 13.2:1 */
   --cds-clay-ink: #8ee5a1;
   --cds-clay-hover: #73cd94;
+  --cds-on-clay: #0b1710;
   --cds-clay-light: #14261c;
   --cds-clay-soft: rgba(115, 205, 148, 0.16);
 

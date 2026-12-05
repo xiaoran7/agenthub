@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { StatementSync } from "node:sqlite";
 import {
+  MAX_REMOTE_PLUGINS,
   isValidAgentType,
+  validateRemotePluginsPayload,
   type AgentPlugin,
   type PluginActionRequest,
   type PluginCapabilities,
@@ -137,25 +139,28 @@ export function normalizePluginItem(
       : obj.enabled === true
         ? "ready"
         : "idle";
-  const name =
-    typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : obj.id;
-  const displayName =
+  if (obj.id.length > 128) return null;
+  const name = (
+    typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : obj.id
+  ).slice(0, 256);
+  const displayName = (
     typeof obj.displayName === "string" && obj.displayName.trim()
       ? obj.displayName.trim()
       : typeof obj.display_name === "string" && obj.display_name.trim()
         ? obj.display_name.trim()
-        : name;
+        : name
+  ).slice(0, 256);
   const installedVersion =
     typeof obj.installedVersion === "string"
-      ? obj.installedVersion
+      ? obj.installedVersion.slice(0, 128)
       : typeof obj.installed_version === "string"
-        ? obj.installed_version
+        ? obj.installed_version.slice(0, 128)
         : undefined;
   const sessionPrefix =
     typeof obj.sessionPrefix === "string"
-      ? obj.sessionPrefix
+      ? obj.sessionPrefix.slice(0, 128)
       : typeof obj.session_prefix === "string"
-        ? obj.session_prefix
+        ? obj.session_prefix.slice(0, 128)
         : undefined;
   const rawPrefixes = obj.sessionPrefixes ?? obj.session_prefixes;
   const sessionPrefixes = Array.isArray(rawPrefixes)
@@ -163,60 +168,67 @@ export function normalizePluginItem(
         new Set(
           rawPrefixes
             .filter((p): p is string => typeof p === "string")
-            .map((p) => p.trim())
+            .map((p) => p.trim().slice(0, 128))
             .filter(Boolean),
         ),
-      )
+      ).slice(0, 32)
     : undefined;
   const binaryPath =
     typeof obj.binaryPath === "string"
-      ? obj.binaryPath
+      ? obj.binaryPath.slice(0, 2048)
       : typeof obj.binary_path === "string"
-        ? obj.binary_path
+        ? obj.binary_path.slice(0, 2048)
         : undefined;
   const sourceUrl =
     typeof obj.sourceUrl === "string"
-      ? obj.sourceUrl
+      ? obj.sourceUrl.slice(0, 2048)
       : typeof obj.source_url === "string"
-        ? obj.source_url
+        ? obj.source_url.slice(0, 2048)
         : undefined;
-  const updatedAt =
+  const updatedAt = (
     typeof obj.updatedAt === "string" && obj.updatedAt.trim()
       ? obj.updatedAt
       : typeof obj.updated_at === "string" && obj.updated_at.trim()
         ? obj.updated_at
-        : new Date().toISOString();
+        : new Date().toISOString()
+  ).slice(0, 128);
 
   return {
     id: obj.id,
     name,
     displayName,
-    category:
-      typeof obj.category === "string" && obj.category.trim()
-        ? obj.category
-        : "agent",
-    description: typeof obj.description === "string" ? obj.description : "",
-    version:
-      typeof obj.version === "string" && obj.version.trim()
-        ? obj.version
-        : "1.0.0",
+    category: (typeof obj.category === "string" && obj.category.trim()
+      ? obj.category
+      : "agent"
+    ).slice(0, 128),
+    description:
+      typeof obj.description === "string" ? obj.description.slice(0, 2048) : "",
+    version: (typeof obj.version === "string" && obj.version.trim()
+      ? obj.version
+      : "1.0.0"
+    ).slice(0, 128),
     ...(installedVersion !== undefined ? { installedVersion } : {}),
     installed: Boolean(obj.installed),
     enabled: Boolean(obj.enabled),
     runtimeStatus,
-    ...(typeof obj.error === "string" ? { error: obj.error } : {}),
+    ...(typeof obj.error === "string"
+      ? { error: obj.error.slice(0, 2048) }
+      : {}),
     ...(sessionPrefix !== undefined ? { sessionPrefix } : {}),
     ...(sessionPrefixes && sessionPrefixes.length > 0
       ? { sessionPrefixes }
       : {}),
     ...(Array.isArray(obj.aliases)
       ? {
-          aliases: obj.aliases.filter(
-            (a): a is string => typeof a === "string" && a.trim().length > 0,
-          ),
+          aliases: obj.aliases
+            .filter(
+              (a): a is string => typeof a === "string" && a.trim().length > 0,
+            )
+            .slice(0, 32)
+            .map((a) => a.slice(0, 128)),
         }
       : {}),
-    ...(typeof obj.icon === "string" ? { icon: obj.icon } : {}),
+    ...(typeof obj.icon === "string" ? { icon: obj.icon.slice(0, 2048) } : {}),
     capabilities: normalizeCapabilities(obj.capabilities),
     ...(typeof obj.available === "boolean" ? { available: obj.available } : {}),
     ...(binaryPath !== undefined ? { binaryPath } : {}),
@@ -234,6 +246,7 @@ export function normalizePluginList(
   const seen = new Set<string>();
   const out: AgentPlugin[] = [];
   for (const item of raw) {
+    if (out.length >= MAX_REMOTE_PLUGINS) break;
     const parsed = normalizePluginItem(item, runner);
     if (!parsed || seen.has(parsed.id)) continue;
     seen.add(parsed.id);
@@ -247,6 +260,11 @@ export function parsePluginStateFrame(
   runner?: string,
 ): PluginStatePayload {
   if (frame.type !== "plugin_state" || !Array.isArray(frame.plugins)) {
+    throw new RemoteStoreError("invalid_plugin_state");
+  }
+  try {
+    validateRemotePluginsPayload(frame.plugins);
+  } catch {
     throw new RemoteStoreError("invalid_plugin_state");
   }
   if (
@@ -295,21 +313,56 @@ interface PendingCommand {
   timer: ReturnType<typeof setTimeout>;
 }
 
+const MAX_PENDING_PLUGIN_PER_RUNNER = 8;
+const MAX_PENDING_PLUGIN_TOTAL = 256;
+
 export class PendingPluginCommandBroker {
   private readonly pending = new Map<string, PendingCommand>();
+  private readonly runnerCounts = new Map<string, number>();
+
+  constructor(
+    private readonly maxPerRunner: number = MAX_PENDING_PLUGIN_PER_RUNNER,
+    private readonly maxTotal: number = MAX_PENDING_PLUGIN_TOTAL,
+  ) {}
+
+  get pendingCount(): number {
+    return this.pending.size;
+  }
+
+  private removeEntry(requestId: string): PendingCommand | undefined {
+    const entry = this.pending.get(requestId);
+    if (!entry) return undefined;
+    clearTimeout(entry.timer);
+    this.pending.delete(requestId);
+    const prev = this.runnerCounts.get(entry.runner) ?? 0;
+    if (prev <= 1) this.runnerCounts.delete(entry.runner);
+    else this.runnerCounts.set(entry.runner, prev - 1);
+    return entry;
+  }
 
   register(
     requestId: string,
     runner: string,
     timeoutMs: number = 60_000,
   ): Promise<PluginStatePayload> {
+    const runnerActive = this.runnerCounts.get(runner) ?? 0;
+    if (
+      this.pending.size >= this.maxTotal ||
+      runnerActive >= this.maxPerRunner
+    ) {
+      throw new RemoteStoreError("plugin_busy");
+    }
+    if (this.pending.has(requestId)) {
+      throw new RemoteStoreError("plugin_request_conflict");
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(requestId);
+        this.removeEntry(requestId);
         reject(new RemoteStoreError("plugin_action_timeout"));
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(requestId, { runner, resolve, reject, timer });
+      this.runnerCounts.set(runner, runnerActive + 1);
     });
   }
 
@@ -317,29 +370,32 @@ export class PendingPluginCommandBroker {
     if (!state.request_id || typeof state.ok !== "boolean") {
       return false;
     }
-    const entry = this.pending.get(state.request_id);
-    if (!entry || entry.runner !== runner) {
+    const current = this.pending.get(state.request_id);
+    if (!current || current.runner !== runner) {
       return false;
     }
-    clearTimeout(entry.timer);
-    this.pending.delete(state.request_id);
-    entry.resolve(state);
+    const entry = this.removeEntry(state.request_id);
+    entry?.resolve(state);
     return true;
   }
 
   reject(requestId: string, code: string): void {
-    const entry = this.pending.get(requestId);
+    const entry = this.removeEntry(requestId);
     if (!entry) return;
-    clearTimeout(entry.timer);
-    this.pending.delete(requestId);
     entry.reject(new RemoteStoreError(code));
   }
 
   rejectForRunner(runner: string, code: string): void {
     for (const [reqId, entry] of [...this.pending.entries()]) {
       if (entry.runner !== runner) continue;
-      clearTimeout(entry.timer);
-      this.pending.delete(reqId);
+      this.removeEntry(reqId);
+      entry.reject(new RemoteStoreError(code));
+    }
+  }
+
+  rejectAll(code: string): void {
+    for (const [reqId, entry] of [...this.pending.entries()]) {
+      this.removeEntry(reqId);
       entry.reject(new RemoteStoreError(code));
     }
   }
@@ -542,20 +598,43 @@ export function registerRemotePluginRoutes<C extends PluginRouteConn>(
       }
       const requestId = `plg-${randomUUID()}`;
       const waitState = pluginBroker.register(requestId, runner);
+      let settled = false;
+      const onPrematureClose = () => {
+        if (!settled && !reply.raw.writableEnded) {
+          pluginBroker.reject(requestId, "client_disconnected");
+          waitState.catch(() => {});
+        }
+      };
+      const onReqClose = () => {
+        if (request.raw.aborted || request.raw.socket?.destroyed) {
+          onPrematureClose();
+        }
+      };
+      request.raw.once("aborted", onPrematureClose);
+      request.raw.once("close", onReqClose);
+      reply.raw.once("close", onPrematureClose);
+      let state: PluginStatePayload;
       try {
-        transmit(conn, {
-          type: "plugin_command",
-          request_id: requestId,
-          ...actionReq,
-        });
-      } catch (err) {
-        const code =
-          err instanceof RemoteStoreError ? err.code : "runner_offline";
-        pluginBroker.reject(requestId, code);
-        waitState.catch(() => {});
-        throw err;
+        try {
+          transmit(conn, {
+            type: "plugin_command",
+            request_id: requestId,
+            ...actionReq,
+          });
+        } catch (err) {
+          const code =
+            err instanceof RemoteStoreError ? err.code : "runner_offline";
+          pluginBroker.reject(requestId, code);
+          waitState.catch(() => {});
+          throw err;
+        }
+        state = await waitState;
+      } finally {
+        settled = true;
+        request.raw.off("aborted", onPrematureClose);
+        request.raw.off("close", onReqClose);
+        reply.raw.off("close", onPrematureClose);
       }
-      const state = await waitState;
       const status = state.ok === false ? 400 : 200;
       return reply.status(status).send({
         ok: state.ok !== false,
@@ -626,38 +705,53 @@ export function registerRemotePluginRoutes<C extends PluginRouteConn>(
             }
           }
         }
-        for (const c of connections.values()) {
-          if (
-            c.owner === actor.owner &&
-            c.socket.readyState === 1 &&
-            c.supportsPluginsV2
-          ) {
-            return c;
-          }
-        }
         return undefined;
       })();
       if (!targetConn) {
         throw new RemoteStoreError("runner_offline");
       }
+      await requireDevice(actor.owner, targetConn.runner);
       const requestId = `plg-${randomUUID()}`;
       const waitState = pluginBroker.register(requestId, targetConn.runner);
+      let settled = false;
+      const onPrematureClose = () => {
+        if (!settled && !reply.raw.writableEnded) {
+          pluginBroker.reject(requestId, "client_disconnected");
+          waitState.catch(() => {});
+        }
+      };
+      const onReqClose = () => {
+        if (request.raw.aborted || request.raw.socket?.destroyed) {
+          onPrematureClose();
+        }
+      };
+      request.raw.once("aborted", onPrematureClose);
+      request.raw.once("close", onReqClose);
+      reply.raw.once("close", onPrematureClose);
+      let state: PluginStatePayload;
       try {
-        transmit(targetConn, {
-          type: "plugin_command",
-          request_id: requestId,
-          action: "toggle",
-          plugin_id: id,
-          ...(enabled !== undefined ? { enabled } : {}),
-        });
-      } catch (err) {
-        const code =
-          err instanceof RemoteStoreError ? err.code : "runner_offline";
-        pluginBroker.reject(requestId, code);
-        waitState.catch(() => {});
-        throw err;
+        try {
+          transmit(targetConn, {
+            type: "plugin_command",
+            request_id: requestId,
+            action: "toggle",
+            plugin_id: id,
+            ...(enabled !== undefined ? { enabled } : {}),
+          });
+        } catch (err) {
+          const code =
+            err instanceof RemoteStoreError ? err.code : "runner_offline";
+          pluginBroker.reject(requestId, code);
+          waitState.catch(() => {});
+          throw err;
+        }
+        state = await waitState;
+      } finally {
+        settled = true;
+        request.raw.off("aborted", onPrematureClose);
+        request.raw.off("close", onReqClose);
+        reply.raw.off("close", onPrematureClose);
       }
-      const state = await waitState;
       const plugin = state.plugins.find((p) => p.id === id);
       if (state.ok === false) {
         const code = state.error?.includes("not_found") ? 404 : 400;

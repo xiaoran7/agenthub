@@ -85,7 +85,7 @@ internal fun resolveBrandIcon(
             norm.contains("codex") -> BrandIconSpec(R.drawable.ic_brand_codex)
             norm.contains("openai") -> BrandIconSpec(R.drawable.ic_brand_openai, monochrome = true)
             norm.contains("antigravity") -> BrandIconSpec(R.drawable.ic_brand_antigravity)
-            else -> BrandIconSpec(R.drawable.ic_brand_gemini)
+            else -> BrandIconSpec(R.drawable.ic_agent_platform, monochrome = true)
         }
     }
     return when (engine) {
@@ -94,7 +94,7 @@ internal fun resolveBrandIcon(
         EngineKind.CLAUDE_DESKTOP -> BrandIconSpec(R.drawable.ic_brand_claude)
         EngineKind.ANTIGRAVITY -> BrandIconSpec(R.drawable.ic_brand_antigravity)
         EngineKind.DEEPSEEK_HARNESS -> BrandIconSpec(R.drawable.ic_brand_deepseek)
-        EngineKind.PLUGIN -> BrandIconSpec(R.drawable.ic_brand_gemini)
+        EngineKind.PLUGIN -> BrandIconSpec(R.drawable.ic_agent_platform, monochrome = true)
     }
 }
 
@@ -132,13 +132,13 @@ fun AgentBrandBadge(
         modifier = modifier.size(tileSize),
         shape = RoundedCornerShape(10.dp),
         color =
-            if (selected) OrcaColors.accentBlue.copy(alpha = 0.14f)
-            else colors.surfaceVariant.copy(alpha = 0.72f),
+            if (selected) OrcaColors.bgPanel
+            else colors.surfaceVariant,
         border =
             BorderStroke(
                 width = if (selected) 1.dp else 0.75.dp,
                 color =
-                    if (selected) OrcaColors.accentBlue.copy(alpha = 0.45f)
+                    if (selected) OrcaColors.accentBlue.copy(alpha = 0.35f)
                     else OrcaColors.borderSubtle,
             ),
     ) {
@@ -152,27 +152,20 @@ fun AgentBrandBadge(
     }
 }
 
-/** Official AgentHub 3D cube brand mark for the welcome hero. */
+/** Official AgentHub 3D cube brand mark for the welcome hero, synced to the chosen app icon background. */
 @Composable
 fun AgentHubBrandMark(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
 ) {
-    Box(
-        modifier =
-            modifier
-                .size(size)
-                .clip(RoundedCornerShape(14.dp))
-                .background(OrcaColors.bgPanel),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_launcher_brand_foreground),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size * 1.18f),
-        )
-    }
+    val preset = com.agentplatform.mobile.data.AppIconManager.presetById(LocalAppIconId.current)
+    val corner = (size * 0.28f).coerceAtLeast(6.dp)
+    AppIconPreviewTile(
+        preset = preset,
+        size = size,
+        shape = RoundedCornerShape(corner),
+        modifier = modifier,
+    )
 }
 
 /** Backwards-compatible entry point delegating to real brand icons. */

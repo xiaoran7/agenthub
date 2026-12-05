@@ -1,4 +1,7 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde_json::json;
 
@@ -105,6 +108,38 @@ pub fn collect_antigravity_session_contexts_from(
         return Ok(Vec::new());
     }
 
+    let mut candidates = Vec::new();
+    for entry in read_dir_entries(&brain_dir, &program)? {
+        if !entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Some(transcript) = resolve_brain_transcript_path(&entry.path()) else {
+            continue;
+        };
+        let modified = file_modified_millis(&transcript).unwrap_or(0);
+        let session_id = entry.file_name().to_string_lossy().into_owned();
+        candidates.push((modified, session_id, transcript));
+    }
+    candidates.sort_by_key(|(modified, _, _)| std::cmp::Reverse(*modified));
+    let sessions = candidates
+        .into_iter()
+        .take(limit)
+        .map(|(_, session_id, transcript)| (session_id, transcript));
+    Ok(load_antigravity_session_contexts(home, sessions))
+}
+
+pub(crate) fn lookup_antigravity_session_context_from(
+    home: &Path,
+    session_id: &str,
+) -> Option<LocalSessionContext> {
+    let transcript = resolve_brain_session_transcript(home, session_id)?;
+    load_antigravity_session_contexts(home, [(session_id.to_owned(), transcript)]).pop()
+}
+
+fn load_antigravity_session_contexts(
+    home: &Path,
+    sessions: impl IntoIterator<Item = (String, PathBuf)>,
+) -> Vec<LocalSessionContext> {
     let user_home = infer_user_home_from_ag_root(home);
     let local_cfg = user_home
         .as_deref()
@@ -124,23 +159,8 @@ pub fn collect_antigravity_session_contexts_from(
         .unwrap_or_default();
     let db = read_antigravity_db(home, &projects_map);
 
-    let mut candidates = Vec::new();
-    for entry in read_dir_entries(&brain_dir, &program)? {
-        if !entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let Some(transcript) = resolve_brain_transcript_path(&entry.path()) else {
-            continue;
-        };
-        let modified = file_modified_millis(&transcript).unwrap_or(0);
-        candidates.push((modified, transcript, entry.file_name()));
-    }
-    candidates.sort_by_key(|(m, _, _)| std::cmp::Reverse(*m));
-    candidates.truncate(limit);
-
-    let mut contexts = Vec::with_capacity(candidates.len());
-    for (_, transcript, dir_name) in candidates {
-        let session_id = dir_name.to_string_lossy().to_string();
+    let mut contexts = Vec::new();
+    for (session_id, transcript) in sessions {
         let db_rec = db.get(&session_id);
         let metrics = read_antigravity_transcript_metrics(&transcript).unwrap_or_default();
         #[cfg(not(test))]
@@ -178,5 +198,5 @@ pub fn collect_antigravity_session_contexts_from(
         }
         contexts.push(context);
     }
-    Ok(contexts)
+    contexts
 }

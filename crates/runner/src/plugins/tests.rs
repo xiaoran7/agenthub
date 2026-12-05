@@ -979,3 +979,58 @@ fn blocks_extended_forbidden_ips_http_private_ssrf_and_deduplicates_corrupt_back
         "identical corrupt state must produce only one backup"
     );
 }
+
+#[test]
+fn concurrent_plugin_mutations_serialize_without_lost_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("concurrent_state");
+
+    let write_local_plugin = |id: &str, prefix: &str| -> String {
+        let src = dir.path().join(format!("src_{id}"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("adapter.mjs"), "console.log('ok');\n").unwrap();
+        fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "id": id,
+                "name": id,
+                "version": "1.0.0",
+                "session_prefix": prefix,
+                "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        src.to_string_lossy().to_string()
+    };
+
+    let src_one = write_local_plugin("plug_one", "pone_");
+    let src_two = write_local_plugin("plug_two", "ptwo_");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+    let mgr1 = PluginManager::with_dir(state_dir.clone());
+    let b1 = barrier.clone();
+    let t1 = std::thread::spawn(move || {
+        b1.wait();
+        mgr1.install_plugin("plug_one", Some(&src_one), true)
+            .unwrap();
+    });
+
+    let mgr2 = PluginManager::with_dir(state_dir.clone());
+    let b2 = barrier;
+    let t2 = std::thread::spawn(move || {
+        b2.wait();
+        mgr2.install_plugin("plug_two", Some(&src_two), true)
+            .unwrap();
+    });
+
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    let verify = PluginManager::with_dir(state_dir);
+    assert!(verify.get_installed("plug_one").is_some());
+    assert!(verify.get_installed("plug_two").is_some());
+    assert!(verify.is_plugin_enabled("plug_one"));
+    assert!(verify.is_plugin_enabled("plug_two"));
+}

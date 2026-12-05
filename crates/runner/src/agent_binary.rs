@@ -17,7 +17,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -150,7 +150,7 @@ impl BinaryCandidate {
 /// block forever on a wedged binary, and discovery runs on the daemon startup
 /// path, so the wait is bounded explicitly.
 pub fn probe_version(binary: &Path, timeout: Duration) -> Option<AgentCliVersion> {
-    let mut command = Command::new(binary);
+    let mut command = crate::collectors::command_for_binary(binary);
     command
         .arg("--version")
         .stdin(Stdio::null())
@@ -395,6 +395,10 @@ impl CandidateSet {
         self.candidates.is_empty()
     }
 
+    pub fn candidates(&self) -> &[BinaryCandidate] {
+        &self.candidates
+    }
+
     pub fn into_ranked(self, timeout: Duration) -> Vec<BinaryCandidate> {
         rank_candidates(self.candidates, timeout)
     }
@@ -402,9 +406,8 @@ impl CandidateSet {
 
 /// Where the managed (provider-owned) install of a Claude Code CLI lives.
 ///
-/// The layout is `<root>/claude-code/<version>/claude.exe`, so the version
-/// directory is part of the path and changes on every upgrade. Globbing for it
-/// keeps discovery working across upgrades instead of pinning one release.
+/// The layout includes a version directory and may include a build hash
+/// directory under that version.
 #[cfg(windows)]
 pub fn managed_claude_install_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -445,34 +448,38 @@ fn env_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Expands every `<root>/claude-code/*/claude[.exe]` found under the managed
-/// install roots. A malformed or absent directory yields nothing rather than
-/// an error, because a missing managed install is the normal case for a user
-/// who only has the standalone CLI.
 pub fn managed_claude_binaries() -> Vec<BinaryCandidate> {
-    let mut found = Vec::new();
-    for root in managed_claude_install_roots() {
+    managed_claude_binaries_in(&managed_claude_install_roots())
+}
+
+fn managed_claude_binaries_in(roots: &[PathBuf]) -> Vec<BinaryCandidate> {
+    let mut set = CandidateSet::new();
+    for root in roots {
         let Ok(entries) = fs::read_dir(root.join("claude-code")) else {
             continue;
         };
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        for version in entries.flatten() {
+            if !version.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            let version_dir = entry.path();
-            for name in ["claude.exe", "claude.cmd", "claude"] {
-                let candidate = version_dir.join(name);
-                if candidate.is_file() {
-                    found.push(BinaryCandidate::new(
-                        candidate,
-                        None,
-                        CandidateOrigin::ManagedInstall,
-                    ));
+            let version_dir = version.path();
+            set.push_suffixed(&version_dir, "claude", CandidateOrigin::ManagedInstall);
+            let Ok(builds) = fs::read_dir(version_dir) else {
+                continue;
+            };
+            for build in builds.flatten() {
+                let name = build.file_name();
+                if name.to_str().is_some_and(|name| {
+                    (8..=64).contains(&name.len())
+                        && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }) && build.file_type().is_ok_and(|kind| kind.is_dir())
+                {
+                    set.push_suffixed(&build.path(), "claude", CandidateOrigin::ManagedInstall);
                 }
             }
         }
     }
-    found
+    set.candidates
 }
 
 /// Builds the full candidate list for a Claude Code CLI.
@@ -557,23 +564,29 @@ impl BinaryAffinity {
         let Some(path) = Self::cache_path() else {
             return;
         };
-        if let Some(parent) = path.parent()
-            && let Err(error) = fs::create_dir_all(parent)
-            && error.kind() != std::io::ErrorKind::AlreadyExists
-        {
-            return;
+        self.persist_to(&path);
+    }
+
+    fn persist_to(&self, path: &Path) {
+        if let Ok(bytes) = serde_json::to_vec(&self.entries) {
+            let _ =
+                crate::device::write_private_file(path, &bytes, ".agent-binary-affinity-", true);
         }
-        let _ = fs::write(path, serde_json::to_vec(&self.entries).unwrap_or_default());
     }
 
     pub fn load() -> Self {
         let Some(path) = Self::cache_path() else {
             return Self::new();
         };
-        let entries = fs::read(path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default();
+        Self::load_from(&path)
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let entries =
+            crate::collectors::read_bounded_json_de(path, 4 * 1024 * 1024, "agent-binary-affinity")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
         Self { entries }
     }
 }
@@ -591,193 +604,5 @@ pub fn is_unreadable_session_failure(_program: &str, output: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_dotted_versions_from_provider_banner() {
-        assert_eq!(
-            AgentCliVersion::parse("2.1.281 (Claude Code)"),
-            Some(AgentCliVersion::new(2, 1, 281))
-        );
-        assert_eq!(
-            AgentCliVersion::parse("codex-cli 0.52.0"),
-            Some(AgentCliVersion::new(0, 52, 0))
-        );
-        assert_eq!(
-            AgentCliVersion::parse("1.2"),
-            Some(AgentCliVersion::new(1, 2, 0))
-        );
-        assert_eq!(
-            AgentCliVersion::parse("v3.4.5"),
-            Some(AgentCliVersion::new(3, 4, 5))
-        );
-    }
-
-    #[test]
-    fn rejects_unversioned_banner() {
-        assert_eq!(AgentCliVersion::parse("Claude Code"), None);
-        assert_eq!(AgentCliVersion::parse(""), None);
-    }
-
-    #[test]
-    fn newer_version_outranks_older_regardless_of_origin() {
-        let older = BinaryCandidate::new(
-            PathBuf::from("/a/claude"),
-            Some(AgentCliVersion::new(2, 1, 196)),
-            CandidateOrigin::UserInstall,
-        );
-        let newer = BinaryCandidate::new(
-            PathBuf::from("/b/claude"),
-            Some(AgentCliVersion::new(2, 1, 281)),
-            CandidateOrigin::ManagedInstall,
-        );
-        assert!(newer.rank() > older.rank());
-    }
-
-    #[test]
-    fn known_version_outranks_unknown() {
-        let known = BinaryCandidate::new(
-            PathBuf::from("/a/claude"),
-            Some(AgentCliVersion::new(1, 0, 0)),
-            CandidateOrigin::PathLookup,
-        );
-        let unknown = BinaryCandidate::new(
-            PathBuf::from("/b/claude"),
-            None,
-            CandidateOrigin::UserInstall,
-        );
-        assert!(known.rank() > unknown.rank());
-    }
-
-    #[test]
-    fn environment_override_is_used_exclusively() {
-        let mut set = CandidateSet::new();
-        set.push_override(PathBuf::from("/pinned/claude"));
-        set.push(
-            PathBuf::from("/other/claude"),
-            CandidateOrigin::ManagedInstall,
-        );
-        let ranked = set.into_ranked(Duration::from_millis(1));
-        assert_eq!(
-            ranked.len(),
-            1,
-            "override must suppress every other candidate"
-        );
-        assert_eq!(ranked[0].path, PathBuf::from("/pinned/claude"));
-    }
-
-    #[test]
-    fn only_first_override_survives() {
-        let mut set = CandidateSet::new();
-        set.push_override(PathBuf::from("/first/claude"));
-        set.push_override(PathBuf::from("/second/claude"));
-        let ranked = set.into_ranked(Duration::from_millis(1));
-        assert_eq!(ranked[0].path, PathBuf::from("/first/claude"));
-    }
-
-    #[test]
-    fn affinity_returns_recorded_binary_only_when_still_present() {
-        let mut affinity = BinaryAffinity::new();
-        affinity
-            .entries
-            .insert("claude:abc".to_owned(), "/usr/local/bin/claude".to_owned());
-        let present = BinaryCandidate::new(
-            PathBuf::from("/usr/local/bin/claude"),
-            Some(AgentCliVersion::new(2, 1, 281)),
-            CandidateOrigin::ManagedInstall,
-        );
-        let absent = BinaryCandidate::new(
-            PathBuf::from("/other/claude"),
-            Some(AgentCliVersion::new(2, 1, 281)),
-            CandidateOrigin::ManagedInstall,
-        );
-        assert_eq!(
-            affinity.lookup("claude:abc", std::slice::from_ref(&present)),
-            Some(PathBuf::from("/usr/local/bin/claude"))
-        );
-        assert_eq!(affinity.lookup("claude:abc", &[absent]), None);
-    }
-
-    #[test]
-    fn unreadable_session_failure_is_matched_narrowly() {
-        assert!(is_unreadable_session_failure(
-            "claude",
-            r#"{"errors":["No conversation found with session ID: abc"]}"#
-        ));
-        assert!(!is_unreadable_session_failure("claude", "network timeout"));
-        assert!(!is_unreadable_session_failure("claude", ""));
-    }
-
-    #[test]
-    fn a_failed_candidate_is_never_offered_again_as_its_own_retry() {
-        // Guards the fallback loop: retrying the binary that just reported the
-        // session unreadable would replay the same failure at full cost.
-        let failed = PathBuf::from("/old/claude");
-        let remaining: Vec<BinaryCandidate> = [
-            BinaryCandidate::new(
-                failed.clone(),
-                Some(AgentCliVersion::new(2, 1, 196)),
-                CandidateOrigin::UserInstall,
-            ),
-            BinaryCandidate::new(
-                PathBuf::from("/new/claude"),
-                Some(AgentCliVersion::new(2, 1, 281)),
-                CandidateOrigin::ManagedInstall,
-            ),
-        ]
-        .into_iter()
-        .filter(|candidate| candidate.path != failed)
-        .collect();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].path, PathBuf::from("/new/claude"));
-    }
-
-    #[test]
-    fn duplicate_paths_collapse_to_one_candidate() {
-        let set = rank_candidates(
-            vec![
-                BinaryCandidate::new(
-                    PathBuf::from("/usr/bin/claude"),
-                    None,
-                    CandidateOrigin::PathLookup,
-                ),
-                BinaryCandidate::new(
-                    PathBuf::from("/usr/bin/claude"),
-                    None,
-                    CandidateOrigin::UserInstall,
-                ),
-            ],
-            Duration::from_millis(1),
-        );
-        assert_eq!(
-            set.len(),
-            1,
-            "the same executable is one candidate, not two"
-        );
-    }
-
-    #[test]
-    fn relative_candidates_are_never_canonicalized_or_ranked() {
-        assert_eq!(
-            normalize_key(Path::new("./claude")),
-            PathBuf::from("./claude")
-        );
-        let ranked = rank_candidates(
-            vec![
-                BinaryCandidate::new(
-                    PathBuf::from("./claude"),
-                    None,
-                    CandidateOrigin::UserInstall,
-                ),
-                BinaryCandidate::new(
-                    PathBuf::from("sub/claude"),
-                    None,
-                    CandidateOrigin::ManagedInstall,
-                ),
-            ],
-            Duration::from_millis(1),
-        );
-        assert!(ranked.is_empty());
-    }
-}
+#[path = "agent_binary_tests.rs"]
+mod tests;

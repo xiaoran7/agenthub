@@ -170,10 +170,10 @@
   background: var(--remote-terracotta);
   border: 1px solid var(--remote-terracotta);
   border-radius: var(--radius-md, 10px);
-  color: #ffffff;
+  color: var(--cds-on-clay, #ffffff);
   font-weight: 650;
   font-size: 15px;
-  box-shadow: 0 2px 8px rgba(217, 119, 87, 0.28);
+  box-shadow: 0 2px 8px rgba(38, 120, 97, 0.24);
   cursor: pointer;
   transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -182,7 +182,7 @@
   background: var(--remote-terracotta-hover);
   border-color: var(--remote-terracotta-hover);
   transform: translateY(-1.5px);
-  box-shadow: 0 4px 14px rgba(217, 119, 87, 0.38);
+  box-shadow: 0 4px 14px rgba(38, 120, 97, 0.34);
 }
 
 .account-submit:active:not(:disabled) {

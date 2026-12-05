@@ -19,15 +19,19 @@ pub use crate::collectors::{
 };
 pub use crate::domain::AgentType;
 
+mod antigravity_preview;
 mod live_mirror;
 use live_mirror::*;
 pub mod local_store_scanner;
 pub use local_store_scanner::*;
+pub(crate) mod claude_tool_normalize;
 pub mod multi_drain;
 pub mod multi_drain_antigravity;
 #[cfg(test)]
 mod multi_drain_antigravity_tests;
 pub mod multi_drain_claude;
+#[cfg(test)]
+mod multi_drain_claude_tests;
 pub mod multi_request;
 pub mod multi_request_acp;
 pub mod multi_request_antigravity;

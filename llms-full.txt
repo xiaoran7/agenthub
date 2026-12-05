@@ -1,5 +1,5 @@
 # AgentHub Full Specification (llms-full.txt)
-# Version: 2.7.7 | License: MIT (Copyright 2026 Tanner)
+# Version: 2.8.16 | License: MIT (Copyright 2026 Tanner)
 # Repository: https://github.com/xiaoran7/agenthub
 
 ## 1. Architecture & Component Roles
@@ -23,7 +23,7 @@
 - **Session Semantics**: `create` (spawn & bind native `provider_session_id`), `resume` (rebind existing native ID under new `host_generation`), `discover` (read-only candidate metadata; never implies writable ownership), `attach` (verified live takeover where supported).
 - **Command Lifecycle**: `queued -> dispatched -> accepted -> completed | rejected | failed | indeterminate` keyed by `client_cmd_id` (`owner + daemon`). Side-effecting timeouts never auto-replay blindly.
 - **Privacy & Allowlists**: Workstation paths become `ws-{display}-{hash16}`; approval diffs cap at `64 KiB` with `[local_path_redacted]`; raw provider payloads and credentials never leave the workstation.
-- **Architecture Ratchet**: `python3 scripts/check-line-limits.py` enforces `<=800` lines across all Rust files (zero legacy monoliths) and anti-bloat ratchet caps across TypeScript/TSX workspaces.
+- **Architecture Ratchet**: `python3 scripts/check-line-limits.py` enforces `<=800` lines across all production source files (`.rs`, `.ts`, `.tsx`, `.kt`, `.js`, `.css`, `.html`).
 
 ## 3. Upstream Attribution
 

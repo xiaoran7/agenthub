@@ -1,13 +1,14 @@
 {
   "name": "@agent-pulse/contracts",
   "private": true,
-  "version": "2.8.10",
+  "version": "2.8.39",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./remote": "./src/remote.ts",
     "./account": "./src/account.ts",
-    "./avatar-rules": "./src/avatar-rules.ts"
+    "./avatar-rules": "./src/avatar-rules.ts",
+    "./insights": "./src/insights.ts"
   },
   "scripts": {
     "generate:test-vector": "tsx scripts/generate-test-vector.ts",

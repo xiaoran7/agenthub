@@ -24,7 +24,7 @@ SCAN_FILES = [
     "crates/runner/build.rs",
 ]
 
-SOURCE_EXTENSIONS = (".rs", ".ts", ".tsx", ".kt", ".js", ".css")
+SOURCE_EXTENSIONS = (".rs", ".ts", ".tsx", ".kt", ".js", ".css", ".html")
 HARD_LIMIT_NEW_FILES = 800
 WARNING_THRESHOLD = 500
 
@@ -122,7 +122,7 @@ def main():
         else:
             clean_count += 1
 
-    print(f"Scanned {scanned_count} production source files (.rs/.ts/.tsx/.kt/.js/.css) (skipped {skipped_test_count} test files):")
+    print(f"Scanned {scanned_count} production source files (.rs/.ts/.tsx/.kt/.js/.css/.html) (skipped {skipped_test_count} test files):")
     print(f"  - Compliant (<= 500 lines):   {clean_count}")
     print(f"  - Approaching limit (501~800): {warning_count}")
     print(f"  - Grandfathered legacy (>800): {legacy_count}")

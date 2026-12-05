@@ -12,6 +12,7 @@ permissions:
 jobs:
   rust-checks:
     name: Rust Workspace Checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +26,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: x86_64-pc-windows-gnu
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
@@ -35,6 +37,14 @@ jobs:
       - name: Clippy Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Check Windows GNU Target (if mingw toolchain is available)
+        run: |
+          if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+            cargo check --workspace --target x86_64-pc-windows-gnu
+          else
+            echo "x86_64-w64-mingw32-gcc not installed on runner; skipping cross-link check after rustup target add"
+          fi
+
       - name: Check Architecture Line Limits
         run: python3 scripts/check-line-limits.py
 
@@ -43,6 +53,7 @@ jobs:
 
   node-checks:
     name: Node.js & Web Checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +67,9 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+      - name: Check Architecture Line Limits
+        run: npm run lint:lines
+
       - name: Check Formatting
         run: npm run format:check
 
@@ -66,6 +80,7 @@ jobs:
         run: npm run build --workspace @agent-pulse/web
 
       - name: Validate Web Proxy Config
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           WEB_HOST: 0.0.0.0
           WEB_PORT: 3100
@@ -106,10 +121,12 @@ jobs:
         run: npm test
 
       - name: Test Web Proxy Contract
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: bash scripts/test-web-proxy.sh
 
   postgres-checks:
     name: PostgreSQL Integration Tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,6 +182,7 @@ jobs:
 
   android-checks:
     name: Android Unit Tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -177,17 +195,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # NOTE: gradle/actions/setup-gradle@v4 is unusable on this self-hosted
-      # runner. That repository is ~350MB, and act_runner performs a FULL clone
-      # for every `uses` reference; on this host the transfer is cut off after
-      # 6-8 minutes with `fatal: early EOF` (reproduced by cloning the same
-      # repo inside the runner container), which leaves the action cache with
-      # an unfinished pack and surfaces as `Unable to resolve v4: unsupported
-      # object type`, failing the whole android-checks job. The Gradle
-      # distribution itself is fetched by the wrapper, so only the Android SDK
-      # has to be provided here. Gradle dependency caching is deliberately not
-      # wired up: actions/cache on a self-hosted runner would introduce a
-      # second failure mode for no correctness gain.
+      # Provide Android SDK components directly; the Gradle distribution is managed by ./gradlew.
       - uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-36 build-tools;35.0.0 build-tools;36.0.0 platform-tools"

@@ -13,6 +13,7 @@ import { copyTextToClipboard } from "../lib/clipboard";
 export interface ThinkingAccordionProps {
   thoughtText: string;
   isThinking?: boolean;
+  embedded?: boolean;
   elapsedMs?: number;
   className?: string;
 }
@@ -63,6 +64,7 @@ function ChevronDownIcon({
 export function ThinkingAccordion({
   thoughtText,
   isThinking = false,
+  embedded = false,
   elapsedMs = 0,
   className = "",
 }: ThinkingAccordionProps) {
@@ -80,7 +82,7 @@ export function ThinkingAccordion({
   }, []);
 
   // 核心互斥物理：思考进行中必定展开
-  const isOpen = isThinking || userExpanded;
+  const isOpen = embedded || isThinking || userExpanded;
 
   const handleToggle = () => {
     if (isThinking) return;
@@ -105,16 +107,21 @@ export function ThinkingAccordion({
 
   if (!thoughtText.trim() && !isThinking) return null;
 
+  const Toggle = embedded ? "span" : "button";
   return (
     <div className={`cds-thinking ${className}`}>
       {/* 头部状态条 */}
       <div className="cds-thinking-header">
-        <button
-          type="button"
-          onClick={handleToggle}
-          className="cds-thinking-toggle"
-          aria-expanded={isOpen}
-          disabled={isThinking}
+        <Toggle
+          className={
+            embedded ? "cds-thinking-toggle is-embedded" : "cds-thinking-toggle"
+          }
+          {...(!embedded && {
+            type: "button",
+            onClick: handleToggle,
+            "aria-expanded": isOpen,
+            disabled: isThinking,
+          })}
         >
           <span className="cds-thinking-lead">
             {isThinking ? (
@@ -141,7 +148,7 @@ export function ThinkingAccordion({
             )}
 
             <span className="cds-thinking-title">
-              {isThinking ? "正在思考…" : "思考过程"}
+              {isThinking ? "正在思考…" : embedded ? "思考摘要" : "思考过程"}
             </span>
 
             {elapsedMs > 0 && (
@@ -151,13 +158,13 @@ export function ThinkingAccordion({
             )}
           </span>
 
-          {!isThinking && (
+          {!embedded && !isThinking && (
             <ChevronDownIcon
               size={13}
               className={`cds-thinking-chevron${isOpen ? " open" : ""}`}
             />
           )}
-        </button>
+        </Toggle>
 
         <span className="cds-thinking-actions">
           {thoughtText.trim() && (

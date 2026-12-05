@@ -1,9 +1,13 @@
 package com.agentplatform.mobile.data
 
 import java.io.BufferedReader
+import java.io.EOFException
 import java.io.IOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.io.InputStreamReader
-import java.io.Reader
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
@@ -39,6 +43,20 @@ class AgentGateway(
             require(err == null) { err ?: "invalid gateway base" }
         }
 
+    private val endpoints =
+        GatewayEndpointSelector(filterCompatibleGatewayBases(normalized))
+    private var streamReplayEpoch: String? = null
+
+    internal val appConfig: AppConfig
+        get() = normalized
+
+    internal val activeGatewayBase: String
+        get() = endpoints.activeBase
+
+    internal fun copyActiveEndpointTo(target: AgentGateway) {
+        target.endpoints.adoptActiveBase(endpoints.activeBase)
+    }
+
     // ---------------------------------------------------------------- remote
 
     fun fetchSnapshot(): Snapshot =
@@ -56,6 +74,32 @@ class AgentGateway(
 
     fun fetchPluginsResponse(): RemotePluginsResponse =
         RemotePluginsResponse.parse(getJson("/v3/remote/plugins"))
+
+    fun fetchUsageSummary(period: UsagePeriod, force: Boolean = false): RemoteUsageSummaryResponse {
+        val qs = if (force) "period=${period.wire}&force=1" else "period=${period.wire}"
+        return RemoteUsageSummaryResponse.parse(getJson("/v3/remote/usage/summary?$qs"))
+    }
+
+    fun fetchRunnerUsage(
+        runnerId: String,
+        period: UsagePeriod,
+        force: Boolean = false,
+    ): RemoteRunnerUsageResponse {
+        val qs = if (force) "period=${period.wire}&force=1" else "period=${period.wire}"
+        return RemoteRunnerUsageResponse.parse(
+            getJson("/v3/remote/runners/${encode(runnerId)}/usage?$qs"),
+        )
+    }
+
+    fun fetchRunnerCapabilities(
+        runnerId: String,
+        force: Boolean = false,
+    ): RemoteRunnerCapabilitiesResponse {
+        val suffix = if (force) "?force=1" else ""
+        return RemoteRunnerCapabilitiesResponse.parse(
+            getJson("/v3/remote/runners/${encode(runnerId)}/capabilities$suffix"),
+        )
+    }
 
     fun fetchPlugins(): List<AgentPlugin> =
         fetchPluginsResponse().plugins
@@ -98,6 +142,44 @@ class AgentGateway(
         execute("/v1/devices/${encode(deviceId)}", "DELETE", null, Credentials.All)
     }
 
+    fun listRemoteDirs(
+        runnerId: String,
+        path: String? = null,
+        prefix: String? = null,
+    ): RemoteDirListing {
+        val params = buildList {
+            if (!path.isNullOrBlank()) add("path=${encode(path)}")
+            if (!prefix.isNullOrBlank()) add("prefix=${encode(prefix)}")
+        }
+        val query = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        return RemoteDirListing.parse(
+            getJson("/v3/remote/runners/${encode(runnerId)}/fs/dirs$query"),
+        )
+    }
+
+    fun mkdirRemoteDir(
+        runnerId: String,
+        path: String,
+        name: String,
+    ): RemoteMkdirResult =
+        RemoteMkdirResult.parse(
+            postJson(
+                "/v3/remote/runners/${encode(runnerId)}/fs/mkdir",
+                JSONObject().put("path", path).put("name", name),
+            ),
+        )
+
+    fun selectRemoteDir(
+        runnerId: String,
+        path: String,
+    ): RemoteSelectWorkspaceResult =
+        RemoteSelectWorkspaceResult.parse(
+            postJson(
+                "/v3/remote/runners/${encode(runnerId)}/fs/select",
+                JSONObject().put("path", path),
+            ),
+        )
+
     /**
      * Reads the session's event log after `after`.
      *
@@ -110,11 +192,12 @@ class AgentGateway(
         hubId: String,
         after: Long,
         limit: Int = 256,
+        replayEpoch: String? = null,
     ): RemoteEventPage {
         val reply =
             getJson(
                 "/v3/remote/events?runner=${encode(runnerId)}&hub=${encode(hubId)}" +
-                    "&after=$after&limit=${limit.coerceIn(1, 1000)}",
+                    "&after=$after&limit=${limit.coerceIn(1, 1000)}" + replayEpochQuery(replayEpoch),
             )
         return RemoteEventPage(
             events = reply.optJSONArray("events").objects().map(RemoteEvent::parse),
@@ -143,6 +226,8 @@ class AgentGateway(
         hostGeneration: String?,
         clientCmdId: String,
         command: JSONObject,
+        connectTimeoutMs: Int = 10_000,
+        readTimeoutMs: Int = 25_000,
     ): CommandReceipt {
         val generation = hostGeneration?.trim().orEmpty()
         if (generation.isEmpty()) {
@@ -155,10 +240,14 @@ class AgentGateway(
                 .put("host_generation", generation)
                 .put("command", command)
         val reply =
-            postJson(
-                "/v3/remote/runners/${encode(runnerId)}/commands",
-                body,
-            )
+            execute(
+                path = "/v3/remote/runners/${encode(runnerId)}/commands",
+                method = "POST",
+                body = body,
+                credentials = Credentials.All,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+            ).body
         return CommandReceipt(
             status = reply.optNullableString("status") ?: "queued",
             seq = reply.optLong("seq", 0),
@@ -208,62 +297,95 @@ class AgentGateway(
      * parsed frame to [onFrame]. Calls [onOpen] with an immediate disconnect
      * handle so callers can tear down the blocking socket on coroutine cancel.
      */
-    fun streamEvents(
+    suspend fun streamEvents(
         after: Long,
-        onConnected: (Boolean) -> Unit,
-        onFrame: (SseFrame) -> Unit,
+        onConnected: suspend (Boolean) -> Unit,
+        onFrame: suspend (SseFrame) -> Unit,
         onOpen: ((() -> Unit) -> Unit)? = null,
         shouldContinue: () -> Boolean = { true },
     ) {
         if (!shouldContinue()) return
         val normalized = normalized
-        val query = if (after > 0) "?after=$after" else ""
-        val uri = URI("${normalized.gatewayBase}/v3/remote/stream$query")
-        val connection = uri.toURL().openConnection() as HttpURLConnection
-        onOpen?.invoke { runCatching { connection.disconnect() } }
-        try {
+        val query = if (after > 0) "?after=$after" + replayEpochQuery(streamReplayEpoch) else ""
+        val order = endpoints.orderedIndices()
+        var lastError: IOException? = null
+        for ((pos, baseIdx) in order.withIndex()) {
             if (!shouldContinue()) return
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 30_000
-            connection.setRequestProperty("Accept", "text/event-stream")
-            connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("Cache-Control", "no-store")
-            attachCredentials(connection, uri, normalized)
-            if (!shouldContinue()) return
-            val status = connection.responseCode
-            if (!shouldContinue()) return
-            if (status !in 200..299) {
-                val errText = readCappedText(connection.errorStream, MAX_ERROR_BYTES)
-                throw GatewayException(status, errorCode(errText, status))
-            }
-            val parser = SseLineParser()
-            // "Connected" means bytes are arriving, not that the response head
-            // arrived. A proxy that buffers the whole stream hands back a 200
-            // and then sends nothing; reporting that as live made the poll
-            // loop fall back to its 15s keepalive cadence and the screen went
-            // quiet for the length of the turn. The first line — a heartbeat
-            // comment counts, the Gateway writes one every 10s — is what
-            // proves the stream is actually feeding this client.
-            BufferedReader(InputStreamReader(connection.inputStream, StandardCharsets.UTF_8), 8 * 1024).use { reader ->
-                val boundedReader = BoundedLineReader(reader, SseLineParser.MAX_SSE_LINE_CHARS)
-                var firstLine = true
-                while (shouldContinue()) {
-                    val line = boundedReader.readLine() ?: break
-                    if (!shouldContinue()) break
-                    if (firstLine) {
-                        firstLine = false
-                        onConnected(true)
+            val base = endpoints.candidateAt(baseIdx)
+            val hasMore = pos < order.lastIndex
+            val uri = URI("$base/v3/remote/stream$query")
+            val connection = uri.toURL().openConnection() as HttpURLConnection
+            onOpen?.invoke { runCatching { connection.disconnect() } }
+            var receivedAnyLine = false
+            try {
+                if (!shouldContinue()) return
+                connection.requestMethod = "GET"
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = endpoints.connectTimeoutFor(base, 15_000, hasMore)
+                connection.readTimeout = 30_000
+                connection.setRequestProperty("Accept", "text/event-stream")
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                connection.setRequestProperty("Cache-Control", "no-store")
+                attachCredentials(connection, uri, normalized)
+                if (!shouldContinue()) return
+                val status = connection.responseCode
+                if (!shouldContinue()) return
+                if (status !in 200..299) {
+                    val errText = readCappedText(connection.errorStream, MAX_ERROR_BYTES)
+                    val code = errorCode(errText, status)
+                    if (code == "cursor_epoch_changed") streamReplayEpoch = null
+                    throw GatewayException(status, code)
+                }
+                val contentType = connection.contentType?.lowercase().orEmpty()
+                if (contentType.isNotEmpty() && !contentType.contains("text/event-stream")) {
+                    throw IOException("unexpected_stream_content_type")
+                }
+                streamReplayEpoch = connection.getHeaderField("x-agenthub-replay-epoch")
+                val parser = SseLineParser()
+                BufferedReader(InputStreamReader(connection.inputStream, StandardCharsets.UTF_8), 8 * 1024).use { reader ->
+                    val boundedReader = BoundedLineReader(reader, SseLineParser.MAX_SSE_LINE_CHARS)
+                    var firstLine = true
+                    while (shouldContinue()) {
+                        val line = boundedReader.readLine() ?: break
+                        if (!shouldContinue()) break
+                        if (firstLine) {
+                            firstLine = false
+                            receivedAnyLine = true
+                            endpoints.recordSuccess(baseIdx)
+                            onConnected(true)
+                        }
+                        parser.feedLine(line)?.let { frame -> onFrame(frame) }
                     }
-                    parser.feedLine(line)?.let(onFrame)
+                }
+                if (!receivedAnyLine && hasMore && shouldContinue()) {
+                    lastError = IOException("stream_closed_before_first_line")
+                    continue
+                }
+                return
+            } catch (failure: GatewayException) {
+                if (isRetryableGatewayFailure(failure) && !receivedAnyLine && hasMore && shouldContinue()) {
+                    lastError = failure
+                    continue
+                }
+                throw failure
+            } catch (failure: IOException) {
+                lastError = failure
+                if (receivedAnyLine || !hasMore || !shouldContinue()) {
+                    throw failure
+                }
+            } finally {
+                try {
+                    if (receivedAnyLine && shouldContinue()) endpoints.recordStreamDisconnect(baseIdx)
+                    onConnected(false)
+                } finally {
+                    connection.disconnect()
                 }
             }
-        } finally {
-            onConnected(false)
-            connection.disconnect()
         }
+        if (lastError != null) throw lastError
     }
+
+    private fun replayEpochQuery(epoch: String?): String = epoch?.let { "&epoch=${encode(it)}" }.orEmpty()
 
     // ----------------------------------------------------------------- lower
 
@@ -291,20 +413,89 @@ class AgentGateway(
         method: String,
         body: JSONObject?,
         credentials: Credentials,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 25_000,
     ): Response {
-        require(path.startsWith("/") && !path.contains("..") && !path.contains('#')) {
+        val pathOnly = path.substringBefore('?')
+        require(pathOnly.startsWith("/") && !pathOnly.contains("..") && !path.contains('#')) {
             "unsafe request path"
         }
+        val order = endpoints.orderedIndices()
+        val retryable =
+            method.equals("GET", ignoreCase = true) ||
+                body?.has("client_cmd_id") == true ||
+                body?.has("idempotency_key") == true
+        var lastError: IOException? = null
+        for ((pos, baseIdx) in order.withIndex()) {
+            val base = endpoints.candidateAt(baseIdx)
+            val hasMore = pos < order.lastIndex
+            val stepConnectTimeout = endpoints.connectTimeoutFor(base, connectTimeoutMs, hasMore)
+            val maxAttempts = if (retryable) 2 else 1
+            for (attempt in 0 until maxAttempts) {
+                try {
+                    val response =
+                        executeSingle(
+                            base = base,
+                            path = path,
+                            method = method,
+                            body = body,
+                            credentials = credentials,
+                            connectTimeoutMs = stepConnectTimeout,
+                            readTimeoutMs = readTimeoutMs,
+                            forceFreshSocket = attempt > 0,
+                        )
+                    endpoints.recordSuccess(baseIdx)
+                    return response
+                } catch (failure: GatewayException) {
+                    if (!isRetryableGatewayFailure(failure)) {
+                        throw failure
+                    }
+                    lastError = failure
+                    if (attempt + 1 < maxAttempts && !hasMore) {
+                        runCatching { Thread.sleep(350L) }
+                        continue
+                    }
+                    if (!hasMore) throw failure
+                    break
+                } catch (failure: IOException) {
+                    lastError = failure
+                    val shouldRetrySameEndpoint =
+                        attempt + 1 < maxAttempts && (!hasMore || isStaleSocketReset(failure))
+                    if (shouldRetrySameEndpoint) {
+                        runCatching { Thread.sleep(350L) }
+                        continue
+                    }
+                    if (!hasMore) throw failure
+                    break
+                }
+            }
+        }
+        throw lastError ?: IOException("gateway_unreachable")
+    }
+
+    private fun executeSingle(
+        base: String,
+        path: String,
+        method: String,
+        body: JSONObject?,
+        credentials: Credentials,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        forceFreshSocket: Boolean = false,
+    ): Response {
         val normalized = normalized
-        val uri = URI(normalized.gatewayBase + path)
+        val uri = URI(base + path)
         val connection = uri.toURL().openConnection() as HttpURLConnection
         return try {
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 25_000
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "gzip")
+            if (forceFreshSocket) {
+                connection.setRequestProperty("Connection", "close")
+            }
             if (credentials == Credentials.All) attachCredentials(connection, uri, normalized)
 
             if (body != null) {
@@ -450,239 +641,37 @@ data class RemoteEventPage(
     val truncated: Boolean = false,
 )
 
-/**
- * Turns any failure into one sentence a person can act on.
- *
- * The Gateway's own codes are the interesting ones: they describe a state the
- * user can change (offline host, lost control, expired approval). A bare HTTP
- * status is only a fallback, because "400" tells nobody what to do.
- */
-fun describeGatewayError(error: Throwable): String =
+private val NON_RETRYABLE_GATEWAY_CODES =
+    setOf(
+        "runner_offline",
+        "connection_replaced",
+        "insights_action_timeout",
+        "fs_action_timeout",
+        "plugin_action_timeout",
+        "invalid_fs_result",
+        "invalid_insights_result",
+    )
+
+private fun isTransientGatewayStatus(status: Int): Boolean =
+    status == 502 || status == 503 || status == 504
+
+internal fun isRetryableGatewayFailure(failure: GatewayException): Boolean =
+    isTransientGatewayStatus(failure.status) && failure.code !in NON_RETRYABLE_GATEWAY_CODES
+
+private fun isStaleSocketReset(error: IOException): Boolean =
     when (error) {
-        is GatewayException ->
-            when (error.code) {
-                "authentication_required" -> "登录已失效，请重新登录。"
-                "forbidden", "workspace_permission_denied", "plugin_permission_denied" ->
-                    "当前账号没有执行该操作的权限。"
-                "device_not_found", "runner_not_found", "device_revoked",
-                "device_not_registered", "device_not_owned", "device_key_mismatch",
-                -> "这台电脑已被撤销或未注册。"
-                "runner_offline" -> "电脑 Runner 离线，恢复连线后可继续。"
-                "host_generation_required", "runner_not_ready" -> "电脑端尚未就绪，请稍后重试。"
-                "host_lost" -> "这台电脑上的会话进程已退出，请重新连接。"
-                "session_control_lost", "host_generation_mismatch" ->
-                    "会话控制已断开，请点重新连接继续接管。"
-                "command_id_conflict" -> "请求编号已使用，请刷新后重试。"
-                "body_too_large", "payload_too_large", "FST_ERR_CTP_BODY_TOO_LARGE" ->
-                    "发送内容或附件体积超过服务器限制，请精简后重试。"
-                "session_not_found", "claude_session_not_found", "acp_session_not_found",
-                "antigravity_session_not_found",
-                -> "目标会话已不存在或无法恢复。"
-                "session_busy_or_unknown" -> "当前会话仍在执行，或状态尚未确认。"
-                "previous_execution_unconfirmed" -> "上次请求结果尚未确认，已阻止重复执行。"
-                "session_already_bound" -> "该会话已在当前设备上处于连接状态。"
-                "session_not_bound" -> "这个会话尚未绑定，请先恢复它。"
-                "approval_not_pending", "approval_decision_not_available" -> "该审批已处理或已过期。"
-                "approval_session_mismatch", "approval_type_not_supported" -> "该审批请求不可用或属于其他会话。"
-                "question_not_pending" -> "该提问已回答或已过期。"
-                "question_session_mismatch" -> "该提问属于另一个会话。"
-                "runner_backpressure" -> "电脑端繁忙，请稍后重试。"
-                "workspace_not_ready", "workspace_revoked", "workspace_unknown",
-                "workspace_not_authorized", "workspace_unavailable",
-                -> "该工作区当前不可用或尚未授权。"
-                "workspace_required" -> "请先选择一个工作区目录。"
-                "workspace_limit_exceeded" -> "工作区目录数量已达上限。"
-                "plugin_disabled" -> "对应扩展插件未开启，请先在设置中启用该插件。"
-                "plugin_not_found" -> "本机 Runner 上未找到该智能体插件。"
-                "plugin_action_timeout" -> "插件操作等待 Runner 响应超时。"
-                "plugin_sha256_mismatch" -> "插件文件校验失败，已中止安装。"
-                "zcode_not_available", "provider_not_available", "antigravity_not_available" ->
-                    "电脑端未安装或未启动对应智能体 CLI。"
-                "provider_rejected" -> "原生 Agent 拒绝了请求，请检查本机登录、版本和配置。"
-                "deepseek_harness_runtime_not_implemented" ->
-                    "DeepSeek Harness 预留接口尚未接入本地运行时。"
-                "runner_upgrade_required" -> "请先更新这台电脑上的 AgentHub Runner。"
-                "native_writer_busy" ->
-                    "Codex 桌面端或其他应用仍在使用这条会话，请在那里关闭后重试。"
-                "explicit_control_required" -> "请主动接管会话后继续。"
-                "session_not_started" -> "请先发送一条消息，保存会话后再归还控制。"
-                "session_control_releasing" -> "正在归还会话控制，请稍后重试。"
-                "external_session_not_resumable", "attach_not_supported" ->
-                    "该外部会话暂不支持远程接管。"
-                "slash_not_supported" -> "暂不支持这个快捷命令，请使用对应按钮。"
-                "invalid_model" -> "所选模型在当前引擎不可用，请切换模型。"
-                "invalid_permission_mode" -> "当前引擎不支持该权限模式。"
-                "invalid_effort" -> "当前模型不支持该思考强度。"
-                "invalid_prompt" -> "发送的内容为空或超出长度限制。"
-                "invalid_command_identity" -> "请求编号或会话编号无效，请刷新后重试。"
-                "invalid_field", "invalid_request" -> "指令参数不符合契约校验，请检查输入。"
-                "native_id_required", "native_id_mismatch", "native_session_already_bound",
-                "create_cannot_set_native_id",
-                -> "本机会话标识无效或已绑定。"
-                "resume_workspace_mismatch" -> "会话的工作目录与所选目录不一致。"
-                "thread_list_malformed" -> "本机 Agent 返回的会话列表无法读取。"
-                "device_limit_reached" -> "当前工作区绑定设备数已达上限。"
-                "binding_code_expired", "binding_code_used", "invalid_binding_code" ->
-                    "绑定码已失效，请重新生成。"
-                "invalid_cursor" -> "读取游标失效，正在重新同步。"
-                "stream_limit" -> "同时打开的会话过多，请稍后重试。"
-                "remote_not_enabled" -> "远程连接尚未启用，请检查 Gateway 配置。"
-                "not_configured" -> "尚未连接 Gateway，请先登录。"
-                "session_cookie_missing" -> "Gateway 未返回登录凭据，请检查部署配置。"
-                "invalid_response" -> "Gateway 返回了无法解析的数据。"
-                "gateway_unavailable", "remote_request_failed" -> "Gateway 暂时不可用，请稍后重试。"
-                "email_verification_required" -> "请先完成邮箱验证再登录。"
-                "email_verification_rate_limited" -> "验证邮件刚刚发送，请稍后再试。"
-                "invalid_credentials" -> "邮箱或密码不正确。"
-                "login_rate_limited" -> "登录尝试过于频繁，请稍后再试。"
-                "invalid_email" -> "邮箱格式无效。"
-                "invalid_password" -> "密码不符合要求。"
-                else ->
-                    if (error.status in 500..599) "Gateway 暂时不可用，请稍后重试。"
-                    else "Gateway 返回错误（${error.status} ${error.code}）。"
-            }
-        is IOException -> "无法连接 Gateway，请检查地址与网络。"
-        else -> "读取数据时发生未知错误。"
+        is SocketTimeoutException, is ConnectException -> false
+        is EOFException, is ProtocolException, is SocketException -> true
+        else -> false
     }
 
-data class SseFrame(
-    val event: String,
-    val cursor: Long,
-    val runnerId: String?,
-    val remoteEvent: RemoteEvent? = null,
-    val overflowed: Boolean = false,
-)
-
-/**
- * Bounded line reader for SSE streams that accumulates at most `maxChars + 1`
- * characters per line and drains any oversized remainder until newline/EOF
- * without allocating unbounded memory.
- */
-internal class BoundedLineReader(
-    private val reader: Reader,
-    private val maxChars: Int = SseLineParser.MAX_SSE_LINE_CHARS,
-) {
-    private var skipLf = false
-
-    fun readLine(): String? {
-        val sb = StringBuilder()
-        var sawAnyChar = false
-        val cap = maxChars + 1
-        while (true) {
-            val ch = reader.read()
-            if (ch == -1) {
-                return if (sawAnyChar) sb.toString() else null
-            }
-            if (skipLf) {
-                skipLf = false
-                if (ch == '\n'.code) continue
-            }
-            sawAnyChar = true
-            if (ch == '\n'.code) {
-                return sb.toString()
-            }
-            if (ch == '\r'.code) {
-                skipLf = true
-                return sb.toString()
-            }
-            if (sb.length < cap) {
-                sb.append(ch.toChar())
-            }
-        }
-    }
-}
-
-/**
- * Line-oriented SSE frame decoder matching the Gateway's `/v3/remote/stream`
- * wire format (`id:`, `event:`, `data:` + blank-line boundary).
- */
-internal class SseLineParser {
-    private var eventName = "message"
-    private var frameId = 0L
-    private val dataBuilder = StringBuilder()
-    private var hasField = false
-    private var overflowed = false
-
-    fun feedLine(line: String): SseFrame? {
-        if (line.isEmpty()) {
-            val wasOverflow = overflowed
-            val hadField = hasField
-            val name = eventName
-            val id = frameId
-            val dataLen = dataBuilder.length
-            val rawData = if (!wasOverflow && name == "remote" && dataLen > 0) {
-                dataBuilder.toString()
-            } else {
-                null
-            }
-            eventName = "message"
-            frameId = 0L
-            dataBuilder.setLength(0)
-            if (dataBuilder.capacity() > 64 * 1024) {
-                dataBuilder.trimToSize()
-            }
-            hasField = false
-            overflowed = false
-            if (wasOverflow) {
-                return SseFrame(
-                    event = name,
-                    cursor = id,
-                    runnerId = null,
-                    remoteEvent = null,
-                    overflowed = true,
-                )
-            }
-            if (!hadField) return null
-            val parsedJson = rawData?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val runnerId = parsedJson?.optNullableString("runner_id")
-            val remoteEvent = parsedJson?.takeIf {
-                !it.optJSONObject("payload")?.optNullableString("type").isNullOrEmpty()
-            }?.let { json ->
-                val event = RemoteEvent.parse(json)
-                if (event.cursor > 0L) event else event.copy(cursor = id)
-            }
-            return SseFrame(
-                event = name,
-                cursor = id,
-                runnerId = runnerId,
-                remoteEvent = remoteEvent,
-                overflowed = false,
-            )
-        }
-        if (line.startsWith(':')) return null
-        if (line.length > MAX_SSE_LINE_CHARS) {
-            overflowed = true
-            return null
-        }
-        val sep = line.indexOf(':')
-        val field = if (sep < 0) line else line.substring(0, sep)
-        val rawValue = if (sep < 0) "" else line.substring(sep + 1)
-        val value = if (rawValue.startsWith(' ')) rawValue.substring(1) else rawValue
-        when (field) {
-            "event" -> {
-                eventName = value
-                hasField = true
-            }
-            "id" -> {
-                frameId = value.toLongOrNull() ?: frameId
-            }
-            "data" -> {
-                val added = value.length + if (dataBuilder.isNotEmpty()) 1 else 0
-                if (dataBuilder.length + added > MAX_SSE_DATA_CHARS) {
-                    overflowed = true
-                    dataBuilder.setLength(0)
-                } else if (!overflowed) {
-                    if (dataBuilder.isNotEmpty()) dataBuilder.append('\n')
-                    dataBuilder.append(value)
-                }
-                hasField = true
-            }
-        }
-        return null
-    }
-
-    internal companion object {
-        const val MAX_SSE_LINE_CHARS = 256 * 1024
-        const val MAX_SSE_DATA_CHARS = 256 * 1024
-    }
+internal fun filterCompatibleGatewayBases(config: AppConfig): List<String> {
+    val all = config.candidateGatewayBases()
+    val requiresHttpsForCookie =
+        config.sessionCookie.startsWith(AgentGateway.SECURE_COOKIE) &&
+            config.accessToken.isBlank() &&
+            config.developmentUserId.isBlank()
+    if (!requiresHttpsForCookie) return all
+    val httpsOnly = all.filter { it.startsWith("https://", ignoreCase = true) }
+    return httpsOnly.ifEmpty { all }
 }

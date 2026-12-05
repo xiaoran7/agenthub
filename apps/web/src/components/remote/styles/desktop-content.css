@@ -45,7 +45,7 @@
   border-radius: 18px 18px 6px 18px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
-.remote-tool-group {
+.remote-activity-group {
   width: 100%;
   max-width: var(--remote-measure);
   margin: 8px auto 16px;
@@ -58,14 +58,14 @@
     border-color 0.18s ease,
     box-shadow 0.18s ease;
 }
-.remote-tool-group:hover {
+.remote-activity-group:hover {
   border-color: var(--remote-line-strong);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
 }
-.remote-tool-group.state-running {
+.remote-activity-group.state-running {
   border-color: rgba(59, 130, 246, 0.35);
 }
-.remote-tool-group-summary {
+.remote-activity-group-summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -78,25 +78,25 @@
   user-select: none;
   transition: background 0.15s ease;
 }
-.remote-tool-group-summary::-webkit-details-marker {
+.remote-activity-group-summary::-webkit-details-marker {
   display: none;
 }
-.remote-tool-group-summary:hover {
+.remote-activity-group-summary:hover {
   background: var(--remote-raised);
 }
-.remote-tool-group-icon {
+.remote-activity-group-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--remote-muted);
   flex-shrink: 0;
 }
-.remote-tool-group-title {
+.remote-activity-group-title {
   font-weight: 600;
   color: var(--remote-ink);
   white-space: nowrap;
 }
-.remote-tool-group-preview {
+.remote-activity-group-preview {
   min-width: 0;
   flex: 1;
   color: var(--remote-muted);
@@ -108,19 +108,22 @@
 /* The children keep .remote-tool's own bottom margin, which inside a panel
    reads as ~48px of dead space below the last tool. Collapse it: the panel's
    own padding is the only spacing that should be there. */
-.remote-tool-group-body {
+.remote-activity-group-body {
   padding: 8px;
   border-top: 1px solid var(--remote-line);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.remote-tool-group-body .remote-tool {
+.remote-activity-group-body .remote-tool {
   max-width: none;
   margin: 0;
 }
-.remote-tool-group-body > .remote-tool:last-child {
-  margin-bottom: 0;
+.remote-activity-group-body > .cds-thinking {
+  margin: 0;
+}
+.remote-activity-group-body .cds-thinking-toggle.is-embedded {
+  cursor: default;
 }
 .remote-tool-description {
   margin: 0;
@@ -416,8 +419,8 @@
   border-radius: 50% !important;
   border: 0 !important;
   background: var(--remote-terracotta) !important;
-  color: #ffffff !important;
-  box-shadow: 0 2px 6px rgba(217, 119, 87, 0.32) !important;
+  color: var(--cds-on-clay, #ffffff) !important;
+  box-shadow: 0 2px 6px rgba(38, 120, 97, 0.28) !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -426,7 +429,7 @@
 .remote-send-btn:hover:not(:disabled) {
   background: var(--remote-terracotta-hover) !important;
   transform: translateY(-1.5px) !important;
-  box-shadow: 0 4px 14px rgba(217, 119, 87, 0.42) !important;
+  box-shadow: 0 4px 14px rgba(38, 120, 97, 0.38) !important;
 }
 .remote-send-btn:active:not(:disabled) {
   transform: scale(0.94) !important;
@@ -535,19 +538,23 @@
   background: var(--remote-raised);
 }
 .remote-code-copy-btn {
-  border-color: var(--remote-line) !important;
-  color: var(--remote-muted) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #cbd5e1 !important;
 }
 .remote-code-copy-btn:hover {
-  background: var(--remote-hover) !important;
-  border-color: var(--remote-line-strong) !important;
-  color: var(--remote-ink) !important;
+  background: rgba(255, 255, 255, 0.12) !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  color: #f8fafc !important;
 }
 /* Text selection falls back to a cold system blue that fights the warm
    palette, so it is themed here. */
 .remote-console ::selection {
   background: rgb(231 179 93 / 28%);
   color: var(--remote-ink);
+}
+.remote-console .remote-code-pre ::selection {
+  background: rgba(115, 205, 148, 0.3);
+  color: #f8fafc;
 }
 /* ================= 移动端适配 (≤ 700px) ================= */
 /* remote.css owns the mobile layout; this file only re-themes it, so the two
@@ -589,17 +596,6 @@
     background: none;
     padding-left: 0;
     margin-left: 0;
-  }
-
-  /* Safe-area inset only applies here, so this is the one composer dimension
-     that has to live in the media query. The top margin still holds the fade. */
-
-  .remote-composer-card {
-    width: calc(100% - 24px);
-    max-width: none;
-    margin: 22px auto max(10px, env(safe-area-inset-bottom));
-    padding: 9px 12px 7px 14px;
-    border-radius: 16px;
   }
 }
 .remote-scroll-bottom-btn {

@@ -41,6 +41,10 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+    agenthub_runner::collectors::set_codex_shared_options(
+        cli.codex_remote.clone(),
+        cli.codex_shared,
+    );
     if let Some(Command::Ui {
         url,
         idle_seconds,
@@ -75,6 +79,8 @@ fn main() -> Result<()> {
         cli.device_name.clone(),
         Some(device_name_path.clone()),
     );
+    let cli_preferred_servers = cli.preferred_server.clone();
+    let cli_fallback_servers = cli.fallback_server.clone();
 
     let command = cli.command.unwrap_or(Command::Web {
         codex_binary: PathBuf::from("codex"),
@@ -99,12 +105,24 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("daemon_requires_device_identity"))?;
             let db = db.unwrap_or_else(resolve_default_db_path);
             let server = resolve_bound_gateway_server(&device_name_path);
+            let preferred_servers = resolve_bound_gateway_list(
+                &device_name_path,
+                "preferred_gateways",
+                &cli_preferred_servers,
+            );
+            let fallback_servers = resolve_bound_gateway_list(
+                &device_name_path,
+                "fallback_gateways",
+                &cli_fallback_servers,
+            );
             agenthub_runner::daemon::run(agenthub_runner::daemon::DaemonConfig {
                 codex_binary,
                 workspaces: workspace,
                 database: db,
                 identity,
                 server,
+                preferred_servers,
+                fallback_servers,
                 ipc_endpoint,
                 enable_web: web,
                 web_port: Some(web_port),
@@ -127,12 +145,24 @@ fn main() -> Result<()> {
             let db = db.unwrap_or_else(resolve_default_db_path);
             let identity = runtime_identity.unwrap_or_else(resolve_or_create_default_identity);
             let server = resolve_bound_gateway_server(&device_name_path);
+            let preferred_servers = resolve_bound_gateway_list(
+                &device_name_path,
+                "preferred_gateways",
+                &cli_preferred_servers,
+            );
+            let fallback_servers = resolve_bound_gateway_list(
+                &device_name_path,
+                "fallback_gateways",
+                &cli_fallback_servers,
+            );
             agenthub_runner::daemon::run(agenthub_runner::daemon::DaemonConfig {
                 codex_binary,
                 workspaces: workspace,
                 database: db,
                 identity,
                 server,
+                preferred_servers,
+                fallback_servers,
                 ipc_endpoint: None,
                 enable_web: true,
                 web_port: Some(port),
@@ -153,12 +183,24 @@ fn main() -> Result<()> {
         } => {
             let identity = runtime_identity
                 .ok_or_else(|| anyhow::anyhow!("remote_requires_bound_device_identity"))?;
+            let preferred_servers = resolve_bound_gateway_list(
+                &device_name_path,
+                "preferred_gateways",
+                &cli_preferred_servers,
+            );
+            let fallback_servers = resolve_bound_gateway_list(
+                &device_name_path,
+                "fallback_gateways",
+                &cli_fallback_servers,
+            );
             agenthub_runner::daemon::run(agenthub_runner::daemon::DaemonConfig {
                 codex_binary,
                 workspaces: workspace,
                 database: db,
                 identity,
                 server: Some(server),
+                preferred_servers,
+                fallback_servers,
                 ipc_endpoint,
                 enable_web: web,
                 web_port: Some(web_port),

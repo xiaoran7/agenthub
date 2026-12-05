@@ -1,6 +1,7 @@
-import type { RefObject } from "react";
+import type { KeyboardEvent, RefObject } from "react";
 import type { ProviderKind } from "../../lib/session-tree";
 import { ChevronDownIcon } from "../remote-console-constants";
+import { AgentBrandIcon } from "./AgentBrandIcon";
 
 export interface DeviceOptionItem {
   runnerId: string;
@@ -10,7 +11,7 @@ export interface DeviceOptionItem {
 }
 
 export interface AgentOptionItem {
-  type: ProviderKind;
+  type: ProviderKind | "all";
   name: string;
   count: number;
 }
@@ -29,10 +30,11 @@ export interface RemoteSidebarSelectorsProps {
   setAgentMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
   isActiveRunnerHelloPending: boolean;
   availableAgentsForCurrentDevice: AgentOptionItem[];
+  totalSessionsForCurrentDevice: number;
   currentAgentInfo: AgentOptionItem;
-  providerFilter: ProviderKind;
+  providerFilter: ProviderKind | "all";
   onSelectDevice: (runnerId: string) => void;
-  onSelectAgent: (agentType: ProviderKind) => void;
+  onSelectAgent: (agentType: ProviderKind | "all") => void;
 }
 
 export function RemoteSidebarSelectors({
@@ -49,11 +51,43 @@ export function RemoteSidebarSelectors({
   setAgentMenuOpen,
   isActiveRunnerHelloPending,
   availableAgentsForCurrentDevice,
+  totalSessionsForCurrentDevice,
   currentAgentInfo,
   providerFilter,
   onSelectDevice,
   onSelectAgent,
 }: RemoteSidebarSelectorsProps) {
+  const handleMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.key !== "ArrowDown" &&
+      e.key !== "ArrowUp" &&
+      e.key !== "Home" &&
+      e.key !== "End"
+    ) {
+      return;
+    }
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>(
+        'button[role="menuitemradio"]:not(:disabled)',
+      ),
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    const currentIdx = items.indexOf(
+      document.activeElement as HTMLButtonElement,
+    );
+    let nextIdx = 0;
+    if (e.key === "ArrowDown") {
+      nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+    } else if (e.key === "ArrowUp") {
+      nextIdx =
+        currentIdx <= 0 ? items.length - 1 : (currentIdx - 1) % items.length;
+    } else if (e.key === "End") {
+      nextIdx = items.length - 1;
+    }
+    items[nextIdx]?.focus();
+  };
+
   const isAgentSelectorDisabled =
     !activeRunnerId ||
     isActiveRunnerHelloPending ||
@@ -120,6 +154,7 @@ export function RemoteSidebarSelectors({
           <div
             className="remote-selector-popover remote-device-popover"
             role="menu"
+            onKeyDown={handleMenuKeyDown}
           >
             <div className="remote-popover-header">选择电脑</div>
             <div className="remote-popover-list">
@@ -199,19 +234,11 @@ export function RemoteSidebarSelectors({
         >
           <span className="remote-selector-btn-left">
             <span className="remote-selector-btn-icon" aria-hidden="true">
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
-                <path d="M5 3v4M19 17v4M3 5h4M17 19h4" />
-              </svg>
+              <AgentBrandIcon
+                agent={currentAgentInfo.type || "all"}
+                size={16}
+                eager
+              />
             </span>
             <span className="remote-selector-btn-text">
               {currentAgentInfo.name}
@@ -243,6 +270,7 @@ export function RemoteSidebarSelectors({
           <div
             className="remote-selector-popover remote-agent-popover"
             role="menu"
+            onKeyDown={handleMenuKeyDown}
           >
             <div className="remote-popover-header">
               <span>选择 Agent</span>
@@ -258,32 +286,27 @@ export function RemoteSidebarSelectors({
                   当前电脑未检测到 Agent
                 </div>
               ) : (
-                availableAgentsForCurrentDevice.map((agent) => (
+                <>
                   <button
                     type="button"
                     role="menuitemradio"
-                    aria-checked={providerFilter === agent.type}
+                    aria-checked={providerFilter === "all"}
                     className={`remote-popover-item ${
-                      providerFilter === agent.type ? "selected" : ""
+                      providerFilter === "all" ? "selected" : ""
                     }`}
-                    key={agent.type}
-                    onClick={() => onSelectAgent(agent.type)}
+                    key="all"
+                    onClick={() => onSelectAgent("all")}
                   >
+                    <AgentBrandIcon agent="all" size={16} />
+                    <span className="remote-popover-item-name">全部 Agent</span>
                     <span
-                      className="remote-popover-agent-indicator"
-                      data-agent={agent.type}
-                    />
-                    <span className="remote-popover-item-name">
-                      {agent.name}
+                      className={`remote-popover-item-badge ${
+                        totalSessionsForCurrentDevice > 0 ? "active-count" : ""
+                      }`}
+                    >
+                      {totalSessionsForCurrentDevice}
                     </span>
-                    {agent.count > 0 ? (
-                      <span className="remote-popover-item-badge active-count">
-                        {agent.count}
-                      </span>
-                    ) : (
-                      <span className="remote-popover-item-badge">0</span>
-                    )}
-                    {providerFilter === agent.type && (
+                    {providerFilter === "all" && (
                       <svg
                         className="remote-popover-check"
                         width="14"
@@ -299,7 +322,46 @@ export function RemoteSidebarSelectors({
                       </svg>
                     )}
                   </button>
-                ))
+                  {availableAgentsForCurrentDevice.map((agent) => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={providerFilter === agent.type}
+                      className={`remote-popover-item ${
+                        providerFilter === agent.type ? "selected" : ""
+                      }`}
+                      key={agent.type}
+                      onClick={() => onSelectAgent(agent.type)}
+                    >
+                      <AgentBrandIcon agent={agent.type} size={16} eager />
+                      <span className="remote-popover-item-name">
+                        {agent.name}
+                      </span>
+                      {agent.count > 0 ? (
+                        <span className="remote-popover-item-badge active-count">
+                          {agent.count}
+                        </span>
+                      ) : (
+                        <span className="remote-popover-item-badge">0</span>
+                      )}
+                      {providerFilter === agent.type && (
+                        <svg
+                          className="remote-popover-check"
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                    </button>
+                  ))}
+                </>
               )}
             </div>
           </div>

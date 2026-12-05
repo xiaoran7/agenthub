@@ -2,13 +2,14 @@ import type { RefObject } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../../lib/account";
 import type { RemoteRunner, RemoteSession } from "../../lib/remote-types";
-import type { AttentionEntry, ProviderKind } from "../../lib/session-tree";
+import type {
+  AttentionEntry,
+  ProviderKind,
+  TreeSessionItem,
+} from "../../lib/session-tree";
 import { AttentionQueue } from "../AttentionQueue";
 import { SettingsIcon } from "../remote-console-constants";
-import {
-  RemoteSessionTree,
-  type WorkspaceSessionGroup,
-} from "./RemoteSessionTree";
+import { RemoteSessionTree } from "./RemoteSessionTree";
 import {
   RemoteSidebarSelectors,
   type AgentOptionItem,
@@ -55,27 +56,23 @@ export interface RemoteSidebarProps {
   setAgentMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
   isActiveRunnerHelloPending: boolean;
   availableAgentsForCurrentDevice: AgentOptionItem[];
+  totalSessionsForCurrentDevice: number;
   currentAgentInfo: AgentOptionItem;
-  providerFilter: ProviderKind;
+  providerFilter: ProviderKind | "all";
   onSelectDevice: (runnerId: string) => void;
-  onSelectAgent: (agentType: ProviderKind) => void;
-  allWorkspacesForDevice: WorkspaceSessionGroup[];
+  onSelectAgent: (agentType: ProviderKind | "all") => void;
+  flatSessionsForDevice: TreeSessionItem[];
+  visibleSessionCount: number;
   sessions: RemoteSession[];
   runners: RemoteRunner[];
   selected: string;
   busy: boolean;
   resumingCandidateKey: string | null;
   copiedSessionId: string | null;
-  collapsedWorkspaces: Record<string, boolean>;
-  workspaceVisibleCounts: Record<string, number>;
   pendingApprovalCounts: Map<string, number>;
   supportsCodexControl: (runnerId: string) => boolean;
-  onToggleWorkspace: (workspaceKey: string) => void;
-  onShowMore: (
-    workspaceKey: string,
-    initialVisibleCount: number,
-    stepCount: number,
-  ) => void;
+  supportsUniversalPreview?: ((runnerId: string) => boolean) | undefined;
+  onShowMore: (stepCount?: number) => void;
   onOpenLaunchModal: (preferredWorkspace?: string) => void;
   onSelectActiveSession: (sessionKey: string) => void;
   onResumeCandidate: (
@@ -85,6 +82,7 @@ export interface RemoteSidebarProps {
   ) => void;
   onCopySessionId: (id: string, e: React.MouseEvent) => void;
   account?: AccountView | null | undefined;
+  onOpenInsights: (runnerId?: string) => void;
   onOpenSettings: () => void;
   onLogout?: (() => void) | undefined;
 }
@@ -125,28 +123,29 @@ export function RemoteSidebar({
   setAgentMenuOpen,
   isActiveRunnerHelloPending,
   availableAgentsForCurrentDevice,
+  totalSessionsForCurrentDevice,
   currentAgentInfo,
   providerFilter,
   onSelectDevice,
   onSelectAgent,
-  allWorkspacesForDevice,
+  flatSessionsForDevice,
+  visibleSessionCount,
   sessions,
   runners,
   selected,
   busy,
   resumingCandidateKey,
   copiedSessionId,
-  collapsedWorkspaces,
-  workspaceVisibleCounts,
   pendingApprovalCounts,
   supportsCodexControl,
-  onToggleWorkspace,
+  supportsUniversalPreview,
   onShowMore,
   onOpenLaunchModal,
   onSelectActiveSession,
   onResumeCandidate,
   onCopySessionId,
   account,
+  onOpenInsights,
   onOpenSettings,
   onLogout,
 }: RemoteSidebarProps) {
@@ -312,7 +311,7 @@ export function RemoteSidebar({
               ref={searchInputRef}
               type="text"
               className="remote-sidebar-search-input"
-              placeholder="搜索会话或工作区…"
+              placeholder="搜索会话、Agent、模型或目录…"
               value={sessionSearchQuery}
               autoFocus
               onChange={(e) => setSessionSearchQuery(e.target.value)}
@@ -366,6 +365,7 @@ export function RemoteSidebar({
           setAgentMenuOpen={setAgentMenuOpen}
           isActiveRunnerHelloPending={isActiveRunnerHelloPending}
           availableAgentsForCurrentDevice={availableAgentsForCurrentDevice}
+          totalSessionsForCurrentDevice={totalSessionsForCurrentDevice}
           currentAgentInfo={currentAgentInfo}
           providerFilter={providerFilter}
           onSelectDevice={onSelectDevice}
@@ -380,17 +380,16 @@ export function RemoteSidebar({
           currentAgentName={currentAgentInfo.name}
           providerFilter={providerFilter}
           sessionSearchQuery={sessionSearchQuery}
-          allWorkspacesForDevice={allWorkspacesForDevice}
+          flatSessionsForDevice={flatSessionsForDevice}
+          visibleSessionCount={visibleSessionCount}
           sessions={sessions}
           selected={selected}
           busy={busy}
           resumingCandidateKey={resumingCandidateKey}
           copiedSessionId={copiedSessionId}
-          collapsedWorkspaces={collapsedWorkspaces}
-          workspaceVisibleCounts={workspaceVisibleCounts}
           pendingApprovalCounts={pendingApprovalCounts}
           supportsCodexControl={supportsCodexControl}
-          onToggleWorkspace={onToggleWorkspace}
+          supportsUniversalPreview={supportsUniversalPreview}
           onShowMore={onShowMore}
           onOpenLaunchModal={onOpenLaunchModal}
           onSelectActiveSession={onSelectActiveSession}
@@ -407,6 +406,15 @@ export function RemoteSidebar({
               {runners.filter((item) => !item.revoked && item.online).length}{" "}
               台电脑在线
             </span>
+            <button
+              type="button"
+              className="remote-insights-entry-btn"
+              style={{ marginLeft: "auto" }}
+              onClick={() => onOpenInsights(activeRunnerId || undefined)}
+              title="查看用量统计、MCP 与插件"
+            >
+              用量与能力
+            </button>
           </div>
           {account?.user ? (
             <div className="remote-account-card">
@@ -417,6 +425,9 @@ export function RemoteSidebar({
                     src={account.user.avatar_data_url}
                     alt=""
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
                   />
                 ) : (
                   (

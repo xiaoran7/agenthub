@@ -119,9 +119,23 @@ export function safeMarkdownUrlTransform(url: string): string {
 
 function ExternalImageGate({ src, alt }: { src: string; alt: string }) {
   const [loaded, setLoaded] = useState(false);
-  if (loaded) {
+  const [failed, setFailed] = useState(false);
+  if (loaded && !failed) {
     return (
-      <img src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" />
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  if (failed) {
+    return (
+      <a href={src} target="_blank" rel="noopener noreferrer">
+        {alt.trim() || src}（图片加载失败，点击新标签查看）
+      </a>
     );
   }
   let host = "";
@@ -195,6 +209,9 @@ const MARKDOWN_COMPONENTS: React.ComponentProps<
           alt={alt ?? ""}
           loading="lazy"
           referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.style.display = "none";
+          }}
         />
       );
     }

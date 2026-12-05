@@ -9,6 +9,7 @@
 //!   tokens, estimated cost, and top models with brand icons
 //! - Footer: `[window] 打开主窗口` primary button and `[power] 退出` secondary button
 
+#[cfg(any(target_os = "windows", test))]
 use std::sync::OnceLock;
 
 /// Action IDs returned to the tray host when a command target is clicked.
@@ -18,8 +19,11 @@ pub const ACTION_OPEN_AGENTS: usize = 2003;
 pub const ACTION_OPEN_USAGE: usize = 2004;
 pub const ACTION_EXIT: usize = 2005;
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const ICON_SIDE: usize = 64;
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const ICON_FRAME_BYTES: usize = ICON_SIDE * ICON_SIDE * 4;
+#[cfg(any(target_os = "windows", test))]
 const TRAY_ICONS_ZST: &[u8] = include_bytes!("../../resources/tray_icons_64.bin.zst");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +58,13 @@ pub enum TrayIconId {
     OpenAi = 26,
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn icon_bank() -> &'static [u8] {
     static BANK: OnceLock<Vec<u8>> = OnceLock::new();
     BANK.get_or_init(|| zstd::decode_all(TRAY_ICONS_ZST).unwrap_or_default())
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn icon_frame(id: TrayIconId) -> Option<&'static [u8]> {
     let bank = icon_bank();
     let start = (id as usize).checked_mul(ICON_FRAME_BYTES)?;

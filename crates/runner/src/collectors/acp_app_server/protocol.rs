@@ -1,7 +1,5 @@
 use super::*;
 
-pub(crate) const MAX_PENDING_PERMISSIONS: usize = 256;
-
 pub fn discover_acp_binary() -> Option<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("ACP_SERVER_PATH").filter(|v| !v.is_empty()) {
         let candidate = std::path::PathBuf::from(path);
@@ -66,6 +64,23 @@ pub fn normalize_acp_message(
     pending_permissions: &mut HashMap<String, PendingPermissionRequest>,
     active_turns: &mut HashMap<String, String>,
 ) -> Vec<Value> {
+    let mut scratch_tools = HashMap::new();
+    normalize_acp_message_with_tools(
+        msg,
+        pending_prompts,
+        pending_permissions,
+        active_turns,
+        &mut scratch_tools,
+    )
+}
+
+pub fn normalize_acp_message_with_tools(
+    msg: Value,
+    pending_prompts: &mut HashMap<u64, PendingPromptInfo>,
+    pending_permissions: &mut HashMap<String, PendingPermissionRequest>,
+    active_turns: &mut HashMap<String, String>,
+    active_tools: &mut HashMap<String, AcpPendingTool>,
+) -> Vec<Value> {
     let mut normalized = Vec::new();
     if msg.get("method").is_none() {
         if let Some(id) = msg.get("id").and_then(Value::as_u64) {
@@ -91,6 +106,12 @@ pub fn normalize_acp_message(
                     "completed"
                 };
 
+                normalized.extend(flush_acp_session_tools(
+                    active_tools,
+                    &prompt_info.session_id,
+                    is_err,
+                ));
+
                 if is_err {
                     let message = err_msg
                         .clone()
@@ -108,9 +129,7 @@ pub fn normalize_acp_message(
 
                 let mut turn_obj = json!({
                     "id": prompt_info.turn_id,
-                    "status": {
-                        "type": status_type
-                    }
+                    "status": status_type
                 });
                 if let Some(message) = err_msg {
                     turn_obj["error"] = json!(message);
@@ -150,27 +169,21 @@ pub fn normalize_acp_message(
                     .unwrap_or("");
                 match update_type {
                     "agent_message_chunk" => {
-                        let text = update
-                            .get("content")
-                            .and_then(|c| c.get("text"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        normalized.push(json!({
-                            "method": "item/agentMessage/delta",
-                            "params": {
-                                "threadId": session_id,
-                                "turnId": active_turn_id,
-                                "itemId": format!("acp_msg:{active_turn_id}"),
-                                "delta": text
-                            }
-                        }));
+                        let text = extract_acp_content_text(update.get("content"));
+                        if !text.is_empty() {
+                            normalized.push(json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": session_id,
+                                    "turnId": active_turn_id,
+                                    "itemId": format!("acp_msg:{active_turn_id}"),
+                                    "delta": text
+                                }
+                            }));
+                        }
                     }
                     "agent_thought_chunk" => {
-                        let text = update
-                            .get("content")
-                            .and_then(|c| c.get("text"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
+                        let text = extract_acp_content_text(update.get("content"));
                         if !text.is_empty() {
                             normalized.push(json!({
                                 "method": "item/reasoning/delta",
@@ -187,25 +200,57 @@ pub fn normalize_acp_message(
                         let tool_call_id = update
                             .get("toolCallId")
                             .and_then(Value::as_str)
-                            .unwrap_or("tool-1");
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("tool-1")
+                            .to_string();
                         let kind = update
                             .get("kind")
                             .and_then(Value::as_str)
                             .unwrap_or("other");
-                        let item_type = match kind {
-                            "edit" | "write" | "delete" | "move" => "fileChange",
-                            "execute" => "commandExecution",
-                            _ => "commandExecution",
+                        let title = update
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let raw_input = update.get("rawInput");
+                        let item_type = classify_acp_tool_type(kind).to_string();
+                        let name = title.unwrap_or(kind).chars().take(256).collect::<String>();
+                        let command = if item_type == "commandExecution" {
+                            extract_acp_tool_command(raw_input, title)
+                        } else {
+                            None
                         };
+                        let path = if item_type == "fileChange" {
+                            extract_acp_tool_path(update, raw_input)
+                        } else {
+                            None
+                        };
+                        let input = summarize_acp_raw_input(raw_input);
+                        let tool = AcpPendingTool {
+                            id: tool_call_id.clone(),
+                            session_id: session_id.clone(),
+                            turn_id: active_turn_id.clone(),
+                            item_type,
+                            name,
+                            command,
+                            path,
+                            input,
+                        };
+                        let item = build_acp_started_item(&tool);
+                        if active_tools.len() >= MAX_ACTIVE_TOOLS
+                            && !active_tools.contains_key(&tool_call_id)
+                            && let Some(drop_key) = active_tools.keys().next().cloned()
+                        {
+                            active_tools.remove(&drop_key);
+                        }
+                        active_tools.insert(tool_call_id.clone(), tool);
                         normalized.push(json!({
                             "method": "item/started",
                             "params": {
                                 "threadId": session_id,
                                 "turnId": active_turn_id,
-                                "item": {
-                                    "id": tool_call_id,
-                                    "type": item_type
-                                }
+                                "itemId": tool_call_id,
+                                "item": item
                             }
                         }));
                     }
@@ -213,22 +258,148 @@ pub fn normalize_acp_message(
                         let tool_call_id = update
                             .get("toolCallId")
                             .and_then(Value::as_str)
-                            .unwrap_or("tool-1");
-                        let status = update
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("tool-1")
+                            .to_string();
+                        let raw_status = update
                             .get("status")
                             .and_then(Value::as_str)
-                            .unwrap_or("completed");
-                        normalized.push(json!({
-                            "method": "item/completed",
-                            "params": {
-                                "threadId": session_id,
-                                "turnId": active_turn_id,
-                                "item": {
-                                    "id": tool_call_id,
-                                    "status": status
+                            .unwrap_or("completed")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let is_in_progress = matches!(
+                            raw_status.as_str(),
+                            "in_progress" | "inprogress" | "pending" | "running"
+                        );
+                        let kind = update.get("kind").and_then(Value::as_str);
+                        let title = update
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let raw_input = update.get("rawInput");
+                        let output = extract_acp_tool_output(update);
+
+                        if is_in_progress {
+                            let tool = if let Some(existing) = active_tools.get_mut(&tool_call_id) {
+                                if let Some(k) = kind {
+                                    existing.item_type = classify_acp_tool_type(k).to_string();
                                 }
+                                if let Some(t) = title {
+                                    existing.name = t.chars().take(256).collect();
+                                }
+                                if let Some(cmd) = extract_acp_tool_command(raw_input, title)
+                                    && existing.item_type == "commandExecution"
+                                {
+                                    existing.command = Some(cmd);
+                                }
+                                if let Some(path) = extract_acp_tool_path(update, raw_input)
+                                    && existing.item_type == "fileChange"
+                                {
+                                    existing.path = Some(path);
+                                }
+                                if let Some(inp) = summarize_acp_raw_input(raw_input) {
+                                    existing.input = Some(inp);
+                                }
+                                existing.clone()
+                            } else {
+                                let item_type =
+                                    classify_acp_tool_type(kind.unwrap_or("other")).to_string();
+                                let created = AcpPendingTool {
+                                    id: tool_call_id.clone(),
+                                    session_id: session_id.clone(),
+                                    turn_id: active_turn_id.clone(),
+                                    item_type: item_type.clone(),
+                                    name: title
+                                        .or(kind)
+                                        .unwrap_or("tool")
+                                        .chars()
+                                        .take(256)
+                                        .collect(),
+                                    command: if item_type == "commandExecution" {
+                                        extract_acp_tool_command(raw_input, title)
+                                    } else {
+                                        None
+                                    },
+                                    path: if item_type == "fileChange" {
+                                        extract_acp_tool_path(update, raw_input)
+                                    } else {
+                                        None
+                                    },
+                                    input: summarize_acp_raw_input(raw_input),
+                                };
+                                active_tools.insert(tool_call_id.clone(), created.clone());
+                                created
+                            };
+                            let item = build_acp_started_item(&tool);
+                            normalized.push(json!({
+                                "method": "item/started",
+                                "params": {
+                                    "threadId": session_id,
+                                    "turnId": active_turn_id,
+                                    "itemId": tool_call_id,
+                                    "item": item
+                                }
+                            }));
+                        } else {
+                            let mut tool =
+                                active_tools.remove(&tool_call_id).unwrap_or_else(|| {
+                                    let item_type =
+                                        classify_acp_tool_type(kind.unwrap_or("other")).to_string();
+                                    AcpPendingTool {
+                                        id: tool_call_id.clone(),
+                                        session_id: session_id.clone(),
+                                        turn_id: active_turn_id.clone(),
+                                        item_type: item_type.clone(),
+                                        name: title
+                                            .or(kind)
+                                            .unwrap_or("tool")
+                                            .chars()
+                                            .take(256)
+                                            .collect(),
+                                        command: if item_type == "commandExecution" {
+                                            extract_acp_tool_command(raw_input, title)
+                                        } else {
+                                            None
+                                        },
+                                        path: if item_type == "fileChange" {
+                                            extract_acp_tool_path(update, raw_input)
+                                        } else {
+                                            None
+                                        },
+                                        input: summarize_acp_raw_input(raw_input),
+                                    }
+                                });
+                            if let Some(t) = title {
+                                tool.name = t.chars().take(256).collect();
                             }
-                        }));
+                            if tool.command.is_none() && tool.item_type == "commandExecution" {
+                                tool.command = extract_acp_tool_command(raw_input, title);
+                            }
+                            if tool.path.is_none() && tool.item_type == "fileChange" {
+                                tool.path = extract_acp_tool_path(update, raw_input);
+                            }
+                            if tool.input.is_none() {
+                                tool.input = summarize_acp_raw_input(raw_input);
+                            }
+                            let final_status = match raw_status.as_str() {
+                                "failed" | "error" | "cancelled" | "canceled" | "aborted" => {
+                                    "failed"
+                                }
+                                _ => "completed",
+                            };
+                            let item =
+                                build_acp_completed_item(&tool, final_status, output.as_deref());
+                            normalized.push(json!({
+                                "method": "item/completed",
+                                "params": {
+                                    "threadId": session_id,
+                                    "turnId": active_turn_id,
+                                    "itemId": tool_call_id,
+                                    "item": item
+                                }
+                            }));
+                        }
                     }
                     "usage_update" => {
                         let used = update

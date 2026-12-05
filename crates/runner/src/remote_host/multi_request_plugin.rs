@@ -97,13 +97,18 @@ impl MultiProviderTransport {
                 let cwd = self.resolve_plugin_cwd(session_id_param, &params);
                 self.acp_cached_cwds
                     .insert(session_id_param.to_string(), cwd.clone());
+                let status = if self.acp_active_turns.contains_key(session_id_param) {
+                    json!({ "type": "running" })
+                } else {
+                    json!({ "type": "idle" })
+                };
                 Ok(json!({
                     "thread": {
                         "id": session_id_param,
                         "cwd": cwd.to_string_lossy(),
                         "provider": rec.id,
                         "agent_name": rec.id,
-                        "status": { "type": "idle" },
+                        "status": status,
                         "name": session_id_param
                     }
                 }))
@@ -119,33 +124,24 @@ impl MultiProviderTransport {
                     return Err(NativeError::rejected("native_session_not_found"));
                 }
                 let cwd = self.resolve_plugin_cwd(session_id_param, &params);
-                if !self.acp_servers.contains_key(session_id_param) {
-                    let (_, mut server) = crate::plugins::global_manager()
-                        .spawn_acp_server(&rec.id, Duration::from_secs(20))
-                        .map_err(|err| {
-                            NativeError::rejected(format!("plugin_start_failed:{err}"))
-                        })?;
-                    let cwd_opt = (!cwd.as_os_str().is_empty() && cwd != Path::new("."))
-                        .then_some(cwd.as_path());
-                    server
-                        .session_load_with_cwd(raw_id, cwd_opt)
-                        .map_err(|err| {
-                            NativeError::rejected(format!("plugin_resume_failed:{err}"))
-                        })?;
-                    self.acp_session_plugins
-                        .insert(session_id_param.to_string(), rec.id.clone());
-                    self.acp_servers
-                        .insert(session_id_param.to_string(), server);
-                }
+                // Keep `thread/resume` non-invasive: never spawn a plugin ACP subprocess or call
+                // `session/load` before the user sends a prompt (`turn/start` spawns lazily).
+                self.acp_session_plugins
+                    .insert(session_id_param.to_string(), rec.id.clone());
                 self.acp_cached_cwds
                     .insert(session_id_param.to_string(), cwd.clone());
+                let status = if self.acp_active_turns.contains_key(session_id_param) {
+                    json!({ "type": "running" })
+                } else {
+                    json!({ "type": "idle" })
+                };
                 Ok(json!({
                     "thread": {
                         "id": session_id_param,
                         "cwd": cwd.to_string_lossy(),
                         "provider": rec.id,
                         "agent_name": rec.id,
-                        "status": { "type": "idle" }
+                        "status": status
                     }
                 }))
             }
@@ -187,6 +183,16 @@ impl MultiProviderTransport {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                let effort = params
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let image_blocks: Vec<Value> = params
+                    .get("imageBlocks")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 let turn_id = format!("turn_{}", uuid::Uuid::new_v4());
 
                 let send_res = {
@@ -194,12 +200,14 @@ impl MultiProviderTransport {
                         .acp_servers
                         .get_mut(session_id_param)
                         .ok_or_else(|| NativeError::rejected("plugin_session_not_found"))?;
-                    server.send_tracked_prompt_with_options(
+                    server.send_tracked_prompt_full(
                         raw_id,
                         text,
                         &turn_id,
                         model,
                         permission_mode,
+                        effort,
+                        &image_blocks,
                     )
                 };
                 if let Err(err) = send_res {
@@ -244,6 +252,14 @@ impl MultiProviderTransport {
                     self.acp_active_turns.remove(session_id_param);
                 }
                 Ok(json!({ "ok": true }))
+            }
+            "thread/unsubscribe" => {
+                self.acp_servers.remove(session_id_param);
+                self.acp_session_plugins.remove(session_id_param);
+                self.acp_active_turns.remove(session_id_param);
+                self.acp_pending_requests
+                    .retain_values(|owner| owner != session_id_param);
+                Ok(json!({ "status": "notLoaded" }))
             }
             "thread/archive" | "thread/unarchive" => Ok(json!({ "ok": true })),
             _ => Err(NativeError::rejected(format!(

@@ -402,4 +402,23 @@ class SessionLogicTest {
         assertEquals(0L, window.cursor)
         assertTrue(window.snapshot().isEmpty())
     }
+
+    @Test
+    fun `session phase separates offline host hint from awaiting takeover hint`() {
+        val offline =
+            SessionPhase.of(
+                hostOnline = false,
+                controlConnected = false,
+                state = ExecutionState.IDLE,
+            )
+        assertEquals("电脑当前离线，恢复连线后可继续发送。", offline.hint)
+
+        val standby =
+            SessionPhase.of(
+                hostOnline = true,
+                controlConnected = false,
+                state = ExecutionState.IDLE,
+            )
+        assertEquals("会话待续接，恢复连接后可继续发送。", standby.hint)
+    }
 }

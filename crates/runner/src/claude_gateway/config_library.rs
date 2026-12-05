@@ -62,6 +62,8 @@ pub fn gateway_search_roots() -> Vec<PathBuf> {
     roots
 }
 
+const MAX_GATEWAY_CONFIG_JSON_BYTES: u64 = 4 * 1024 * 1024;
+
 pub(crate) fn discover_host_creds(roots: &[PathBuf]) -> Option<(String, String, String)> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -86,10 +88,11 @@ pub(crate) fn discover_host_creds(roots: &[PathBuf]) -> Option<(String, String, 
             if !file_name.starts_with("host-creds-") || !file_name.ends_with(".json") {
                 continue;
             }
-            let Ok(content) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(val) = serde_json::from_str::<Value>(&content) else {
+            let Ok(Some(val)) = crate::collectors::read_bounded_json_de::<Value>(
+                &path,
+                MAX_GATEWAY_CONFIG_JSON_BYTES,
+                "claude-host-creds",
+            ) else {
                 continue;
             };
             let env_obj = val.get("env");
@@ -186,13 +189,11 @@ where
 {
     for root in roots {
         let meta_file = root.join("configLibrary").join("_meta.json");
-        if !meta_file.is_file() {
-            continue;
-        }
-        let Ok(meta_str) = fs::read_to_string(&meta_file) else {
-            continue;
-        };
-        let Ok(meta_val) = serde_json::from_str::<Value>(&meta_str) else {
+        let Ok(Some(meta_val)) = crate::collectors::read_bounded_json_de::<Value>(
+            &meta_file,
+            MAX_GATEWAY_CONFIG_JSON_BYTES,
+            "claude-config-library",
+        ) else {
             continue;
         };
         let Some(applied_id) = meta_val.get("appliedId").and_then(Value::as_str) else {
@@ -201,10 +202,11 @@ where
         let Some(cfg_file) = resolve_safe_config_library_file(root, applied_id) else {
             continue;
         };
-        let Ok(cfg_str) = fs::read_to_string(&cfg_file) else {
-            continue;
-        };
-        let Ok(cfg_val) = serde_json::from_str::<Value>(&cfg_str) else {
+        let Ok(Some(cfg_val)) = crate::collectors::read_bounded_json_de::<Value>(
+            &cfg_file,
+            MAX_GATEWAY_CONFIG_JSON_BYTES,
+            "claude-config-library",
+        ) else {
             continue;
         };
 
@@ -220,6 +222,9 @@ where
             .filter(|s| !s.is_empty());
 
         if let (Some(base_url), Some(auth_token)) = (base_url, auth_token) {
+            if !is_secure_or_private_gateway_url(base_url) {
+                continue;
+            }
             let mut resolved_token = auth_token.to_string();
             if resolved_token.starts_with("__sealed__:") {
                 if !is_cc_switch_endpoint(base_url) {
@@ -258,13 +263,11 @@ pub(crate) fn discover_config_library_models_in_roots(
 ) -> Vec<ClaudeGatewayModel> {
     for root in roots {
         let meta_file = root.join("configLibrary").join("_meta.json");
-        if !meta_file.is_file() {
-            continue;
-        }
-        let Ok(meta_str) = fs::read_to_string(&meta_file) else {
-            continue;
-        };
-        let Ok(meta_val) = serde_json::from_str::<Value>(&meta_str) else {
+        let Ok(Some(meta_val)) = crate::collectors::read_bounded_json_de::<Value>(
+            &meta_file,
+            MAX_GATEWAY_CONFIG_JSON_BYTES,
+            "claude-config-library",
+        ) else {
             continue;
         };
         let Some(applied_id) = meta_val.get("appliedId").and_then(Value::as_str) else {
@@ -273,9 +276,11 @@ pub(crate) fn discover_config_library_models_in_roots(
         let Some(cfg_file) = resolve_safe_config_library_file(root, applied_id) else {
             continue;
         };
-        if let Ok(cfg_str) = fs::read_to_string(&cfg_file)
-            && let Ok(cfg_val) = serde_json::from_str::<Value>(&cfg_str)
-        {
+        if let Ok(Some(cfg_val)) = crate::collectors::read_bounded_json_de::<Value>(
+            &cfg_file,
+            MAX_GATEWAY_CONFIG_JSON_BYTES,
+            "claude-config-library",
+        ) {
             let models = parse_models_from_config(&cfg_val);
             if !models.is_empty() {
                 return models;
@@ -340,10 +345,11 @@ pub(crate) fn inspect_applied_config_library(
 ) -> Option<AppliedConfigLibrarySummary> {
     for root in roots {
         let meta_file = root.join("configLibrary").join("_meta.json");
-        let Ok(meta_str) = fs::read_to_string(&meta_file) else {
-            continue;
-        };
-        let Ok(meta_val) = serde_json::from_str::<Value>(&meta_str) else {
+        let Ok(Some(meta_val)) = crate::collectors::read_bounded_json_de::<Value>(
+            &meta_file,
+            MAX_GATEWAY_CONFIG_JSON_BYTES,
+            "claude-config-library",
+        ) else {
             continue;
         };
         let Some(applied_id) = meta_val
@@ -357,10 +363,11 @@ pub(crate) fn inspect_applied_config_library(
         let Some(cfg_file) = resolve_safe_config_library_file(root, applied_id) else {
             continue;
         };
-        let Ok(cfg_str) = fs::read_to_string(&cfg_file) else {
-            continue;
-        };
-        let Ok(cfg_val) = serde_json::from_str::<Value>(&cfg_str) else {
+        let Ok(Some(cfg_val)) = crate::collectors::read_bounded_json_de::<Value>(
+            &cfg_file,
+            MAX_GATEWAY_CONFIG_JSON_BYTES,
+            "claude-config-library",
+        ) else {
             continue;
         };
         let display_name = meta_val

@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -145,7 +149,7 @@ fun MarkdownProseBlocks(
                 val nextTrim = next.trim()
                 if (
                     nextTrim.isEmpty() ||
-                    nextTrim.startsWith("#") ||
+                    HEADING_PREFIX_REGEX.containsMatchIn(nextTrim) ||
                     nextTrim.startsWith("> ") ||
                     (
                         nextTrim.contains('|') &&
@@ -168,7 +172,61 @@ fun MarkdownProseBlocks(
 }
 
 @Composable
-private fun MarkdownTableSurface(
+internal fun MarkdownDisplayBlockView(
+    block: MarkdownDisplayBlock,
+    modifier: Modifier = Modifier,
+    proseStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+) {
+    when (block) {
+        is MarkdownDisplayBlock.ProseChunk -> {
+            Text(
+                text = buildInlineMarkdown(block.text),
+                style = proseStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = modifier.fillMaxWidth(),
+            )
+        }
+        is MarkdownDisplayBlock.Heading -> {
+            val isSubHeading = block.level >= 3
+            Text(
+                text = buildInlineMarkdown(block.text),
+                style =
+                    (if (isSubHeading) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium)
+                        .copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = modifier.fillMaxWidth().padding(top = if (isSubHeading) 4.dp else 6.dp),
+            )
+        }
+        is MarkdownDisplayBlock.Quote -> {
+            Row(
+                modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+            ) {
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .height(20.dp)
+                        .background(OrcaColors.borderStrong, RoundedCornerShape(1.5.dp)),
+                )
+                Text(
+                    text = buildInlineMarkdown(block.text),
+                    style = proseStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        is MarkdownDisplayBlock.Table -> {
+            MarkdownTableSurface(headers = block.headers, rows = block.rows)
+        }
+        is MarkdownDisplayBlock.Code -> {
+            CodeBlockSurface(code = block.code, language = block.language, modifier = modifier)
+        }
+    }
+}
+
+@Composable
+internal fun MarkdownTableSurface(
     headers: List<String>,
     rows: List<List<String>>,
 ) {
@@ -351,7 +409,14 @@ fun CodeBlockSurface(
                     )
                 }
             }
-            Box(modifier = Modifier.fillMaxWidth().horizontalScroll(scroll).padding(OrcaSpace.md)) {
+            val wrapCode = LocalCodeWrap.current
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .then(if (wrapCode) Modifier else Modifier.horizontalScroll(scroll))
+                        .padding(OrcaSpace.md),
+            ) {
                 Text(
                     text = code.trimEnd(),
                     style = OrcaType.code,
@@ -363,27 +428,44 @@ fun CodeBlockSurface(
 }
 
 @Composable
-fun ThinkingAccordion(
-    thought: String,
-    modifier: Modifier = Modifier,
-    isGenerating: Boolean = false,
-) {
+internal fun ThinkingCopyAction(thought: String, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
-    var userToggled by remember { mutableStateOf<Boolean?>(null) }
     var copied by remember { mutableStateOf(false) }
-    val expanded = userToggled ?: isGenerating
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(MotionTokens.Quick),
-        label = "thinking-chevron",
-    )
-
     LaunchedEffect(copied) {
         if (copied) {
             delay(1800)
             copied = false
         }
     }
+    Text(
+        text = if (copied) "已复制" else "复制思考",
+        style = OrcaType.mono,
+        color = if (copied) OrcaColors.accentGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(role = Role.Button) {
+                    val quoted = thought.trim().lines().joinToString("\n") { "> $it" }
+                    clipboard.setText(AnnotatedString(quoted))
+                    copied = true
+                }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+internal fun ThinkingAccordion(
+    thought: String,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+    isGenerating: Boolean = false,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(MotionTokens.Quick),
+        label = "thinking-chevron",
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth().padding(vertical = OrcaSpace.xxs),
@@ -397,7 +479,11 @@ fun ThinkingAccordion(
                     Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 38.dp)
-                        .clickable { userToggled = !expanded },
+                        .clickable(role = Role.Button) {
+                            if (!expanded) onExpand()
+                            expanded = !expanded
+                        }
+                        .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -420,23 +506,7 @@ fun ThinkingAccordion(
                     horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
                 ) {
                     if (expanded && thought.isNotBlank()) {
-                        Text(
-                            text = if (copied) "已复制" else "复制思考",
-                            style = OrcaType.mono,
-                            color =
-                                if (copied) OrcaColors.accentGreen
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier =
-                                Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        val quoted =
-                                            thought.trim().lines().joinToString("\n") { "> $it" }
-                                        clipboard.setText(AnnotatedString(quoted))
-                                        copied = true
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
+                        ThinkingCopyAction(thought)
                     }
                     Box(Modifier.graphicsLayer { rotationZ = chevronRotation }) {
                         OrcaChevronDown(

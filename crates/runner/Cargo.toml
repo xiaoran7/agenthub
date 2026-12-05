@@ -18,6 +18,7 @@ ed25519-dalek.workspace = true
 hex.workspace = true
 hmac.workspace = true
 keyring.workspace = true
+memchr = "2"
 rand_core.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -58,6 +59,7 @@ windows = { version = "0.61.3", features = [
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",

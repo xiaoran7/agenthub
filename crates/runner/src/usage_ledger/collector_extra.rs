@@ -53,6 +53,7 @@ pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, St
         .retain(|p, _| mark_set.contains(p.as_path()));
     any_changed |= guard.remove_missing_cold_paths("other", &mark_set);
 
+    let mut ag_db_cwds: Option<HashMap<String, String>> = None;
     for (path, kind, mark) in file_marks {
         if let Some((old_mark, _)) = guard.other_files.get(&path) {
             if *old_mark == mark {
@@ -70,7 +71,10 @@ pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, St
         }
         guard.mark_cold_path_dirty(&path);
         let records = match kind {
-            "antigravity" => read_antigravity_calls(&path, home, routed),
+            "antigravity" => {
+                let cwds = ag_db_cwds.get_or_insert_with(|| load_antigravity_workspace_cwds(home));
+                read_antigravity_calls_with_db(&path, home, routed, Some(cwds))
+            }
             _ => Vec::new(),
         };
         guard.other_files.insert(path, (mark, records));
@@ -79,10 +83,39 @@ pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, St
     any_changed
 }
 
+fn load_antigravity_workspace_cwds(home: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let projects_map = crate::collectors::antigravity::discover_antigravity_projects_map(home);
+    for ag_root in [
+        home.join(".gemini").join("antigravity"),
+        home.join(".gemini").join("antigravity-cli"),
+        home.join(".antigravity"),
+    ] {
+        for (id, rec) in
+            crate::collectors::antigravity::read_antigravity_db(&ag_root, &projects_map)
+        {
+            if let Some(ws) = rec.workspace_uri.filter(|s| !s.trim().is_empty()) {
+                map.entry(id).or_insert(ws);
+            }
+        }
+    }
+    map
+}
+
+#[cfg(test)]
 pub(crate) fn read_antigravity_calls(
     path: &Path,
     home: &Path,
     routed: &HashMap<String, String>,
+) -> Vec<LedgerRecord> {
+    read_antigravity_calls_with_db(path, home, routed, None)
+}
+
+pub(crate) fn read_antigravity_calls_with_db(
+    path: &Path,
+    home: &Path,
+    routed: &HashMap<String, String>,
+    db_cwds: Option<&HashMap<String, String>>,
 ) -> Vec<LedgerRecord> {
     let Ok(file) = fs::File::open(path) else {
         return Vec::new();
@@ -112,7 +145,10 @@ pub(crate) fn read_antigravity_calls(
 
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
-    let mut session_cwd = String::new();
+    let mut session_cwd = db_cwds
+        .and_then(|map| map.get(&session))
+        .cloned()
+        .unwrap_or_default();
     let mut active_settings_model: Option<String> = None;
     let mut by_step: std::collections::BTreeMap<i64, LedgerRecord> = Default::default();
     loop {
@@ -198,7 +234,7 @@ pub(crate) fn read_antigravity_calls(
                 cache_write: 0,
                 duration_ms: None,
                 error: None,
-                cost: calc_cost(&model, input.saturating_add(cache_read), output, cache_read),
+                cost: calc_cost_split(&model, input, output, cache_read, 0),
                 retried: false,
                 recovered: false,
             },

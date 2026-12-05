@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,10 +22,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,6 +39,7 @@ internal fun MobileNavigationSheet(
     width: Dp,
     current: String,
     waitingCount: Int,
+    workingCount: Int = 0,
     deviceCount: Int,
     account: AccountView?,
     onSelect: (String) -> Unit,
@@ -55,7 +59,7 @@ internal fun MobileNavigationSheet(
                 horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OrcaLogo(size = 24.dp)
+                AgentHubBrandMark(size = 28.dp)
                 Text("AgentHub", style = MaterialTheme.typography.headlineMedium)
             }
             Column(
@@ -78,6 +82,31 @@ internal fun MobileNavigationSheet(
                 )
                 OrcaRowDivider(startInset = 0.dp)
                 OrcaRow(
+                    title = "正在工作",
+                    modifier = Modifier.semantics { selected = current == DEST_ACTIVE },
+                    leading = { OrcaPulseIcon(colors.onSurface, 22.dp) },
+                    trailing = {
+                        if (workingCount > 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OrcaStatusDot(
+                                    if (waitingCount > 0) OrcaColors.accentAmber else OrcaColors.accentBlue,
+                                    6.dp,
+                                )
+                                Text(
+                                    "$workingCount 个进行中",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (waitingCount > 0) OrcaColors.accentAmber else colors.primary,
+                                )
+                            }
+                        }
+                    },
+                    onClick = { onSelect(DEST_ACTIVE) },
+                )
+                OrcaRowDivider(startInset = 0.dp)
+                OrcaRow(
                     title = "电脑管理",
                     modifier = Modifier.semantics { selected = current == DEST_HOSTS },
                     leading = { OrcaMonitorIcon(colors.onSurface, 22.dp) },
@@ -89,6 +118,13 @@ internal fun MobileNavigationSheet(
                         )
                     },
                     onClick = { onSelect(DEST_HOSTS) },
+                )
+                OrcaRowDivider(startInset = 0.dp)
+                OrcaRow(
+                    title = "用量统计",
+                    modifier = Modifier.semantics { selected = current == DEST_USAGE },
+                    leading = { OrcaUsageIcon(colors.onSurface, 22.dp) },
+                    onClick = { onSelect(DEST_USAGE) },
                 )
             }
             OrcaRowDivider(startInset = 0.dp)
@@ -106,23 +142,12 @@ private fun MobileNavigationAccount(account: AccountView?, onSettings: () -> Uni
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
     ) {
-        Surface(
-            modifier = Modifier.size(OrcaSize.iconButton),
-            shape = CircleShape,
-            color = colors.surfaceVariant,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (displayName.isBlank()) {
-                    OrcaLogo(size = 18.dp)
-                } else {
-                    Text(
-                        displayName.take(1).uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-            }
-        }
+        UserAvatarCircle(
+            identity = displayName,
+            size = 40.dp,
+            contentDesc = "账户设置",
+            onClick = onSettings,
+        )
         Column(Modifier.weight(1f)) {
             Text(
                 displayName.ifBlank { "账户设置" },
@@ -140,8 +165,15 @@ private fun MobileNavigationAccount(account: AccountView?, onSettings: () -> Uni
                 )
             }
         }
-        MobileRoundButton(label = "设置", onClick = onSettings) {
-            OrcaSettingsIcon(colors.onSurface, 22.dp)
+        Surface(
+            onClick = onSettings,
+            modifier = Modifier.size(40.dp).semantics { contentDescription = "设置" },
+            shape = CircleShape,
+            color = Color.Transparent,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                OrcaSettingsIcon(colors.onSurfaceVariant, 22.dp)
+            }
         }
     }
 }
@@ -151,16 +183,71 @@ internal fun MobileRoundButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    shadowElevation: Dp = 0.dp,
     icon: @Composable () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.size(OrcaSize.iconButton).semantics { contentDescription = label },
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 2.dp,
+    val acrylic = LocalAcrylicGlass.current
+    val resolvedBg = if (acrylic) acrylicSurfaceColor(containerColor, lightAlpha = 0.72f, darkAlpha = 0.58f) else containerColor
+    val resolvedBorder = if (acrylic) acrylicBorderColor() else OrcaColors.borderSubtle
+    Box(
+        modifier = modifier.size(44.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) { icon() }
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.size(36.dp).semantics { contentDescription = label },
+            shape = CircleShape,
+            color = resolvedBg,
+            border = BorderStroke(1.dp, resolvedBorder),
+            shadowElevation = shadowElevation,
+        ) {
+            Box(contentAlignment = Alignment.Center) { icon() }
+        }
+    }
+}
+
+@Composable
+internal fun MobileHeaderPillButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier.heightIn(min = 44.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.heightIn(min = 36.dp),
+            shape = CircleShape,
+            color = if (active) colors.primary else colors.surface,
+            border = if (active) null else BorderStroke(1.dp, OrcaColors.borderSubtle),
+            shadowElevation = 0.dp,
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color =
+                        when {
+                            !enabled -> colors.onSurfaceVariant.copy(alpha = 0.55f)
+                            active -> colors.onPrimary
+                            else -> colors.onSurface
+                        },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }

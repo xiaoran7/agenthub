@@ -19,6 +19,10 @@ impl NativeTransport for CodexAppServer {
         self.drain_messages()
             .map_err(|_| NativeError::uncertain("provider_transport_lost"))
     }
+
+    fn codex_is_shared(&self) -> bool {
+        self.is_shared()
+    }
 }
 
 impl NativeTransport for AcpAppServer {

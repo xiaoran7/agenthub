@@ -20,3 +20,4 @@ export {
 export * from "./remote.js";
 export * from "./account.js";
 export * from "./plugins.js";
+export * from "./insights.js";

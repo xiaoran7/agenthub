@@ -4,72 +4,84 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
-fn missing_antigravity_binary_reports_actionable_error_without_panicking() {
+fn antigravity_host_creates_and_archives_an_idle_session_with_cli_available() {
+    let workspace = tempdir().unwrap();
+    let binary = workspace.path().join("agy-fixture");
+    std::fs::File::create(&binary).unwrap();
+    let mut transport = MultiProviderTransport::new(None);
+    transport.antigravity_binary = binary;
+    transport.skip_antigravity_daemon = true;
+    let mut host = NativeSessionHost::new(transport, vec![workspace.path().into()]).unwrap();
+    let workspace_id = crate::privacy::workspace_id_for_path(&workspace.path().to_string_lossy());
+    let hub = "hub-antigravity";
+    let generation = host.generation().to_owned();
+    let receipt = host.handle_command(RemoteCommand {
+        client_cmd_id: "create-antigravity".into(),
+        hub_session_id: hub.into(),
+        host_generation: Some(generation.clone()),
+        command: RemoteAction::Connect {
+            mode: ConnectMode::Create,
+            workspace_path: workspace_id.into(),
+            provider_session_id: None,
+            model: Some("gemini-3.8-flash".into()),
+            sandbox: CodexSandbox::ReadOnly,
+            approval_policy: CodexApprovalPolicy::Untrusted,
+            agent_type: Some("antigravity".into()),
+            permission_mode: Some("acceptEdits".into()),
+        },
+    });
+    assert_eq!(receipt.status, "accepted", "{:?}", receipt.code);
+    let binding = host
+        .sessions()
+        .into_iter()
+        .find(|binding| binding.hub_session_id == hub)
+        .unwrap();
+    assert!(binding.provider_session_id.starts_with("antigravity_"));
+
+    let receipt = host.handle_command(RemoteCommand {
+        client_cmd_id: "archive-antigravity".into(),
+        hub_session_id: hub.into(),
+        host_generation: Some(generation),
+        command: RemoteAction::SetArchived { archived: true },
+    });
+    assert_eq!(receipt.status, "accepted", "{:?}", receipt.code);
+}
+
+#[test]
+fn unavailable_antigravity_rejects_launch_and_send_before_queuing_a_turn() {
     let dir = tempdir().unwrap();
     let mut transport = MultiProviderTransport::new(None);
     transport.antigravity_binary = dir.path().join("nonexistent-agy-bin");
     transport.skip_antigravity_daemon = true;
 
-    let created = transport
-        .request(
-            "thread/start",
-            json!({
-                "agentType": "antigravity",
-                "cwd": dir.path(),
-                "model": "gemini-3.8-flash"
-            }),
-        )
-        .expect("thread/start creates binding metadata");
-    let sid = created["thread"]["id"].as_str().unwrap().to_string();
-    assert!(sid.starts_with("antigravity_"));
+    let rejected = NativeError::rejected("antigravity_not_available");
     assert_eq!(
-        transport
-            .antigravity_cached_models
-            .get(&sid)
-            .map(String::as_str),
-        Some("gemini-3.8-flash")
+        transport.request(
+            "thread/start",
+            json!({"agentType": "antigravity", "cwd": dir.path(), "model": "gemini-3.8-flash"}),
+        ),
+        Err(rejected.clone())
     );
-
-    let started = transport
-        .request(
+    assert_eq!(
+        transport.request(
+            "thread/resume",
+            json!({"threadId": "antigravity_existing", "cwd": dir.path()}),
+        ),
+        Err(rejected.clone())
+    );
+    assert_eq!(
+        transport.request(
             "turn/start",
             json!({
-                "threadId": sid,
+                "threadId": "antigravity_existing",
                 "cwd": dir.path(),
-                "sessionExists": false,
                 "input": [{ "type": "text", "text": "hello" }]
             }),
-        )
-        .expect("turn/start queues async attempt");
-    assert!(started["turn"]["id"].as_str().is_some());
-
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut collected = Vec::new();
-    while Instant::now() < deadline {
-        collected.extend(transport.drain().unwrap());
-        if collected
-            .iter()
-            .any(|m| m.get("method").and_then(Value::as_str) == Some("turn/completed"))
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-
-    let err_msg = collected
-        .iter()
-        .find(|m| m.get("method").and_then(Value::as_str) == Some("error"))
-        .and_then(|m| m["params"]["error"]["message"].as_str())
-        .unwrap_or("");
-    assert!(
-        err_msg.contains("agy") && err_msg.contains("ANTIGRAVITY_BINARY"),
-        "expected actionable missing-CLI hint, got: {err_msg}"
+        ),
+        Err(rejected)
     );
-    let done = collected
-        .iter()
-        .find(|m| m.get("method").and_then(Value::as_str) == Some("turn/completed"))
-        .expect("turn/completed emitted");
-    assert_eq!(done["params"]["turn"]["status"], "failed");
+    assert!(transport.antigravity_active_turns.is_empty());
+    assert!(transport.drain().unwrap().is_empty());
 }
 
 #[cfg(unix)]
@@ -236,6 +248,7 @@ for raw in sys.stdin:
         done1["params"]["realSessionId"],
         "antigravity_real-ag-conv-1"
     );
+    transport.reconcile_native_id(&temp_sid, done1["params"]["realSessionId"].as_str());
 
     transport
         .request(
@@ -501,6 +514,8 @@ for raw in sys.stdin:
         done["params"]["realSessionId"],
         "antigravity_init-only-conv-7"
     );
+    transport.reconcile_native_id(&temp_sid, done["params"]["realSessionId"].as_str());
+    assert!(!transport.antigravity_sessions.contains_key(&temp_sid));
     assert!(
         !transport
             .antigravity_sessions
@@ -613,4 +628,49 @@ sys.exit(1)
         "silent exit must emit failed turn/completed"
     );
     assert!(!transport.antigravity_active_turns.contains_key(&sid));
+}
+
+#[test]
+fn stale_turn_id_interrupt_does_not_cancel_newer_turn_across_providers() {
+    let mut transport = MultiProviderTransport::new(None);
+    let claude_cancel = Arc::new(AtomicBool::new(false));
+    transport
+        .claude_active_turns
+        .insert("claude_s1".into(), "turn-new".into());
+    transport
+        .claude_cancels
+        .insert("claude_s1".into(), claude_cancel.clone());
+    let resp = transport
+        .request(
+            "turn/interrupt",
+            json!({"threadId": "claude_s1", "turnId": "turn-old"}),
+        )
+        .unwrap();
+    assert_eq!(resp["stale_turn"], json!(true));
+    assert!(!claude_cancel.load(Ordering::SeqCst));
+
+    let agy_cancel = Arc::new(AtomicBool::new(false));
+    transport
+        .antigravity_active_turns
+        .insert("antigravity_s1".into(), "turn-new".into());
+    transport
+        .antigravity_cancels
+        .insert("antigravity_s1".into(), agy_cancel.clone());
+    let resp2 = transport
+        .request(
+            "turn/interrupt",
+            json!({"threadId": "antigravity_s1", "turnId": "turn-old"}),
+        )
+        .unwrap();
+    assert_eq!(resp2["stale_turn"], json!(true));
+    assert!(!agy_cancel.load(Ordering::SeqCst));
+
+    // When active turn is already gone, interrupt with turnId returns already_completed.
+    let resp3 = transport
+        .request(
+            "turn/interrupt",
+            json!({"threadId": "claude_done", "turnId": "turn-old"}),
+        )
+        .unwrap();
+    assert_eq!(resp3["already_completed"], json!(true));
 }

@@ -21,6 +21,9 @@ pub use types::*;
 pub mod server;
 pub use server::*;
 
+pub mod tool_normalize;
+pub use tool_normalize::*;
+
 pub mod protocol;
 pub use protocol::*;
 

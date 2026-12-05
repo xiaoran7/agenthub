@@ -74,6 +74,7 @@ fun StatusPill(
                 style = OrcaType.mono,
                 color = color,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -92,6 +93,7 @@ fun Metric(
             style = OrcaType.numeral,
             color = color ?: MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = label,
@@ -228,7 +230,7 @@ fun SideNavigationRail(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
         ) {
-            OrcaLogo(size = 20.dp, tint = MaterialTheme.colorScheme.onSurface)
+            AgentHubBrandMark(size = 30.dp)
             Box(Modifier.height(OrcaSpace.sm))
             destinations.forEach { destination ->
                 val active = destination.id == current
@@ -259,6 +261,7 @@ fun SideNavigationRail(
                             style = OrcaType.mono,
                             color = tint,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -275,10 +278,11 @@ private fun DestinationBadge(count: Int) {
     ) {
         Text(
             text = if (count > 99) "99+" else "$count",
-            style = OrcaType.mono.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+            style = OrcaType.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
             color = OrcaColors.onBright,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -287,7 +291,9 @@ private fun DestinationBadge(count: Int) {
 private fun NavigationGlyph(id: String, tint: Color) {
     when (id) {
         "sessions" -> OrcaTerminalIcon(tint, 19.dp)
+        "active" -> OrcaPulseIcon(tint, 19.dp)
         "hosts" -> OrcaMonitorIcon(tint, 19.dp)
+        "usage" -> OrcaUsageIcon(tint, 19.dp)
         else -> OrcaSettingsIcon(tint, 19.dp)
     }
 }
@@ -299,21 +305,15 @@ fun OrcaFilterPill(
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
-    val tint =
-        if (active) OrcaColors.accentBlue
-        else MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = MaterialTheme.colorScheme
+    val tint = if (active) colors.onPrimary else colors.onSurfaceVariant
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 36.dp),
         shape = RoundedCornerShape(OrcaRadius.pill),
-        color = if (active) OrcaColors.accentBlue.copy(alpha = 0.16f) else Color.Transparent,
-        border =
-            BorderStroke(
-                1.dp,
-                if (active) OrcaColors.accentBlue.copy(alpha = 0.6f)
-                else MaterialTheme.colorScheme.outline,
-            ),
+        color = if (active) colors.primary else colors.surface,
+        border = if (active) null else BorderStroke(1.dp, OrcaColors.borderSubtle),
     ) {
         Box(
             modifier = Modifier.padding(horizontal = OrcaSpace.md, vertical = 6.dp),
@@ -327,6 +327,7 @@ fun OrcaFilterPill(
                     ),
                 color = if (enabled) tint else tint.copy(alpha = 0.38f),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -385,7 +386,7 @@ fun KeyCap(
             modifier = Modifier.heightIn(min = 38.dp).padding(horizontal = OrcaSpace.md),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = label, style = OrcaType.mono, color = tint, maxLines = 1)
+            Text(text = label, style = OrcaType.mono, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

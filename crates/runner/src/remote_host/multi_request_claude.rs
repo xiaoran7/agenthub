@@ -1,5 +1,43 @@
 use super::*;
 
+#[derive(Clone)]
+pub(crate) struct ClaudePendingRequest {
+    pub(crate) session_id: String,
+    pub(crate) input: Value,
+}
+
+impl ClaudePendingRequest {
+    pub(crate) fn permission_response(&self, result: Value) -> Value {
+        match result["decision"].as_str() {
+            Some("accept") => json!({"behavior": "allow", "updatedInput": self.input}),
+            Some(_) => json!({"behavior": "deny", "message": "The user declined this action."}),
+            None => {
+                let Some(answers) = result["answers"].as_object() else {
+                    return result;
+                };
+                let answers = answers
+                    .iter()
+                    .filter_map(|(prompt, value)| {
+                        let answer = if let Some(choices) = value.as_array() {
+                            choices
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        } else {
+                            value.as_str()?.to_owned()
+                        };
+                        Some((prompt.clone(), Value::String(answer)))
+                    })
+                    .collect();
+                let mut updated_input = self.input.as_object().cloned().unwrap_or_default();
+                updated_input.insert("answers".into(), Value::Object(answers));
+                json!({"behavior": "allow", "updatedInput": updated_input})
+            }
+        }
+    }
+}
+
 impl MultiProviderTransport {
     pub(crate) fn handle_claude_request(
         &mut self,
@@ -55,11 +93,18 @@ impl MultiProviderTransport {
                     .insert(session_id.to_string(), cwd.clone());
                 self.claude_cached_cwds
                     .insert(raw_id.to_string(), cwd.clone());
+                let is_running = self.claude_active_turns.contains_key(session_id)
+                    || crate::collectors::is_claude_session_running(raw_id);
+                let status = if is_running {
+                    json!({ "type": "running" })
+                } else {
+                    json!({ "type": "idle" })
+                };
                 Ok(json!({
                     "thread": {
                         "id": session_id,
                         "cwd": cwd.to_string_lossy(),
-                        "status": { "type": "idle" },
+                        "status": status,
                         "name": title.unwrap_or_else(|| raw_id.to_string())
                     }
                 }))
@@ -67,6 +112,11 @@ impl MultiProviderTransport {
             "thread/resume" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
                 let raw_id = session_id.trim_start_matches("claude_");
+                if self.claude_active_turns.contains_key(session_id)
+                    || crate::collectors::is_claude_session_running(raw_id)
+                {
+                    return Err(NativeError::rejected("external_session_not_resumable"));
+                }
                 let cached = self
                     .claude_cached_cwds
                     .get(session_id)
@@ -131,6 +181,12 @@ impl MultiProviderTransport {
                 let session_id = params["threadId"].as_str().unwrap_or("").to_string();
                 let raw_id = session_id.trim_start_matches("claude_").to_string();
                 let session_exists = params.get("sessionExists").and_then(Value::as_bool);
+                if session_exists != Some(false)
+                    && (self.claude_active_turns.contains_key(&session_id)
+                        || crate::collectors::is_claude_session_running(&raw_id))
+                {
+                    return Err(NativeError::rejected("external_session_not_resumable"));
+                }
                 let text = params["input"]
                     .as_array()
                     .and_then(|arr| arr.iter().find_map(|item| item["text"].as_str()))
@@ -287,7 +343,7 @@ impl MultiProviderTransport {
                                     }));
                                 }
                             }
-                            crate::collectors::AgentTurnUpdate::Activity(_) => {
+                            crate::collectors::AgentTurnUpdate::Activity(activity) => {
                                 if let Ok(mut q) = events_queue.lock() {
                                     q.push_back(json!({
                                         "method": "item/started",
@@ -295,8 +351,9 @@ impl MultiProviderTransport {
                                             "threadId": s_id,
                                             "turnId": t_id,
                                             "item": {
-                                                "id": "claude_tool",
-                                                "type": "commandExecution"
+                                                "id": format!("claude_tool:{t_id}"),
+                                                "type": "commandExecution",
+                                                "toolName": activity
                                             }
                                         }
                                     }));
@@ -326,10 +383,15 @@ impl MultiProviderTransport {
                     }));
 
                     if let Ok(mut q) = events_queue.lock() {
-                        let status_type = if cancel.load(Ordering::Relaxed) {
-                            "interrupted"
-                        } else if matches!(outcome, Ok(Ok(_))) {
+                        let status_type = if matches!(outcome, Ok(Ok(_))) {
                             "completed"
+                        } else if cancel.load(Ordering::SeqCst)
+                            || matches!(
+                                outcome,
+                                Ok(Err(crate::collectors::CollectorError::Cancelled { .. }))
+                            )
+                        {
+                            "interrupted"
                         } else {
                             "failed"
                         };
@@ -402,6 +464,19 @@ impl MultiProviderTransport {
             }
             "turn/interrupt" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
+                if let Some(req_turn_id) = params
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    match self.claude_active_turns.get(session_id).map(String::as_str) {
+                        None => return Ok(json!({"ok": true, "already_completed": true})),
+                        Some(active) if active != req_turn_id => {
+                            return Ok(json!({"ok": true, "stale_turn": true}));
+                        }
+                        Some(_) => {}
+                    }
+                }
                 let has_session = if let Some(session) = self.claude_sessions.get_mut(session_id) {
                     let _ = session.interrupt();
                     true
@@ -420,8 +495,20 @@ impl MultiProviderTransport {
                 }
                 Ok(json!({"ok": true}))
             }
+            "thread/unsubscribe" => {
+                let session_id = params["threadId"].as_str().unwrap_or("");
+                self.claude_sessions.remove(session_id);
+                self.claude_active_turns.remove(session_id);
+                self.claude_cancels.remove(session_id);
+                self.claude_pending_tools.remove(session_id);
+                self.claude_pending_requests
+                    .retain_values(|pending| pending.session_id != session_id);
+                Ok(json!({ "status": "notLoaded" }))
+            }
             "thread/archive" | "thread/unarchive" => Ok(json!({"ok": true})),
-            _ => self.codex_request(method, params),
+            _ => Err(NativeError::rejected(format!(
+                "unsupported_claude_method:{method}"
+            ))),
         }
     }
 }

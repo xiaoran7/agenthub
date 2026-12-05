@@ -10,6 +10,7 @@ pub struct NativeSessionHost<T: NativeTransport> {
     pub(crate) native_to_hub: HashMap<String, String>,
     pub(crate) newly_created: HashSet<String>,
     pub(crate) control_idle_since: HashMap<String, Instant>,
+    pub(super) managed_process_idle_timeout: Option<Duration>,
     pub(crate) control_release_checks: HashMap<String, (Instant, u8, Instant)>,
     pub(crate) approvals: HashMap<String, PendingApproval>,
     pub(crate) questions: HashMap<String, PendingQuestion>,
@@ -36,10 +37,14 @@ impl<T: NativeTransport> NativeSessionHost<T> {
         let mut workspaces = workspaces
             .into_iter()
             .map(|path| {
-                dunce::canonicalize(&path)
+                let canon = dunce::canonicalize(&path)
                     .ok()
                     .filter(|path| path.is_dir())
-                    .ok_or_else(|| NativeError::rejected("workspace_unavailable"))
+                    .ok_or_else(|| NativeError::rejected("workspace_unavailable"))?;
+                if crate::remote_network::is_forbidden_workspace_dir(&canon) {
+                    return Err(NativeError::rejected("workspace_path_forbidden"));
+                }
+                Ok(canon)
             })
             .collect::<Result<Vec<_>, _>>()?;
         workspaces.sort();
@@ -57,6 +62,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             native_to_hub: HashMap::new(),
             newly_created: HashSet::new(),
             control_idle_since: HashMap::new(),
+            managed_process_idle_timeout: super::session_control::managed_process_idle_timeout(
+                None,
+            ),
             control_release_checks: HashMap::new(),
             approvals: HashMap::new(),
             questions: HashMap::new(),
@@ -72,6 +80,10 @@ impl<T: NativeTransport> NativeSessionHost<T> {
 
     pub fn generation(&self) -> &str {
         &self.generation
+    }
+    pub(crate) fn set_managed_process_idle_timeout(&mut self, setting: Option<&str>) {
+        self.managed_process_idle_timeout =
+            super::session_control::managed_process_idle_timeout(setting);
     }
     pub fn is_alive(&self) -> bool {
         self.alive
@@ -134,8 +146,11 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             .ok()
             .filter(|p| p.is_dir())
             .ok_or_else(|| NativeError::rejected("workspace_unavailable"))?;
+        if crate::remote_network::is_forbidden_workspace_dir(&canonical) {
+            return Err(NativeError::rejected("workspace_path_forbidden"));
+        }
         if !self.workspaces.contains(&canonical) {
-            if self.workspaces.len() >= 32 {
+            if self.workspaces.len() >= 256 {
                 return Err(NativeError::rejected("workspace_limit_exceeded"));
             }
             self.workspaces.push(canonical.clone());
@@ -156,6 +171,11 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             self.sessions
                 .insert(binding.hub_session_id.clone(), binding);
         }
+    }
+
+    pub(crate) fn seed_restored_mirror_hashes(&mut self, hashes: HashMap<String, [u8; 32]>) {
+        self.live_mirror
+            .seed_persisted_hashes(hashes, Instant::now());
     }
 
     pub(crate) fn enqueue_session_history_and_usage(
@@ -366,7 +386,11 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 if !seen_ids.insert(id.to_string()) {
                     continue;
                 }
-                let raw_cwd = thread["cwd"].as_str().unwrap_or(".");
+                let raw_cwd = thread["cwd"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(".");
                 let cwd = if let Some(cached) = self.cwd_canon_cache.get(raw_cwd) {
                     cached.clone()
                 } else {
@@ -374,32 +398,35 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     const MAX_DISCOVERED_WORKSPACE_KEYS: usize = 4096;
                     let resolved = dunce::canonicalize(PathBuf::from(raw_cwd))
                         .unwrap_or_else(|_| PathBuf::from(raw_cwd));
-                    let ws_id = crate::privacy::workspace_id_for_path(&resolved.to_string_lossy());
-                    if !self.discovered_workspaces.contains_key(&ws_id)
-                        && self.discovered_workspaces.len() >= MAX_DISCOVERED_WORKSPACE_KEYS
-                    {
-                        self.discovered_workspaces
-                            .retain(|_, p| self.workspaces.iter().any(|w| w == p));
-                    }
-                    if self.discovered_workspaces.contains_key(&ws_id)
-                        || self.discovered_workspaces.len() < MAX_DISCOVERED_WORKSPACE_KEYS
-                    {
-                        self.discovered_workspaces.insert(ws_id, resolved.clone());
-                        self.discovered_workspaces
-                            .insert(resolved.to_string_lossy().to_string(), resolved.clone());
-                        let clean = resolved
-                            .to_string_lossy()
-                            .trim_start_matches(r"\\?\")
-                            .to_string();
-                        self.discovered_workspaces
-                            .insert(clean.clone(), resolved.clone());
-                        let forward = clean.replace('\\', "/");
-                        self.discovered_workspaces
-                            .insert(forward.clone(), resolved.clone());
-                        self.discovered_workspaces
-                            .insert(clean.to_lowercase(), resolved.clone());
-                        self.discovered_workspaces
-                            .insert(forward.to_lowercase(), resolved.clone());
+                    if !crate::remote_network::is_forbidden_workspace_dir(&resolved) {
+                        let ws_id =
+                            crate::privacy::workspace_id_for_path(&resolved.to_string_lossy());
+                        if !self.discovered_workspaces.contains_key(&ws_id)
+                            && self.discovered_workspaces.len() >= MAX_DISCOVERED_WORKSPACE_KEYS
+                        {
+                            self.discovered_workspaces
+                                .retain(|_, p| self.workspaces.iter().any(|w| w == p));
+                        }
+                        if self.discovered_workspaces.contains_key(&ws_id)
+                            || self.discovered_workspaces.len() < MAX_DISCOVERED_WORKSPACE_KEYS
+                        {
+                            self.discovered_workspaces.insert(ws_id, resolved.clone());
+                            self.discovered_workspaces
+                                .insert(resolved.to_string_lossy().to_string(), resolved.clone());
+                            let clean = resolved
+                                .to_string_lossy()
+                                .trim_start_matches(r"\\?\")
+                                .to_string();
+                            self.discovered_workspaces
+                                .insert(clean.clone(), resolved.clone());
+                            let forward = clean.replace('\\', "/");
+                            self.discovered_workspaces
+                                .insert(forward.clone(), resolved.clone());
+                            self.discovered_workspaces
+                                .insert(clean.to_lowercase(), resolved.clone());
+                            self.discovered_workspaces
+                                .insert(forward.to_lowercase(), resolved.clone());
+                        }
                     }
                     if self.cwd_canon_cache.len() >= MAX_CWD_CANON_CACHE {
                         self.cwd_canon_cache.clear();
@@ -408,6 +435,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                         .insert(raw_cwd.to_string(), resolved.clone());
                     resolved
                 };
+                if raw_cwd != "." && crate::remote_network::is_forbidden_workspace_dir(&cwd) {
+                    continue;
+                }
                 let title = thread["name"]
                     .as_str()
                     .filter(|name| !name.trim().is_empty())
@@ -425,14 +455,26 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     .get("completion_tokens")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
-                let tt = thread
-                    .get("total_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| pt.saturating_add(ct));
                 let cr = thread
                     .get("cache_read_tokens")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                let cw = thread
+                    .get("cache_write_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let in_tok = thread
+                    .get("input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| pt.saturating_sub(cr.saturating_add(cw)));
+                let tt = thread
+                    .get("total_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| in_tok.saturating_add(cw).saturating_add(ct));
+                let archived = thread
+                    .get("archived")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let ctx_used = thread
                     .get("context_used_tokens")
                     .and_then(Value::as_u64)
@@ -445,14 +487,20 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     .get("last_activity_at_ms")
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
-                let model = thread.get("model").cloned().unwrap_or(Value::Null);
+                let model = thread
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| json!(s))
+                    .unwrap_or(Value::Null);
                 let req_count = thread
                     .get("request_count")
                     .and_then(Value::as_u64)
                     .or_else(|| thread.get("calls").and_then(Value::as_u64))
                     .unwrap_or(1);
 
-                candidates.push(json!({
+                let mut cand = json!({
                     "provider_session_id": id,
                     "provider": thread["provider"],
                     "resumable": thread["resumable"],
@@ -461,20 +509,22 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     "execution_state": execution_state(&thread["status"]),
                     "control_connected": false,
                     "model": model,
+                    "input_tokens": in_tok,
                     "prompt_tokens": pt,
                     "completion_tokens": ct,
                     "total_tokens": tt,
                     "cache_read_tokens": cr,
+                    "cache_write_tokens": cw,
                     "context_used_tokens": ctx_used,
                     "context_window_tokens": ctx_win,
                     "request_count": req_count,
                     "calls": req_count,
-                    "last_activity_at_ms": last_ms,
-                    "subagents": thread
-                        .get("subagents")
-                        .cloned()
-                        .unwrap_or_else(|| json!([]))
-                }));
+                    "last_activity_at_ms": last_ms
+                });
+                if archived {
+                    cand["archived"] = json!(true);
+                }
+                candidates.push(cand);
             }
             if let Some(next) = response["nextCursor"].as_str() {
                 cursor = Some(next.to_string());
@@ -519,11 +569,13 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             // reject every later command for the life of the process.
             self.evict_oldest_receipts(self.receipts.len() + 1 - MAX_COMMAND_LEDGER_ENTRIES);
         }
+        self.reconcile_codex_transport_loss();
         let result = if self.alive {
             self.execute(&command)
         } else {
             Err(NativeError::rejected("host_lost"))
         };
+        let codex_transport_lost = self.reconcile_codex_transport_loss();
         let receipt = match result {
             Ok(result) => CommandReceipt {
                 client_cmd_id: command.client_cmd_id.clone(),
@@ -533,7 +585,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 result: Some(result),
             },
             Err(error) => {
-                if error.outcome_unknown {
+                if error.outcome_unknown && !codex_transport_lost {
                     self.mark_lost();
                 }
                 CommandReceipt {

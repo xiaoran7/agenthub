@@ -165,16 +165,6 @@ fn run_agent_session_turn_streaming_once(
         });
     }
     let mut command = command_for_binary(binary);
-    if is_cmd_shim_path(command.get_program().as_ref())
-        && has_cmd_metacharacters(prompt)
-        && matches!(agent, crate::domain::AgentType::Antigravity)
-    {
-        return Err(CollectorError::Protocol {
-            program,
-            code: "unsafe_cmd_shim_argument".to_owned(),
-            message: "prompt contains characters unsafe for Windows .cmd wrapper".to_owned(),
-        });
-    }
     let prompt_file: Option<tempfile::NamedTempFile> = match agent {
         crate::domain::AgentType::ClaudeCode | crate::domain::AgentType::ClaudeDesktop => {
             let session_exists = match options.session_exists {
@@ -299,6 +289,7 @@ fn run_agent_session_turn_streaming_once(
         ..options
     };
     apply_turn_options(&mut command, &agent, &effective_options);
+    validate_cmd_shim_command(&command, &program, &options, &effective_options)?;
     if let Some(project_path) = project_path {
         command.current_dir(project_path);
     }
@@ -331,17 +322,6 @@ pub fn run_agent_session_start_streaming(
     let binary = binary.as_ref();
     let program = binary.display().to_string();
     let mut command = command_for_binary(binary);
-    let still_cmd_shim = is_cmd_shim_path(command.get_program().as_ref());
-    if still_cmd_shim
-        && has_cmd_metacharacters(prompt)
-        && matches!(agent, crate::domain::AgentType::Antigravity)
-    {
-        return Err(CollectorError::Protocol {
-            program,
-            code: "unsafe_cmd_shim_argument".to_owned(),
-            message: "prompt contains characters unsafe for Windows .cmd wrapper".to_owned(),
-        });
-    }
     let prompt_file: Option<tempfile::NamedTempFile> = match agent {
         crate::domain::AgentType::ClaudeCode | crate::domain::AgentType::ClaudeDesktop => {
             command.args([
@@ -429,6 +409,7 @@ pub fn run_agent_session_start_streaming(
         ..options
     };
     apply_turn_options(&mut command, &agent, &effective_options);
+    validate_cmd_shim_command(&command, &program, &options, &effective_options)?;
     command.current_dir(cwd);
     run_agent_stream_process(
         agent,

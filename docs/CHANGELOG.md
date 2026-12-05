@@ -1,6 +1,334 @@
 # Changelog
 
+## [Unreleased]
+
+## [2.8.39] - 2026-12-05
+
+### Added
+- **Unified Active Sessions Hub (`正在工作`, Android)**:
+  - Added `ActiveSessionsScreen.kt` aggregating live **等待你处理** (with inline Approve/Decline), **正在运行** (attached sessions + desktop-running candidates), and **已接管待命** sessions across all online PCs with per-host filtering and 1-tap navigation.
+  - Added `"正在工作"` drawer & side-rail entry with live badge counts plus a 1-tap live status strip (`ActiveSessionsQuickBar`) at the top of `SessionsScreen`.
+- **Custom Profile Avatar, Acrylic Glass Style & Dynamic Wallpapers (Android)**:
+  - Added `AvatarStore.kt` & `UserAvatarView.kt` (`UserAvatarCircle`, `AvatarEditorSheet`) supporting gallery avatar import (EXIF-upright 512px center square crop, local-only storage) and reset to default initial across Drawer footer and Settings profile.
+  - Added app-wide **亚克力玻璃透明风格** (`acrylicGlass` / `LocalAcrylicGlass`) with frosted translucent cards, chat chrome, bubbles, composer dock, luminous rim borders, and API 31+ clipped backdrop blur.
+  - Extended `WallpaperStore.kt`, `ChatWallpaperLayer.kt`, and `AnimatedWallpaperViews.kt` to support importing **GIF / animated WebP** (off-main-thread `ImageDecoder` / `AnimatedImageDrawable`) and **looping muted videos** (lifecycle-aware `TextureView` + `MediaPlayer` with center-crop matrix) alongside two built-in dynamic presets (`流光极光`, `微光星尘`).
+
+### Fixed
+- **Transcript Ghost Bubbles, Prompt Feedback & Auto-Release Timeout (Android & Runner)**:
+  - Fixed `SessionTranscript.kt` (`appendUnansweredPrompts`) showing stale prior-generation or pre-snapshot accepted `send_prompt` commands as ghost bubbles on blank screens before history loads or pinned below newer replies.
+  - Fixed `RemotePromptSupport.kt` (`shouldSettleOptimisticPrompt`) prematurely clearing optimistic `"发送中…"` bubbles on `accepted` receipts before the user message actually rendered during Codex MCP startup; extended `turnLive` across takeover/streaming user prompts and guarded `stageComposerPrompt` / `sendQueuedPrompt` against silent drops.
+  - Fixed `RemoteComposerDock.kt` clipping the `"思考"` effort pill next to the wide `"接管并发送"` button on 360dp phones.
+  - Raised Runner `BORROWED_IDLE_TIMEOUT` (`crates/runner/src/remote_host/session_control.rs`) from `45s` to `5m` so Codex sessions are not prematurely released between follow-up turns.
+- **Cross-App Heads-Up Notifications & UI Polish (Android)**:
+  - Upgraded reply notification channel to `agenthub_replies_v2` (`IMPORTANCE_HIGH`, vibration, `PRIORITY_HIGH`) with legacy channel cleanup, added background `thread/status/changed`, `turn/started`, `ready`, and snapshot transition tracking (filtering Codex transient MCP-boot `idle`), and added 1-tap `"通知与横幅设置"` / `"后台耗电设置"` buttons in `NotificationSettingsSheet.kt`.
+  - Replaced `UsageOverviewScreen` top-right frozen gray sync pill with a symmetrical `36dp` `MobileRoundButton` refresh icon, removed outer clipped clickable shadows across round header buttons, and redesigned `WallpaperLivePreviewCard` (`WallpaperSettingsSheet.kt`) with fixed `206dp` height and airy spacing to eliminate cramped bubble overlap.
+
+## [2.8.38] - 2026-12-05
+
+### Changed
+- **Open-Source Copy Cleanup (Android & Web)**:
+  - Removed legacy billing `plan` (`free` / `pro` / `team`) suffix from Android Settings profile badge (`SettingsScreen.kt`), displaying only the workspace name, and narrowed `SettingsValue` width so `"连接与网关"` never truncates on standard phones.
+  - Cleaned remaining SaaS subscription/plan wording in Web audit section subtitle, email verification success message, audit metadata chips, and account error labels (`AuditSettingsSection.tsx`, `VerifyEmailClient.tsx`, `settings-constants.tsx`, `account.ts`).
+- **Android Button & Surface Cohesion**:
+  - Disabled murky dark `BlurMaskFilter` `accentGlow` in light themes (`GlowEffects.kt`), removed `accentGlow` from selected engine cards and launch submit button, and switched selected engine cards (`LaunchPickerComponents.kt`) and brand badges (`ProviderGlyph.kt`) to crisp opaque composite surfaces.
+  - Added unified `MobileHeaderPillButton` (`MobileNavigationSheet.kt`) matching `MobileRoundButton` height, pill geometry, and surface fill for Hosts (`生成绑定码`), Usage (`刷新`), and Launch (`高级/收起`) headers; unified Launch screen's back button to `MobileRoundButton`.
+  - Upgraded `OrcaSecondaryButton` (`OrcaComponents.kt`), `OrcaFilterPill` (`OrcaExtras.kt`), drawer Settings button (`MobileNavigationSheet.kt`), and terminal macro chips (`RemoteSessionControls.kt`) from hollow transparent/muddy alpha fills to crisp opaque surfaces consistent with `SessionDeviceChip`.
+
+## [2.8.37] - 2026-12-05
+- **用量统计后台预加载与轻量总览汇总（Runner / Gateway / Android / Web）**：
+  - Runner 建连网关（`NetworkEvent::Connected`）时自动在后台预热本地用量账本及常用周期（`7d` / `today`）缓存；新增远程查询快速路径（`60s` 内存缓存 + `15s` 后后台静默增量刷新，避免每次切页重新全盘遍历）；支持 `summary_only` 模式，总览查询直接跳过逐会话标题磁盘扫描与 `session_rows` 明细，热力图裁剪为实际展示的近 16 周（112 天），显著降低载荷与响应耗时。
+  - Gateway `/v3/remote/usage/summary` 与单机用量接口新增 SQLite SWR 缓存（`60s` 内直接命中缓存、`10min` 内秒出旧快照并后台去重刷新、`force=1` 强制直连 Runner），总览响应剥离 `session_rows` 过程明细并聚合总指标。
+  - Android 与 Web 将用量汇总缓存提升至全局控制器/模块层并随快照自动后台预加载（Web 预加载显式声明 `priority: "low"` 避免抢占会话带宽），切入用量页与单机详情页均可零等待复用缓存；多机场景下仅在所有设备均无可用数据时等待 `usage_indexing`，不再因单台冷索引阻塞整页展示。
+- **登录卡住与全端状态机防卡死专项修复（Android / Web）**：
+  - 修复 Android 冷启动恢复已保存凭据时直接闪现空密码登录表单、`AuthGate` 允许空密码误触 `400` 请求、登录成功但本机 Keystore 瞬态写入失败时丢弃有效会话把用户拦在登录页、以及 `login()` / `saveConfig()` / `probeSavedCredential()` 在异常或取消路径可能残留 `authenticating = true` 的问题；新增独立「正在恢复登录状态…」过渡态并提供切换账号逃生出口。
+  - 修复 Android 登录后 `ModalNavigationDrawer` 在 `if/else` 树切换中销毁重建 `AnimatedContent` 造成登录跳转闪断/卡顿的问题；复用探测/登录阶段已验证的 Gateway 容灾节点（消除登录后重复等待失效主节点超时的 4–7 秒卡顿）并保留同主地址下的 `fallbackGatewayBase`；合并登录后并发 `refresh()` 风暴并在 `finally` 兜底清理 `loading = false`。
+  - 全面排查并修复 Android 其余状态卡死隐患：`AppController.dispatch()` 与 `dispatchSessionLaunch()` 在会话 epoch 切换或取消时回调 `CancellationException` 确保 `launching` / `resumingCandidateKey` / `resolvingApprovalId` 永不永久卡锁；会话深链恢复页在刷新失败时提供错误提示与重试/返回按钮（不再无限转圈）；通知深链等待增加 `12s` 超时与错误早停；网关设置页实时反映异步校验状态与错误。
+  - 修复 Web 登录门禁与首屏初始化隐患：为 `/v1/auth/me`、`/v1/auth/status` 及登录提交接入 `AbortSignal.timeout(12_000)` 防止代理卡死导致无限加载；首屏网络/超时失败时展示重试与登录入口而非静默踢回登录页；登录后若 `RemoteConsole` 立即返回 `401` 给出明确 Cookie/会话失效提示，并用 `ConsoleErrorBoundary` 兜底懒加载分块异常；登录表单按现代浏览器自动填充规范补齐 `autocomplete="username"`、`spellcheck="false"` 与 `enterkeyhint`。
+
+### Fixed
+- 修复 Runner 探测本机 Antigravity 桌面端 daemon 偶发误报 `antigravity_not_available` 的问题：优先按存活 PID 排序 `daemon/hub_*.json` 跳过僵尸描述文件，将单次探活超时由 500ms 放宽至 2000ms（连接超时 300ms），缩短失败负缓存至 1s，并在用户发起的 `thread/start`、`thread/resume`、`turn/start` 路径绕过负缓存并自动重试一次。
+- 修复 Android 会话顶栏状态卡（连接重试/错误/续接条）因 `OrcaTextAction` 最小高度撑裂导致的上下不对称与字体杂乱问题，本地化常见网络重连提示并支持一键关闭错误条；对可自动续接会话改标"待续接 · 发消息自动继续"避免与可输入状态矛盾，同时增加状态条平滑过渡与防抖，消除多浮窗快速切换闪屏。
+- 修复 Android 底部停止与排队按钮点击反馈弱、连点重复发送 `interrupt` 的问题：增加按压弹性缩放与触觉反馈，点击停止后按钮立即切为禁用加载态并在思考卡提示"正在停止当前执行…"，排队与发送操作先乐观更新界面消除落盘延迟。
+
+### Changed
+- 重构 Android 待发/发送中/失败消息展示：移除输入框上方浮窗式 `QueuedPromptBar`，统一直接渲染为对话流底部消息气泡并在气泡下方以单行小字标注状态（发送完成后自动隐藏，发送中显示"发送中…"，排队中显示"排队待发"及行内编辑/撤回，失败或 Runner 重启显示"未发送"及行内重试/编辑/删除）。
+- Android 对话输入框升级为双层工具栏，将模型选择直接放进对话框内；当前会话离线、只读或未上报可选模型时自动锁定置灰并显示锁定图标。
+- 移除 Android 会话页面四周动态边缘流光（`StreamingEdgeAura`），减少流式输出时的视觉干扰与重绘开销。
+
+## [2.8.36] - 2026-12-04
+
+### Performance
+- Gateway Remote 存储新增持久化 `remote_resume_points` / `remote_runner_resume` 恢复点索引、`payload_bytes` 列与覆盖索引，以及按 owner 隔离的有界热事件环与零解析 SSE 帧广播路径（`streamFrames` / `eventsRawJson`），并消除 `/v3/remote/sessions` 的重复设备查询与全量 discovery 重扫描；`SqliteGatewayStore` 为 `sync_events` 增加表达式索引与预编译语句缓存。
+- Runner 本地控制台（`:4200`）改用内核事件驱动 `poll`/`WSAPoll` 接收连接并启用 `TCP_NODELAY`、常驻工作线程池、小响应合并写出及缓冲行读取快路径，消除 `WouldBlock` 50ms 固定休眠。
+- Runner `RemoteJournal` 切换 WAL + `synchronous=NORMAL`、引入内存影子水位与预编译语句缓存并节流 freelist 回收；`conversation` 新增单文件增量尾部解析、预编译 SIMD 元数据行快筛、`Arc` 共享缓存与 O(1) Codex 路径索引；`usage_ledger::digest` 改用零分配 `FxHasher` 桶聚合、单次桶汇总全局排行与整数日桶热力图；`claude_metadata` 增加会话 ID 反向索引与 SIMD 换行扫描。
+- Web 端 `remote-transcript-fold`、`markdown-blocks` 与 `session-tree` 补齐流式增量前缀复用、`WeakMap` 命令回执键缓存、增量 Markdown 尾部切分、O(1) 插件前缀索引及快速自然序比较。
+
+### Changed
+- Codex 冷启动目录扫描对大型历史转录改用头尾分段解析（前 256 KiB 提早收敛元数据 + 尾 512 KiB 权威累计 token 计数），结合 SQLite `thread_turns` 覆盖索引与大体积 `.zst` 历史延迟扫描（保持元数据零正文泄露），冷扫读取量降低约 95%、中位耗时提速约 6.9 倍。
+- Runner 本地事件库 `agenthub.db` 增加按会话去重 `history/snapshot`、O(1) 字节计数与 64 MiB 留存上限（支持最高 256 MiB 配置），启动时对历史膨胀库自动回填去重并执行增量回收与 WAL 截断，游标越界继续触发安全快照重建。
+- Android 长回复流式渲染将每条长回复按确定性 16 行块平铺至 `LazyColumn`（生成中停用分块 `SelectionContainer`）、通过独立状态作用域隔离流式帧避免顶层页面重组，将 SSE 消费与事件窗口归并移至 `Dispatchers.Default`，并将光效进度读取延后至 `onDrawBehind`，显著降低流式阶段超期帧率与 P95 帧耗时。
+
+### Fixed
+- 修复 Runner 紧贴回合完成边界的 `interrupt` 竞态与陈旧 `turnId` 误杀：已结束原生回合的取消按幂等成功收敛并复位空闲态，Claude Code、Antigravity 与 ACP 拒绝以过期 `turnId` 中断新回合，且已完成结果优先于迟到取消标志；Android 取消请求发送失败时自动复位停止按钮状态。
+- 修复 Runner 目录 `CatalogWorker` 长期持有空闲 `codex app-server` 子进程的问题，空闲 60 秒后自动释放并在下次查询时按需重建。
+- 修复 Windows 托盘菜单退出与 Web `/api/shutdown` 退出未向托盘窗口投递 `WM_CLOSE` 并移除任务栏图标导致残留幽灵图标的问题。
+- Android 锁屏脱敏通知为提问、回复、异常及外部推送补齐需要解锁后跳转原会话的 `PendingIntent` 入口（提问附带"解锁后处理"按钮）。
+
+## [2.8.35] - 2026-12-04
+
+### Fixed
+- Runner 在释放尚未发言的独占 Codex 会话前，用原生接口保存会话。确认原生记录已写入后才卸载，可按同一 ID 唤起。
+- Android 锁屏的脱敏审批通知提供解锁后进入原会话的入口。批准和拒绝仍受系统解锁及 App 锁定检查保护。
+
+### Changed
+- Android 在后台逐段更新会话正文、审批、提问、错误和用量，减少原始流帧触发的页面重组。
+- Codex 目录扫描复用读取缓冲区并按原生事件头筛选记录，保留旧格式及压缩转录的索引能力。
+
+## [2.8.34] - 2026-12-04
+
+### Fixed
+- Claude Code 自动发现支持版本目录下的构建哈希子目录，继续优先使用显式指定的二进制。
+- Antigravity Desktop 接管读取目标会话的实时状态。原生回合完成后可立即续接，生成中或等待原生操作时继续阻止第二个写入者。
+- Android 已建立的会话流连续 30 秒未收到数据时触发重连，并从已处理的游标继续读取。
+
+### Changed
+- Codex 会话目录保存稳定转录的摘要，Runner 重启后按文件指纹复用，改写后自动重新计算。
+- Gateway 单 Runner 的事件回放同时受 20,000 条和 256 MiB 上限约束。裁掉的游标使用现有历史重同步机制，当前绑定和命令账本独立保留。
+
+## [2.8.33] - 2026-12-03
+
+### Fixed
+- Web 的用量统计和能力页使用正确的 Gateway 路径，恢复加载用量、MCP、技能与钩子。
+- 电脑首次整理历史用量时，Android 和 Web 显示进度状态并自动重试最多约六分钟。退出用量页会取消重试。用量查询共享一次后台扫描，会话标题使用现有目录和索引。
+- Codex 目录增量解析近期追加的转录文件，保留跨增量的用量去重。文件被截断或替换时重新扫描。
+
+## [2.8.32] - 2026-12-03
+
+### Fixed
+- Antigravity Desktop 只读预览直接读取当前会话的状态，避免依赖缓存的会话目录而漏掉原生增量。
+
+## [2.8.31] - 2026-12-03
+
+### Fixed
+- Android 在进程重建后从系统通知打开原会话。登录恢复后校验会话可见性，退出账号后旧通知链接失效。
+- Android 后台守护重连后补查待审批请求，锁屏时通过系统通知提醒，审批操作要求解锁。通知设置可打开 AgentHub 的系统应用设置，方便排查熄屏后系统限制后台运行的问题。
+- Android 长回复使用圆角描边和渐变绘制边缘光效，减少硬件渲染缓存占用，保留思考折叠和滚动控制。
+- Antigravity Desktop 只读预览在原生生成期间同步回复增量。Runner 在后台有界读取语言服务，完成后由原生转录校准历史。
+
+## [2.8.30] - 2026-12-03
+
+### Security
+- Gateway 升级 `ws` 至 `8.23.1`，修复 WebSocket 自动回复导致的内存耗尽风险（`CVE-2026-48779`）。
+
+## [2.8.29] - 2026-12-03
+
+### Fixed
+- Android 生成中的思考过程与历史思考摘要默认折叠，点击当前卡片可展开或收起。
+- Android 打开长会话时定位到最新消息。浏览旧消息、跳到搜索结果或展开思考时保留阅读位置，点"回到最新"或滑到末尾后恢复跟随新内容。
+
+## [2.8.28] - 2026-12-03
+
+### Added
+- Runner 支持 `AGENTHUB_MANAGED_PROCESS_IDLE_SECONDS`，默认空闲 600 秒回收可恢复的独占子进程，设置 `0` 关闭自动回收。Codex 写权约 45 秒归还，进程回收独立计时。生成中、待审批和待输入的会话继续运行。
+
+### Fixed
+- Antigravity Desktop 创建时记录原生会话 ID。CLI 迟到的 ID 与已有会话冲突时保留原绑定，关闭冲突会话的写权限。修复独立 `agy` 1.5.22 启动参数，桌面运行时经过探活后发布可启动能力。
+- Claude Code 支持在 Android 上处理真实工具审批和单选、多选。Runner 续接前检查原生转录和活跃进程，保留正在写入的会话。Windows 可在已确认原生进程退出后恢复缺少终态的会话。
+- Codex 宿主断开时先保留已收到的正文和终态，再释放相关绑定。发送及审批结果未知时保留原命令身份供对账。解绑空会话时解除原生订阅，保留共享宿主的其它会话。
+- Android 新建和续接等待当前代次的原生绑定。首发、普通发言及附件先进入持久队列，崩溃或断线后用原命令 ID 对账。换代后的未确认内容可经用户确认继续发送。
+- Android 在后台恢复 SSE 时沿用已投递游标并支持切换备用地址。订阅者处理较慢时保留正文和审批末帧。退出或登录过期后清除旧账号的会话通知。
+- Gateway 在事件留存断档和数据回滚时通知 Android 与 Web 重建正文和待审批状态。Runner 保留未确认上传的事件和命令回执，Gateway 在回滚后补取原回执并校验当前绑定。
+- Codex 用量账本对已知 JSONL 只读取追加部分，单会话预览直接查询指定原生 ID。Claude 目录扫描在 JSONL 上使用有界尾部读取及字节查找。
+- Runner: 简化文件系统目录守卫的布尔返回值, 修复 `clippy::needless_bool` 门禁, 不改变受保护路径的判定。
+
+## [2.8.27] - 2026-12-02
+
+### Fixed
+- **全局零侵入只读预览与跨 Agent 防误扰/防误接管加固（Runner / Android / Web）**：
+  - **ACP 与插件 `thread/resume` 去副作用并补齐活跃态回报（`crates/runner/src/remote_host/multi_request_acp.rs`、`multi_request_plugin.rs`）**：移除 `thread/resume` 阶段提前拉起 ACP 子进程与调用 `session/load` 的行为，统一延迟至用户实际发送首条消息进入 `turn/start` 时按需拉起；`thread/read` 与 `thread/resume` 按 `acp_active_turns` 准确返回 `running`/`idle`。
+  - **Claude Code / Claude Desktop 本地运行态探测（`crates/runner/src/collectors/claude.rs`、`multi_request_claude.rs`、`local_store_scanner.rs`）**：新增非侵入式 `is_claude_session_running` / `is_claude_jsonl_running`（覆盖全部 Claude/Desktop 根目录、15 秒修改窗口含轻微时钟前偏容错与末尾 JSONL 未闭环轮次判定，并在扫描热路径按 60 秒近活跃窗口门控避免多余磁盘 I/O），消除原先硬编码 `idle` 绕过忙碌会话护栏的缺陷，使运行中桌面端 Claude 会话被正确标记为 `running` / `resumable: false`。
+  - **Android 与 Web 统一默认只读预览、全引擎发消息自动接管并移除静默自动续接（`apps/android/.../AgentPlatformApp.kt`、`RemoteScreen.kt`、`RemoteSessionSync.kt`、`RemoteSessionNavSupport.kt`、`RemoteChrome.kt`、`apps/web/src/components/remote/useRemoteLaunch.ts`、`apps/web/src/lib/remote-command-helpers.ts`）**：所有支持通用只读预览的引擎（Codex、Antigravity、Claude、ACP 及插件）点击打开历史会话统一默认以 `ConnectMode.PREVIEW` 零侵入查看，仅在用户主动发送消息时触发控制接管；同步放开 Web `deriveConsoleSessionFlags.canTakeControl` 至所有空闲 `universal_preview` 引擎（运行中/不可续接外部会话保持只读），Android 桌面端运行完成后自动解除 `readOnlyFallback` 恢复可续聊，并禁用 `shouldAutoReconnectSession` 静默回连。
+- **修复用量统计离线误报、缓存命中率恒 100%、模型费率偏差、排行条倒挂、高消耗会话标题与热力图可读性（Runner / Contracts / API / Web / Android）**：
+  - **离线状态真实提示（`apps/android/.../UsageOverviewScreen.kt`、`HostDetailScreen.kt`、`apps/web/.../RunnerInsightsPanel.tsx`、`RunnerInsightsUsageTab.tsx`）**：当没有任何电脑端提供用量快照（在线或有效缓存）时，不再展示后端空聚合产生的 `$0.00 / 0 Tokens / 0%`，改为明确展示"电脑未连接"离线状态卡片、设备列表与重试入口。
+  - **修复缓存命中率分母与排行条单调排序（`apps/android/.../RemoteInsightsModels.kt`、`UsageVisualComponents.kt`、`apps/web/src/lib/remote-insights-client.ts`、`RunnerInsightsUsageTab.tsx`）**：将缓存命中率分母从 `max(input, cacheRead)` 修正为真实总提示词 `input + cacheRead + cacheWrite` 并保留 1 位小数（存在未命中或缓存写入时封顶 `99.9%`）；排行卡片按进度条同口径（费用/Token）单调降序排列并将非零最小条宽由 `4%` 调整为 `1.5%`，消除金额更高的项条宽反而更短的倒挂现象。
+  - **对齐 Magpie 模型费率表与缓存写入计费（`crates/runner/src/usage_ledger/types.rs`、`index_db.rs`、`collector_*.rs`）**：将账本费率升级为与 Magpie `CostSplit` 一致（支持 `cache_write` 显式 0 费率与 GPT-6 `>272k` 长上下文分档、按去前缀裸模型名匹配避免代理前缀劫持）的 `ModelPrice`/`RateTier`，补齐 `gpt-6.2-astra`/`codex-astra-fast`、`gpt-6.2-sol`/`codex-business-fast`、`gemini-4-neon`/`argon`/`hydrogen`、`kimi-k3.1-pro`、`claude-opus-4-5..5-5`、`deepseek-v4` 等精确费率，并支持读取本机 Magpie `settings.json` 中的 `modelPrices` 与 `tiers` 覆盖；将 `USAGE_INDEX_SCHEMA_VERSION` 递增至 `3` 以自动重算历史冷账本。
+  - **高消耗会话展示真实对话标题与工作区清洗（`crates/runner/src/collectors/antigravity/transcript.rs`、`usage_ledger/collector_extra.rs`、`remote_network/insights_commands.rs`、`packages/contracts/src/insights.ts`、`services/api/src/remote-insights-merge.ts`）**：Antigravity CWD 提取优先读取 `conversation_summaries.db`，并将 `Path` 归入父目录键、过滤 `.gemini/antigravity/brain/*` / `.user_uploaded/*` / 媒体与文档文件名，彻底消除把 `WORKSPACE_INDEX.md`、`media_*.png`、`transcript.jsonl` 当作工作区的污染；用量高消耗会话列表解析真实会话标题作为 `label`，并将工作区名拆分为可选 `workspace` 副标题展示。
+  - **热力图对比度升级与 16 天 / 16 周（Web 20 周）切换（`apps/android/.../UsageVisualComponents.kt`、`apps/web/.../RunnerInsightsUsageTab.tsx`、`14-runner-insights.css`）**：修正活跃天数统计口径与当前展示窗口一致（不再在 16 周网格上显示全年总活跃天数），引入平方根感知映射的高对比度 5 档翠绿阶梯与图例（深色模式高活跃格采用高对比度深墨绿字色并补齐跨零点日期刷新与空档边框），并支持一键切换"近 16 天"（可点选查看单日详情）与"近 16 周 / 近 20 周"视图。
+- **统一 Android 设置页矢量图标风格（Android）**：
+  - 重绘 `OrcaRefreshIcon` 为对称双弧线框刷新图标，新增单色线框 `OrcaThemeIcon` 替换设置首页"外观与个性化"的灰绿渐变圆球，并将外观子页主题预览色标改为简洁双色平分圆（`apps/android/.../OrcaIcons.kt`、`SettingsScreen.kt`、`SettingsActionSheets.kt`）。
+
+## [2.8.26] - 2026-12-01
+
+### Fixed
+- **彻底修复 Android 后台实时守护通知卡死"正在重新连接 Gateway…"及通知/SSE 链路竞态（Android）**：
+  - **消除前台回切覆盖连接态与重复断连（`apps/android/.../notify/AgentMonitorService.kt`、`AgentNotifications.kt`、`NtfyPushListener.kt`）**：修复 `onStartCommand()` 在服务已运行时每次被 `sync()` 唤醒都以硬编码 `connected = false` 重写 `startForeground` 通知、且无条件断开健康 `ntfy` 长连接的缺陷；拆分 `ACTION_SYNC` 与首次前台提升路径，按真实 Gateway 与 `ntfy` 通道状态分别展示连接文案（仅在渲染文案变化时刷新通知，并启用 `setOnlyAlertOnce(true)` 与 `setShowWhen(false)` 消除伪时间戳跳动）；为 `NtfyPushListener` 补齐 `onConnected` 回调并在仅启用 `ntfy` 时停止误报 Gateway 重连。
+  - **消除 `GatewayStreamHub` 订阅竞态并校验 SSE 响应类型（`apps/android/.../data/GatewayStreamHub.kt`、`AgentGateway.kt`）**：将连接状态改为带代次的 `MutableStateFlow` 并在 `channelFlow` 内以 `CoroutineStart.UNDISPATCHED` 先挂接订阅再启动长连循环，彻底消除 `Connected(true)` 被 `replay = 0` 的 `SharedFlow` 竞态丢弃或突发帧冲掉的风险；`AgentGateway.streamEvents` 校验 `text/event-stream` 响应头，避免 200 HTML 劫持页误判已连接。
+  - **补齐冷启动/登录后守护同步与通知细节（`apps/android/.../AgentHubActivity.kt`、`ui/AgentPlatformApp.kt`、`notify/SessionNotificationMonitor.kt`）**：修复 `Activity.onStart()` 早于 `AppVisibility.onActivityStarted()` 导致回切时 `sync()` 被吞的生命周期先后序问题，在 `onResume()` 与 `AgentPlatformApp` 监听 `AppVisibility.visible` + `ui.signedIn` 自动拉起守护服务；前台 SSE 同步向 `SessionNotificationMonitor` 转发远端事件以即时展示应用内提醒，并忽略 `interrupted`/`cancelled` 轮次的"回复已完成"误报。
+
+## [2.8.25] - 2026-12-01
+
+### Fixed
+- **修复运行中 Antigravity 会话在手机/Web 端空白不解析（Runner / Android / Web）**：
+  - **Runner 准确标记运行中 Antigravity 候选不可直接接管（`crates/runner/src/remote_host/local_store_scanner.rs`）**：对本地桌面端正在执行的 Antigravity 会话输出 `resumable: false`，引导客户端直接通过只读实时镜像（`mode: "preview"`）拉取并同步 `transcript_full.jsonl` 历史与增量内容，避免触发 `external_session_not_resumable` 拒收后空白。
+  - **Android 端修复预览直连、首轮拒收降级与乐观接管遮蔽（`apps/android/.../Models.kt`、`AgentPlatformApp.kt`、`RemoteSessionSync.kt`、`RemoteScreen.kt`）**：`DiscoveryCandidate` 解析 `execution_state`，打开运行中或不可接管候选时直接以 `ConnectMode.PREVIEW` 建连；修复 `evaluateRejectedCommands` 在首轮快照加载前丢弃 `latestCode`/`latestAction` 导致无法自动降级预览的缺陷；修正 `RemoteScreen` 中 `readOnlyFallback` 与乐观 `controlConnected` 的优先级，确保历史会话正常回放并显示只读态。
+  - **Web 端补齐通用只读预览入口与自动回放（`apps/web/src/lib/remote-command-helpers.ts`、`RemoteConsole.tsx`、`RemoteSidebar.tsx`、`RemoteSessionTree.tsx`、`useRemoteLaunch.ts`、`useRemoteCommandDispatch.ts`）**：透传 `supportsUniversalPreview`，允许点击运行中/不可接管的 Antigravity/Claude 候选以 `mode: "preview"` 查看历史，并对已挂接但尚无消息的未接管会话自动补发只读历史拉取。
+- **过滤 Codex 多代理协作加密载荷与内部控制信封（Runner）**：
+  - **历史回放与实时投影双路清洗（`crates/runner/src/conversation/codex.rs`、`parser.rs`、`remote_journal/projection.rs`）**：识别 Codex 多代理 `agent_message` 协作信封（`Message Type:` / `Task name:` / `Sender:` / `Payload:`）与 `encrypted_content` 内容块，彻底丢弃 Fernet 密文（`gAAAAAB...`）与 `{{SECRET_...}}` 占位载荷，并将可读的子代理 `FINAL_ANSWER`/`MESSAGE` 折叠为带清洗后子代理名称（去除 `/root/` 前缀避免被误脱敏为`（本机路径已隐藏）`）的活动卡片；同步清洗 `followup_task` 等工具参数中的密文字段为`（加密协作载荷）`。
+- **修复电脑端 Runner 上线后手机/Web 仍显示离线、洞察查询必超时及在线态恢复竞态（Runner / Gateway / Android / Web）**：
+  - **Runner 补齐 `InsightsResponse` 高优先级出站投递（`crates/runner/src/remote_network/outbound_lanes.rs`、`network_loop.rs`）**：修复 `drain_prioritized_lanes()` 遗漏 `NetworkSend::InsightsResponse` 导致所有远端用量/能力响应帧被静默丢弃、客户端固定 15s/30s 超时的根因缺陷，并将 `outbound_lanes.rs` 与 `network_loop.rs` 的匹配收紧为穷举匹配，编译期杜绝新帧类型漏传。
+  - **Gateway 实时推送按 owner 隔离的 `event: presence` SSE 并加固洞察/FS 代理（`services/api/src/presence.ts`、`remote-routes.ts`、`remote-query-routes.ts`、`remote-stream-helpers.ts`、`remote-insights.ts`、`remote-fs.ts`）**：为 `RunnerPresence` 增加状态变更订阅（覆盖上线、立即离线、优雅离线到期与设备撤销），在 `/v3/remote/stream` 实时下发仅对设备所属 `owner` 可见的 `event: presence` 帧；客户端断连（`client_disconnected`）直接短路免读离线缓存并以 `499` 收敛；`/v3/remote/usage/summary` 改为等待洞察 RPC 完成后重算实时 `online` 状态；`PendingInsightsCommandBroker` 与 `PendingFsCommandBroker` 新增按 `(owner, runner, generation)` 校验的 `rejectForConnection`，防止跨连接畸形帧误中止其他设备的在途请求。
+  - **Android 实时在线态唤醒、竞态防护与失败快返（`apps/android/.../AgentPlatformApp.kt`、`AppController.kt`、`AgentGateway.kt`、`GatewayErrors.kt`、`HostDetailScreen.kt`、`UsageOverviewScreen.kt`、`SessionLogic.kt`）**：前台生命周期订阅复用 `GatewayStreamHub`，收到 `presence`/`ready` 立即唤醒列表刷新、收到 `plugins` 刷新插件缓存；`AppController.loadRunnerHello` 通过 `pollGeneration` 防护避免慢返回的旧 `/hello` 覆盖更新后的 `online` 状态，并在电脑由离线恢复上线时立即强制刷新 `/hello`；`AgentGateway` 停止对语义性 `502`/`503`/`504`（如 `runner_offline`、`insights_action_timeout` 等）翻倍重试；`HostDetailScreen` 与 `UsageOverviewScreen` 在电脑离线转在线边沿自动淘汰过期缓存并重拉数据；`SessionLogic` 区分"电脑离线"与"会话待续接"提示文案。
+  - **Web 端实时在线态同步与洞察面板恢复（`apps/web/src/components/remote/useRemoteSync.ts`、`RunnerInsightsPanel.tsx`）**：订阅 `event: presence` SSE（仅对非空帧触发刷新避免与重连对账双拉），电脑离线转在线自动清错重拉当前洞察标签，并修正切换设备时 `capResp` 的 `stale`/`cached_at` 跨设备残留显示。
+
+## [2.8.24] - 2026-11-30
+
+### Added
+- **手机端与 Web 端补齐 Runner 用量统计、MCP/技能/钩子能力清单与插件智能体总览（Remote Insights v1 全栈）**：
+  - **共享契约与 Runner 按需洞察 RPC（`packages/contracts/src/insights.ts`、`crates/runner/src/remote_network/insights_commands.rs`、`network_loop.rs`、`network_events.rs`、`remote_runner.rs`）**：在 WS 握手声明 `"runner_insights"` 能力位，新增有界 `InsightsWorkerPool` 处理 `insights_command`（`usage` / `capabilities`）；远端用量裁剪全量 `recent` 逐条明细并保留完整 KPI、趋势、模型/Agent 排行、热力图与 Top 25 脱敏会话；能力清单在 Runner 出口强制脱敏 MCP `env`/`headers` 密钥值（仅暴露键名）、剥离 URL 凭据/查询参数并清洗敏感命令行参数与本机绝对路径。
+  - **Gateway 洞察路由、离线快照缓存与多机汇总（`services/api/src/remote-insights.ts`、`remote-insights-merge.ts`、`remote-store.ts`、`remote-store-validation.ts`、`remote-routes.ts`、`remote-query-routes.ts`）**：新增 `/v3/remote/runners/:runner/usage`、`/v3/remote/runners/:runner/capabilities` 与跨设备聚合端点 `/v3/remote/usage/summary`（限 `owner`/`admin` 访问）；在 `RemoteContentStore` 新增 `remote_runner_insights` 持久化表（撤销设备时同步清理），电脑离线或查询失败时自动降级返回最近一次缓存并附带 `stale`、`stale_reason` 与 `cached_at`。
+  - **Android 原生端电脑详情与用量总览（`apps/android/.../data/RemoteInsightsModels.kt`、`RemoteInsightsActions.kt`、`ui/UsageVisualComponents.kt`、`CapabilitiesContent.kt`、`HostDetailScreen.kt`、`UsageOverviewScreen.kt`、`HostsScreen.kt`、`MobileNavigationSheet.kt`、`AgentPlatformApp.kt`）**：侧边抽屉与平板导航栏新增一级 **用量统计** 页（支持多机汇总与单机筛选、各电脑消耗占比、Compose Canvas 趋势图、模型/Agent 排行、16 周活跃热力图、高消耗会话及离线缓存提示）；电脑管理卡片支持点击或点按 **用量与能力** 进入 **单机控制台 (`HostDetailScreen`)**，以三段 Tab 一屏查看该电脑的 **用量统计**、**插件与智能体**（原生引擎就绪态 + 已提升的本机 ACP 插件安装/启停/卸载）与 **MCP / 技能 / 钩子** 能力清单。
+  - **Web 端电脑用量与能力洞察（`apps/web/src/lib/remote-insights-client.ts`、`apps/web/src/components/remote/RunnerInsightsPanel.tsx`、`RunnerInsightsUsageTab.tsx`、`RunnerInsightsCapabilitiesTab.tsx`、`14-runner-insights.css`、`RemoteSidebar.tsx`、`RemoteConsole.tsx`）**：侧边栏底部新增 **用量与能力** 入口，按需加载全屏自适应洞察控制台，桌面与移动浏览器均可切多机汇总/单机查看用量图表、20 周热力图、脱敏 MCP/技能/钩子清单与原生智能体/ACP 插件管理。
+
+## [2.8.23] - 2026-11-30
+
+### Fixed
+- **用量账本与会话列表 Codex 去重、单价表修复与冷索引自动迁移（Runner）**：
+  - **消除 Codex 压缩后双倍记账（`crates/runner/src/usage_ledger/collector_codex.rs`、`crates/runner/src/collectors/codex_rollout.rs`）**：将 `token_usage_record` 的 `thread_token_usage` 与 `event_msg.token_count` 的 `total_token_usage` 计数基线彻底解耦，并按单次调用 `usage` 指纹队列匹配消化紧随其后的 `token_count` 镜像事件，彻底解决会话经过 `compacted` 后累计值漂移导致后续每轮重复记账的问题；同时为 `collector_codex.rs` 的 `.jsonl.zst` 解压补齐 128 MiB 硬上限。
+  - **修复 `rates()` 费率误匹配与单价对齐（`crates/runner/src/usage_ledger/types.rs`）**：引入分词边界匹配 `has_model_segment`，修复 `"gemini"` 因包含 `"mini"` 子串被误按廉价档计费（差 10 倍）的缺陷，以及 `deepseek-*-flash` 被通用 `flash` 截胡的缺陷；将 `gpt-6`/`gpt-5`/`codex` 缓存读取单价由旧 50% 修正为新一代 10% 档（`gpt-6.2-astra` 独立 5/30/0.5，`gpt-6`/`gpt-5`/`codex` 1.25/10/0.125，`gemini-4` 2.5/15/0.25）。
+  - **模型路由前缀归一化与冷索引自动重建（`crates/runner/src/usage_ledger/types.rs`、`collector_magpie.rs`、`cache.rs`、`index_db.rs`）**：剥离 `cloud/` 与 `models/` 路由前缀避免同一模型在用量排行拆行；将 Magpie 网关日志与本地 rollout 的同 Token 去重时间窗放宽至 15 秒；递增 `usage_index.db` 的 `PRAGMA user_version = 2`，升级启动时自动重建旧冷索引消除历史重复与错价残留。
+
+## [2.8.22] - 2026-11-30
+
+### Fixed
+- **全量会话计数对齐、子代理用量汇总与精准 Token 解析（Runner）**：
+  - **Codex 归档与 `.jsonl.zst` 完整支持（`crates/runner/src/collectors/codex_rollout.rs`、`codex.rs`、`codex_enrich.rs`、`codex_context.rs`、`conversation/`、`remote_host/multi_request.rs`）**：移除 `state_5.sqlite` 的 `WHERE archived = 0` 过滤并补充扫描 `sessions/` 与 `archived_sessions/` 下的 `.jsonl` / `.jsonl.zst`（支持 128 MiB 上限的 `zstd` 流式解压、UTF-8 安全文件名解析、归档上下文索引兜底与历史会话回放）；读取 `~/.codex/session_index.jsonl` 标题，移除失效的旧版 JSON 缓存回退；区分 `input_tokens`、`cache_write_tokens`、`prompt_tokens`、`completion_tokens`、`cache_read_tokens` 与净消耗 `total_tokens`（`input + cache_write + completion`，不含缓存读取），并将本地 SQLite/磁盘历史线程合并进 `thread/list`；修正单列 `COALESCE`、`token_count` 归零重复计入及 `codex.rs`/`codex_enrich.rs` 归档文件 `mtime` 覆盖历史时间戳的问题。
+  - **全引擎子代理用量折叠与 Claude 精准归类（`crates/runner/src/collectors/claude_metadata.rs`、`claude.rs`、`claude_subagent.rs`、`codex_enrich.rs`、`antigravity/mod.rs`、`usage_ledger/collector_claude.rs`）**：将 `claude_desktop` 判定收紧为精确匹配 `entrypoint == "claude-desktop"`（不再误归类 `claude-desktop-3p`）；递归扫描 Cowork 嵌套目录；将 Claude、Codex 与 Antigravity 子代理的 Token、请求数与最近活跃时间统一折叠并入父会话且在展示层默认隐藏子代理条目；保留有效标题或非零用量的会话，隔离原始用户首句标题与脱敏同步元数据。
+  - **用量汇总口径对齐与 Gateway `ready` 帧载荷清洗（`crates/runner/src/web_server/dashboard_summary.rs`、`remote_host/session_host.rs`、`remote_network/agent_probe.rs`）**：修正 `dashboard_summary.rs` 将 `share_pct` 分母与 `usage_summary.total_tokens` 统一为净消耗总量（与各模型/Agent 条目及会话列表一致）；在 `session_host.rs` 与 `clamp_ready_payload_limits` 中对 `discovery.candidates` 执行按最近活跃度截断（`<= 1024` 条、`<= 960 KiB`）、剥离 `subagents`、清洗空 `workspace_path`/空 `model`/NUL 字节与 UTF-16 长度裁剪，防止违反 Gateway 契约触发断连。
+
+### Changed
+- **本地桌面控制台与云端 Web 端按 Agent 图标分类、去工作区分组与纯时间排序（`crates/runner/resources/`、`apps/web/`）**：
+  - **本地控制台（`crates/runner/resources/dashboard.html`、`dashboard/`、`crates/runner/src/web_server/assets.rs`）**：在会话页顶部新增带品牌 SVG 图标与会话计数的 Agent 分类筛选条（全部 / Claude Code / Codex / Antigravity / 有记录的 Claude Desktop 与已装插件），彻底移除工作区折叠分组与子代理展开行及遗留死代码，改为纯按最近活跃时间倒序平铺；每行前置 Agent 品牌图标，次要信息展示精简目录名、净消耗 Token 与缓存命中量（悬停展示输入/缓存写/输出/缓存读明细）；修正筛选按钮 `dataset` 传参防 XSS、过期本地筛选状态自愈、切换标签清空多选与 `role="group"`/`aria-pressed` 语义；统一 "Claude Code" 显示名，并对首屏以下长列表行应用 `content-visibility: auto` + `contain-intrinsic-size`。
+  - **云端 Web 端（`apps/web/src/components/remote/`、`apps/web/public/icons/`、`apps/web/src/lib/session-tree.ts`、`apps/web/src/components/RemoteConsole.tsx`）**：引入带 `onError` 降级与首屏即时加载的 `AgentBrandIcon` 组件与官方 SVG/PNG 图标资源；Agent 选择器新增"全部 Agent"视图、固定图标槽位与方向键/Home/End 菜单键盘导航，切回"全部 Agent"时保留当前会话；侧边栏搜索补齐模型名与完整目录路径匹配；侧边栏会话树移除工作区折叠分组改为跨工作区纯时间倒序列表，修复候选行 `<button>` 内非法 `<div>` 嵌套，每行展示 Agent 品牌图标、实时状态角标、精简目录标签、模型胶囊与净消耗 Token（悬停展示输入/缓存写/输出/缓存读明细），并对首屏以下行应用延迟渲染优化。
+
+## [2.8.21] - 2026-11-29
+
+### Fixed
+- **全栈 Agent 兼容度与协议对齐（Runner / Projection / Web / Android）**：
+  - **ACP 与插件协议对齐（`crates/runner/src/collectors/acp_app_server/`、`plugins/runtime.rs`、`remote_journal/projection.rs`）**：将 `initialize` 协议版本由字符串 `"1.0"` 对齐为 ACP 官方规范整型 `1`（修复 Gemini CLI `>= 0.68` 等标准 ACP Server `-32603` 校验失败）；补齐 `tool_call` / `tool_call_update` 状态机、`type` 保留与 `rawOutput` 透传，并在回合结束自动收敛未闭环工具；统一 `turn/completed` 的 `turn.status` 为字符串（同时在 `projection.rs` 兼容旧对象结构与 `commandExecution.output` 回退）；新增 `session/set_model` / `session/set_mode`、图片内容块透传、`effort` 透传、子进程 8 KiB stderr 脱敏捕获与 `query_plugin_history` 全类型工具回放；将 `protocol.rs` 拆分为 `tool_normalize.rs` + `protocol.rs`。
+  - **Claude Code / Claude Desktop 生命周期与防吞字修复（`crates/runner/src/remote_host/`）**：修复 `thinking_delta` 错误标记已流式输出导致正文或工具后多步回复被吞的缺陷；实现 `promote_claude_real_session_id` 在首个真实 session ID 返回时原子迁移子进程、缓存 cwd/model、Desktop 标记、挂起工具与审批请求，彻底消除新建会话第二轮起丢失上下文的问题；完整解析 `user` 消息中的 `tool_result` 并按 Gateway 白名单回传 `commandExecution` / `fileChange` / `toolCall` 完成态与输出；拆出 `claude_tool_normalize.rs` 与 `multi_drain_claude_tests.rs`。
+  - **通用 ACP / 插件 / Antigravity 健壮性（`crates/runner/src/remote_host/`）**：通用 ACP `thread/start` 透传 `model`/`permissionMode` 并正确标注 `provider: "acp"`，死进程后支持 `thread/resume`/`turn/start` 自动拉起与 `session/load` 恢复，退出时回收孤立审批请求；各非 Codex 引擎移除误回落到 `codex_request` 的分支并改为明确报错；修正 Antigravity 扫描器 `resumable` 不再将未运行会话盲标为可续接。
+  - **Web 与 Android 跨 Agent 分类与模型隔离（`apps/web/`、`apps/android/`）**：Web `session-tree.ts` 与 Android `ModelCatalog.kt` 补齐 `acp_` / `zcode_` / `gemini_` / `grok_` 及官方插件别名识别（避免未水合插件列表时误归类为 `Codex`）；修复 Android `gemini_cli` 模型列表错误回落至 `zcode` 的跨引擎污染；补齐两端 `toolCall` 的 `toolName` 标签回退与状态文案，并为 Web 启动弹窗补齐 `grok_build` / `zcode` / `acp` 图标。
+
+## [2.8.20] - 2026-11-29
+
+### Fixed
+- **Gateway 连接稳定性与防误登出（Android / Runner）**：Android `AgentGateway` 过滤 `__Host-` 安全 Cookie 与 `http://` 备选地址的静默降级、为幂等请求增加瞬态 IO / `502`/`503`/`504` 新连接自动重试与备选地址容灾，并将默认连接/SSE 超时提升至 15s/45s；`AppController` 统一 `handleSuspectedAuthExpired` 二次探针（覆盖列表刷新与远程会话 SSE/同步路径），避免单次 `401` 抖动误登出；`GatewayHealth` 限制探针响应体上限为 8 KiB 并标示被跳过的 HTTP 备选路径；Runner `network_loop` 将入站心跳超时提升至 55s、主路径回探间隔调整为 600s，消除 120s 周期性断链。
+- **实时流式输出打通（Runner / Nginx / Android）**：重构 Antigravity daemon 轮询管线（`daemon_turn_stream.rs`），按步骤增量推送 `item/reasoning/delta`、`item/agentMessage/delta` 与工具 `item/started`，不再等待步骤完结后整段吐出；Web 容器 Nginx 为 `/v3/remote/stream` 补齐 `text/event-stream` 映射与显式 `gzip off` / `chunked_transfer_encoding on`。
+- **品牌 Logo 统一替换**：全面移除 Android 旧版 `OrcaLogo` 鲸鳍图标与 Web 验证/重置密码页旧版三竖条 `.account-brand-mark`，统一替换为 AgentHub 品牌标识。
+
+### Changed
+- **设置层级导航与底部弹层重构（Android / Web）**：Android 与 Web 移动端设置页全面改为分层下钻导航（`SettingsRoute` / 移动端索引页与详情页分离）；将“退出登录”“检查网关与连接状态”“刷新插件目录”重构为简洁的直接操作列表项；将网关连接诊断、退出登录确认、卸载插件确认与退出远程托管确认统一改为底部弹层（`ModalBottomSheet` / Web 底部弹层，支持 `Escape` 隔离关闭、焦点管理与探针取消）。
+
+## [2.8.19] - 2026-11-29
+
+### Fixed
+- **三端（Web 控制台 / 本地 Runner `:4200` / Android 原生端）视觉、UX 与无障碍全量修复（`apps/web/`, `crates/runner/`, `apps/android/`）**：
+  - **Web 远程控制台**：
+    - 在 `cds-tokens.css` 与 `tokens.css` 新增 `--cds-on-clay` / `--remote-on-terracotta` / `--on-primary` 语义前景（浅色 `#ffffff` / 深色 `#0b1710`）及缺失的表面/边框 token，统一修复深色模式下 12+ 主按钮与徽章白字配亮薄荷绿（`2.56:1` / `2.03:1`）不可读问题，并移除 `desktop-sidebar.css` 对深色反色的覆写。
+    - 修复浅色模式下深色 Markdown 代码块复制按钮悬停隐身（`1.04:1` -> `14.8:1`）及代码选区黑字配黑底；优化宽表格细滚动条、列最小宽度与长路径换行。
+    - 彻底清理 `styles/account.css` 与 `account-desktop.css` 残留的旧版洋红/靛蓝/陶土橙配色与 `AccountGate.tsx` 深色不可读内联灰字，调整全局 `:focus-visible` 顺序并补齐表单焦点环。
+    - 修复侧边栏模型胶囊 `display: inline-flex` 导致 `text-overflow: ellipsis` 失效硬截断、窄桌面（`701px–1024px`）收起按钮出界裁切及账户栏挤压、浮层下拉与底部状态栏/只读吸顶横幅透底重叠，并将 `codex_app_server` 规范映射为 `Codex`。
+    - 重构 `RemoteLaunchModal` 为固定顶/底操作栏 + 可滚动正文区，修复展开"更多选项"裁切底部按钮及 3 Agent 网格孤卡；提升 `.cds-select-menu` 层级至 `1300` 消除与目录浏览器的 `z-index` 冲突并减轻双层暗幕；修复移动侧栏与设置弹窗 `100vh` 裁切。
+    - `RemoteTimeline` 新增尾部窗口化分段渲染（默认展示最新 80 组 + 一键加载更早/展开全部）并在加载态隔离过期错误提示，防止超大会话冻结标签页；`RemoteContextCapacity` 在只读态降噪避免误判为绿色加载圈；修复 `PluginSettingsSection` 三条矛盾文案与 `SettingsPage` 副标题漏项，并为 5 处 `<img>` 补充 `onError` 降级。
+  - **本地 Runner `:4200` 控制台与解锁页**：
+    - 重建层级阶梯（顶栏 `20` < 侧边栏 `30` < 下拉 `40` < 模态框 `.modal` `100` < 提示 `.toast` `120`），修复固定左侧边栏遮挡所有模态弹窗的层级倒挂。
+    - 修复深色模式下用量筛选徽章与勾选框硬编码 `#fff` 落在 `#a5b4fc` 上的对比度失效（改用 `var(--accent-fg)`）；压深浅色 `--muted` 至 `#5f5f68`（`6.4:1`），补齐 `.view` 的 `scrollbar-gutter: stable`、舒适控件高度与 `100dvh`，移除重复文件头注释。
+    - 重绘 `local_auth.rs` 本地控制台解锁页样式，对齐 AgentHub 森绿明暗双主题与清晰焦点环，消除浏览器默认亮橙描边与暗色下纯黑按钮问题。
+  - **Android 原生端**：
+    - `RemoteInterventionCards` 多选框对勾改用 `OrcaColors.onBright`（`ForestDark` 对比度由 `1.93:1` 提升至 `9.52:1`）；`Theme.kt` 深色方案 `onError` 改用深色前景 `#1A090B`（全暗色主题 `5.13:1–7.66:1`）；压深 `PaperPalette` 绿/琥珀色与 `MintLightPalette` 琥珀色，全部通过 WCAG AA `>= 4.5:1`。
+    - 为全仓 20 处单行 `Text(..., maxLines = 1)` 补齐 `overflow = TextOverflow.Ellipsis`；抬升 `9.sp/10.sp/10.5.sp` 极小字号至 `11.sp`；为 `RemoteToolActivity` 的 `ConversationActivity` `rememberSaveable` 绑定 `activityKey` 防展开态串扰。
+
+## [2.8.18] - 2026-11-29
+
+### Fixed
+- **Antigravity 非 Shell 工具调用透传与回合结束自动收敛（`crates/runner/`, `services/api/`）**：
+  - `projection.rs` 与 `remote-event-validation.ts` 在 `item/started` 与 `item/completed` 中完整支持 `toolCall` / `mcpToolCall`（含 `name`/`tool`/`server`/`input`/`output`/`status` 有界投影），修复 `view_file`/`list_dir` 等非命令行工具事件被剥离为 `raw: null` 导致前端漏显的问题。
+  - `collectors/antigravity/daemon_turn.rs` 扩展工具结果步识别并在回合结束时调用 `flush_pending_tool_calls` 兜底补发未闭合工具的 `item/completed`，杜绝工具卡片卡在 `running`。
+- **Android 增量同步去冗余分页与工具完成态一致性（`apps/android/`）**：
+  - `RemoteSessionSync.kt` 在 `fetchEventsPage` 返回少于页上限（`< 1000`）时立即终止分页并按页即时刷新 `onEventsUpdated`，消除末尾多余空轮询在弱网下导致的十余秒状态撕裂延迟。
+  - `SessionTranscript.kt` 的 `visibleTranscript` 在权威会话态已离开运行中（`!turnActive`）时同步收敛残留 `ToolState.RUNNING` 视图状态，避免顶部「会话活动 · 执行中」与底部空闲发送按钮矛盾。
+
+## [2.8.17] - 2026-11-28
+
+### Fixed
+- **全链路实机排查 16 项核心稳定性与交互缺陷修复（`services/api/`, `crates/runner/`, `apps/android/`, `apps/web/`）**：
+  - **Gateway 与 Runner 协议投影严格对齐 + 出站毒丸自动隔离**：
+    - `services/api/src/remote-event-validation.ts` 放行 `item/reasoning/*`、`item/commandExecution/outputDelta`、`item/fileChange/outputDelta` 增量事件、`item/completed` 的 `fileChange`/`reasoning` 类型及 `history/snapshot` 的 `truncated` 布尔标记与可空字段。
+    - Runner `remote_journal/projection.rs` 将单字段文本上限从 `2 MiB` 对齐至 Gateway 的 `512 KiB`、`history/snapshot` 上限对齐至 `3 MiB` / `2000` 条、按字段精确裁剪 `item/started` / `item/completed` 并将数组形态的 `command`/`output` 规范化为字符串，避免触发 `1008 unsafe_provider_event`。
+    - Runner `remote_journal/journal.rs` + `network_loop.rs` + `network_events.rs` 新增出站毒丸隔离机制（`quarantine_poison_outbox_frame`）：同一未确认 `seq` 连续触发 2 次 Gateway `Close(1008)` 策略拒绝时，先剥离非关键 `raw` 负载，仍失败则替换为合规占位事件保持 `seq` 严格连续，且永不丢弃 `receipt` 回执，杜绝单条异常事件永久卡死工作站。
+  - **Android `LaunchScreen` 引擎切换失效与无障碍修复**：替换 `@Composable` 内局部函数引用（`::dispatchLaunch`、`::attachPicked`、`::clearDraftAndAttachments`）为显式 Lambda 并实时读取当前 `engineWire`，彻底修复界面选中 Antigravity 但实际仍下发 `agent_type: "codex"` 的缺陷；同时为发送按钮与输入框补齐 `contentDescription`。
+  - **Android / Web 重复用户消息气泡去重**：双端 `appendUnansweredPrompts` 新增未认领实时 `userMessage` 计数对账，防止回执未到但 SSE 实时用户消息已落地时重复渲染 `pending:*` 气泡；Android `RemotePromptSupport` 修复首帧未 `seeded` 乐观气泡在 `seeded` 后被重复 rebase 滞留 90 秒的问题。
+  - **远程目录浏览器盘符根目录支持与错误本地化**：Runner `fs_guard.rs` 拆分 `is_filesystem_root` / `is_forbidden_browse_dir` / `is_forbidden_workspace_dir`，允许只读浏览 `C:/`、`D:/`、`/` 及裸盘符 `D:`（仍严格隐藏系统敏感目录并禁止在根目录 `mkdir`/`select`）；Android `RemoteFolderBrowserSheet` 与 Web `RemoteFolderBrowserModal` 在根目录禁用「使用此目录 / 新建文件夹」并给出明确提示，Android 端通过 `describeFsFailure` 正确本地化 HTTP 400 的 FS 错误码。
+  - **Provider 重试错误可见性**：Android `RemoteScreenHelpers`/`TurnFailureCard`/`AgentThinkingSkeleton` 与 Web `RemoteTimeline` 在 `turnFailure.retrying == true` 时实时展示琥珀色「连接重试中」提示，不再永久冻结在通用思考骨架屏。
+  - **Android 会话列表新建/运行中会话置顶**：`SessionFeed.kt` 将在线受控的新建会话（`lastActivityAtMs == null`）与正在运行/等待确认的活跃会话归入「今天」并按活跃优先级置顶，不再沉底到「时间未知」。
+  - **Antigravity 多轮对话隔离与工具流透传**：`multi_drain_antigravity.rs` 与 `multi_request_antigravity.rs` 为 `antigravity_msg` / `antigravity_reason` 附加 `:{turn_id}` 作用域，Android / Web 同步兼容旧版 Runner 的裸 ID 按轮次隔离；`projection.rs` 完整透传思考与工具增量输出。
+  - **本机 Claude Code MSIX/托管安装识别对齐**：`device_name::find_claude_executable()` 复用 `agent_binary::claude_candidates()` 扫描托管与 MSIX 目录（无需拉起子进程），修复 `/api/dashboard` 与路由摘要误报 `claude_code.installed=false` 问题。
+  - **Runner 故障转移后自动切回 Tailnet / LAN 主通道**：`network_loop.rs` 在回退至公网 Relay 后每 120 秒后台异步探测主路径 TCP 可达性，确认恢复且无在途数据帧时优雅切换回主通道。
+  - **Antigravity 2.0 守护进程 `StartCascade` 协议兼容、默认模型注入与错误步透传**：`collectors/antigravity/daemon.rs` 与 `models.rs` 调用 ConnectRPC `StartCascade` 时显式携带 `"source": "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE"`，且在用户未指定模型（默认）时自动从本机活跃模型目录解析默认枚举注入 `cascadeConfig.plannerConfig.requestedModel`（避免 `plan model not specified` 执行器失败）；`daemon_turn.rs` 捕获并上抛 `CORTEX_STEP_TYPE_ERROR_MESSAGE` 步骤详情，不再静默标记空完成。
+  - **Android 瞬态轮询容错防误报设备离线**：`AppController.refresh()` 引入 `consecutiveRefreshFailures` 连续失败阈值（默认 3 次），避免移动端单次网络抖动即将在线 Runner 与所有会话瞬间标灰为「设备离线」并锁死输入框。
+  - **已发现项目工作区新建会话授权对齐**：`remote_host/session_host_exec.rs` 在 `ConnectMode::Create` 路径中放行 Runner 通过 `ready.workspaces` 广播的合法不透明 `ws-*` 已发现工作区 ID（继续严格拒绝裸文件系统路径并保留 `is_forbidden_workspace_dir` 系统/根目录拦截），修复手机端与 Web 端目录选择器列出本地项目但点选新建却返回 `workspace_not_authorized` 的契约割裂。
+  - **工作区授权即时响应与 Web 启动引擎对齐**：Android `RemoteFsActions.selectRemoteDir` 将新授权目录置顶并改为异步刷新 `hello`，`LaunchScreen` 默认选中最活跃工作区；Web `useRemoteLaunch.ts` 优先依据 Runner 上报的 `available_agents` 展示可启动引擎。
+
+## [2.8.16] - 2026-11-28
+
+### Fixed
+- **修复 `v2.8.13` 协议校验回归导致的 WS 反复断连毒丸循环（`packages/contracts/`, `services/api/`, `crates/runner/`）**：
+  - `packages/contracts/src/remote-bounds.ts` 的 `validateModelItem()` 放行有界深度（`<=4` 层、`<=32` 键、`<=64` 项、`<=512 KiB` 总预算）的嵌套模型元数据，兼容官方 `codex app-server` `model/list` 返回的 `supportedReasoningEfforts`、`serviceTiers` 与 `availableAccessPrograms`，不再拒绝合法 `ready` 帧返回 `1008 invalid_ready`。
+  - Gateway `services/api/src/remote-routes.ts` 为所有 WS 建连、协议错误关闭（`1008`/`1009`/`1013`）、心跳超时（`1001`）与关闭码补充结构化日志，消除静默断连盲区。
+  - Runner `remote_journal::commands` 新增未发送尾部 `ready` 原地合并（`enqueue_remote`）与重连按权威 `server_seq` 压缩冗余未确认 `ready`（`compact_unacked_ready_outbox`），严守 `seq == server_seq + 1` 连续水位不变量并杜绝离线积压数十 MiB 快照。
+  - Runner `network_loop.rs` + `outbound_lanes.rs` 引入 `InFlightWindow` 在途帧数/字节流控窗口与每 tick 有界读写交替，修复 `Message::Ping` 刷新 `last_inbound_at`、开启 OS 级 TCP Keepalive（20s 空闲 / 5s 探测），并将协议关闭码、当前传输层与最近错误暴露至 `/api/status`。
+
+### Added
+- **多通道连接与 Tailnet / LAN 自动回退（`crates/runner/`, `apps/android/`, `docs/TRANSPORT_ARCHITECTURE.md`）**：
+  - Runner 新增 `remote_network/endpoints.rs`、全局参数 `--preferred-server`（`AGENTHUB_REMOTE_PREFERRED`）/ `--fallback-server`（`AGENTHUB_REMOTE_FALLBACKS`）及 `binding.json` 的 `preferred_gateways` / `fallback_gateways` 支持，按 `Tailnet / LAN 优先（4s 快速探测） -> 公网 HTTPS Relay 兜底` 自动切换且保持 `remote_identity` 主网关兼容。
+  - Android `AppConfig`、`SecureConfigStore`、`SettingsScreen` 与 `GatewayEndpointSelector` 放行私网/Tailnet（`100.64.0.0/10`、`.ts.net`、RFC1918、`.local`）安全地址，新增加密持久化的 `fallbackGatewayBase` 设置项、自动故障转移与 60s 主路径恢复探测。
+  - 新增 `docs/TRANSPORT_ARCHITECTURE.md`，系统化记录多通道选路、Tailscale Serve 零公网端口直连与后续原生 Rust P2P（`iroh` QUIC / WebRTC）演进设计。
+
+## [2.8.15] - 2026-11-28
+
+### Fixed
+- **Android 14–17 `AgentMonitorService` Cold-Start Foreground Service Race**:
+  - Guard `AgentMonitorService.sync()` / `stop()` with an atomic `isStarting` / `isRunning` / `stopRequested` state machine so `Context.stopService()` is never invoked while a `ContextCompat.startForegroundService()` delivery is still pending `Service.startForeground()`, eliminating `ForegroundServiceDidNotStartInTimeException` on Android 17 (`V2405A`).
+  - Keep `AgentMonitorService` undisturbed in `AgentHubActivity.onStart()` while saved credentials (`state.config != null`) are completing asynchronous `/v1/auth/me` verification, add `Service.onTimeout(startId, fgsType)` handling for `targetSdk 36`, and restrict background `RestartReceiver` FGS auto-starts to `ACTION_BOOT_COMPLETED` or visible sessions.
+
+## [2.8.14] - 2026-11-28
+
+- **Codex 共享 `app-server` 原生接入与丝滑归还控制（`crates/runner/`, `docs/DEPLOYMENT.md`）**：
+  - 新增 `collectors/codex_shared.rs` 与全局参数 `--codex-shared`（`AGENTHUB_CODEX_SHARED=1`）/ `--codex-remote`（`AGENTHUB_CODEX_REMOTE`），支持连接或自动托管本机回环 WebSocket（`ws://127.0.0.1:<port>`，严格拦截非回环地址并以私有权限维护 `~/.agenthub/codex-shared.json`）及 Unix Socket（`codex app-server proxy`），使 Codex CLI 与 AgentHub 可共用同一 `app-server` 双向同步同一原生会话。
+  - 优化 `session_control::request_codex_release` 共享模式判定：当连接共享 `app-server` 时，`thread/unsubscribe` 返回 `unsubscribed` / `notSubscribed` 即刻完成控制权归还（保留其他订阅客户端继续在线），独占 `stdio://` 模式维持原有 `notLoaded` 卸载确认语义。
+- **Web 静态资源缓存修正（`deploy/nginx/agenthub-web.conf.template`, `scripts/test-web-proxy.sh`）**：移除 `/assets/` 路由 `Cache-Control: public, max-age=31536000, immutable` 上的 `always` 修饰符，确保仅 `200`/`304` 有效产物长期缓存而 `404` 缺失旧哈希块不再被浏览器或边缘缓存一年。
+
+## [2.8.13] - 2026-11-28
+
+- **全栈代码审查安全、并发与跨端契约加固（`crates/runner/`, `packages/contracts/`, `services/api/`, `apps/web/`, `apps/android/`, `deploy/`, `scripts/`, `.github/`）**：
+  - **Runner 本机控制面与目录边界加固**：`:4200` 内嵌控制台引入实例级随机令牌（`0600`/SDDL `local-web.token`）与 `/auth/bootstrap` `HttpOnly; SameSite=Strict` 会话 Cookie 鉴权，无头 `remote-run` 默认关闭 `--web` 并禁用端口冲突静默顺延；抽离 `fs_guard` 全路径收口工作区敏感目录拦截（禁枚举/创建 `.ssh`、`.gnupg`、`.aws`、`.kube`、`.agenthub` 等目录及指向禁入目标的软链，动态适配非 C 盘 Windows 系统目录）；修复 `privacy::workspace_display_path_with_home` 跨 `to_lowercase()` UTF-8 字节切片 Panic；增强本地 IPC 瞬态断连恢复与 `Subscribe` 槽位限流；远端插件命令改为有界 `PluginWorkerPool` + `Mutex` 串行化、`claude_gateway` 公网强制 HTTPS、敏感配置统一原子私有权限落盘、`Outbox` 开启增量 `auto_vacuum` 并恢复 workspace 默认 `dead_code` 检查。
+  - **Gateway API 与契约纵深防御**：修复 `POST /v1/auth/password-resets` 解构丢失 `this` 导致 `#send` 抛 `TypeError` 的故障及重发冲掉未过期重置链接问题；新增 `remote-member-policy` 与高权限会话持久化追踪，阻断团队 `member` 接管无沙箱会话或放行高危审批；补齐 `ready`（`models`/`discovery`/`plugins`）与 `event.raw` 体积上限、收紧 WS 帧上限至 `4 MiB` 并为 `runnerHelloCache` 增加 `64 MiB` 字节预算；为 `/v1/sync/batches` 与 `/v1/device-auth` 增加未来时间戳拦截并阻止旧包重放刷在线；SQLite 模式共享单一 `DatabaseSync` 连接、真实落盘订阅幂等账本与审计日志并补齐注册期 `max_devices` 校验；补齐 `/v1/stream` 背压重推、离线宽限到期通知、吊销设备会话隐藏、`PendingPluginCommandBroker` 并发上限、反代第 0 跳内网源校验与 Nginx `geo` 上游转发头隔离。
+  - **Web / Android 双端体验与同步收敛**：移除 Web `useRemoteComposer` 附件能力启发式猜测以保障图片/二进制附件直传，补齐 Web 端 `RemoteFolderBrowserModal` 远程目录浏览/新建/授权组件，修复新建会话 `resumableFold` 增量缓存未命中及 SSE `: cursor` 游标回退/400 重同步；双端新增异步建连 `navigationEpoch` 守卫、Android `TurnSeed.targetSessionKey` 强绑定、退出托管确认弹窗及乐观气泡 `seeded` 守卫与超时对账；Android `AppController` 挂起函数统一收敛至 `Dispatchers.Main.immediate`，并提取进程级引用计数 `GatewayStreamHub` 复用单条 `/v3/remote/stream` 长连接。
+  - **仓库卫生与 CI 门禁完善**：`scripts/check-line-limits.py` 纳入 `.html` 并将 `dashboard.html` 精简至 `<=800` 行；清理 Git 索引残留的历史旧压缩包、散落旧版 Release Notes 与私有测试路径，同步全仓元数据版本并加固自托管 CI `pull_request` 执行边界。
+
+## [2.8.12] - 2026-11-27
+
+- Android 和 Web 隐藏 Codex 助手回复末尾的内部记忆引用，适用于历史记录和流式回复。
+- 连续的思考摘要和工具调用合并为可展开的会话活动，展开后按原顺序查看工具明细与摘要。
+
+## [2.8.11] - 2026-11-27
+
+- **全栈自研会话释放与空闲租约回收（`packages/contracts/`, `crates/runner/`, `services/api/`, `apps/web/`, `apps/android/`）**：
+- **Android 移动端全栈体验修复、实机目录浏览器与 Kyllene 个性化/通知体系移植（`packages/contracts/`, `services/api/`, `crates/runner/`, `apps/web/`, `apps/android/`）**：
+- **Runner 重启后镜像漏同步修复与移动端无缝续接优化（`crates/runner/`, `apps/android/`）**：
+
 ## [2.8.10] - 2026-11-26
+
 
 - **Runner 冷启动秒连优化与服务端零闪烁引导合并（`crates/runner/`, `services/api/`）**：
   - **非阻塞冷启动建链**：`MultiProviderTransport::with_async_codex` 将交互式 `CodexAppServer` 进程启动移至后台线程（收到 Codex 指令时按需等待，事件循环零阻塞）；`remote_runner.rs` 跳过主线程同步 `models()` 与 `discover()` 阻塞，启动后立即入队轻量引导 `ready` 帧并拉起远端 WebSocket 建链，同时并行触发 `CatalogWorker` 后台全量扫描（并允许在无 Codex 环境下继续完成 Claude/Antigravity/插件发现）。
@@ -10,117 +338,46 @@
 ## [2.8.9] - 2026-11-25
 
 - **Android 移动端全量体验与视觉打磨 + 跨端工作区路径语义化（`crates/runner/`, `packages/contracts/`, `services/api/`, `apps/web/`, `apps/android/`）**：
-  - **工作区目录可读路径与机器归属**：Runner `remote_ready_payload` 新增脱敏 `workspace_labels` 映射（将主目录折叠为 `~`、Windows 盘符格式化为 `D: ...`，不暴露系统用户名或裸绝对路径），契约/API/Web/Android 全栈透传；移动端工作区选择器顶部明确展示当前电脑与快速切换入口，副标题以"机器 · 路径"替代原始 `ws-...-<16hex>` 哈希，并按活跃会话优先排序。
-  - **真实官方 Agent 品牌图标落地**：内置 Codex、Claude Code、Claude、Antigravity、Gemini、Gemini CLI、DeepSeek、Grok、Qwen、OpenAI 真实官方彩色 VectorDrawable 与高 DPI 图标（单色品牌自适应明暗主题）；会话列表左侧统一展示真实 Agent 品牌徽标，运行/可接管状态由标题下方元信息行承载；新建会话页同步升级品牌头图与引擎选择卡片。
-  - **新建会话页与输入框交互升级**：移除冗余的"快捷开场指令"小标题，补齐新建会话附件上传能力（含底部附件选择面板与预览芯片）；将"思考强度"从"高级"面板前置为新建会话与聊天输入框的直达胶囊按钮，一键切换。
-  - **聊天附件展开菜单与 Markdown 表格重构**：点击 `+` 改为弹出"添加附件"底部操作菜单（相册图片 / 拍摄照片 / 选择文件，支持 `FileProvider` 安全拍照与 Activity 重建状态保留）；重构内联 Markdown 递归解析器与自定义 `Layout` 表格渲染，彻底修复嵌套加粗反引号（如 `` **`#6004`（你）** ``）裸露与多列表格错位问题。
-  - **工具记录卡片化重构**：新增 `ToolActivityFormatter` 将工具调用提炼为中文语义动作、可读副标题、结构化参数键值卡片与 Diff 行统计徽标，告别裸 JSON 片段和 `{`/`@'` 首行噪声。
-  - **全应用导航转场与交互动效审查修复**：建立严格全序层级映射（`sessions < settings < hosts < launch < session`），彻底修复返回手势滑动方向相反与层叠透底问题；统一搜索栏、高级面板、Diff 预览与底部弹窗为自然垂向展开与平滑收起动效；同步按 800 行架构红线拆解 `privacy.rs`、`LaunchScreen.kt` 与 `MarkdownComponents.kt`。
 
 ## [2.8.8] - 2026-11-25
 
 - **全仓二次深度安全与稳定性加固（`packages/contracts/`, `services/api/`, `crates/runner/`, `apps/web/`, `apps/android/`, `deploy/`, `scripts/`, `.github/`）**：
-  - **后端 API、三端存储与契约层**：修复 `DELETE /v1/devices/:deviceId` 忽略 `store.revokeDevice()` 返回值导致跨租户踢掉在线 Runner 并删除插件记录的越权漏洞，并在 `revokeRunner`/`deleteRunnerPlugins` 补齐归属校验；修复 `OneTimeBindingCodes` 异常释放未查 `isFresh` 致已吊销设备复活；修复 `/v3/remote/ws` 提前删 `unauthSockets` 绕过未认证连接上限问题并补单 IP 上限（8）与 1s 强制 `terminate()`；区分 `sequence_pruned` 与真实 `sequence_conflict` 防止 WS 吞掉分叉帧；补全 `remote-plugin-ssrf.ts` 尾点/单标签域名及 NAT64/`::ffff:0:`/`fec0::` 等 IPv6/IPv4 保留段拦截；新增迁移 `0019_push_subscriber_user.sql` 按 `(owner_id, subscriber_user_id)` 隔离 Web Push 订阅并在移出团队成员时级联清理；修复 `password-resets` 异步回滚 `unhandledRejection`；修复 `expectTimestamp` 拒绝年份 `0000`、`sqlite-store` 时区归一化与 `ROLLBACK` 异常保护、`plugin_status` SSE 广播与背压不丢帧、`POST /v1/team/invitations` 防枚举先鉴权及确认接口限流、PostgreSQL 5 处 `user_id::text` 索引失效与登录限流 24h 清理、`SqliteAccountStore` `workspaceView` 与 `last_seen_at` 60s 节流、`push.ts` 仅 `invalid_subscription` 删订阅及 `email.ts` 禁重定向。
-  - **Rust Runner 核心、插件安全、远控宿主与 IPC**：将远端插件注册表信任防线收紧为精确官方仓库路径前缀白名单（`plugins/security.rs`），禁止放行整个 `raw.githubusercontent.com`/`github.com` 域，远端 `set_registry`/`refresh_catalog`/`install` 与子文件 URL 均先验复核；通过自定义 `SafePluginResolver` 消除插件下载 DNS Rebinding TOCTOU 并扩展禁用 IPv4/IPv6 段与 `http://` 私网拦截；限制插件单次安装文件数（256）、总字节（64 MiB）、重复路径与保留原生前缀；修复 `state.json` 损坏读路径备份风暴并改用 `NamedTempFile` + `MoveFileExW` 原子落盘；拒绝负数 `received_seq`/`command_seq` 污染 SQLite Journal 且不击垮守护进程；补齐 Codex 掉线活跃轮次/审批清理与隔离、第三方插件/ACP 单会话失败隔离（不再触发全局 `mark_lost()`）、`handle_respond` 先发后删、常驻 Claude/Antigravity 静默退出补发终态、Claude 编辑 JSON Diff 安全脱敏截断、CWD 优先级以磁盘为准、Unix IPC `serve` 绑定前 fail-closed 目录校验、Remote WS 握手截止时间与 35s 入站心跳超时、Journal 投影转义后 8 MiB 硬上限，以及 `question_resolved` 保留 `question_id`、`ScanResetGuard`、`antigravity_status` `allow_sensitive` 门控、Win32 WebView2 `catch_unwind`/`closing` 与 `WM_COPYDATA` 返回值核验。
-  - **Rust Runner 采集器、回收站、用量账本与本地控制台**：修复 `claude_trash.rs` `move_into` 非跨卷错误误降级且部分删除失败时销毁回收站备份的数据丢失漏洞，并补齐三端 Trash `symlink_metadata` 拒软链与 `codex_trash` SQLite 路径收敛；修复 Claude 活跃会话超 32 轮误置 `index_pruned` 导致全量重读、截断尾行无限刷新、`claude_context` 超长行末次匹配污染 `msg_id`/`model` 及常规行漏滤 `<synthetic>`；解耦 Usage Ledger 53 周热力图不再被短周期截断并修复 `dirty_db_removals` 无人重驱动与冷库复活；修复 `lookup_session_context_usage` Antigravity 目录与 Codex `state_N`/`CODEX_HOME` 解析；修复 `antigravity/mod.rs` 路径穿越缺口及 `daemon_turn.rs` 区分 404/通信故障与 `CANCELED`/`SKIPPED` 终态；修复本地 `:4200` Dashboard 删除确认按钮永久禁用与幽灵会话冻结，并加固本地 HTTP Slowloris 累计超时与重复头拦截、`model_catalog` 后台去重与原子缓存、Unix `ChildJob` 释放顺序及 `AcpAppServer` 状态回滚。
-  - **Web 前端与 Android 原生端**：Web 修复 SSE/HTTP 双游标竞争丢 `receipt`/`ready`/`host_lost` 及 `truncated: true` 恢复、为 `RemoteToolCard` 问题 JSON 补强校验并全站接入 React `ErrorBoundary`、消除 `setState` updater 内就地修改 `lruOrder`/游标导致的 StrictMode 竞态、拆分 `SettingsPage` 独立表单防改密按回车误关页面，并补齐统一剪贴板兜底、移动端 CSS 级联、`Confirm`/`RemoteLaunchModal` Escape 捕获、`SettingsPage` Portal、`generation` 幂等键与 IME 防护；Android 修复 `SessionTree` 与 `RemoteInterventionCards` `LazyColumn`/`LazyRow` 重复 Key 闪退、以 `Mutex` 串行化 `configStore` 读写消除登出/切服凭据复活竞态、修复 `RemoteSessionSync` SSE 取消竞态防僵尸流耗尽配额、阻止瞬态 `ProviderException` 误删 Keystore 主密钥、全量清零 `main` 裸 `optString` 消灭 JSON `"null"` 陷阱，并修复接管残留草稿、`QuestionCard` 锁死、插件清单透传、`decodesAsUtf8` 短二进制误判与 SSE/附件转义预算。
-  - **部署、CI 与开源合规**：加固 Systemd `agent-pulse-web.service` 独立非特权账号与隔离目录（消除 `/run/nginx.pid` 冲突与后端密钥泄露）、收窄 `agent-pulse-api.service` 至 `StateDirectory`；为 `agenthub-web.conf.template` 引入 `${WEB_HOST}:${WEB_PORT}`（生产 Compose 与 Systemd 绑定 `127.0.0.1`）、收紧 43 位大小写敏感 Cookie 白名单、剥离 `X-User-Id`/`Forwarded` 并新增 `/health`/`/healthz` 代理；外层 Nginx 模板补齐 `X-Forwarded-Host` 与 `X-User-Id ""` 且 1Panel 模板拆分为标准 80/443；生产 Compose 切命名卷、`Connect-AgentHub.ps1` 改纯 ASCII + 环境变量传码 + Remote v3 入口并过 Windows PowerShell 5.1 零错误解析；CI 补 DooD 安全 `Validate Web Proxy Config` 与 `postgres-checks` 集成测试；清理 `.dockerignore` 递归规则、`LICENSE` 统一为 `Tanner` 署名、`SECURITY.md`/`CODE_OF_CONDUCT.md` 切至 GitHub Private Vulnerability Reporting 入口。
 
 ## [2.8.7] - 2026-11-25
 
 - **全仓代码审查 P0/P1/P2 安全、稳定性与跨端契约修复（`packages/contracts/`, `services/api/`, `crates/runner/`, `apps/web/`, `apps/android/`, `deploy/`, `scripts/`, `.github/`）**：
-  - **后端 API 与契约层**：修复 PostgreSQL `pruneExpiredData()` 查询错误表名 `agent_pulse_login_attempts`（应为 `agent_pulse_login_limits`）并消除重复调度与静默吞错；三端登录限流改先校验活跃 `blocked_until` 再滚窗并为 `/v1/auth/login` 与 `/v1/auth/password` 补齐 IP 限流桶；修复 `AGENT_PULSE_TRUST_PROXY_HOPS` 被丢弃及 Fastify v5 数值代理适配；修复 `/v3/remote/stream` 撤权不断流与插件推送漏检；修复 `/v3/remote/ws` 无连接上限及 `close(1008)` 后管线帧继续执行；修复 PostgreSQL + Bearer 非 UUID 报错 `22P02` 与 `SqliteAccountStore` 事务/旧令牌吊销/停用用户过滤；补齐 `member` 禁 `approval_policy: "never"`、数值时间戳重放比对、`RemoteContentStore` 动态 SQL 句柄泄漏与分批删除、头像 Base64 校验异常封装、日历合法日期校验与 `commandDigest` 键序规范化。
-  - **Rust Runner 核心、安全、IPC 与本地控制台**：收紧插件源与运行时安全边界（禁止 `http`/`https` 源引用 `file://` 子路径、默认禁止任意原生可执行插件除非显式设 `AGENTHUB_ALLOW_NATIVE_PLUGINS=1`、远端 `set_registry` 限定可信源白名单、DNS 校验 fail-closed 与扩展禁 IP 段、锁内原子提交及防损坏状态静默清零）；收紧本地 `:4200` CSP 至 `script-src 'self'` 并将内联 `AppLayout` 迁至 JSON 数据块；消除 `./claude` CWD 劫持；移除远端 `ack`/`Connected` 整数循环死锁并修正出站 `sent` 水位推进与切服重置；补齐 Claude/Antigravity `thread/read` 与 `thread/resume` 真实会话存在校验；修复 Win32 WebView2 跨 COM 重入 `RefCell` Panic、`WM_COPYDATA`/`WM_DPICHANGED` 空指针检查及托盘退出布尔极性与优雅停机；Unix IPC Socket 迁出 `/tmp` 至 `0700` 私有目录并增加 `SO_PEERCRED` 校验与并发上限；补齐 Markdown 反引号路径脱敏、Claude `turn/interrupt` 状态卡死、ACP/Codex 故障隔离、附件上限与 `binding.json` 跟随 `--identity`。
-  - **Runner 采集器、解析器与用量账本**：修复 Antigravity 守护轮询 `next_step` 循环内自增导致 O(K^2) 重复事件与工具配对错位、HTTP 读体错误静默吞掉与超时误返 `Ok`；加固 Codex/Antigravity/Claude Trash 路径 containment 与防符号链接跟随；修复 `execution.rs` `stdin` 同步写死锁、Antigravity 重复投递与 `BrokenPipe` 僵尸泄漏；无条件校验 `session_id` 禁 `-` 前缀；`workspace.rs` 仅在 Windows 转换 `\`；修复 `provider_binary.rs` 字面量 `0x07` 控制字节与 `dunce::canonicalize`；修复大文件 UTF-8 中间 Seek 报错、有界行读取防 OOM、用量 SQLite 纯读路径 `SQLITE_OPEN_READ_ONLY` 与删队列防丢、Claude 上下文头尾重叠双计与去重索引标记、ACP JSON 截断前移与基于可执行文件名识别网关、Codex `busy_timeout` 及 `ORDER BY` 补全。
-  - **Web 前端与部署配置**：`AttentionQueue` 改用未过滤全量会话树恢复跨 Agent 审批提醒；补齐所有 `getProviderInfo` 的插件参数；修正 `mergeRunnerHelloEntries` 令实时瘦字段优先于 30s 缓存；`trimSupersededEvents` 保留快照前 `turn/completed` 与已确认回执防旧审批复活；修复冻结 `ConversationItem` 原地修改破坏 `React.memo`、LRU 淘汰未清游标致切回白屏、普通 `send_prompt` 重试乐观 ID 错位及新建权限模式被重置；修正 `remote-desktop.css` 与移动端响应样式级联顺序、`SettingsPage` `z-index`、模态框 Portal/Escape 拦截、非安全上下文剪贴板兜底、工具组手折与中文 IME Enter 守卫；自托管 Compose 切命名卷、外层 Nginx 示例补 `client_max_body_size 12m` 与 TLS/HSTS 加固、`api.Dockerfile` 增 `HEALTHCHECK`、Systemd 最小权限与 `0640` 配置加固、更新 `SECURITY.md` 与 CI `permissions: contents: read`。
-  - **Android 原生端**：修复 Keystore 密钥损坏永久登录闪退（支持删坏键重试一次并将保存移至 IO 线程）；修复 >64 KB SSE 帧及通道满时游标跃过丢事件（增有界读行器与 `gapDetected` 补拉守卫）；收窄仅 `401` 触发登出（`403` 不销毁凭据）；引入 `authJob` 取消与 `sessionEpoch` 隔离过时协程并集中清理登出/切服状态；`CommandLedger` 纳入 `hostGeneration`、异步哈希并清理 `409`/`413`/参数错误；修正被拒命令 `"send_prompt"` 判断与 `receipt.code` 映射、支持字符串 `turn.error`、解析会话顶层 `provider`、全量替换裸 `optString` 消灭 AOSP `"null"` 陷阱、补齐附件合并预算/并发锁、问题卡失败恢复、`takeoverCommandId` 防死锁、`rememberSaveable`、`DiffPreview` 单 `AnnotatedString` 分页与跨端转录制对齐。
 
 ## [2.8.6] - 2026-11-25
 
 - **全仓契约、API 服务与 Runner 模块化彻底解耦（`packages/contracts/`, `services/api/`, `crates/runner/`, `scripts/check-line-limits.py`）**：
-  - **拆解 `packages/contracts/src/index.ts`（1,143 行 -> 22 行入口）**：按职责拆分为 `sync-types.ts`、`sync-validators.ts`、`device-sync.ts`、`auth-sync.ts`、`sync-batch.ts`，保持外部导出 100% 兼容。
-  - **清零 `services/api/src` 循环依赖与全部 800 行超标单体**：
-    - 抽离 `store-types.ts` 消除 `store <-> store-schemas` 环；将 `accounts.ts`（1,870 行）拆为 `account-types.ts`、`account-auth.ts`、`memory-account-state.ts`、`memory-account-workspace.ts`、`memory-account-store.ts`，消除 `accounts <-> account-helpers` 与 `accounts <-> security-guards` 环（全 API 循环依赖清零）。
-    - 将 `app.ts`（1,715 行 -> 217 行）按路由域拆出 `routes/gateway-context.ts`、`auth-routes.ts`、`team-billing-routes.ts`、`device-push-routes.ts`，同步清理 4 个未引用死常量。
-    - 将 `remote-store.ts`（965 行 -> 748 行）的帧入库事务逻辑抽离至 `remote-store-ingest.ts`；将 `postgres-store.ts`（2,883 行 -> 287 行门面）拆分为 `postgres/pg-shared.ts`、`pg-account-auth.ts`、`pg-account-lifecycle.ts`、`pg-workspaces.ts`、`pg-billing-audit-push.ts`、`pg-device-ingest.ts`、`pg-sync-read.ts`。
-  - **拆解 Runner 本地控制台静态资产与 Rust 反向依赖**：
-    - 将 `crates/runner/resources/dashboard.js`（5,230 行）拆为 `resources/dashboard/` 下 11 个语义脚本模块（单文件 320–658 行），将 `dashboard.css`（1,882 行）拆为 4 个语义样式模块（单文件 316–611 行）；升级 `web_server/assets.rs` 与 `server.rs` 按模块嵌入拼装并支持开发态递归热监听。
-    - 解除 Runner 内部 5 组反向模块依赖：`device_name.rs` 承载通用可执行探测（解除 `claude_gateway <-> web_server`）、`CachedDashboardEntry` 纳入 `plugin_gen` 校验并把 `live::start` 扫描唤醒改为回调注入（解除 `live <-> web_server` 与 `live <-> remote_host`）、`default_upstream_model_for_claude_code` 归位 `claude_gateway`（解除 `claude_gateway <-> model_catalog`）、提升 `lru_cache.rs` 至顶层叶子模块（解除 `collectors <-> conversation`）。
-  - **全仓行数门禁清零历史豁免**：清空 `scripts/check-line-limits.py` 的 `LEGACY_BASELINE_CAPS`（全仓历史超标豁免归 0），并将 `crates/runner/resources` 与 `.js` 纳入 800 行硬红线。
-
-- **Web 前端模块化拆解与死代码清理（`apps/web/`, `scripts/check-line-limits.py`）**：
-  - **消除前端循环依赖**：抽离 `apps/web/src/lib/remote-types.ts` 统一承载远程会话/事件/命令契约类型，`lib/remote.ts` 保留兼容重导出，彻底清零 `apps/web/src` 内部 3 组循环导入。
-  - **拆解 `RemoteConsole.tsx`（5,358 行 -> ~700 行）**：将状态同步、侧边栏级联与会话树、会话启动、命令派发、输入与草稿队列抽离为 4 个逻辑 Hook + 1 个纯函数模块（`components/remote/useRemoteSync.ts`、`useRemoteSidebarState.ts`、`useRemoteLaunch.ts`、`useRemoteCommandDispatch.ts`、`useRemoteComposer.ts`、`remote-model-options.ts`），视图拆分为 9 个正交子组件（`RemoteSidebar`、`RemoteSidebarSelectors`、`RemoteSessionTree`、`RemoteHeader`、`RemoteWelcome`、`RemoteTimeline`、`RemoteApprovalCard`、`RemoteQuestionCard`、`RemoteToolGroup`、`RemoteComposer`），并将审批/提问卡片局部交互态下沉至卡片内部。
-  - **拆解 `SettingsPage.tsx`（1,242 行 -> 194 行）**：按分区抽离 `components/settings/AccountSettingsSection.tsx`、`DevicesSettingsSection.tsx`、`AuditSettingsSection.tsx` 与 `AppearanceAndAppSections.tsx`。
-  - **删除无用死代码与死样式**：移除已退役 v1 监控面板遗留的 4 个零生产引用模块及对应测试（`lib/classify.ts`、`connection-status.ts`、`device-summary.ts`、`session-navigation.ts`），清理 `lib/types.ts`、`lib/api.ts` 与 `remote-console-constants.tsx` 中废弃导出；裁剪 `globals.css`、`remote.css` 与 `remote-desktop.css` 中 683 条未引用历史选择器和 2 个无用 `@keyframes`，并按原有级联顺序拆分为多个 `<=661` 行的语义样式模块（`globals` 构建产物由 `77.98 kB` 降至 `35.49 kB`）。
-  - **收紧行数门禁棘轮**：从 `scripts/check-line-limits.py` 的 `LEGACY_BASELINE_CAPS` 移除 `RemoteConsole.tsx` 与 `SettingsPage.tsx`，并将 `.css` 纳入全仓 800 行硬红线检查。
 
 ## [2.8.5] - 2026-11-24
 
 - **Android 审查修复**：恢复跨电脑的待处理队列并修正抽屉计数。接管回执等待期间可停止已运行的任务。工具事件更新时保留已打开的记录，滚动后恢复工具详情的展开状态。设备管理返回按钮的无障碍文案与实际操作一致，网关地址的校验提示随表单保留。
 
-- **Android 会话与导航**：手机首页采用无卡片的会话列表和电脑筛选胶囊，可按日期、工作区或状态分组，并单独筛选在线会话。首页底部进入新建流程，左侧抽屉可打开电脑管理和账户设置，宽屏保留导航栏。
-- **Android 聊天与设置**：聊天中的连续工具调用以执行次数收起，点击查看底部面板里的真实状态和详情。设备离线时保留已读转录并显示连接状态。账户、外观与连接设置使用分组列表，浅色主题采用中性背景和低饱和绿色。
-
 ## [2.8.4] - 2026-11-23
 
 - **Android 真机实测 UI/UX 修复与打磨（`apps/android/`）**：
-  - **修复"电脑"页顶栏布局塌陷（P0）**：`OrcaPrimaryButton` / `OrcaSecondaryButton` 新增 `fillWidth: Boolean = true` 参数，`HostsScreen` 顶栏"生成绑定码"按钮传入 `fillWidth = false`，彻底修复按钮在 `Row` 内抢占全宽导致标题塌陷、电脑卡片被挤出屏底的问题。
-  - **修复聊天输入栏附件图标（P1）**：重写 `ComposerAccessories.kt` 中 `OrcaAttachIcon` 路径为完整斜向回形针轮廓，消除半截 `∩` 错画。
-  - **会话首屏渐进渲染不再被骨架屏遮挡（P1）**：`RemoteChrome.kt` 的 `RemoteTranscriptArea` 改为仅在 `!seeded && blocks.isEmpty() && seedError.isBlank()` 时显示骨架屏，首批消息到达即刻呈现。
-  - **首页排版与操作去冗（P2）**：`OrcaFilterPill` 改为无衬线 `labelMedium` 字体去除等宽终端感；移除 `SessionsScreen` 中部重复的"刷新"文字入口。
-  - **新建页卡片与长列表工作区搜索（P2）**：收紧 `AgentEngineCardGrid` 卡片内边距并允许 2 行显示避免 `Coding Assistant` 截断；收紧底部 4 枚芯片间距；`LaunchOptionSheet` 在条目超过 8 项时提供顶部实时关键词筛选框。
-  - **120 FPS 扁平虚拟化会话列表与真·Qoder 移动端体验重构（`AgentHubScreens.kt` / `LaunchScreen.kt` / `RemoteTranscriptViews.kt` / `RemoteChrome.kt`）**：
-    - 彻底消灭 `DeviceGroupSection` 在单个 `LazyColumn` 项内 `forEach` 嵌套渲染上千条会话导致的滑动卡顿，改为全扁平虚拟化 `items(flatItems, key, contentType)`（视口外零组合），同时为聊天列表补充 `contentType` 并支持 R8 Release 编译优化。
-    - 首页去除冗余三栏 KPI 仪表盘，改为 Qoder 极简顶栏（内联在线/运行状态胶囊 + 实时搜索按钮）、可折叠分组头与清爽双行会话行。
-    - 新建页改为 Qoder 居中欢迎画布 + 顶栏一键切换电脑胶囊 + 底部一体化 24dp 悬浮输入胶囊（目录/模型/权限芯片收纳在输入框底栏内），消除中屏大块空白。
-    - 聊天页 Assistant 回复去外框卡片化，直接铺排在洁净画布上，兼顾 Qoder 视觉与更低绘制开销。
 
 ## [2.8.3] - 2026-11-23
 
 - **Qoder 移动端视觉语言与主题体系升级（`apps/web/`, `apps/android/`, `docs/DESIGN_SYSTEM.md`）**：
-  - **Web 端青岚 / 森墨双色与产品级排版**：`cds-tokens.css`、`globals.css`、`remote.css` 与 `theme.ts` 全面对齐 Qoder 标志性的青瓷薄荷浅色（`#F7FAF8` / `#267861` / `#1F6A57`）与林墨翡翠暗色（`#0F1110` / `#5CB870` / `#8EE5A1`），同步 PWA 状态栏 `theme-color`、柔和 20px 薄荷底用户气泡、22px 悬浮胶囊输入栏、暗色主 CTA 深墨高对比文字（`#0B1710`）及 `Inter` / `HarmonyOS Sans SC` / `MiSans` 中英混排字体栈。
-  - **Android 端 Qoder 森墨 / 青岚原生主题与组件打磨**：`AppearanceTheme.kt` 新增 `FOREST_DARK`（森墨）与 `MINT_LIGHT`（青岚）并设为 `SYSTEM` 跟随系统默认配色（保留原有纸墨/石墨/午夜蓝可选），全部文本与按钮通过 WCAG AA 对比度校验；升级 24dp 悬浮胶囊输入栏（`RemoteComposerDock.kt`）、柔和微着底用户气泡与翡翠活点（`RemoteTranscriptViews.kt`）、高不透明度实体审批卡片（`RemoteInterventionCards.kt`）及柔和 `SemiBold` 标题字阶（`Theme.kt` / `RemoteChrome.kt`）。
-  - **移动端 Qoder 导航逻辑、拇指区按钮位置与可视化 Agent 选择（`apps/android/`, `apps/web/`）**：
-    - **Android 首页与底栏**：`SessionsScreen` 新增右下角悬浮胶囊 `+ 新任务` FAB（自动带入当前筛选的 Agent 引擎），顶栏去冗清爽；`BottomBar` 激活 Tab 增加 Qoder 薄荷圆角高亮胶囊指示器。
-    - **Android 对话优先新建页**：重构 `LaunchScreen.kt` 并拆分 `LaunchPickerComponents.kt`，以 2 列带原生图标的"选择执行 Agent"卡片网格与快捷开场指令居中呈现，底部固定 24dp 悬浮输入胶囊 + 四枚单手弹出 Sheet 芯片（支持直接在新建页切换在线**电脑**、**工作区**、**模型**、**权限**），高级参数（思考强度/沙箱/原生会话 ID）默认折叠。
-    - **Android 会话页紧急停止下沉拇指区**：`RemoteBottomConsoleDock` 在运行中直接于底部控制条提供醒目红琥珀"停止"胶囊，单手一键中断。
-    - **Web 端可视化 Agent 卡片与移动端拇指区操作**：升级 `RemoteLaunchModal.tsx` 为移动端带拖拽把手的 Bottom Sheet，新增 2 列可视化 Agent 引擎图标卡片直选网格、电脑/工作区并排布局及可折叠"更多选项"；移动端空态页增加右下角悬浮胶囊 `+ 新任务` FAB 并更新主题说明文案。
 
 ## [2.8.2] - 2026-11-23
 
 - **低延迟实时流式远控与桌面会话零抢锁镜像（`crates/runner/`, `apps/web/`, `apps/android/`）**：
-  - **Web / Android 零轮询 SSE 直消费**：Web 新增 `apps/web/src/lib/remote-sse-sync.ts`（含 `parseDirectSseBatch` 与 `createRafBatcher` 16ms 帧合并），Android 升级 `SseLineParser`（移除 4 KiB 截断限制并直接解码完整 `RemoteEvent`）与 `RemoteSessionSync.kt`（`SessionSyncSignal` 单写者合流）；会话首屏完成后直接消费 `/v3/remote/stream` 推送的流式 delta 与 `binding` 变更，消除每帧 2 次串行 HTTP GET（省去 2×WAN RTT），仅在 `receipt`、`ready`、`turn/completed` 或断层时触发 HTTP 补偿校验。
-  - **Web 60 FPS 流式 Markdown 块级冻结**：新增 `apps/web/src/lib/markdown-blocks.ts` 并在 `MarkdownView.tsx` 中将流式/长消息拆分为已闭合的 `React.memo` 冻结块与末尾活跃块，避免每个 token delta 重复全量解析整条消息的 Markdown AST，完整保留围栏代码块与 GFM 表格边界。
-  - **Runner 低延迟事件唤醒与出站优先级车道**：新增 `crates/runner/src/remote_network/outbound_lanes.rs`，在保持 `Data` 帧连续 `seq` 的前提下让 `Ack`（合并至最高序号）与 `Control` 帧优先出站，并将 `network_loop.rs` 固定 50ms 读超时改为活跃 `4ms` / 空闲 `20ms` 自适应超时；`remote_runner.rs` 将主循环睡眠改为 `events.recv_timeout(...)` 事件唤醒并将单批出站上限提升至 64 帧。
-  - **桌面原生会话零抢锁实时镜像**：`conversation/loader.rs` 新增调用方持有的 `TranscriptFileFingerprint` 元数据校验（不受 10 秒缓存 TTL 失效重读影响）；新增 `crates/runner/src/remote_host/live_mirror.rs` 并接入 `NativeSessionHost::poll()`，在桌面原生客户端（Codex / Claude Code / Antigravity / ACP 插件）继续写入本地转录时免 `TakeControl` 抢锁自动推送 `history/snapshot` 与 `thread/tokenUsage/updated`（置 `binding: None` 避免触发全局列表轮询，单 tick 限流 4 会话并对缺失文件指数退避），空会话首条桌面消息可实时镜像，Runner 自身回合完成后自动刷新基线防回声。
-  - **代码审查边界加固**：Web/Android 修复切回缓存会话期间 SSE 早到跳号与 Gateway 重置游标回退、Android 通道满载不丢 `Reconcile`、以及 Web Markdown 块切分对引用式链接/脚注与松散有序列表的兼容性。
 
 ## [2.8.1] - 2026-11-22
 
 - **插件生态安全加固与多端协同修复（代码审查 #2～#9）**：
-  - **ACP 网关凭据隔离**：`AcpAppServer::start_with_options` 新增 `inject_gateway_env: bool`，第三方插件进程强制传 `false`，阻断因路径/参数含 `claude`/`gemini`/`codex` 意外注入宿主机网关 Token。
-  - **本地目录安装先验校验与防 symlink**：`install_from_local_directory` 在覆盖安装目录前先行校验 `expected_id` 与暂存清单，跳过符号链接并预热启用态缓存。
-  - **大小写不敏感 Scheme 与加强反 SSRF**：Runner 与 Gateway 对 `HTTPS://` / `HTTP://` / `FILE://` 做大小写不敏感校验与 URL 规范化；Gateway `isForbiddenHost` 拦截 IPv4-mapped / IPv4-compatible / 完整展开回环 / 链路本地 / ULA / 组播 IPv6。
-  - **多前缀会话路由一致性**：Runner `PluginView`、Contracts `AgentPlugin`、Gateway 序列化、Web `session-tree.ts` 与 Android `Models.kt`/`ModelCatalog.kt` 完整透传并匹配 `sessionPrefixes`（含 `zcode` 对存量 `sess_*` 会话识别）。
-  - **多端状态同步与设备吊销清理**：Runner WebSocket 建连后主动发送首帧 `plugin_state`；Gateway 吊销设备同步删除 `remote_runner_plugins` 并于 `GET /v3/remote/plugins` 过滤已吊销 Runner，`ready` 携带插件帧时触发 SSE `event: plugins` 推送；Web 插件设置页订阅 `plugins` 事件静默刷新；Android 修复多 Runner 切换误全量覆盖状态与直接走 `performPluginAction(runnerId, "toggle")`。
-  - **清理死代码**：移除 Web SSE 解码器未使用的 `framesByEvent` 临时映射。
-  - **版本发布与公开脱敏**：全仓版本号自增至 `2.8.1`（Android `versionCode = 138`），同步已裁切脱敏的远程对话截图并清理文档/示例注释中的私域及本机工作目录引用。
 
 ## [2.8.0] - 2026-11-20
 
 - **构建以本机 Runner 为权威源的 ACP 智能体插件生态（`crates/runner/`, `packages/contracts/`, `services/api/`, `apps/web/`, `apps/android/`）**：
-  - **5 大原生核心与外部插件剥离**：核心智能体收敛为 `Antigravity`、`Codex`、`Claude Desktop`、`Claude Code` 与 `DeepSeek Harness`（预留原生槽位/图标/契约，未实现运行时显式返回 `deepseek_harness_runtime_not_implemented`）；将原内置的 `ZCode`、`Grok Build`、`Gemini CLI` 适配器完整剥离至独立公开插件仓库 `agenthub-plugins`。
-  - **Runner 权威插件运行时 (`crates/runner/src/plugins/`)**：由本机 Runner 直接拉取远程或本地 `registry.json`，执行相对路径安全校验与文件大小/SHA-256 严格验证，原子安装至 `~/.agenthub/plugins/installed/<id>/` 并持久化 `state.json`；基于标准 ACP JSON-RPC 2.0 及 `agenthub/*` 扩展 RPC（`probe`、`discover`、`models`、`history`）统一驱动发现、模型列表、新建/恢复会话、流式输出与历史读取；新增本地 `:4200` `/api/plugins/*` 路由与控制台 "设置 -> 插件" 管理页。
-  - **契约与网关动态中继 (`packages/contracts/`, `services/api/`)**：支持合法插件 slug（`^[a-z][a-z0-9_-]{1,63}$`）与 `"plugin_acp"` 观测来源；新增 PostgreSQL 迁移 `0018_dynamic_plugin_agent_types.sql` 放开 `agent_type` CHECK 约束，并在 SQLite `RemoteContentStore`（`services/api/src/remote-store-validation.ts`）中建立 `remote_runner_plugins` 表，移除服务端硬编码 `DEFAULT_PLUGINS`；通过 WebSocket `plugin_command` / `plugin_state` 控制帧及 `POST /v3/remote/runners/:runner/plugins/action` 实时中继安装/启停/卸载/源切换，支持 `downloading` 中间态上报、SSE `event: plugins` 推送、`503 runner_offline` 与 `504 plugin_action_timeout` 处理。
-  - **安全加固与生命周期治理**：`/api/plugins/icon/:id` 强制输出 `Content-Security-Policy: default-src 'none'; sandbox` 沙箱头并拦截含 `<script>`/`<foreignObject>`/内联事件的 SVG；远端插件仓库强制校验 HTTPS 与反 SSRF 私网地址检查（禁用远端 `source_url`），运行时命令收敛至 `node` 相对路径入口与安全环境变量白名单；非阻塞缓存插件元信息防止主事件循环卡顿；修复带前缀 ACP `session/update` 的 `turnId` 查找、`zcode` 对存量 `sess_*` 会话前缀兼容、Web 按 Runner 严格隔离与 Android `SettingsScreen`/`RunnerPluginSnapshot` 修复；避免 Windows 下 Node 插件占用安装目录 CWD 句柄并扩展卸载目录共享冲突重试。
-  - **Web 与 Android 多端适配 (`apps/web/`, `apps/android/`)**：按 5 个原生核心 + 已启用且就绪的扩展插件动态渲染智能体列表与新建会话引擎选项；Web 新增 `PluginSettingsSection` 支持按在线 Runner 分组管理插件；Android 升级 `EngineKind`（新增 `DEEPSEEK_HARNESS` 与 `PLUGIN`）并支持远端插件目录刷新与安装卸载切换。
-  - **版本发布与端到端验证**：全仓版本号统一升至 `2.8.0`（Android `versionCode = 137`）；新增 `crates/runner/tests/plugin_ecosystem.rs` 覆盖模拟 HTTP 注册表拉取、SHA-256 篡改拦截、ACP 完整会话生命周期及停用/卸载回收。
 
 ## [2.7.17] - 2026-11-20
 
 - 修复 Gateway 运行时依赖 Fastify 和 fast-uri，以及 Web 构建依赖 source-map-js 的高危漏洞。
-- Gateway 按代理地址验证转发头。Docker 自托管的 Web 通过回环地址访问 Gateway，只对宿主机发布 Web 端口。
 
 ## [2.7.16] - 2026-11-20
 
@@ -145,253 +402,193 @@
 ## [2.7.11] - 2026-11-19
 
 - **修复远程控制台首次拉取与二次同步 Agent 数量及分类不一致的竞态问题（`services/api/src/`, `apps/web/src/`）**：
-  - **根因定位**：`GET /v3/remote/sessions` 返回的瘦身响应不含 `discovery.candidates` 且活跃绑定未携带 `provider`，导致首帧将同为 `claude_` 前缀的 `claude_desktop` 历史绑定按前缀盲猜并入 `Claude Code`；同时 `RemoteConsole` 拉取 `/runners/:id/hello` 的 `useEffect` 依赖随每次 `/sessions` 刷新而重建的 `runners` 引用，SSE `ready` 推送触发重拉时会提前 `stopped = true` 丢弃在途 `/hello` 并误写 30 秒缓存时间戳；
-  - **后端精确归类 (`services/api/src/remote-store-validation.ts`, `services/api/src/remote-routes.ts`)**：新增 `extractDiscoveryProviders()` 从服务端内存缓存 `runnerHello` 的 `discovery.candidates` 提取权威 `provider`，在 `GET /v3/remote/sessions` 的每个会话行上附加 `provider` 字段，保持 `runner.hello` 瘦身结构不变；
-  - **前端无竞态同步与首屏门禁 (`apps/web/src/lib/runner-hello-sync.ts`, `apps/web/src/components/RemoteConsole.tsx`, `apps/web/src/lib/remote.ts`, `apps/web/src/lib/remote-client.ts`, `apps/web/src/lib/session-tree.ts`)**：抽出 `RunnerHelloSyncController` 对在途 `/hello` 请求按 `runner_id` 去重、取消不污染 `fetchedAt`、瞬时失败保留已有 `hello` 并按 3 秒退避重试、`host_generation` 变更立即刷新；`remoteRequest` 将 `response.text()` 纳入超时/中止守卫；当前设备首次 `/hello` 落地前锁定 Agent 选择器并显示 `"正在同步 Agent…"` / `"正在同步会话列表…"`，落地后未手动选过 Agent 时自动对齐实际会话最多的引擎；
-  - **单测验证**：新增 `services/api/test/runner-hello.test.ts`（1 项）、`apps/web/test/runner-hello-sync.test.ts`（7 项）、`apps/web/test/session-tree.test.ts`（1 项）与 `apps/web/test/remote.test.ts`（1 项），通过 `npm run format:check`、`npm run typecheck`、`npm test`、Vite 生产构建及 `scripts/check-line-limits.py`。
 
 ## [2.7.10] - 2026-11-19
 
 - **托盘"配置"页去硬编码并改为客户端真实配置优先发现（`crates/runner/src/claude_gateway/`, `crates/runner/src/tray_menu/`, `crates/runner/src/usage_ledger/`）**：
-  - **去掉固定 6 项硬编码与静态兜底**：将 `ClientRouteSummary.agent_id`/`title` 改为 `String`；移除 `route_summary.rs` 无条件塞入 6 个客户端 `"Official · 直连"` 的逻辑、移除 `tray_menu/builder.rs` 的 6 项 `is_core` 白名单与 3 行写死加载占位行，并将 `is_loading` 收敛为 `!is_warm`（避免空列表长期停在"加载中"）；移除 `detail_inspect.rs` 中 Antigravity 的静态默认模型列表；
-  - **客户端实时生效配置优先，拒绝过期 CC Switch 劫持**：
-    - `cc_switch.rs` 新增 `proxy_takeover` 真实接管判定（联合检查 `proxy_config.enabled`/`proxy_enabled`/`live_takeover_active`、`proxy_live_backup` 与 `settings.proxy_takeover`）、`discover_all_cc_switch_active_providers()` 及 `cc_switch_manages_live_url()`，仅在 CC Switch 实际处于代理接管或与客户端实时端点同源时采信其记录；
-    - `config_library.rs` 抽出 `inspect_applied_config_library()` 供摘要与详情共用，Claude Desktop 优先读取真实 `configLibrary` / `host-creds`，Claude Code 优先读取 `ANTHROPIC_BASE_URL` / `~/.claude/settings.json`，Gemini CLI 优先读取环境变量 / `~/.gemini/.env` / `~/.gemini/settings.json`，并自动比对本地 `magpie/gateway.json` 解析真实网关名称；
-    - 新增 `route_parsers.rs` 实现分节感知的 `parse_codex_toml_route()`，只解析顶层 `model_provider` 与对应的 `[model_providers.<key>]`，修复顶层未设路由时误抓未启用 `[model_providers.*]` 段地址的问题；
-    - `antigravity` 不再回退继承 `cc-switch.db` 的 `gemini` 行，且补充 `is_official_provider_url` 识别；`discovery.rs` 仅在 `cc_switch_manages_live_url` 成立时复用 CC Switch 模型目录；
-  - **动态接入新客户端与空态提示**：支持按真实本机安装/配置/会话证据动态探测本地 Agent（含 `grok_build`），并动态纳入 `cc-switch.db` 中处于活跃接管的任意 `app_type`；`tray_menu/win32/` 新增空态引导绘制与按中英文字符选择字体及省略号裁剪；
-  - **单测与门禁验证**：新增 `claude_gateway/route_summary_tests.rs`（8 项）与 `tray_menu/tests.rs`（4 项）覆盖空白环境、Claude Desktop / Claude Code / Codex / Antigravity / 动态 `app_type` 与临时 SQLite 接管校验，并通过 `check-line-limits.py`、`cargo fmt`、`cargo clippy` 与 `cargo test --workspace`。
-
-- **Android 启动器图标切换为透明背景传统 PNG 并发布全仓 `v2.7.10`（`apps/android` `v2.7.10` / `versionCode = 129`）**：
-  - 根因与方案：Android `<adaptive-icon>` 规范强制要求不透明背景层（`#00000000` 在桌面离屏缓冲中被合成为纯黑方块，`#FFFFFF` 渲染为白底圆形），故移除 `mipmap-anydpi/`（`ic_launcher.xml`、`ic_launcher_round.xml`）及 `AndroidManifest.xml` 的 `android:roundIcon` 声明；
-  - 资产更新：基于 `apps/web/public/icon-512.png` 清理零 Alpha 通道边缘残留后，在 `mipmap-mdpi` 至 `mipmap-xxxhdpi` 生成 48/72/96/144/192px 透明 RGBA `ic_launcher.png`；清理仅被自适应图标引用的 `ic_launcher_brand_monochrome.png` 与 `values/colors.xml`，保留 Android 12+ 启动图引用的 `ic_launcher_brand_foreground.png`。
-
-- **CI 排障：Android 单测门禁在自建 Runner 上从未跑通（`.github/workflows/ci.yml`, `docs`）**：
-  - 根因定位：`android-checks` 自 v2.7.9 上线起唯一一次运行（Gitea run #140）即失败，日志停在 `gradle/actions/setup-gradle@v4` 的 clone 阶段并报 `Unable to resolve v4: unsupported object type`。`gradle/actions` 仓库体积约 350MB，而 `act_runner` 对每个 `uses` 引用的外部 action 执行**全量 clone**；在自建 CI Runner 容器内手动全量 clone 同一仓库，6~8 分钟后被对端 `fatal: early EOF` 掐断，缓存目录只剩未完成的 `tmp_pack_*`，故非偶发网络抖动而是结构性不可用；
-  - 修复：移除 `gradle/actions/setup-gradle@v4`，改用体积仅 2.4MB 的 `android-actions/setup-android@v3` 安装 `platforms;android-36` 与 `build-tools;35.0.0` / `36.0.0`（对齐 `compileSdk = 36` 与 AGP 8.13.0 默认 build-tools）；Gradle 发行版继续由 `gradle-wrapper.properties`（8.14.3）自行下载，JDK 仍由 `actions/setup-java@v4` 提供 temurin 17；
-  - 权衡：暂不接入 `actions/cache` / `setup-java` 的 `cache: gradle`，避免在自建 Runner 上为一条本就偶发的链路再叠加缓存上传/磁盘增长这类第二故障源；如需提速可后续单独验证后再加；
-  - 验证：宿主侧实跑 `./gradlew testDebugUnitTest --no-daemon`，`BUILD SUCCESSFUL`（2m46s，208 项单测 0 failure 0 error）；CI 侧从 `catthehacker/ubuntu:act-latest` 探活 `services.gradle.org` / `dl.google.com` / `repo.maven.apache.org` / `plugins.gradle.org` 均 200。
-  - 结果：Gitea run #757 三个 job 中 `Node.js & Web Checks` 与 `Android Unit Tests` 均转 `success`（`Android Unit Tests` 自 v2.7.9 上线以来首次跑通）。
-
-- **CI 排障：修复 `daemon_ipc` 超时单测在自建 Runner 上的偶发失败（`crates/runner/src/daemon_ipc/tests.rs`）**：
-  - 现象：Gitea run #757 的 `Rust Workspace Checks` 在 `Run Workspace Tests` 步失败，`daemon_ipc::tests::request_timeout_returns_without_waiting_for_a_slow_handler` 断言 `error.to_string().contains("ipc_response_timeout")` 不成立，同树 308 passed / 1 failed；
-  - 根因：该断言本身是竞态。`request_with_timeout`（`daemon_ipc/client.rs`）起一个 worker 线程执行 `platform::request(..., timeout)`，主线程用同一个 `timeout` 做 `recv_timeout`；Unix 侧 `cancel_request` 是空实现，双方都无法抢先，谁先到期就决定错误字符串——主线程赢是 `ipc_response_timeout`，worker 自己的 50ms Unix 读超时赢则是 `ipc_read_failed`（`types.rs:59`）。同一提交树在 run #750 全绿、宿主侧 `cargo test --workspace` 370 项全过、单测单独连跑 8/8 过，说明是负载诱发的偶发，而非回归；
-  - 修复：断言改为接受上述两种合法超时结果（附错误串上下文便于失败时定位），真正约束行为的 `unwrap_err()`（不得返回 350ms 慢处理器的响应）与 `started.elapsed() < 250ms`（必须及时放弃而非阻塞）两条原样保留；未使用 `#[ignore]`、未删除用例、未放宽时间预算；
-  - 验证：`cargo fmt --all --check` 通过；`cargo clippy -p agenthub-runner --all-targets -- -D warnings` 零告警；宿主侧 `cargo test --workspace` 全绿（309 + 5 + 7 + 29 + 17 + 3 = 370 项）；额外在 4 核宿主上挂 8 个 `yes` 自旋进程制造满载，连跑该单测 25/25 通过（修复前该条件下会周期性复现）。
 
 ## [2.7.9] - 2026-11-18
 
-- **全栈安全加固、稳定性治理、交互细节优化与架构解耦（`packages/contracts`, `services/api`, `deploy`, `crates/runner`, `apps/web`, `apps/android` `v2.7.9` / `versionCode = 128`）**：
-  - **部署前门、容器非 Root 与后端重构 (`deploy`, `packages/contracts`, `services/api`, `.github/workflows`)**：
-    - `deploy/nginx/agenthub-web.conf.template` 与 `apps/web/public/theme-init.js`：落地面向静态前门的严格 CSP（移除 `unsafe-inline` 内联脚本依赖），补充 `X-Content-Type-Options` / `Referrer-Policy` 等安全响应头，优先转发 `__Host-agent_pulse_session` 安全 Cookie，并使用中性域名重命名样例配置（`deploy/1panel/platform.example.com.conf.example`）；
-    - `deploy/api.Dockerfile`、`deploy/docker-compose.selfhost.yml`、`.dockerignore` 与 `.gitignore`：API 容器切换非 root `node` 用户，收敛自部署默认开发身份开关，完善构建忽略规则并在 `.github/workflows/ci.yml` 增加 `android-checks` 单测门禁；
-    - 新增 `services/api/migrations/0017_expand_agent_types.sql` 将数据库 `agent_type` 约束与索引扩展至全量 5 类引擎（`claude_code`、`codex`、`antigravity`、`grok_build`、`zcode`）；拆出 `security-guards.ts`、`app-helpers.ts`、`account-helpers.ts`、`postgres-helpers.ts`、`remote-stream-helpers.ts`、`store-schemas.ts` 与 `migrations-list.ts`，新增 `services/api/test/security-hardening.test.ts` 验证账号及远程网关边界。
-  - **Rust Runner 私钥隔离、Win32 托盘异步化与并发安全 (`crates/runner`)**：
-    - 私钥与凭证保护（`device.rs`, `auth/cache.rs`, `auth/{types,manager}.rs`, `daemon_ipc/platform/windows.rs`）：新增 `write_private_file`（Windows 受保护独占 DACL `CreateFileW(CREATE_NEW)` / Unix `0o600`），为设备身份与缓存凭证启用 `Zeroize` / `ZeroizeOnDrop` 内存清零及私有 `.revoked-*.bak` 备份；
-    - Win32 托盘防阻塞与异常处理（`tray_menu/win32/{gdi,frame,window,events}.rs`）：为 GDI/上传资源实现 `Drop` 与边界校验，弹窗消息过程包裹 `catch_unwind`，`WM_TIMER` 改为后台异步刷新（`WM_APP_TRAY_MENU_READY`）防止界面阻塞，`STATE`/`FRAME` 改用 `try_borrow*`；
-    - `daemon.rs`、`remote_ipc.rs` 与 `remote_network/*` 跨线程原子变量统一使用 `Release`/`Acquire` 内存序；隔离桌面 Antigravity 守护进程避免干扰单元测试，`is_safe_model_id` 支持带方括号模型 ID。
-  - **Web Console / PWA 与原生 Android 全链路对齐与加固 (`apps/web`, `apps/android`)**：
-    - `apps/web`：扩展 `claude_desktop` / `gemini_cli` 会话引用解析，StrictMode 下幂等消费邮箱验证/重置令牌；`remote-client.ts` 安全处理 `AbortSignal`、非 JSON 错误及 `413 payload_too_large`；为外链 Markdown 图片加入 click-to-load 门禁并拦截 SVG `data:` URI；按会话键隔离事件、指令、队列、草稿及 `MAX_CACHED_SESSIONS = 24` 上限；补齐模态框焦点陷阱（`dialog-focus.ts`）、`<Select>` Tab 筛选与 ARIA 语义、`sw.js` 通知点击精确导航，并将 `RemoteConsole.tsx` 拆出 `remote-session-state.ts` 与 `RemoteToolCard.tsx`；
-    - `apps/android`：`AgentGateway` 强制非回环远端使用 HTTPS（支持 IPv4/IPv6 回环开发）、补全路径编码、修复 `togglePlugin` 单对象 `{ plugin }` 解析并加入响应/SSE `SseLineParser` 长度上限；`SecureConfigStore` 收窄清库触发条件；`CommandLedger` 使用 SHA-256 摘要与 `512` 条 LRU；`EventWindow` 保留关键轮次事件并处理游标回退与 `invalid_cursor` 重置；将待发队列与首条指令迁入生命周期感知与会话级状态，主线程更新 UI 状态并处理 `401` 登出；修复 `QuestionCard` 防连点、配对码 `EXTRA_IS_SENSITIVE` 剪贴板标记、空文件与 `7MB` 附件总容量校验及 `data_extraction_rules.xml` 备份屏蔽；提取 `RemoteTranscriptArea` 使 `RemoteScreen.kt` 降至 `752` 行，全仓通过 `scripts/check-line-limits.py`。
+- 
 
 ## [2.7.8] - 2026-11-18
 
 - **Google Antigravity (`antigravity`) 与 OpenAI Codex (`codex`) 全栈完整度全面对齐 Claude Desktop (`crates/runner`, `apps/web`, `apps/android`)**：
-  - **Google Antigravity (`antigravity`) 全协议闭环、实时思考流与精准模型归因 (`crates/runner`)**：
-    - 新增 `collectors/antigravity/daemon.rs` 与 `daemon_turn.rs`：在无独立 `agy` CLI 的 Antigravity 2.0 桌面端环境下，自动探测 `hub_*.json` (`language_server` ConnectRPC 端点)，打通 `StartCascade`、`SendUserCascadeMessage`（支持多模态图片附件与指定模型）、`GetCascadeTrajectorySteps` 实时流式轮询（思考过程、工具/命令执行、统一 Diff、Token 用量）、`HandleCascadeUserInteraction`（权限审批与多选提问应答）及 `CancelCascadeInvocation` 中断闭环；
-    - 精准模型归因与状态校准：通过 `GetCascadeTrajectoryGeneratorMetadata`、`antigravity_state.pbtxt` 占位符映射（`MODEL_PLACEHOLDER_M*` 及展示名反查）与 `<USER_SETTINGS_CHANGE>` 动态解析每会话真实模型（如 `gemini-4-carbon-high`），消除 `"gemini-3.8-flash"` 静态误判；结合 `GetAllCascadeTrajectories` 实时校准 SQLite 陈旧运行态，修复 `conversation_parents.parent_id` 列名兼容，并从 `raw_summary` Protobuf 提取子代理 `Role` 职责描述；
-    - 会话历史与回收站：`conversation/antigravity.rs` 按 FIFO 将 `PLANNER_RESPONSE.tool_calls` 与后续 `GENERIC` 工具输出配对合并为 `"{入参或Diff}\n\n〔结果〕\n{输出}"`，为 `edit_file` / `write_file` 自动合成标准统一 Diff，彻底消除 `Created At:` 原始工具输出泄漏为伪助手消息气泡；新增 `collectors/antigravity/trash.rs` 支持安全移入 `~/.agenthub/trash/sessions/` 并通知守护进程 `DeleteCascadeTrajectory`。
-  - **OpenAI Codex (`codex`) 会话富化、子代理折叠、Diff 解析与审批补齐 (`crates/runner`)**：
-    - 新增 `collectors/codex_enrich.rs`：基于 `state_5.sqlite` 与 rollout JSONL 缓存索引对 `codex app-server` `thread/list` 及本地会话实施全量富化，剥离 Windows `\\?\` 路径前缀、统一秒/毫秒时间戳为毫秒、将 `notLoaded`/`persisted` 归一为 `"idle"`、补齐真实 `model` / `prompt_tokens` / `completion_tokens` / `cache_read_tokens` (`cached_input_tokens`) / `context_window_tokens`，并将多智能体 `source` JSON (`thread_spawn.parent_thread_id`) 子会话折叠至父会话 `subagents: []`；
-    - 历史对话、实时审批与安全回收：新增 `conversation/codex.rs` 保留 `"reasoning"` 思考块、将 `apply_patch` (`*** Begin Patch`) 转换为标准 `--- a/... +++ b/...` 统一 Diff、按 `call_id` 配对 `function_call_output` / `custom_tool_call_output`；`session_host.rs` 扩展 `turns` 回放覆盖思考与工具项并在空回合时自动回退本地 rollout 加载；`session_host_poll.rs` 与 `session_host_exec.rs` 补齐 `item/tool/requestUserInput` (`codex_question_id`)、`execCommandApproval`、`applyPatchApproval` 与 `item/mcpToolCall/requestApproval`；新增 `collectors/codex_trash.rs` 并在 `:4200` 面板开放 Codex 与 Antigravity 会话安全回收。
-  - **Web PWA 与原生 Android 历史/流式思考、工具 Diff 及上下文容量全量对齐 (`apps/web`, `apps/android`)**：
-    - 将 `apps/web/src/lib/remote.ts` (1,306 行) 拆解为 `remote.ts` (485 行)、`remote-transcript-fold.ts` (412 行) 与 `remote-transcript-events.ts` (571 行)，并将 `remote.ts` 正式移出 `scripts/check-line-limits.py` 历史豁免清单；同步将 Android `SessionTranscript.kt` 拆分为 `SessionTranscript.kt` (549 行) 与 `SessionTranscriptEvents.kt` (414 行)；
-    - 双端 `history/snapshot` 全面支持 `kind === "thinking"` 思考折叠块，并将历史 `"tool"` 项按 `"\n\n〔结果〕\n"` 拆分为 `command` (入参/Diff) 与 `output` (执行结果)，使历史会话直接渲染语法高亮 `+add / -del` Diff 与提问卡片；
-    - 双端实时流新增 `item/reasoning/delta`、`item/reasoning/textDelta`、`item/reasoning/summaryTextDelta`、`item/commandExecution/outputDelta`、`item/fileChange/outputDelta` 及 Codex `fileChange.changes` Diff 折叠，并在 `multi_drain_claude.rs` 转发 Claude `/event/delta/thinking`；修复 Android `SessionSignals.kt` 读取 Codex `tokenUsage.last` 与 `modelContextWindow` 上下文水位及 Antigravity `1M` 默认窗口推断。
 
 ## [2.7.7] - 2026-11-18
 
 - **移动端双轨全面升级：Mobile Web / PWA 自适应打磨与原生 Android 客户端全量对齐（`apps/web`、`apps/android`、`scripts`）**：
-  - **Mobile Web 触控人机工学、底部抽屉与全断点自适应（`Select.tsx`、`useMobileConsoleLayout.ts`、`MobileHeaderAccessories.tsx`、`RemoteConsole.tsx`、`SettingsPage.tsx`、`remote.css`、`remote-desktop.css`、`globals.css`）**：
-    - 视口与软键盘避让：HTML 视口新增 `viewport-fit=cover, interactive-widget=resizes-content`，配合 `useMobileConsoleLayout.ts` 同步 `visualViewport` 动态高度 `--vvh` 与安全区域 `env(safe-area-inset-*)`，并使用 `matchMedia("(max-width: 700px)")` 同步抽屉无障碍语义（`role="dialog"`、`aria-modal="true"`、主画布 `<main inert>`）与 `100svh` 高度，支持左边缘右滑呼出与抽屉左滑关闭手势；
-    - 移动端原生底部抽屉（Bottom Sheet）：窄屏下将 `<Select>` 下拉菜单（超过 7 项自动展示实时筛选框）、`"在电脑上开始"` 模态框与二次确认框统一升级为全不透明底部抽屉，修复浅色模式背景透字与 `.remote-context-popover` 左溢出裁剪；
-    - 顶栏与跨设备感知：手机顶栏补齐一键 `"新建会话"`、单点复制会话 ID 与跨设备 `"要你处理"` 未读角标/置顶提醒条；设置页窄屏导航改为无滚轮胶囊流式换行，底部输入栏与平板分栏（`701px~1024px`）支持自适应换行，彻底消除 `320px` 小屏至 `768x1024` 平板竖屏的控件挤压与横向溢出；
-    - 触控热区扩展：在 `@media (pointer: coarse)` 下通过透明伪元素扩展小图标点击热区至 `44x44` CSS 像素，移除桌面悬停隐藏陷阱，并为 Markdown 宽表格与代码对比补齐独立横向惯性滚动。
-  - **PWA 安装与系统状态栏主题同步（`manifest.webmanifest`、`theme.ts`、`pwa-install.ts`、`sw.js`）**：
-    - 补齐 `maskable` 图标声明、`id: "/"`、`display: "standalone"` 与快捷入口，切换明暗主题时实时同步 `<meta name="theme-color">`（浅色 `#faf8f5` / 深色 `#161514`）；
-    - 新增 `pwa-install.ts` 统一支持标准 `navigator.install()`、Chromium `beforeinstallprompt` 单次消费防错与 iOS Safari 添加到主屏幕指引，并清洗 `sw.js` 推送通知引擎名称与正文。
-  - **原生 Android 客户端全协议对齐、平板自适应与巨石文件拆解（`apps/android` `v2.7.7` / `versionCode = 126`）**：
-    - 协议与安全对齐：补齐 `Antigravity`、`Gemini CLI`、`ACP` 及插件门控 `Grok` 引擎识别与独立模型目录，登录与刷新自动水合 `/v3/remote/runners/:runner/hello` 与 `/v3/remote/plugins`；修复 `mergeHostHello` 误清空 `hostGeneration` 导致会话状态永久冻结的缺陷，并在切换服务器源站时自动剥离跨源 Cookie 与 Bearer 令牌；
-    - 会话与交互补齐：同步 Web 端 Codex 原生 `userMessage` 双气泡去重、`turn/completed` 失败态保留、`sanitizeSessionTitle` XML 标签清洗、`___`/`ws-__-<hash>` 路径解码、执行中 `QueuedPromptBar` 消息排队、跨设备 `"要你处理"` 内联批准/拒绝、可接管会话一键恢复与断线重连、配对码生成与设备吊销、插件扩展开关及 `"跟随系统"` DayNight 冷启动防黑屏闪白；
-    - 平板分栏与架构治理：新增 `>= 720.dp` 宽屏 `SideNavigationRail` 侧边导航栏、`FlowRow` 筛选胶囊、高对比度深色气泡与代码块/表格横向滚动，将 3 个超限单体文件拆解为 17 个高内聚子模块并将 `apps/android` 正式纳入 `scripts/check-line-limits.py`（全仓 `300` 个 `.rs`/`.ts`/`.tsx`/`.kt` 源文件零超限，Android 45 项构建与 JUnit 单测全绿）。
 
 ## [2.7.6] - 2026-11-18
 
 - **Web 远程控制台与本机面板全链路交互优化（`apps/web`、`services/api`、`crates/runner`）**：
-  - **模态框下拉层级、按键捕获与主按钮修复（`Select.tsx`、`RemoteLaunchModal.tsx`、`remote.css`、`remote-desktop.css`）**：
-    - 抬升 `.cds-select-menu` 层级至 `z-index: 1200`，彻底修复 `"在电脑上开始"` 模态框内电脑、工作区、引擎、模型与权限下拉菜单被背景层遮挡的问题；为展开态 `<Select>` 增加捕获阶段 `Escape` 拦截，按 `Escape` 仅收起下拉菜单而不误关父级模态框；
-    - 使用 `:where(...)` 收敛 `.remote-console` 兜底按钮选择器优先级并排除 `.remote-primary` 与 `.settings-page *`，修复 `"创建会话"` 主按钮灰底无强调色、设置页深色模式白底黑字对比度崩坏及 `"撤销"` 危险按钮样式失效问题；
-    - 拆出独立 `RemoteLaunchModal.tsx`，默认继承侧边栏当前电脑与引擎筛选、仅在 Codex 下展示文件沙箱选项、创建成功后同步侧边栏筛选与输入栏权限模式，并紧凑化模态框间距使桌面端无需内滚动即可一屏操作。
-  - **Codex 提问双气泡去重、执行中消息排队与输入防丢字（`remote.ts`、`remote-client.ts`、`QueuedPromptBar.tsx`、`RemoteConsole.tsx`）**：
-    - 拆出 `remote-client.ts`（`remote.ts` 由 `1653` 行压降至 `1306` 行），并在 `ConversationFold` 中记录 `promptedTurnIds` / `currentTurnId`，对已由 `turn/started` 渲染的本轮原生 `userMessage` 事件精准去重，同时保留跨轮重复文本提问与外部终端直接输入的真实气泡；
-    - 新增 `QueuedPromptBar.tsx` 与会话级待发队列：Agent 执行期间按 `Enter` 或点击 `"排队"` 可将后续指令排队暂存（支持编辑、取消、立即发送），待本轮正常结束后自动续发，若用户点击 `"停止"` 或本轮报错则安全保留草稿不自动下发；移除异步 `submit()` 返回后的冗余 `setText("")`，杜绝发送后 50ms 内快速连打被清空。
-  - **登录页、设置页、移动端抽屉、骨架屏与细节体验打磨（`AccountGate.tsx`、`SettingsPage.tsx`、`RemoteMessageCard.tsx`、`ConversationSkeleton.tsx`、`MarkdownView.tsx`、`session-tree.ts`、`globals.css`）**：
-    - 修复桌面端登录卡片左偏双列网格覆盖、输入框双重焦点环与懒加载过渡屏无样式闪烁，新增密码显隐切换按钮、去极客化中文说明文案，并消除登录成功时重复调用 `/v1/account/me`；
-    - 修复设置页 `.account-session-row` 网格列错位导致的 `"撤销"` 按钮横向拉满，按需懒加载设备、Web Push 公钥（记忆未启用网关免重复 `404`）、活跃会话与审计日志；Gateway 错误处理器对预期 `4xx` 响应停止打印 `level: 50` 堆栈噪音；
-    - 同步初始化移动端视口状态并仅在用户交互打开抽屉时挂载过渡动画，根除 `390x844` 首屏与缩放时的侧边栏残影遮挡及底部工具栏重叠；
-    - 侧边栏改为单列全宽选择器消除设备名截断，新增桌面端 `"收起侧边栏"`（`Ctrl+B`）、搜索快捷键（`Ctrl+K` / `Escape`）、会话标题内联 `<command-name>` XML 清洗、`___` 路径解码、会话 ID `"已复制"` 胶囊反馈、`"可接管"` 会话 `"恢复中…"` 状态与 `ConversationSkeleton` 骨架屏、AI 回复悬浮 `"复制"` 按钮，以及本地相对路径链接安全降级为代码标签。
-  - **本机原生控制台修复与减负（`crates/runner`）**：
-    - `collectors/capabilities/parsers.rs` 新增 `parse_toml_string_literal` 区分 TOML 单引号字面量与双引号转义串，修复 Windows 路径含 `\r` / `\n` / `\t`（如 `\resources\...\node_repl.exe`）被误转义为控制字符的问题；
-    - `resources/dashboard.{js,css}` 为不可删除会话行补齐对齐占位列、对工作区会话列表实施分页展开（首屏 `40` 条）、折叠 PowerShell `-EncodedCommand` 超长 Base64 载荷（复制仍保留原文），并为用量面板增加 `5s` 内存缓存短路。
-- **全仓文档无损瘦身与版本契约同步**：统一双语 `README`、`llms*.txt`、`AGENTS.md` 与 `docs/*` 至最新真实架构（Vite 8 + Nginx 静态 Web 前门、Gateway 索引裁剪、Remote v3 原生 Android、Antigravity `agy` 双向控制与 `UsageIndexDb` 冷热分层），100% 保留全部历史已发布版本节点。
 
 ## [2.7.5] - 2026-11-18
 
 - **全栈代码审查硬化与性能优化（`services/api`、`apps/web`、`crates/runner`、`deploy`、`scripts`）**：
-  - **Gateway 存储与数据库负载治理（`services/api`）**：
-    - 拆解 `remote-store.ts` 协议校验与投影逻辑至 `remote-store-validation.ts`（`remote-store.ts` 由 `1460` 行压降至 `971` 行），引入 `StatementSync` 预编译语句缓存，并将 SQLite WAL 调优为 `synchronous=NORMAL` + `temp_store=MEMORY`；
-    - 新增覆盖索引 `remote_event_runner_id(runner, id)` 与内存事件计数，将 `receive()` 裁剪从每帧 `TEMP B-TREE` 全表排序（`O(N log N)`，实测 `16.67 ms`）降为正向索引单点裁剪（`O(log N)`，实测 `< 0.01 ms`）；
-    - 将 `resumePoint()` 拆分为 `hub=?` 与 `hub IS NULL` 双路 `remote_event_session` 倒序索引游标短路扫描（实测由 `23.44 ms` 降至 `0.033 ms`），并新增 `thinRunners()` 内存投影缓存消除 `/v3/remote/sessions` 每次轮询对百 KB 级 `hello` JSON 的重复拷贝与 `JSON.parse`；
-    - 新增可配置 `deviceRevalidateMs` / `streamAuthRevalidateMs`（生产默认 `2000 ms`）与设备/会话吊销即时通知钩子（`revokeRunner` / `invalidateStreamAuth`），并在 `/v3/remote/stream` 无新事件时短路空转唤醒，消除高频流式输出下的 PostgreSQL 查询风暴；补齐 `GET /healthz` 探针路由并修复 `admin-setup.test.ts` 测试库残留。
-  - **Web 控制台流式去噪、按需分包与渲染优化（`apps/web`）**：
-    - `lib/stream.ts` 新增 `streamBatchAffectsSnapshot` 与 `streamBatchAffectsSession`，过滤纯流式文本增量对全局 `/v3/remote/sessions` 的无效轮询及跨设备/跨会话详情唤醒；
-    - `PanelPage.tsx`、`RemotePage.tsx` 与 `RemoteConsole.tsx` 对 `RemoteConsole` 和 `SettingsPage` 实施 `React.lazy` 按需加载，配合 `vite.config.ts` 拆分 `vendor-react` / `vendor-markdown` 独立缓存块并移除 `<head>` 中 `281 KB` Base64 位图伪 SVG 图标引用，未登录首屏请求体积下降约 `70%`；
-    - 为 `RemoteToolGroup` 补齐按元素引用相等的 `React.memo` 比较器并缓存 `RemoteToolCard` Diff/提问解析结果，消除流式吐字期间历史工具卡片组的全量重渲染。
-  - **Runner 本机守护进程安全加固与 Outbox 批处理（`crates/runner`）**：
-    - `web_server/http_io.rs` 与 `server.rs` 新增有界请求行/Header 行读取（`8 KiB`）、Header 数量上限（`64`）、严格 `Content-Length` 校验上限（`16 MiB`，超限返回 `413` 防无界 `vec!` OOM 崩溃）及最大并发连接守卫（`32`）；
-    - `remote_journal/journal.rs` 高频查询切换至 `prepare_cached` 并新增 `mark_sent_through` 批量水位推进，配合 `remote_network` 单轮连续 `ack` 帧合并与主循环自适应空闲退避（活跃 `10 ms` / 空闲 `50 ms`），大幅降低流式期间磁盘事务次数与后台空转唤醒。
-  - **部署模板与架构行数门禁扩展（`deploy`、`scripts`）**：
-    - `deploy/nginx/agenthub-web.conf.template` 开启静态产物与 API JSON 的 `gzip` 压缩（排除 `text/event-stream`）；修正 `deploy/1panel/platform.example.com.conf.example` 的 ACME 跳转优先级与 `proxy_set_header` 继承配置；
-    - 扩展 `scripts/check-line-limits.py` 同步纳管 `packages/contracts`、`services/api` 与 `apps/web` 的 `.ts`/`.tsx` 源码行数棘轮门禁。
 
 ## [2.7.4] - 2026-11-17
-- **Antigravity 实时模型发现 (`crates/runner`)**：针对前端仅展示 3 个硬编码占位模型的问题，新增 `collectors/antigravity/models.rs`（`discover_live_antigravity_models`）从本地 daemon `hub_*.json` + CSRF 头动态拉取真实目录，仅在无实时源时回落静态清单。
-- **离线闪断与风暴抑制 (`crates/runner`, `services/api`)**：WS `write_timeout` 放宽至 `15s` 并改用指数退避重连；`refresh.rs` 按结构指纹将纯 token/时间戳跳变的 `ready` 快照冷却至 `120s`，过滤无 `hub_session_id` 杂音；Gateway 新增 `offlineGraceMs`（默认 `6000ms`）且 `/v3/remote/stream` 遇写满改为等待 `drain` 不断连。
-- **消息吞没竞态与轻量流式态 (`apps/web`)**：`settledConversationItems` 按已落盘事件计数退避乐观气泡，补充 `inFlight` 期间的 SSE `again` 重拉标记，并以轻量 `.remote-turn-live` 状态条替代巨型闪烁骨架（Web/API/Contracts 96 项单测全绿）。
+
+- **Antigravity 实时模型发现 (`crates/runner`)**：针对前端仅展示 3 个硬编码占位模型的问题，新增 `collectors/antigravity/models.rs`（`discover_live_antigravity_models`）从本地 daemon。
 
 ## [2.7.3] - 2026-11-16
-- **Antigravity (`agy`) 实时双向接管与审查硬化 (`crates/runner`, `apps/web`)**：新增 `AntigravityProcessSession` 持久化 `stream-json` 通道、多运行根/Subagent 发现与能力生态扫描；硬化 `antigravity_req_` 精确前缀匹配、缺失 `decision` 默认 fail-closed `"decline"`、`8192` 字节 UTF-8 安全 `stderr` 截断与提前异常子进程回收。
-- **SQLite 冷热分层与峰值内存治理 (`crates/runner`)**：引入 `BoundedLruCache`、流式 Typed Serde 解析与 `usage_ledger/index_db.rs`（`UsageIndexDb`，`>35` 天或超出单源 `256` 热文件自动溢出 SQLite，`PRAGMA auto_vacuum = INCREMENTAL`），Windows Release 热重启扫描峰值 Commit 降至 `57.41 MB`（`-80.5%`）、稳态 WorkingSet `2.61 MB`。
+
+- **Antigravity (`agy`) 实时双向接管与审查硬化 (`crates/runner`, `apps/web`)**：新增 `AntigravityProcessSession` 持久化 `stream-json` 通道、多运行根/Subagent 发现与能力生态扫描。
 
 ## [2.7.2] - 2026-11-14
-- **隔离 WebView2 UI 子进程与纯 Win32 托盘升级 (`crates/runner`)**：剥离常驻浏览器进程，新增 `agenthub-runner ui` 按需子进程（`tray/webview_host.rs` + Job Object 连根回收，关窗或最小化失活后释放 `425 MB` WebView2 内存，主守护保持 `WebView2Children=0`）。
-- **零 WebView2 原生托盘卡片与模块拆解**：`tray_menu/win32/` 拆分为 7 个正交子模块，支持配置详情下钻、用量周期切换（`1d/7d/30d/All`）与全键盘 SDF 焦点环导航；全仓 174 个 Rust 文件零超限通过。
+
+- **隔离 WebView2 UI 子进程与纯 Win32 托盘升级 (`crates/runner`)**：剥离常驻浏览器进程，新增 `agenthub-runner ui` 按需子进程（`tray/webview_host.rs` + Job Object 连根回收。
 
 ## [2.7.1] - 2026-11-12
-- **Usage Ledger 历史日志内存暴降治理 (`crates/runner`)**：针对 6GB+ 本地 JSONL 历史导致 `224 万` 小字符串分配与全量 `clone` 占满 `566.8 MB` 内存的根因，落地 `Arc<str>` 全局字符串驻留池 `INTERNER`、就地缓存更新、冷文件索引释放与 `SetProcessWorkingSetSize` 修剪，稳态 WorkingSet 骤降至 `1.08~18.89 MB`（`-97%~99.8%`）。
-- **CI 容器代理契约加固 (`scripts/test-web-proxy.sh`)**：改用 `docker cp` 注入配置模板并直连容器 IP，消除 Docker-out-of-Docker 路径挂载与内嵌 DNS 污染失败。
+
+- **Usage Ledger 历史日志内存暴降治理 (`crates/runner`)**：针对 6GB+ 本地 JSONL 历史导致 `224 万` 小字符串分配与全量 `clone` 占满 `566.8 MB` 内存的根因。
 
 ## [2.7.0] - 2026-11-11
-- **Web 层静态化重构：Next.js 16 迁至 Vite 8 + Nginx 同源反代 (`apps/web`, `deploy/`)**：移除常驻 Node SSR，改为四入口静态 MPA + `nginx:1.29-alpine`（`agenthub-web.conf.template` 统一在 `server` 层收口 Cookie 白名单、服务端 Bearer 注入、API `no-store` 与协议透传），生产镜像由 `1.51 GB` 降至 `96.7 MB`（`-93.6%`）、常驻内存由 `64.93 MiB` 降至 `8.37 MiB`。
-- **自动化反代门禁**：CI 新增静态构建、`nginx -t` 与 `scripts/test-web-proxy.sh` 13 项容器级安全回声测试；补充 `agenthubd` 稳态 `13.47 MB` RSS 基准记录。
+
+- **Web 层静态化重构：Next.js 16 迁至 Vite 8 + Nginx 同源反代 (`apps/web`, `deploy/`)**：移除常驻 Node SSR。
 
 ## [2.6.23] - 2026-11-11
-- **全工作区巨石清零里程碑 (`crates/runner`, `scripts/check-line-limits.py`)**：将 `collectors`（7,352 行）、`remote_host`（4,435 行）、`usage_ledger`（4,300 行）、`claude_gateway`（3,235 行）、`tray_menu`（2,796 行）、`web_server`（2,785 行）、`remote_network`、`conversation`、`remote_journal`、`auth`、`model_catalog` 等全部遗留巨石正交拆解为职责单一的子模块，`LEGACY_BASELINE_CAPS` 彻底归零（全仓单文件 `<=800` 行，329 项 Rust 测试全绿）。
-- **跨机 `"要你处理"` 置顶条视觉与对比度返工 (`apps/web`)**：新增高对比文字令牌 `--cds-clay-ink`（WCAG AA `>=4.7:1`），对齐 32px 审批按钮、16px 外框递减圆角与 `scrollbar-gutter: stable` 窄滚动条。
+
+- **全工作区巨石清零里程碑 (`crates/runner`, `scripts/check-line-limits.py`)**：将 `collectors`（7,352 行）、`remote_host`（4,435 行）、`usage_ledger`（4,300 行）、。
 
 ## [2.6.22] - 2026-11-11
-- Web 侧栏顶部新增跨设备 `"要你处理"` 队列（`AttentionQueue.tsx` + `attentionEntries`），取 `execution_state` 与 `pending_approvals` 并集并校验 `control_connected`，支持不切换设备直接内联批准/拒绝。
+
+- Web 侧栏顶部新增跨设备 `"要你处理"` 队列（`AttentionQueue.tsx` + `attentionEntries`），取 `execution_state` 与 `pending_approvals` 并集并校验 `control_connected`
 
 ## [2.6.21] - 2026-11-11
+
 - Web 与 Android 统一将乐观提问确认改为绝对用户行数阈值（`neededUserRows`）与 1s 独立超龄清理循环；Android `AgentGateway.kt` 改为读到首行字节才判 SSE 存活，并拆出 `SessionSignals.kt` 保持单文件行数合规。
 
 ## [2.6.20] - 2026-11-10
+
 - 修复 Android 输入法遮挡与双重导航栏留白（`adjustResize` + `ime.union(navigationBars)`），按行数基线保留重复文本提问的乐观气泡与首响应等待提示，收拢双端冗余停止按钮与参数胶囊文案。
 
 ## [2.6.19] - 2026-11-10
+
 - Runner 路径脱敏改为局部替换 `[local_path_redacted]` 保留语句上下文；Web 上线即时乐观气泡与紧凑工具抽屉；Android 引入 `IncrementalTranscriptFold` 后台增量折叠消除主线程卡顿。
 
 ## [2.6.18] - 2026-11-10
+
 - 修复 Android Material 3 默认亮色（Paper）配色层级并重构 `RemoteScreen` 对话卡片留白与视觉层次。
 
 ## [2.6.17] - 2026-11-10
+
 - 修复 Runner 误将 Claude Desktop DPAPI 加密密文当作明文 Bearer 注入导致的远程调用 `401` 认证失败。
 
 ## [2.6.16] - 2026-11-09
+
 - 补全 Codex 与 Antigravity 运行时网关成对环境注入，落地服务端插件能力门禁并将 Grok 解耦为可选插件，修复新旧字段兼容导致的重连循环。
 
 ## [2.6.15] - 2026-11-09
+
 - Android 持久化记忆网关地址与登录邮箱，修复会话事件解析异常并补齐按需拉取 Runner `hello` 目录。
 
 ## [2.6.14] - 2026-11-09
+
 - 修复网页端选择 `claude-*` 模型别名直连裸上游网关时的 `503` 路由失配，自动按上游真实可用模型目录映射。
 
 ## [2.6.13] - 2026-11-09
+
 - 隔离 Runner 子进程继承的宿主环境冲突变量，修复网页端下发首轮提示词时的网关 `401` 鉴权污染。
 
 ## [2.6.12] - 2026-11-08
+
 - Runner 向平台 `hello.models.agents.claude_code` 完整上报上游网关真实模型清单，解除仅显示少量本地别名的限制。
 
 ## [2.6.11] - 2026-11-08
+
 - Runner 直连裸上游网关时保留客户端所选真实模型 ID，不再强制套用本地路由器专用的别名改写。
 
 ## [2.6.10] - 2026-11-08
+
 - Android 自适应启动图标背景改为全透明图层以贴合系统桌面视觉，并统一 Prettier 代码格式门禁。
 
 ## [2.6.10] Windows Runner 构建记录（2026-11-08）
+
 - 同步构建归档 Windows `agenthub-runner` `v2.6.10` Release 二进制，替换停留在旧版的桌面运行实例。
 
 ## [2.6.9] - 2026-11-07
+
 - 统一 Android 启动图标、启动画面与单色主题层至与 Runner 托盘、Web 控制台同源的品牌图形资产。
 
 ## [2.6.8] - 2026-11-07
-- **根治 `remote.db` 9GB 膨胀 (`services/api`)**：新增 `storableFrame()` 在 `ready` 帧入 `remote_events` 前剥离 440KB 级 `models`/`discovery` 大字段（保留 `pending_approvals` 锚点），设置每设备 `EVENT_RETENTION = 20_000` 窗口并对存量库重写 `VACUUM`（`8.46 GiB -> 114.8 MiB`，回收 `98.68%`）。
+
+- **根治 `remote.db` 9GB 膨胀 (`services/api`)**：新增 `storableFrame()` 在 `ready` 帧入 `remote_events` 前剥离 440KB 级 `models`/`discovery` 大字段（保留。
 
 ## [2.6.7] - 2026-11-07
-- `GET /v3/remote/sessions` 瘦身为轻量设备头（单设备响应从 `583 KB` 降至 `1.8 KB`，`-99.7%`），完整目录拆至按需端点 `GET /v3/remote/runners/:runner/hello`；反转 Android 附件 UTF-8 嗅探默认策略并统一引擎枚举。
+
+- `GET /v3/remote/sessions` 瘦身为轻量设备头（单设备响应从 `583 KB` 降至 `1.8 KB`，`-99.7%`），完整目录拆至按需端点 `GET /v3/remote/runners/:runner/hello`
 
 ## [2.6.6] - 2026-11-07
+
 - Android 附件增加 8KB UTF-8 多字节字符边界嗅探防 UTF-16/Latin-1 乱码，合并 `ProviderKind` 与 `engineOfSession` 分类器并复用 `OrcaFilterPill`。
 
 ## [2.6.5] - 2026-11-07
+
 - Android 修复 `TurnSeed` 跨会话串味为单次消费，补齐 SAF 空输入流与异常文件名报错提示及浅色主题底部导航栏深色图标。
 
 ## [2.6.4] - 2026-11-07
+
 - Android 独立识别 `claude_desktop` 与 `gemini_cli` 模型目录，补齐首条指令失败反馈、实时 `detailState` 轮询节律、`readCapped` 流式长度预判与 SAF 句柄关闭。
 
 ## [2.6.3] - 2026-11-06
+
 - Android 对齐模型/推理强度/权限选择、SAF 多附件上传、上下文容量环与三套高对比主题（石墨/午夜/纸墨）；将会话详情打开期间的全局列表轮询放宽至 `15~20s` 消除大包抢占导致的请求取消。
 
 ## [2.6.2] - 2026-11-06
+
 - 清理 Android `minSdk=26` 下不可达的旧密度位图，合并 `mipmap-anydpi` 并补齐 Android 13 单色主题图标层。
 
 ## [2.6.1] - 2026-11-06
+
 - 完成 Android v2.6.0 审查 15 项修复：修复全新安装登录校验死锁、单例缓存 `AgentGateway`、`seedResume` 快照首帧偏移、`EventWindow` 容量封顶、屏幕旋转 `Application` 级保活及密码移出 `savedState`。
 
 ## [2.6.0] - 2026-11-05
-- **原生 Android 客户端整体重写 (`apps/android/`)**：全面迁移至 `@agent-pulse/contracts/remote` Remote v3 协议，落地 Cookie 会话认证、`EventWindow` 快照保护、`CommandLedger` 幂等键、四级会话树与 Jetpack Compose 固定底栏 + 全屏详情架构。
+
+- **原生 Android 客户端整体重写 (`apps/android/`)**：全面迁移至 `@agent-pulse/contracts/remote` Remote v3 协议。
 
 ## [2.5.6] - 2026-11-05
+
 - Runner 支持孤儿网关配置自动回退；Web 侧栏按活跃时间降序排列，引入会话级游标 `sessionCursor()`、`resumePoint` 复合索引与 `foldWithCache()` 尾部增量折叠（4 万事件归约降至毫秒级）。
 
 ## [2.5.5] - 2026-11-03
+
 - 修复普通浏览器访问同名标题网页时误关 Runner 本地应用窗口的缺陷（绑定 `APP_WINDOW_PID` 精确匹配）；Windows 托盘监听 `TaskbarCreated`（穿透 UIPI）并增加冷启动挂载重试与退出 `NIM_DELETE` 清理。
 
 ## [2.5.4] - 2026-11-02
+
 - 移植 `magpie` 句柄级变更探测与全客户端模型用量解析，将本地与远端链路统一为单节拍扫描加事件推送，升级自绘托盘交互防抖、品牌多色图标、多维用量筛选与 CSV 导出。
 
 ## [2.5.3] - 2026-10-20
+
 - 修复多目录同名会话移入回收站时的覆盖冲突，`web_server.rs` 收紧 `Origin == http://{Host}` 同源校验，并为已完成子代理转录增加按长度与修改时间的缓存记忆。
 
 ## [2.5.2] - 2026-10-19
+
 - 重建 9 帧高辨识度浅色六边形托盘图标（`16~256px`），将 Windows 托盘右键菜单升级为 `UpdateLayeredWindow` 自绘圆角亮色卡片并支持 `#settings/gateway` 哈希直达。
 
 ## [2.5.1] - 2026-10-19
+
 - 内嵌控制台收敛为 `会话 / 智能体 / 用量 / 工作区` 四主视图加统一设置页，上线 `GET /api/usage/ledger` 逐请求去重账本与 53 周热力图，并嵌入 20 枚 `magpie` 厂商图标。
 
 ## [2.5.0] - 2026-10-19
+
 - 对标上游 `magpie` 将设置弹窗重构为五分区独立视图 `#view-settings`，新增 Debug 构建磁盘静态资源热重载（`GET /api/dev/wait`）与单调递增视图切换防竞态保护。
 
 ## [2.4.99] - 2026-10-19
+
 - 根除 `remote_host.rs` `events_queue` 可重入死锁，新增跨智能体 Skills/MCP/Hooks 联邦资料库（含零依赖 Codex TOML 解析）、上下文容量环与多选问答卡片。
 
 ## [2.4.98] - 2026-10-19
+
 - 新增网关会话亲和卡片与 4 语言接入代码切换器、顶栏设置齿轮（`Ctrl+,`）、High-DPI Win32 托盘加载以及移动端可展开工具/思考手风琴卡片。
 
 ## [2.4.97] - 2026-10-19
+
 - 修复 ZCode 子查询漏计与子代理汇总并将 9.8 万行聚合提速至 `0.39s`，补齐 Codex 缓存指标、5 行骨架屏与 Android `Orca` 视觉令牌统一。
 
 ## [2.4.96] - 2026-10-19
+
 - 新增跨 Claude/Codex/ACP 的 `<=64 KiB` 路径脱敏审批 Diff 预览，落地通用 JSON-RPC 2.0 `acp_app_server.rs` 适配器与 `ChildJob` 进程树隔离。
 
 ## [2.4.95] - 2026-10-19
@@ -400,7 +597,7 @@
 
 ## [2.4.94] - 2026-10-18
 
-- Android 引入对标 `stablyai/orca` 的多设备控制舱与虚拟终端按键行（`Esc`/`Tab`/`Ctrl-C`/方向键）；内嵌控制台补齐 `request_count`/`calls` 统计；完善 GitHub Actions CI、社区健康文件与 `llms.txt` / `llms-full.txt`。
+- Android 引入对标 `stablyai/orca` 的多设备控制舱与虚拟终端按键行（`Esc`/`Tab`/`Ctrl-C`/方向键）；内嵌控制台补齐 `request_count`/`calls` 统计。
 
 ## [2.4.93] - 2026-10-18
 

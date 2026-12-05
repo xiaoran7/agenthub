@@ -227,9 +227,13 @@ function renderPluginRow(p, section) {
   const available = !!p.available;
   const enabled = !!p.enabled;
   const installed = !!p.installed;
-  const hasIcon = installed && !!(p.icon || p.icon_url || p.iconUrl);
-  const iconHtml = hasIcon
-    ? `<img class="mark" src="/api/plugins/icon/${encodeURIComponent(id)}" width="20" height="20" alt="${name}" loading="lazy" onerror="this.style.display='none'">`
+  const safeIconUrl = resolveSafePluginIconUrl(
+    id,
+    p.icon_url || p.iconUrl || "",
+    installed && !!(p.icon || p.icon_url || p.iconUrl),
+  );
+  const iconHtml = safeIconUrl
+    ? `<img class="mark" src="${escapeHtml(safeIconUrl)}" width="20" height="20" alt="${name}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.display='none'">`
     : `<span class="mark none" style="width:20px;height:20px" aria-hidden="true"></span>`;
 
   const capsHtml = normalizePluginCaps(p.capabilities)

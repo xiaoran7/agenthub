@@ -70,14 +70,14 @@ pub(crate) fn map_antigravity_permission_args(mode: &str) -> Vec<&'static str> {
     }
 }
 
-/// Builds headless bidirectional CLI arguments for `agy -p --input-format stream-json --output-format stream-json`.
+/// Builds headless bidirectional CLI arguments with the prompt supplied through stdin.
 pub(crate) fn build_antigravity_stream_args(
     resume_session_id: Option<&str>,
     effective_model: Option<&str>,
     permission_mode: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec![
-        "-p".to_string(),
+        "-p=".to_string(),
         "--input-format".to_string(),
         "stream-json".to_string(),
         "--output-format".to_string(),

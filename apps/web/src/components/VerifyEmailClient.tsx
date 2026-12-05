@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AgentHubLogoMark } from "./AgentHubLogoMark";
 
 import {
   accountErrorMessage,
@@ -41,11 +42,7 @@ export function VerifyEmailClient() {
     <main className="verification-page">
       <section className="verification-panel" aria-live="polite">
         <div className="account-brand">
-          <span className="account-brand-mark" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
+          <AgentHubLogoMark size={32} />
           <strong>AgentHub</strong>
         </div>
         <span
@@ -64,7 +61,7 @@ export function VerifyEmailClient() {
           <>
             <p className="eyebrow">验证完成</p>
             <h1>邮箱已验证</h1>
-            <p>{state.email} 现在可以绑定设备并使用订阅功能。</p>
+            <p>{state.email} 现在可以绑定电脑并开始使用。</p>
           </>
         )}
         {state.status === "failed" && (

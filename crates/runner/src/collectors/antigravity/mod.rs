@@ -12,6 +12,7 @@ pub mod config;
 pub mod contexts;
 pub mod daemon;
 pub mod daemon_turn;
+mod daemon_turn_stream;
 pub mod models;
 pub mod process;
 pub mod store;
@@ -393,18 +394,32 @@ pub(crate) fn collect_antigravity_sessions_detailed_from(
         }
         let mut subagents = children_by_root.remove(&sid).unwrap_or_default();
         subagents.sort_by_key(|s| s.last_activity_at_ms);
+        let mut prompt_tokens = item.prompt_tokens;
+        let mut completion_tokens = item.completion_tokens;
+        let mut cache_read_tokens = item.cache_read_tokens;
+        let mut request_count = item.request_count;
+        let mut last_activity_at_ms = item.last_activity_at_ms;
+        for sub in &subagents {
+            prompt_tokens = prompt_tokens.saturating_add(sub.prompt_tokens);
+            completion_tokens = completion_tokens.saturating_add(sub.completion_tokens);
+            cache_read_tokens = cache_read_tokens.saturating_add(sub.cache_read_tokens);
+            request_count = request_count.saturating_add(sub.request_count);
+            if sub.last_activity_at_ms > last_activity_at_ms {
+                last_activity_at_ms = sub.last_activity_at_ms;
+            }
+        }
         roots.push(AntigravityRemoteSessionEntry {
             session_id: item.session_id,
             cwd: item.cwd,
             title: item.title,
-            last_activity_at_ms: item.last_activity_at_ms,
+            last_activity_at_ms,
             model: item.model,
-            prompt_tokens: item.prompt_tokens,
-            completion_tokens: item.completion_tokens,
-            cache_read_tokens: item.cache_read_tokens,
+            prompt_tokens,
+            completion_tokens,
+            cache_read_tokens,
             context_used_tokens: item.context_used_tokens,
             context_window_tokens: item.context_window_tokens,
-            request_count: item.request_count,
+            request_count,
             is_running: item.is_running,
             subagents,
         });

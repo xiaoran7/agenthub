@@ -25,6 +25,8 @@
   --remote-terracotta: var(--cds-clay, #267861);
   --remote-terracotta-hover: var(--cds-clay-hover, #1d5e4c);
   --remote-terracotta-soft: var(--cds-clay-soft, rgba(38, 120, 97, 0.11));
+  --remote-on-terracotta: var(--cds-on-clay, #ffffff);
+  --on-primary: var(--remote-on-terracotta);
 }
 /* Light Theme: Qoder Mint-Porcelain Light */
 :root,
@@ -32,11 +34,14 @@
   color-scheme: light;
   --remote-bg: #f7faf8;
   --remote-sidebar: #eff5f2;
-  --remote-surface: rgba(255, 255, 255, 0.96);
+  --remote-surface: #ffffff;
+  --remote-surface-strong: #eaf2ee;
+  --remote-surface-muted: rgba(22, 34, 28, 0.06);
   --remote-raised: #ffffff;
   --remote-hover: rgba(22, 34, 28, 0.045);
   --remote-selected: rgba(38, 120, 97, 0.1);
   --remote-line: #dce7e2;
+  --remote-line-hover: rgba(22, 34, 28, 0.24);
   --remote-line-strong: #bbd1c7;
   --remote-ink: #16221c;
   --remote-secondary: #46574e;
@@ -81,10 +86,13 @@
   --remote-bg: #0f1110;
   --remote-sidebar: #0c0e0d;
   --remote-surface: #171a18;
+  --remote-surface-strong: #262e29;
+  --remote-surface-muted: rgba(235, 245, 239, 0.08);
   --remote-raised: #1f2421;
   --remote-hover: rgba(255, 255, 255, 0.055);
   --remote-selected: rgba(115, 205, 148, 0.16);
   --remote-line: #272e2a;
+  --remote-line-hover: rgba(235, 245, 239, 0.26);
   --remote-line-strong: #36423b;
   --remote-ink: #f4f5f3;
   --remote-secondary: #b4bcb7;

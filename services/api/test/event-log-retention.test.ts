@@ -55,7 +55,7 @@ function ready(overrides: Record<string, unknown> = {}) {
  * else is rejected before it reaches the store, which is why this is spelled
  * out rather than stubbed.
  */
-function snapshotEvent(hub: string) {
+function snapshotEvent(hub: string, text = "hello") {
   return {
     type: "event",
     event: {
@@ -66,7 +66,7 @@ function snapshotEvent(hub: string) {
       kind: "history/snapshot",
       binding: null,
       approval_id: null,
-      raw: { params: { items: [{ role: "user", text: "hello" }] } },
+      raw: { params: { items: [{ role: "user", text }] } },
     },
   };
 }
@@ -190,6 +190,45 @@ test("an event frame keeps its whole payload", () => {
     // history. Only `ready` is projected.
     assert.deepEqual(stored, frame);
   });
+});
+
+test("the byte window prunes a runner prefix and keeps its latest complete snapshot after reopening", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-event-size-"));
+  const path = join(dir, "remote.db");
+  const hub = "hub-large";
+  const another = "dev_" + "d".repeat(32);
+  const first = snapshotEvent(hub, "中文长回复".repeat(240));
+  const next = snapshotEvent(hub, "中文长回复".repeat(240) + "结尾");
+  const budget = Buffer.byteLength(JSON.stringify(next));
+  let store = new RemoteContentStore(path);
+  try {
+    store.receive(owner, runner, 1, first);
+    store.receive(owner, another, 1, ready());
+    store.close();
+    store = new RemoteContentStore(path, { eventRetentionBytes: budget });
+    store.receive(owner, runner, 2, next);
+    assert.deepEqual(
+      store.events(owner, 0, runner).map(({ payload }) => payload),
+      [next],
+    );
+    assert.equal(store.minCursor(owner, runner), 3);
+    assert.equal(store.resumePoint(owner, runner, hub).transcript, 3);
+    assert.equal(store.events(owner, 0, another).length, 1);
+    assert.equal(store.receive(owner, runner, 2, next), 2);
+    assert.throws(
+      () => store.receive(owner, runner, 1, first),
+      /sequence_pruned/u,
+    );
+    store.close();
+    store = new RemoteContentStore(path, { eventRetentionBytes: budget });
+    assert.equal(store.resumePoint(owner, runner, hub).transcript, 3);
+    store.receive(owner, runner, 3, first);
+    assert.equal(store.resumePoint(owner, runner, hub).transcript, 4);
+    assert.equal(store.events(owner, 0, runner).length, 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("resumePoint still finds the approvals a ready frame published", () => {

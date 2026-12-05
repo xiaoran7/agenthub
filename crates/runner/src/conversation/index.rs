@@ -9,7 +9,8 @@ pub(crate) const MAX_CONVERSATION_RESPONSE_BYTES: usize = 512 * 1024;
 
 pub(crate) struct CachedConversationEntry {
     pub(crate) fingerprints: Vec<(PathBuf, u64, Option<SystemTime>)>,
-    pub(crate) messages: Vec<Value>,
+    pub(crate) messages: std::sync::Arc<Vec<Value>>,
+    pub(crate) incremental: Option<super::incremental::IncrementalTranscriptState>,
 }
 
 pub(crate) fn conversation_cache() -> &'static RwLock<
@@ -57,19 +58,46 @@ pub(crate) fn ensure_claude_path_index(projects_root: &Path) {
     }
 }
 
-pub(crate) fn codex_path_index()
--> &'static RwLock<Option<(Instant, PathBuf, Vec<(String, PathBuf)>)>> {
-    static INDEX: OnceLock<RwLock<Option<(Instant, PathBuf, Vec<(String, PathBuf)>)>>> =
-        OnceLock::new();
+pub(crate) struct CodexPathIndex {
+    pub(crate) list: Vec<(String, PathBuf)>,
+    pub(crate) by_id: HashMap<String, Vec<PathBuf>>,
+}
+
+impl CodexPathIndex {
+    fn from_list(list: Vec<(String, PathBuf)>) -> Self {
+        let mut by_id: HashMap<String, Vec<PathBuf>> = HashMap::with_capacity(list.len());
+        for (name, path) in &list {
+            let stem = name
+                .strip_suffix(".jsonl.zst")
+                .or_else(|| name.strip_suffix(".jsonl"))
+                .unwrap_or(name);
+            by_id.entry(stem.to_owned()).or_default().push(path.clone());
+            if stem.len() > 37 && stem.as_bytes()[stem.len() - 37] == b'-' {
+                let tail = &stem[stem.len() - 36..];
+                if tail.as_bytes()[8] == b'-'
+                    && tail.as_bytes()[13] == b'-'
+                    && tail.as_bytes()[18] == b'-'
+                    && tail.as_bytes()[23] == b'-'
+                {
+                    by_id.entry(tail.to_owned()).or_default().push(path.clone());
+                }
+            }
+        }
+        Self { list, by_id }
+    }
+}
+
+pub(crate) fn codex_path_index() -> &'static RwLock<Option<(Instant, PathBuf, CodexPathIndex)>> {
+    static INDEX: OnceLock<RwLock<Option<(Instant, PathBuf, CodexPathIndex)>>> = OnceLock::new();
     INDEX.get_or_init(|| RwLock::new(None))
 }
 
 pub(crate) fn ensure_codex_path_index(codex_root: &Path) {
     if let Ok(guard) = codex_path_index().read() {
-        if let Some((cached_at, ref cached_root, ref list)) = *guard {
+        if let Some((cached_at, ref cached_root, ref index)) = *guard {
             if cached_root == codex_root
                 && cached_at.elapsed() < Duration::from_secs(30)
-                && !list.is_empty()
+                && !index.list.is_empty()
             {
                 return;
             }
@@ -85,8 +113,9 @@ pub(crate) fn ensure_codex_path_index(codex_root: &Path) {
     if archived_dir.is_dir() {
         populate_codex_index(&archived_dir, 0, &mut list);
     }
+    let index = CodexPathIndex::from_list(list);
     if let Ok(mut guard) = codex_path_index().write() {
-        *guard = Some((Instant::now(), codex_root.to_path_buf(), list));
+        *guard = Some((Instant::now(), codex_root.to_path_buf(), index));
     }
 }
 
@@ -101,8 +130,8 @@ fn populate_codex_index(root: &Path, depth: usize, out: &mut Vec<(String, PathBu
         let path = entry.path();
         if path.is_dir() {
             populate_codex_index(&path, depth + 1, out);
-        } else if path.extension().and_then(|v| v.to_str()) == Some("jsonl")
-            && let Some(name) = path.file_name().and_then(|v| v.to_str())
+        } else if let Some(name) = path.file_name().and_then(|v| v.to_str())
+            && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
         {
             out.push((name.to_string(), path));
         }

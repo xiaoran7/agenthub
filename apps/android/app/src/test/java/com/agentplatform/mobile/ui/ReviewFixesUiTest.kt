@@ -611,6 +611,22 @@ class ReviewFixesUiTest {
                         .put("command", JSONObject().put("action", "interrupt")),
                 receipt = JSONObject().put("status", "rejected").put("code", "session_not_bound"),
             )
+        val preSeedConnect =
+            RemoteCommandRecord(
+                command =
+                    JSONObject()
+                        .put("client_cmd_id", "cmd-connect-1")
+                        .put("command", JSONObject().put("action", "connect").put("mode", "resume")),
+                receipt =
+                    JSONObject()
+                        .put("status", "rejected")
+                        .put("code", "external_session_not_resumable"),
+            )
+        val preSeedOutcome =
+            evaluateRejectedCommands(listOf(preSeedConnect), emptySet(), announceErrors = false)
+        assertNull(preSeedOutcome.errorMessage)
+        assertTrue(isNonResumableConnectRejection(preSeedOutcome))
+
         val outcome = evaluateRejectedCommands(listOf(rejPrompt, rejInterrupt), emptySet(), announceErrors = true)
         assertEquals(setOf("cid-1", "cid-2"), outcome.newIds)
         assertEquals(1, outcome.prunedPrompts.size)

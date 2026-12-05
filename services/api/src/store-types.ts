@@ -115,7 +115,10 @@ export interface GatewayStore {
   getRegisteredDevices(
     deviceIds: readonly string[],
   ): Promise<Map<string, RegisteredDevice>>;
-  setAuditRecorder?(recorder: Pick<AccountStore, "recordAuditEvent">): void;
+  setAuditRecorder?(
+    recorder: Pick<AccountStore, "recordAuditEvent"> &
+      Partial<Pick<AccountStore, "accountView">>,
+  ): void;
   createBindingCode(
     ownerId: string,
     codeDigest: string,

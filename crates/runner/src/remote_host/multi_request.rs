@@ -7,6 +7,12 @@ impl MultiProviderTransport {
         params: Value,
     ) -> Result<Value, NativeError> {
         self.wait_for_codex_boot();
+        if self.codex.is_none()
+            && let Some((binary, timeout)) = &self.codex_launch
+        {
+            self.codex = CodexAppServer::start_interactive(binary, *timeout).ok();
+            self.codex_idle_since = Instant::now();
+        }
         let req_thread_id = params
             .get("threadId")
             .and_then(Value::as_str)
@@ -14,6 +20,17 @@ impl MultiProviderTransport {
         if let Some(ref mut codex) = self.codex {
             match codex.request(method, params) {
                 Ok(resp) => {
+                    if matches!(
+                        method,
+                        "thread/start"
+                            | "thread/resume"
+                            | "turn/start"
+                            | "turn/interrupt"
+                            | "thread/archive"
+                            | "thread/unarchive"
+                    ) {
+                        self.codex_idle_since = Instant::now();
+                    }
                     if method == "turn/start"
                         && let (Some(tid), Some(turn_id)) = (
                             req_thread_id,
@@ -34,7 +51,11 @@ impl MultiProviderTransport {
                 }
                 Err(_) => {
                     self.handle_codex_transport_loss();
-                    Err(NativeError::rejected("codex_provider_lost"))
+                    if method == "turn/start" {
+                        Err(NativeError::uncertain("codex_provider_lost"))
+                    } else {
+                        Err(NativeError::rejected("codex_provider_lost"))
+                    }
                 }
             }
         } else {
@@ -164,30 +185,21 @@ impl MultiProviderTransport {
                     }
                 }))
             }
-            "thread/start" if agent_type == "antigravity" => {
-                let cwd = params["cwd"].as_str().unwrap_or(".").to_string();
-                let session_id = format!("antigravity_{}", uuid::Uuid::new_v4());
-                self.antigravity_cached_cwds
-                    .insert(session_id.clone(), PathBuf::from(&cwd));
-                if let Some(m) = params["model"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    self.antigravity_cached_models
-                        .insert(session_id.clone(), m.to_string());
-                }
-                Ok(json!({
-                    "thread": {
-                        "id": session_id,
-                        "cwd": cwd,
-                        "status": { "type": "idle" }
-                    }
-                }))
-            }
+            "thread/start" if agent_type == "antigravity" => self.start_antigravity_thread(&params),
             "thread/start" if agent_type == "acp" => {
                 let cwd = params["cwd"].as_str().unwrap_or(".").to_string();
                 let cwd_path = PathBuf::from(&cwd);
+                let model = params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let permission_mode = params
+                    .get("permissionMode")
+                    .or_else(|| params.get("approvalPolicy"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let binary_path = crate::collectors::discover_acp_binary()
                     .ok_or_else(|| NativeError::rejected("acp_binary_not_found"))?;
 
@@ -195,8 +207,15 @@ impl MultiProviderTransport {
                     .map_err(|e| NativeError::rejected(format!("acp_start_failed: {}", e)))?;
 
                 let native_id = server
-                    .session_new(&cwd_path)
+                    .session_new_with_options(&cwd_path, model, permission_mode)
                     .map_err(|e| NativeError::rejected(format!("acp_session_new_failed: {}", e)))?;
+
+                if let Some(m) = model {
+                    let _ = server.set_session_model(&native_id, m);
+                }
+                if let Some(pm) = permission_mode {
+                    let _ = server.set_session_mode(&native_id, pm);
+                }
 
                 let session_id = format!("acp_{}", native_id);
                 self.acp_cached_cwds.insert(session_id.clone(), cwd_path);
@@ -206,6 +225,8 @@ impl MultiProviderTransport {
                     "thread": {
                         "id": session_id,
                         "cwd": cwd,
+                        "provider": "acp",
+                        "agent_name": "acp",
                         "status": { "type": "idle" }
                     }
                 }))
@@ -234,6 +255,25 @@ impl MultiProviderTransport {
                         .unwrap_or_else(|_| json!({"data": [], "nextCursor": null}))
                 };
                 if let Some(items) = response["data"].as_array_mut() {
+                    let mut seen_codex: std::collections::HashSet<String> = items
+                        .iter()
+                        .filter_map(|i| i.get("id").and_then(Value::as_str).map(str::to_owned))
+                        .collect();
+                    // `codex app-server`'s `thread/list` omits archived and non-default-provider
+                    // historical threads; merge them from state_5.sqlite and disk rollouts.
+                    if is_first_page
+                        && self.codex.is_some()
+                        && let Ok(local) = crate::collectors::collect_codex_local_threads(5000)
+                        && let Some(local_items) = local.get("data").and_then(Value::as_array)
+                    {
+                        for local_item in local_items {
+                            if let Some(id) = local_item.get("id").and_then(Value::as_str)
+                                && seen_codex.insert(id.to_owned())
+                            {
+                                items.push(local_item.clone());
+                            }
+                        }
+                    }
                     for item in items.iter_mut() {
                         item["provider"] = json!("codex");
                         item["agent_name"] = json!("codex");
@@ -302,7 +342,13 @@ impl MultiProviderTransport {
                     Err(NativeError::rejected("provider_not_available"))
                 }
             }
-            _ => self.codex_request(method, params),
+            _ => {
+                if !session_id.is_empty() && !super::session_control::is_codex_thread_id(session_id)
+                {
+                    return Err(NativeError::rejected("session_provider_unavailable"));
+                }
+                self.codex_request(method, params)
+            }
         }
     }
 }

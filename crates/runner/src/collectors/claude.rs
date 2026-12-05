@@ -174,6 +174,151 @@ pub(crate) fn discover_claude_config_dir() -> Result<PathBuf, CollectorError> {
         })
 }
 
+/// Non-invasive check for whether an external Claude Code / Claude Desktop session
+/// appears to have an unfinished turn in its on-disk transcript.
+pub fn is_claude_session_running(session_id: &str) -> bool {
+    let target_id = session_id.strip_prefix("claude_").unwrap_or(session_id);
+    if !validate_safe_session_id(target_id) {
+        return false;
+    }
+    let path = cached_claude_session_path(target_id)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let target_file = format!("{target_id}.jsonl");
+            let mut roots: Vec<PathBuf> = crate::usage_ledger::claude_transcript_roots()
+                .into_iter()
+                .map(|(r, _)| r)
+                .collect();
+            if let Ok(cfg) = discover_claude_config_dir()
+                && !roots.iter().any(|r| r == &cfg)
+            {
+                roots.insert(0, cfg);
+            }
+            for root in roots {
+                let projects = root.join("projects");
+                let Ok(entries) = fs::read_dir(projects) else {
+                    continue;
+                };
+                for proj in entries.flatten() {
+                    if proj.file_type().is_ok_and(|k| k.is_dir()) {
+                        let cand = proj.path().join(&target_file);
+                        if cand.is_file() {
+                            return Some(cand);
+                        }
+                    }
+                }
+            }
+            None
+        });
+    let Some(path) = path else {
+        return false;
+    };
+    let running = is_claude_jsonl_running(&path);
+    #[cfg(windows)]
+    let running = super::claude_liveness::reconcile_registered_writer(&path, target_id, running);
+    running
+}
+
+pub(crate) fn is_claude_jsonl_running(path: &Path) -> bool {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let Ok(mut file) = fs::File::open(path) else {
+        return true;
+    };
+    let Ok(meta) = file.metadata() else {
+        return true;
+    };
+    let length = meta.len();
+    let mut tail = Vec::new();
+    for limit in [32 * 1024, LOCAL_CONTEXT_TAIL_BYTES] {
+        let start = length.saturating_sub(limit);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return true;
+        }
+        tail.clear();
+        if (&mut file)
+            .take(length - start)
+            .read_to_end(&mut tail)
+            .is_err()
+        {
+            return true;
+        }
+        let running = claude_tail_running(&tail, start == 0);
+        if running.is_some() || start == 0 {
+            return running.unwrap_or(false)
+                || !file.metadata().is_ok_and(|latest| {
+                    latest.len() == length && latest.modified().ok() == meta.modified().ok()
+                });
+        }
+    }
+    true
+}
+
+fn claude_tail_running(tail: &[u8], starts_at_beginning: bool) -> Option<bool> {
+    let mut lines = tail.rsplit(|byte| *byte == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        if !starts_at_beginning && lines.peek().is_none() {
+            break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return Some(true);
+        };
+        let kind = val
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if matches!(kind, "user" | "progress") {
+            return Some(
+                !val.pointer("/message/content")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|blocks| {
+                        blocks.iter().any(|block| {
+                            block["type"] == "text"
+                                && matches!(
+                                    block["text"].as_str(),
+                                    Some(
+                                        "[Request interrupted by user]"
+                                            | "[Request interrupted by user for tool use]"
+                                    )
+                                )
+                        })
+                    }),
+            );
+        }
+        if kind == "assistant" {
+            if val["isApiErrorMessage"].as_bool() == Some(true) {
+                return Some(false);
+            }
+            let stop = val
+                .pointer("/message/stop_reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if stop == "tool_use" {
+                return Some(true);
+            }
+            if matches!(
+                stop,
+                "end_turn" | "stop_sequence" | "max_tokens" | "refusal"
+            ) {
+                return Some(false);
+            }
+            let has_tool_use = val
+                .pointer("/message/content")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter().any(|b| {
+                        b.get("type").and_then(serde_json::Value::as_str) == Some("tool_use")
+                    })
+                });
+            return Some(has_tool_use || stop.is_empty());
+        }
+    }
+    None
+}
+
 pub fn find_claude_session_info(
     session_id: &str,
 ) -> Result<Option<(PathBuf, Option<String>)>, CollectorError> {
@@ -212,7 +357,7 @@ pub fn find_claude_session_info(
         {
             let cwd = PathBuf::from(entry.cwd);
             let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
-            return Ok(Some((cwd, entry.title)));
+            return Ok(Some((cwd, entry.title.or(entry.prompt_title))));
         }
     }
     Ok(None)
@@ -292,25 +437,46 @@ pub fn collect_claude_sessions_for_remote() -> Result<Vec<ClaudeRemoteSessionEnt
             }
             // Limit scanning to most recent files per project to prevent unbounded I/O
             project_candidates.sort_by_key(|(m, _)| std::cmp::Reverse(*m));
-            project_candidates.truncate(500);
+            project_candidates.truncate(2000);
 
             for (_, path) in project_candidates {
                 if let Some(entry) = read_claude_transcript_metadata(&path, &program)?
-                    && entry.has_output
+                    && entry.has_activity
                 {
                     let subagents = collect_claude_subagents(&path);
+                    let mut input_tokens = entry.input_tokens;
+                    let mut prompt_tokens = entry.prompt_tokens;
+                    let mut completion_tokens = entry.completion_tokens;
+                    let mut cache_read_tokens = entry.cache_read_tokens;
+                    let mut cache_write_tokens = entry.cache_write_tokens;
+                    let mut request_count = entry.request_count;
+                    let mut last_activity_at_ms = entry.last_activity_at_ms.unwrap_or(0);
+                    for sub in &subagents {
+                        input_tokens = input_tokens.saturating_add(sub.input_tokens);
+                        prompt_tokens = prompt_tokens.saturating_add(sub.prompt_tokens);
+                        completion_tokens = completion_tokens.saturating_add(sub.completion_tokens);
+                        cache_read_tokens = cache_read_tokens.saturating_add(sub.cache_read_tokens);
+                        cache_write_tokens =
+                            cache_write_tokens.saturating_add(sub.cache_write_tokens);
+                        request_count = request_count.saturating_add(sub.request_count);
+                        if sub.last_activity_at_ms > last_activity_at_ms {
+                            last_activity_at_ms = sub.last_activity_at_ms;
+                        }
+                    }
                     entries.push(ClaudeRemoteSessionEntry {
                         session_id: entry.session_id,
                         cwd: entry.cwd,
-                        title: entry.title,
-                        last_activity_at_ms: entry.last_activity_at_ms.unwrap_or(0),
+                        title: entry.title.or(entry.prompt_title),
+                        last_activity_at_ms,
                         model: entry.model,
-                        prompt_tokens: entry.prompt_tokens,
-                        completion_tokens: entry.completion_tokens,
-                        cache_read_tokens: entry.cache_read_tokens,
+                        input_tokens,
+                        prompt_tokens,
+                        completion_tokens,
+                        cache_read_tokens,
+                        cache_write_tokens,
                         context_used_tokens: entry.context_used_tokens,
                         context_window_tokens: entry.context_window_tokens,
-                        request_count: entry.request_count,
+                        request_count,
                         desktop: entry.desktop || default_agent == "claude_desktop",
                         subagents,
                     });
@@ -398,4 +564,67 @@ pub(crate) fn find_claude_session_model_in_file(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+fn transcript_session_id_index() -> &'static RwLock<std::collections::HashMap<String, PathBuf>> {
+    static INDEX: OnceLock<RwLock<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
+    INDEX.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn record_claude_session_id_index(path: &Path, session_id: Option<&str>) {
+    let Ok(mut idx) = transcript_session_id_index().write() else {
+        return;
+    };
+    if idx.len() >= 16_000 {
+        idx.clear();
+    }
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        idx.insert(stem.to_owned(), path.to_path_buf());
+    }
+    if let Some(sid) = session_id {
+        idx.insert(
+            sid.trim_start_matches("claude_").to_owned(),
+            path.to_path_buf(),
+        );
+    }
+}
+
+pub(crate) fn cached_claude_session_path(raw_id: &str) -> Option<PathBuf> {
+    let guard = transcript_metadata_cache().read().ok()?;
+    if let Ok(idx) = transcript_session_id_index().read()
+        && let Some(path) = idx.get(raw_id)
+        && guard
+            .get(path.as_path())
+            .is_some_and(|s| s.matches_session_id(path, raw_id))
+    {
+        return Some(path.clone());
+    }
+    guard
+        .iter()
+        .find(|(path, state)| state.matches_session_id(path, raw_id))
+        .map(|(path, _)| path.clone())
+}
+
+pub(crate) fn cached_claude_context_usage(raw_id: &str) -> Option<ContextUsage> {
+    let guard = transcript_metadata_cache().read().ok()?;
+    if let Ok(idx) = transcript_session_id_index().read()
+        && let Some(path) = idx.get(raw_id)
+        && let Some(state) = guard.get(path.as_path())
+        && state.context_used_tokens > 0
+        && state.matches_session_id(path, raw_id)
+    {
+        let window = state.resolved_context_window();
+        return Some(ContextUsage {
+            used: state.context_used_tokens,
+            window: (window > 0).then_some(window),
+        });
+    }
+    let (_, state) = guard.iter().find(|(path, state)| {
+        state.context_used_tokens > 0 && state.matches_session_id(path, raw_id)
+    })?;
+    let window = state.resolved_context_window();
+    Some(ContextUsage {
+        used: state.context_used_tokens,
+        window: (window > 0).then_some(window),
+    })
 }

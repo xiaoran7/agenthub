@@ -46,6 +46,17 @@ pub trait NativeTransport {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, NativeError>;
     fn respond(&mut self, id: Value, result: Value) -> Result<(), NativeError>;
     fn drain(&mut self) -> Result<Vec<Value>, NativeError>;
+    fn codex_is_shared(&self) -> bool {
+        false
+    }
+    fn take_codex_transport_loss(&mut self) -> bool {
+        false
+    }
+    fn reclaim_idle_codex(&mut self, _now: Instant, _timeout: Duration) {}
+    fn persist_empty_codex_thread(&mut self, _thread_id: &str) -> bool {
+        false
+    }
+    fn reconcile_native_id(&mut self, _previous: &str, _confirmed: Option<&str>) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +170,7 @@ pub enum RemoteAction {
         archived: bool,
     },
     ReleaseControl,
+    DetachSession,
     Interrupt,
 }
 

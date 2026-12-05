@@ -481,10 +481,25 @@ export class InMemoryAccountStore implements AccountStore {
         ),
       };
     }
-    for (const reset of this.#state.passwordResets.values()) {
-      if (reset.userId === input.userId && reset.consumedAt === undefined) {
-        reset.consumedAt = input.createdAt;
-      }
+    const hourWindowStartMs = Date.parse(input.createdAt) - 3_600_000;
+    const recentHour = [...this.#state.passwordResets.values()]
+      .filter(
+        (reset) =>
+          reset.userId === input.userId &&
+          Date.parse(reset.createdAt) > hourWindowStartMs,
+      )
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    if (recentHour.length >= 5) {
+      const oldestMs = Date.parse(recentHour[0]!.createdAt);
+      return {
+        allowed: false,
+        retry_after_seconds: Math.max(
+          1,
+          Math.ceil(
+            (oldestMs + 3_600_000 - Date.parse(input.createdAt)) / 1_000,
+          ),
+        ),
+      };
     }
     this.#state.passwordResets.set(input.digest, {
       userId: input.userId,

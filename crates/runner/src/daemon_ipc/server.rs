@@ -1,4 +1,32 @@
 use super::*;
+use std::sync::atomic::AtomicUsize;
+
+pub(crate) const MAX_ACTIVE_IPC_SUBSCRIPTIONS: usize = 24;
+
+struct SubscriptionPermit<'a>(&'a AtomicUsize);
+
+impl<'a> SubscriptionPermit<'a> {
+    fn try_acquire(counter: &'a AtomicUsize) -> Option<Self> {
+        loop {
+            let current = counter.load(Ordering::Acquire);
+            if current >= MAX_ACTIVE_IPC_SUBSCRIPTIONS {
+                return None;
+            }
+            if counter
+                .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(Self(counter));
+            }
+        }
+    }
+}
+
+impl Drop for SubscriptionPermit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub fn serve(
     endpoint: &str,
@@ -21,6 +49,7 @@ pub(crate) fn serve_connection<S>(
     mut stream: S,
     handler: Arc<dyn DaemonRequestHandler>,
     stopped: Arc<AtomicBool>,
+    active_subscriptions: &AtomicUsize,
 ) -> Result<()>
 where
     S: Read + Write,
@@ -37,6 +66,14 @@ where
             continue;
         }
         if let DaemonRequest::Subscribe { after_cursor } = request.request {
+            let Some(_subscription_permit) = SubscriptionPermit::try_acquire(active_subscriptions)
+            else {
+                write_frame(
+                    &mut stream,
+                    &DaemonResponseEnvelope::error(request.request_id, "too_many_subscriptions"),
+                )?;
+                return Ok(());
+            };
             let request_id = request.request_id;
             let initial = handler.handle(DaemonRequest::GetEvents {
                 after_cursor,

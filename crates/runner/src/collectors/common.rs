@@ -1,9 +1,9 @@
 use std::{
     env, fs,
-    io::{BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{OnceLock, RwLock, atomic::Ordering},
-    time::{Duration, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 use chrono::DateTime;
@@ -135,11 +135,6 @@ pub(crate) fn forget_store_snapshots() {
     STORE_CHANGED.store(true, Ordering::Release);
 }
 
-pub(crate) fn file_modified_ago(path: &Path) -> Option<Duration> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    modified.elapsed().ok()
-}
-
 pub(crate) fn file_modified_millis(path: &Path) -> Option<i64> {
     fs::metadata(path)
         .ok()
@@ -201,6 +196,9 @@ pub(crate) fn read_bounded_json_file(
     if contents.len() as u64 > limit {
         return Ok(None);
     }
+    if contents.starts_with('\u{feff}') {
+        contents.drain(..'\u{feff}'.len_utf8());
+    }
     Ok(Some(contents))
 }
 
@@ -228,7 +226,12 @@ pub(crate) fn read_bounded_json_de<T: serde::de::DeserializeOwned>(
     if length > limit {
         return Ok(None);
     }
-    let reader = BufReader::new(file.take(limit.saturating_add(1)));
+    let mut reader = BufReader::new(file.take(limit.saturating_add(1)));
+    if let Ok(buf) = reader.fill_buf()
+        && buf.starts_with(&[0xEF, 0xBB, 0xBF])
+    {
+        reader.consume(3);
+    }
     Ok(serde_json::from_reader::<_, T>(reader).ok())
 }
 

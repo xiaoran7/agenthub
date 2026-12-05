@@ -38,12 +38,12 @@
         view: "agenthub_view",
         layout: "agenthub_layout",
         sideWidth: "agenthub_side_w",
-        closedGroups: "agenthub_closed_groups",
         customGateway: "agenthub_custom_gateway",
         sideNav: "agenthub_side_nav",
         settingsTab: "agenthub_settings_tab",
         pollMs: "agenthub_poll_ms",
         motion: "agenthub_motion",
+        sessionAgentFilter: "agenthub_session_agent",
       },
     },
     window.AppLayout || {},
@@ -199,9 +199,16 @@ function registerPluginAgentMeta(list) {
       .toLowerCase()
       .trim();
     if (!id) continue;
+    const prev = dynamicPluginMeta.get(id);
+    const installed =
+      item.installed === true ||
+      (item.installed === undefined && item.is_plugin === true) ||
+      Boolean(prev && prev.installed && item.installed !== false);
+    const rawIcon = item.icon_url || item.iconUrl || (prev && prev.iconUrl) || "";
     dynamicPluginMeta.set(id, {
-      name: item.name || id,
-      iconUrl: item.icon_url || "",
+      name: item.displayName || item.display_name || item.name || (prev && prev.name) || id,
+      iconUrl: installed && (rawIcon || item.icon) ? `/api/plugins/icon/${encodeURIComponent(id)}` : rawIcon,
+      installed,
       isPlugin: item.is_plugin !== false,
     });
   }

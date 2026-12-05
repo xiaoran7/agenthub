@@ -13,7 +13,6 @@ use serde::{
     Deserialize,
     de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
-use serde_json::Value;
 
 use super::*;
 
@@ -21,43 +20,50 @@ const MESSAGE_USAGE_WINDOW: usize = 128;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BoundedMessageUsage {
-    pub(crate) settled_prompt_tokens: u64,
+    pub(crate) settled_input_tokens: u64,
     pub(crate) settled_completion_tokens: u64,
     pub(crate) settled_cache_read_tokens: u64,
-    pub(crate) recent: VecDeque<(String, (u64, u64, u64))>,
+    pub(crate) settled_cache_write_tokens: u64,
+    pub(crate) recent: VecDeque<(String, (u64, u64, u64, u64))>,
     pub(crate) request_count: u64,
 }
 
 impl BoundedMessageUsage {
-    pub(crate) fn record(&mut self, key: String, figures: (u64, u64, u64)) {
+    pub(crate) fn record(&mut self, key: String, figures: (u64, u64, u64, u64)) {
         if let Some((_, existing)) = self.recent.iter_mut().rev().find(|(k, _)| *k == key) {
-            if figures != (0, 0, 0) || *existing == (0, 0, 0) {
+            if figures != (0, 0, 0, 0) || *existing == (0, 0, 0, 0) {
                 *existing = figures;
             }
             return;
         }
         self.request_count = self.request_count.saturating_add(1);
         if self.recent.len() >= MESSAGE_USAGE_WINDOW
-            && let Some((_, (prompt, output, cache_read))) = self.recent.pop_front()
+            && let Some((_, (input, output, cache_read, cache_write))) = self.recent.pop_front()
         {
-            self.settled_prompt_tokens = self.settled_prompt_tokens.saturating_add(prompt);
+            self.settled_input_tokens = self.settled_input_tokens.saturating_add(input);
             self.settled_completion_tokens = self.settled_completion_tokens.saturating_add(output);
             self.settled_cache_read_tokens =
                 self.settled_cache_read_tokens.saturating_add(cache_read);
+            self.settled_cache_write_tokens =
+                self.settled_cache_write_tokens.saturating_add(cache_write);
         }
         self.recent.push_back((key, figures));
     }
 
-    pub(crate) fn totals(&self) -> (u64, u64, u64) {
-        let mut prompt = self.settled_prompt_tokens;
+    /// Returns `(input_tokens, prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens)`.
+    pub(crate) fn detailed_totals(&self) -> (u64, u64, u64, u64, u64) {
+        let mut input = self.settled_input_tokens;
         let mut completion = self.settled_completion_tokens;
         let mut cache_read = self.settled_cache_read_tokens;
-        for (_, (p, o, c)) in &self.recent {
-            prompt = prompt.saturating_add(*p);
+        let mut cache_write = self.settled_cache_write_tokens;
+        for (_, (i, o, cr, cw)) in &self.recent {
+            input = input.saturating_add(*i);
             completion = completion.saturating_add(*o);
-            cache_read = cache_read.saturating_add(*c);
+            cache_read = cache_read.saturating_add(*cr);
+            cache_write = cache_write.saturating_add(*cw);
         }
-        (prompt, completion, cache_read)
+        let prompt = input.saturating_add(cache_read).saturating_add(cache_write);
+        (input, prompt, completion, cache_read, cache_write)
     }
 }
 
@@ -77,12 +83,33 @@ pub(crate) fn normalize_claude_model(raw: &str) -> Option<String> {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub(crate) struct ClaudeCacheCreationFields {
+    pub(crate) ephemeral_5m_input_tokens: Option<u64>,
+    pub(crate) ephemeral_1h_input_tokens: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct ClaudeUsageFields {
     pub(crate) input_tokens: Option<u64>,
     pub(crate) output_tokens: Option<u64>,
     pub(crate) cache_read_input_tokens: Option<u64>,
     pub(crate) cache_creation_input_tokens: Option<u64>,
+    pub(crate) cache_creation: Option<ClaudeCacheCreationFields>,
     pub(crate) context_window: Option<u64>,
+}
+
+impl ClaudeUsageFields {
+    pub(crate) fn effective_cache_write(&self) -> u64 {
+        let direct = self.cache_creation_input_tokens.unwrap_or(0);
+        match self.cache_creation.as_ref() {
+            Some(cc) => direct.max(
+                cc.ephemeral_5m_input_tokens
+                    .unwrap_or(0)
+                    .saturating_add(cc.ephemeral_1h_input_tokens.unwrap_or(0)),
+            ),
+            None => direct,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -257,6 +284,8 @@ struct ClaudeTranscriptLine<'a> {
     record_type: Option<Cow<'a, str>>,
     #[serde(borrow)]
     role: Option<Cow<'a, str>>,
+    #[serde(rename = "isMeta")]
+    is_meta: Option<bool>,
     #[serde(rename = "isSidechain")]
     is_sidechain: Option<bool>,
     #[serde(rename = "isApiErrorMessage")]
@@ -283,6 +312,8 @@ struct ClaudeTranscriptLine<'a> {
     timestamp: Option<Cow<'a, str>>,
     #[serde(borrow)]
     title: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    summary: Option<Cow<'a, str>>,
     #[serde(borrow, rename = "aiTitle")]
     ai_title: Option<Cow<'a, str>>,
     #[serde(borrow, rename = "customTitle")]
@@ -294,6 +325,7 @@ struct ClaudeTranscriptLine<'a> {
 /// True when a transcript record is real assistant output rather than a prompt,
 /// a tool result, or provider bookkeeping. Used only to decide whether a
 /// session is worth listing; the record body is never retained.
+#[cfg(test)]
 pub(crate) fn is_assistant_output(value: &Value) -> bool {
     let record_type = value
         .get("type")
@@ -362,17 +394,27 @@ pub(crate) struct TranscriptMetaState {
     modified_ms: Option<i64>,
     session_id: Option<String>,
     cwd: Option<String>,
-    title: Option<String>,
+    custom_title: Option<String>,
+    named_title: Option<String>,
+    prompt_title: Option<String>,
+    last_prompt: Option<String>,
     started_at_ms: Option<i64>,
     has_output: bool,
     model: Option<String>,
-    context_used_tokens: u64,
+    pub(crate) context_used_tokens: u64,
     explicit_context_window: Option<u64>,
     usage: BoundedMessageUsage,
     desktop: bool,
 }
 
 impl TranscriptMetaState {
+    fn resolved_metadata_title(&self) -> Option<String> {
+        self.custom_title
+            .clone()
+            .or_else(|| self.named_title.clone())
+            .or_else(|| self.last_prompt.clone())
+    }
+
     fn materialize(
         &self,
         path: &Path,
@@ -383,18 +425,30 @@ impl TranscriptMetaState {
             .clone()
             .or_else(|| path.file_stem().and_then(|v| v.to_str()).map(str::to_owned))
             .filter(|value| !value.trim().is_empty())?;
-        let (prompt_tokens, completion_tokens, cache_read_tokens) = self.usage.totals();
+        let (input_tokens, prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens) =
+            self.usage.detailed_totals();
+        let title = self.resolved_metadata_title();
+        let prompt_title = self.prompt_title.clone();
+        let has_activity = self.has_output
+            || title.is_some()
+            || prompt_title.is_some()
+            || prompt_tokens > 0
+            || completion_tokens > 0;
         Some(ClaudeTranscriptEntry {
             session_id,
             cwd: self.cwd.clone().unwrap_or_default(),
-            title: self.title.clone(),
+            title,
+            prompt_title,
             started_at_ms: self.started_at_ms,
             last_activity_at_ms,
             has_output: self.has_output,
+            has_activity,
             model: self.model.clone(),
+            input_tokens,
             prompt_tokens,
             completion_tokens,
             cache_read_tokens,
+            cache_write_tokens,
             context_used_tokens: self.context_used_tokens,
             context_window_tokens: self.resolved_context_window(),
             request_count: self.usage.request_count,
@@ -402,13 +456,13 @@ impl TranscriptMetaState {
         })
     }
 
-    fn resolved_context_window(&self) -> u64 {
+    pub(crate) fn resolved_context_window(&self) -> u64 {
         self.explicit_context_window
             .or_else(|| self.model.as_deref().map(claude_context_window))
             .unwrap_or(200_000)
     }
 
-    fn matches_session_id(&self, path: &Path, raw_id: &str) -> bool {
+    pub(crate) fn matches_session_id(&self, path: &Path, raw_id: &str) -> bool {
         self.session_id
             .as_deref()
             .is_some_and(|id| id.trim_start_matches("claude_") == raw_id)
@@ -423,26 +477,6 @@ pub(crate) fn transcript_metadata_cache()
 -> &'static RwLock<BoundedLruCache<PathBuf, TranscriptMetaState>> {
     static CACHE: OnceLock<RwLock<BoundedLruCache<PathBuf, TranscriptMetaState>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(8_000)))
-}
-
-pub(crate) fn cached_claude_session_path(raw_id: &str) -> Option<PathBuf> {
-    let guard = transcript_metadata_cache().read().ok()?;
-    guard
-        .iter()
-        .find(|(path, state)| state.matches_session_id(path, raw_id))
-        .map(|(path, _)| path.clone())
-}
-
-pub(crate) fn cached_claude_context_usage(raw_id: &str) -> Option<ContextUsage> {
-    let guard = transcript_metadata_cache().read().ok()?;
-    let (_, state) = guard.iter().find(|(path, state)| {
-        state.context_used_tokens > 0 && state.matches_session_id(path, raw_id)
-    })?;
-    let window = state.resolved_context_window();
-    Some(ContextUsage {
-        used: state.context_used_tokens,
-        window: (window > 0).then_some(window),
-    })
 }
 
 fn read_incremental_jsonl_line(
@@ -461,7 +495,7 @@ fn read_incremental_jsonl_line(
         if available.is_empty() {
             return Ok((consumed > 0).then_some((consumed, false, oversized)));
         }
-        match available.iter().position(|&b| b == b'\n') {
+        match memchr::memchr(b'\n', available) {
             Some(at) => {
                 if !oversized && buf.len() + at <= MAX_PROTOCOL_LINE_BYTES {
                     buf.extend_from_slice(&available[..at]);
@@ -531,6 +565,7 @@ pub(crate) fn read_claude_transcript_metadata(
     state.modified_ms = last_activity_at_ms;
     let entry = state.materialize(path, last_activity_at_ms);
 
+    super::claude::record_claude_session_id_index(path, state.session_id.as_deref());
     if let Ok(mut guard) = transcript_metadata_cache().write() {
         guard.insert(path.to_path_buf(), state);
     }
@@ -588,12 +623,7 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
         let Ok(record) = serde_json::from_slice::<ClaudeTranscriptLine<'_>>(&raw_line) else {
             continue;
         };
-        if !state.desktop
-            && record
-                .entrypoint
-                .as_deref()
-                .is_some_and(|e| e.starts_with("claude-desktop"))
-        {
+        if !state.desktop && record.entrypoint.as_deref() == Some("claude-desktop") {
             state.desktop = true;
         }
         if let Some(win) = record
@@ -627,7 +657,10 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
         {
             state.model = Some(mid);
         }
-        if record.record_type.as_deref() == Some("assistant") {
+        if record.record_type.as_deref() == Some("assistant")
+            && record.is_api_error_message != Some(true)
+            && record.message.as_ref().and_then(|m| m.model.as_deref()) != Some("<synthetic>")
+        {
             let message_id = record
                 .message
                 .as_ref()
@@ -637,12 +670,12 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
                 let input = usage.input_tokens.unwrap_or(0);
                 let output = usage.output_tokens.unwrap_or(0);
                 let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
-                let cache_write = usage.cache_creation_input_tokens.unwrap_or(0);
+                let cache_write = usage.effective_cache_write();
                 let total_input = input.saturating_add(cache_read).saturating_add(cache_write);
                 if total_input > 0 {
                     state.context_used_tokens = total_input;
                 }
-                let figures = (total_input, output, cache_read);
+                let figures = (input, output, cache_read, cache_write);
                 let key = message_id.map(str::to_owned).unwrap_or_else(|| {
                     format!("line-{}", state.usage.request_count.saturating_add(1))
                 });
@@ -664,7 +697,7 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
                     state.model = Some(m);
                 }
             } else if let Some(id) = message_id {
-                state.usage.record(id.to_owned(), (0, 0, 0));
+                state.usage.record(id.to_owned(), (0, 0, 0, 0));
             }
         }
         if !state.has_output && record_is_assistant_output(&record) {
@@ -676,13 +709,52 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
         if state.cwd.is_none() {
             state.cwd = record.cwd.map(Cow::into_owned);
         }
-        if state.title.is_none() {
-            state.title = record
-                .custom_title
-                .or(record.ai_title)
-                .or(record.title)
-                .or(record.last_prompt)
-                .and_then(|t| metadata_label(&t, MAX_SESSION_TITLE_CHARS));
+        if let Some(ct) = record
+            .custom_title
+            .as_deref()
+            .and_then(|t| metadata_label(t, MAX_SESSION_TITLE_CHARS))
+        {
+            state.custom_title = Some(ct);
+        }
+        if let Some(ai) = record
+            .ai_title
+            .as_deref()
+            .or(record.title.as_deref())
+            .and_then(|t| metadata_label(t, MAX_SESSION_TITLE_CHARS))
+        {
+            state.named_title = Some(ai);
+        } else if state.named_title.is_none()
+            && let Some(sum) = record
+                .summary
+                .as_deref()
+                .and_then(|t| metadata_label(t, MAX_SESSION_TITLE_CHARS))
+        {
+            state.named_title = Some(sum);
+        }
+        if state.prompt_title.is_none()
+            && record.record_type.as_deref() == Some("user")
+            && record.is_meta != Some(true)
+            && record.is_sidechain != Some(true)
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw_line)
+        {
+            state.prompt_title = val
+                .pointer("/message/content")
+                .or_else(|| val.get("content"))
+                .and_then(|c| match c {
+                    serde_json::Value::String(s) => local_prompt_title(s),
+                    serde_json::Value::Array(arr) => arr.iter().find_map(|b| {
+                        (b.get("type").and_then(serde_json::Value::as_str) == Some("text"))
+                            .then(|| b.get("text").and_then(serde_json::Value::as_str))
+                            .flatten()
+                            .and_then(local_prompt_title)
+                    }),
+                    _ => None,
+                });
+        }
+        if let Some(lp) = record.last_prompt.as_deref().and_then(|t| {
+            local_prompt_title(t).or_else(|| metadata_label(t, MAX_SESSION_TITLE_CHARS))
+        }) {
+            state.last_prompt = Some(lp);
         }
         if let Some(timestamp) = record.timestamp.as_deref() {
             let parsed = DateTime::parse_from_rfc3339(timestamp)

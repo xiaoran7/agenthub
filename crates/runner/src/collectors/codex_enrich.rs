@@ -11,12 +11,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    BoundedLruCache, LocalSessionContext,
     codex::{
-        discover_codex_state_database, load_codex_history_counts, load_magpie_codex_stats,
-        millis_expression, optional_column,
+        discover_codex_state_database, load_codex_history_counts, millis_expression,
+        optional_column,
     },
-    codex_context::apply_codex_rollout_context_cached,
+    codex_rollout::{
+        clear_codex_rollout_caches, discover_codex_rollout_index, load_codex_session_index,
+        read_codex_rollout_summary_cached, resolve_codex_rollout_path,
+        should_defer_large_zst_rollout,
+    },
     home_dir, local_prompt_title, metadata_label,
 };
 
@@ -34,27 +37,36 @@ pub struct CodexSubagentEntry {
     pub depth: u32,
     pub last_activity_at_ms: i64,
     pub model: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
     pub request_count: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CodexEnrichmentRow {
-    pub id: String,
     pub cwd: String,
     pub title: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub last_activity_at_ms: i64,
+    pub input_tokens: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub total_tokens: u64,
     pub context_used_tokens: u64,
     pub context_window_tokens: u64,
     pub request_count: u64,
+    pub archived: bool,
+    pub from_session_index: bool,
     pub parent_id: Option<String>,
     pub subagent_depth: u32,
     pub subagent_kind: Option<String>,
@@ -69,25 +81,16 @@ struct CachedCodexIndex {
     rows: HashMap<String, CodexEnrichmentRow>,
 }
 
-type RolloutCtxCache = BoundedLruCache<PathBuf, (u64, Option<SystemTime>, LocalSessionContext)>;
-
 fn enrichment_cache() -> &'static RwLock<Option<CachedCodexIndex>> {
     static CACHE: OnceLock<RwLock<Option<CachedCodexIndex>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(None))
-}
-
-pub(crate) fn rollout_ctx_cache() -> &'static RwLock<RolloutCtxCache> {
-    static CACHE: OnceLock<RwLock<RolloutCtxCache>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(2_048)))
 }
 
 pub fn clear_codex_enrichment_cache() {
     if let Ok(mut g) = enrichment_cache().write() {
         *g = None;
     }
-    if let Ok(mut g) = rollout_ctx_cache().write() {
-        g.clear();
-    }
+    clear_codex_rollout_caches();
 }
 
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` or `//?/`).
@@ -258,25 +261,26 @@ pub(crate) fn load_codex_enrichment_from_db(
         .filter(|c| columns.contains(**c))
         .map(|c| format!("NULLIF(TRIM({c}), '')"))
         .collect();
-    let title_expr = if title_parts.is_empty() {
-        "NULL".to_owned()
-    } else {
-        format!("COALESCE({})", title_parts.join(", "))
+    let title_expr = match title_parts.len() {
+        0 => "NULL".to_owned(),
+        1 => title_parts[0].clone(),
+        _ => format!("COALESCE({})", title_parts.join(", ")),
     };
-    let archived_filter = if columns.contains("archived") {
-        " WHERE archived = 0"
+    let archived_expr = if columns.contains("archived") {
+        "COALESCE(archived, 0)"
     } else {
-        ""
+        "0"
     };
 
     let root = database.parent().unwrap_or_else(|| Path::new("."));
-    let magpie_codex = load_magpie_codex_stats();
+    let session_titles = load_codex_session_index(root);
+    let rollout_index = discover_codex_rollout_index(root);
     let history_counts = load_codex_history_counts(&root.join("thread_history_1.sqlite"));
 
     let sql = format!(
         "SELECT id, {cwd_expr}, {created_ms}, {updated_ms}, {recency_ms}, {source_expr}, \
          {parent_expr}, {nick_expr}, {role_expr}, {model_expr}, {effort_expr}, {tokens_expr}, \
-         {rollout_expr}, {title_expr} FROM threads{archived_filter} \
+         {rollout_expr}, {title_expr}, {archived_expr} FROM threads \
          ORDER BY COALESCE({recency_ms}, {updated_ms}, {created_ms}, 0) DESC LIMIT 5000"
     );
     let Ok(mut stmt) = conn.prepare(&sql) else {
@@ -299,6 +303,7 @@ pub(crate) fn load_codex_enrichment_from_db(
             row.get::<_, Option<i64>>(11).unwrap_or_default(),
             row.get::<_, Option<String>>(12).unwrap_or_default(),
             row.get::<_, Option<String>>(13).unwrap_or_default(),
+            row.get::<_, i64>(14).unwrap_or(0) != 0,
         ))
     }) else {
         return HashMap::new();
@@ -324,12 +329,13 @@ pub(crate) fn load_codex_enrichment_from_db(
             tok_opt,
             rollout_opt,
             raw_title_opt,
+            archived,
         ) = r;
-        let cwd = cwd_opt
+        let mut cwd = cwd_opt
             .as_deref()
             .map(strip_windows_verbatim)
             .unwrap_or_default();
-        let last_ms = [r_ms, u_ms, c_ms]
+        let mut last_ms = [r_ms, u_ms, c_ms]
             .into_iter()
             .flatten()
             .map(normalize_codex_timestamp_ms)
@@ -343,80 +349,112 @@ pub(crate) fn load_codex_enrichment_from_db(
             role_opt.as_deref(),
         );
 
-        let mut title = raw_title_opt
-            .as_deref()
-            .and_then(local_prompt_title)
-            .or_else(|| {
-                raw_title_opt
-                    .as_deref()
-                    .and_then(|t| metadata_label(t, 160))
-                    .filter(|t| !t.contains("AGENTS.md instructions"))
-            });
+        let indexed_title = session_titles.get(&id).cloned();
+        let from_session_index = indexed_title.is_some();
+        let mut title = indexed_title.or_else(|| {
+            raw_title_opt
+                .as_deref()
+                .and_then(local_prompt_title)
+                .or_else(|| {
+                    raw_title_opt
+                        .as_deref()
+                        .and_then(|t| metadata_label(t, 160))
+                        .filter(|t| {
+                            !t.contains("AGENTS.md instructions")
+                                && !t.starts_with("# Files mentioned")
+                        })
+                })
+        });
         let mut model = model_opt.and_then(|m| metadata_label(&m, 96));
         let mut effort = effort_opt.and_then(|e| metadata_label(&e, 64));
-        let mut r_in = 0_u64;
+        let mut r_uncached_in = 0_u64;
+        let mut r_prompt = 0_u64;
         let mut r_out = 0_u64;
         let mut r_cr = 0_u64;
-        let mut r_total = 0_u64;
+        let mut r_cw = 0_u64;
+        let mut r_net = 0_u64;
+        let mut r_reqs = 0_u64;
         let mut ctx_used = 0_u64;
         let mut ctx_win = 0_u64;
 
-        if let Some(ref rp) = rollout_opt {
-            let clean_rp = strip_windows_verbatim(rp);
-            if let Some(ctx) = apply_codex_rollout_context_cached(root, Path::new(&clean_rp)) {
-                if title.is_none() {
-                    title = ctx.title;
-                }
-                if ctx.model.is_some() {
-                    model = ctx.model;
-                }
-                if ctx.reasoning_effort.is_some() {
-                    effort = ctx.reasoning_effort;
-                }
-                r_in = ctx.input_tokens.unwrap_or(0);
-                r_out = ctx.output_tokens.unwrap_or(0);
-                r_cr = ctx.cache_read_tokens.unwrap_or(0);
-                r_total = ctx.session_total_tokens.unwrap_or(0);
-                ctx_used = ctx.context_used_tokens.unwrap_or(0);
-                ctx_win = ctx.context_window_tokens.unwrap_or(0);
+        if let Some(resolved_rp) =
+            resolve_codex_rollout_path(root, rollout_opt.as_deref(), &id, &rollout_index)
+            && !should_defer_large_zst_rollout(
+                &resolved_rp,
+                !cwd.is_empty(),
+                model.is_some(),
+                title.is_some(),
+                db_tokens > 0,
+                archived,
+            )
+            && let Some(sum) = read_codex_rollout_summary_cached(&resolved_rp)
+        {
+            if cwd.is_empty()
+                && let Some(rcwd) = sum.cwd
+            {
+                cwd = rcwd;
             }
+            if sum.last_event_at_ms > last_ms {
+                last_ms = sum.last_event_at_ms;
+            } else if last_ms == 0 && sum.last_activity_at_ms > 0 {
+                last_ms = sum.last_activity_at_ms;
+            }
+            if title.is_none() {
+                title = sum.title;
+            }
+            if sum.model.is_some() {
+                model = sum.model;
+            }
+            if sum.reasoning_effort.is_some() {
+                effort = sum.reasoning_effort;
+            }
+            r_uncached_in = sum.input_tokens;
+            r_prompt = sum.prompt_tokens;
+            r_out = sum.completion_tokens;
+            r_cr = sum.cache_read_tokens;
+            r_cw = sum.cache_write_tokens;
+            r_net = sum.net_total_tokens;
+            r_reqs = sum.request_count;
+            ctx_used = sum.context_used_tokens;
+            ctx_win = sum.context_window_tokens;
         }
 
         let base_reqs = history_counts.get(&id).copied().unwrap_or(1).max(1);
-        let (tt, pt, ct, cr, reqs) =
-            if let Some(&(m_pt, m_ct, m_cr, m_reqs)) = magpie_codex.get(&id) {
-                let tot = db_tokens.max(r_total).max(m_pt.saturating_add(m_ct));
-                (tot, m_pt, m_ct, m_cr.max(r_cr), m_reqs.max(base_reqs))
-            } else if r_total > 0 || r_in > 0 || r_out > 0 {
-                let tot = db_tokens.max(r_total).max(r_in.saturating_add(r_out));
-                let prompt = if tot > r_in.saturating_add(r_out) {
-                    tot.saturating_sub(r_out)
-                } else {
-                    r_in
-                };
-                (tot, prompt, r_out, r_cr, base_reqs)
-            } else if db_tokens > 0 {
-                (db_tokens, db_tokens, 0, 0, base_reqs)
-            } else {
-                (0, 0, 0, 0, base_reqs)
-            };
+        let (in_tok, pt, ct, cr, cw, tt, reqs) = if r_prompt > 0 || r_out > 0 || r_cr > 0 {
+            (
+                r_uncached_in,
+                r_prompt,
+                r_out,
+                r_cr,
+                r_cw,
+                r_net,
+                r_reqs.max(base_reqs),
+            )
+        } else if db_tokens > 0 {
+            (db_tokens, db_tokens, 0, 0, 0, db_tokens, base_reqs)
+        } else {
+            (0, 0, 0, 0, 0, 0, base_reqs)
+        };
 
         out.insert(
-            id.clone(),
+            id,
             CodexEnrichmentRow {
-                id,
                 cwd,
                 title,
                 model,
                 reasoning_effort: effort,
                 last_activity_at_ms: last_ms,
+                input_tokens: in_tok,
                 prompt_tokens: pt,
                 completion_tokens: ct,
                 cache_read_tokens: cr,
+                cache_write_tokens: cw,
                 total_tokens: tt,
                 context_used_tokens: ctx_used,
                 context_window_tokens: ctx_win,
                 request_count: reqs,
+                archived,
+                from_session_index,
                 parent_id: sub_meta.as_ref().map(|(p, _, _)| p.clone()),
                 subagent_depth: sub_meta.as_ref().map(|(_, d, _)| *d).unwrap_or(0),
                 subagent_kind: sub_meta.map(|(_, _, k)| k),
@@ -424,6 +462,7 @@ pub(crate) fn load_codex_enrichment_from_db(
         );
     }
 
+    super::codex_rollout::catalog_cache::flush();
     if let Ok(mut guard) = enrichment_cache().write() {
         *guard = Some(CachedCodexIndex {
             db_path: database.to_path_buf(),
@@ -503,9 +542,12 @@ pub(crate) fn enrich_codex_thread_items_with_index(
                     depth: row.subagent_depth.max(1),
                     last_activity_at_ms: row.last_activity_at_ms,
                     model: row.model.clone(),
+                    input_tokens: row.input_tokens,
                     prompt_tokens: row.prompt_tokens,
                     completion_tokens: row.completion_tokens,
                     cache_read_tokens: row.cache_read_tokens,
+                    cache_write_tokens: row.cache_write_tokens,
+                    total_tokens: row.total_tokens,
                     request_count: row.request_count,
                 });
         }
@@ -564,9 +606,12 @@ pub(crate) fn enrich_codex_thread_items_with_index(
                     depth,
                     last_activity_at_ms: normalize_codex_timestamp_ms(raw_ts),
                     model: item.get("model").and_then(Value::as_str).map(str::to_owned),
+                    input_tokens: 0,
                     prompt_tokens: 0,
                     completion_tokens: 0,
                     cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    total_tokens: 0,
                     request_count: 1,
                 });
         }
@@ -648,18 +693,25 @@ pub(crate) fn enrich_codex_thread_items_with_index(
                 .get("name")
                 .or_else(|| item.get("title"))
                 .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty() && !s.contains("AGENTS.md instructions"));
-            if existing_name.is_none()
+                .filter(|s| {
+                    !s.trim().is_empty()
+                        && !s.contains("AGENTS.md instructions")
+                        && !s.starts_with("# Files mentioned")
+                });
+            if (row.from_session_index || existing_name.is_none())
                 && let Some(ref t) = row.title
             {
                 item["title"] = json!(t);
                 item["name"] = json!(t);
             }
-            if row.total_tokens > 0 {
+            item["archived"] = json!(row.archived);
+            if row.total_tokens > 0 || row.prompt_tokens > 0 || row.cache_read_tokens > 0 {
+                item["input_tokens"] = json!(row.input_tokens);
                 item["total_tokens"] = json!(row.total_tokens);
                 item["prompt_tokens"] = json!(row.prompt_tokens);
                 item["completion_tokens"] = json!(row.completion_tokens);
                 item["cache_read_tokens"] = json!(row.cache_read_tokens);
+                item["cache_write_tokens"] = json!(row.cache_write_tokens);
             }
             if row.context_used_tokens > 0 {
                 item["context_used_tokens"] = json!(row.context_used_tokens);
@@ -687,13 +739,54 @@ pub(crate) fn enrich_codex_thread_items_with_index(
             }
         }
 
-        if last_ms > 0 {
-            item["last_activity_at_ms"] = json!(last_ms);
-        }
-
         if let Some(mut subs) = subs_by_root.remove(&id) {
             subs.sort_by_key(|s| s.last_activity_at_ms);
+            let mut sub_in: u64 = 0;
+            let mut sub_pt: u64 = 0;
+            let mut sub_ct: u64 = 0;
+            let mut sub_cr: u64 = 0;
+            let mut sub_cw: u64 = 0;
+            let mut sub_tt: u64 = 0;
+            let mut sub_reqs: u64 = 0;
+            for sub in &subs {
+                sub_in = sub_in.saturating_add(sub.input_tokens);
+                sub_pt = sub_pt.saturating_add(sub.prompt_tokens);
+                sub_ct = sub_ct.saturating_add(sub.completion_tokens);
+                sub_cr = sub_cr.saturating_add(sub.cache_read_tokens);
+                sub_cw = sub_cw.saturating_add(sub.cache_write_tokens);
+                sub_tt = sub_tt.saturating_add(sub.total_tokens);
+                sub_reqs = sub_reqs.saturating_add(sub.request_count);
+                if sub.last_activity_at_ms > last_ms {
+                    last_ms = sub.last_activity_at_ms;
+                }
+            }
+            if sub_tt > 0 || sub_pt > 0 || sub_cr > 0 {
+                for (key, delta) in [
+                    ("input_tokens", sub_in),
+                    ("prompt_tokens", sub_pt),
+                    ("completion_tokens", sub_ct),
+                    ("cache_read_tokens", sub_cr),
+                    ("cache_write_tokens", sub_cw),
+                    ("total_tokens", sub_tt),
+                ] {
+                    let base = item.get(key).and_then(Value::as_u64).unwrap_or(0);
+                    item[key] = json!(base.saturating_add(delta));
+                }
+            }
+            if sub_reqs > 0 {
+                let base_reqs = item
+                    .get("request_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                let merged_reqs = base_reqs.saturating_add(sub_reqs);
+                item["request_count"] = json!(merged_reqs);
+                item["calls"] = json!(merged_reqs);
+            }
             item["subagents"] = json!(subs);
+        }
+
+        if last_ms > 0 {
+            item["last_activity_at_ms"] = json!(last_ms);
         }
     }
 

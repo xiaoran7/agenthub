@@ -1,6 +1,5 @@
 package com.agentplatform.mobile.data
 
-import java.net.URI
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -126,6 +125,7 @@ data class DiscoveryCandidate(
     val totalTokens: Long?,
     val lastActivityAtMs: Long?,
     val resumable: Boolean,
+    val executionState: ExecutionState = ExecutionState.IDLE,
     /** Context window the Host measured, never an estimate. */
     val contextWindowTokens: Long? = null,
     /** Tokens already spent in this conversation, as the Host counted them. */
@@ -239,6 +239,7 @@ data class HostHello(
     val pendingApprovalsList: List<PendingApproval> = emptyList(),
     val pendingQuestionsList: List<PendingQuestion> = emptyList(),
     val plugins: List<AgentPlugin> = emptyList(),
+    val availableAgents: List<AvailableAgent> = emptyList(),
 ) {
     companion object {
         val Empty = HostHello(
@@ -261,6 +262,8 @@ data class HostHello(
             val approvalsList = approvalsArr.objects().map(PendingApproval::parse)
             val questionsList = questionsArr.objects().map(PendingQuestion::parse)
             val pluginsList = json.optJSONArray("plugins").objects().mapNotNull(AgentPlugin::parse)
+            val availableAgentsList =
+                json.optJSONArray("available_agents").objects().mapNotNull(AvailableAgent::parse)
             return HostHello(
                 hostGeneration = json.optStringOrEmpty("host_generation"),
                 deviceName = json.optNullableString("device_name")?.trim()?.takeIf { it.isNotEmpty() },
@@ -280,6 +283,10 @@ data class HostHello(
                         totalTokens = candidate.optLongOrNull("total_tokens"),
                         lastActivityAtMs = candidate.optLongOrNull("last_activity_at_ms"),
                         resumable = candidate.optBoolean("resumable", true),
+                        executionState =
+                            candidate.optNullableString("execution_state")
+                                ?.let(ExecutionState::fromWire)
+                                ?: ExecutionState.IDLE,
                         contextWindowTokens = candidate.optLongOrNull("context_window_tokens"),
                         contextUsedTokens = candidate.optLongOrNull("context_used_tokens"),
                         promptTokens = candidate.optLongOrNull("prompt_tokens"),
@@ -294,6 +301,7 @@ data class HostHello(
                 pendingApprovalsList = approvalsList,
                 pendingQuestionsList = questionsList,
                 plugins = pluginsList,
+                availableAgents = availableAgentsList,
             )
         }
     }
@@ -318,6 +326,8 @@ fun mergeHostHello(fresh: HostHello?, cachedFull: HostHello?): HostHello? {
         models = if (!fresh.models.isEmpty) fresh.models else cachedFull.models,
         candidates = if (fresh.candidates.isNotEmpty()) fresh.candidates else cachedFull.candidates,
         plugins = if (fresh.plugins.isNotEmpty()) fresh.plugins else cachedFull.plugins,
+        availableAgents =
+            if (fresh.availableAgents.isNotEmpty()) fresh.availableAgents else cachedFull.availableAgents,
     )
 }
 
@@ -466,6 +476,9 @@ data class HostDevice(
     val revoked: Boolean,
     val hello: HostHello?,
     val codexSessionControl: Boolean = false,
+    val universalPreview: Boolean = false,
+    val remoteFs: Boolean = false,
+    val sessionRelease: Boolean = false,
 ) {
     val hostGeneration: String
         get() = hello?.hostGeneration.orEmpty()
@@ -490,6 +503,9 @@ data class HostDevice(
                 revoked = json.optBoolean("revoked"),
                 hello = HostHello.parse(json.optJSONObject("hello")),
                 codexSessionControl = json.optBoolean("codex_session_control"),
+                universalPreview = json.optBoolean("universal_preview"),
+                remoteFs = json.optBoolean("remote_fs"),
+                sessionRelease = json.optBoolean("session_release"),
             )
         }
     }
@@ -616,9 +632,8 @@ class RemoteCommandRecord(
  * `GET /v3/remote/sessions/:runner/:hub`.
  *
  * `resumeTranscript` / `resumeApprovals` point at the newest history snapshot
- * and the newest frame carrying pending approvals. A fresh reader starts after
- * whichever is earlier, so a long session is not replayed from cursor zero and
- * neither the history nor the approvals are lost.
+ * and the newest frame carrying pending approvals. A fresh reader can start
+ * just before the earlier checkpoint when both are present.
  */
 data class SessionDetail(
     val binding: RemoteBinding?,
@@ -626,18 +641,15 @@ data class SessionDetail(
     val resumeTranscript: Long?,
     val resumeApprovals: Long?,
     val commands: List<RemoteCommandRecord>,
+    val provider: String? = null,
+    val replayEpoch: String? = null,
 ) {
     /** Cursor a new reader should start after, or null to read everything. */
     val resumeAfter: Long?
         get() {
-            val transcript = resumeTranscript
-            val approvals = resumeApprovals
-            return when {
-                transcript == null && approvals == null -> null
-                transcript == null -> approvals
-                approvals == null -> transcript
-                else -> minOf(transcript, approvals)
-            }
+            val transcript = resumeTranscript?.takeIf { it > 0 } ?: return null
+            val approvals = resumeApprovals?.takeIf { it > 0 } ?: return null
+            return minOf(transcript, approvals)
         }
 
     companion object {
@@ -650,6 +662,8 @@ data class SessionDetail(
                 resumeTranscript = resume?.optLongOrNull("transcript"),
                 resumeApprovals = resume?.optLongOrNull("approvals"),
                 commands = json.optJSONArray("commands").objects().map(RemoteCommandRecord::parse),
+                provider = json.optNullableString("provider"),
+                replayEpoch = json.optNullableString("replay_epoch"),
             )
         }
     }
@@ -686,99 +700,4 @@ data class AccountView(
     }
 }
 
-/**
- * Where this phone points and how it proves who it is.
- *
- * Two credential shapes are accepted because the Gateway accepts two: an
- * account session cookie (normal self-hosted deployment) and a bearer access
- * token (single-owner deployment with `AGENT_PLATFORM_ACCESS_TOKEN`). The
- * loopback development header is deliberately the last resort and never
- * leaves a local address.
- */
-data class AppConfig(
-    val gatewayBase: String,
-    val accessToken: String = "",
-    val developmentUserId: String = "",
-    /** Raw `name=value` pair of the account session cookie. */
-    val sessionCookie: String = "",
-) {
-    fun normalized(): AppConfig =
-        copy(
-            gatewayBase = gatewayBase.trim().trimEnd('/'),
-            accessToken = accessToken.trim(),
-            developmentUserId = developmentUserId.trim(),
-            sessionCookie = sessionCookie.trim(),
-        )
-
-    val hasCredential: Boolean
-        get() = normalized().let {
-            it.accessToken.isNotBlank() || it.sessionCookie.isNotBlank()
-        }
-
-    /**
-     * Everything wrong with the address alone, ignoring whether a credential
-     * is attached yet.
-     *
-     * Sign-in has to run this check and not [validationError]: a first launch
-     * has no cookie to show, and demanding one before the login request is
-     * sent would make password sign-in impossible on any real deployment.
-     */
-    fun gatewayError(): String? {
-        val normalized = normalized()
-        val uri =
-            runCatching { URI(normalized.gatewayBase) }.getOrNull()
-                ?: return "Gateway 地址格式无效"
-        val host = uri.host?.lowercase() ?: return "Gateway 地址缺少主机名"
-        val loopback = isLoopbackUriHost(host)
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "https" && !(scheme == "http" && loopback)) {
-            return "远程 Gateway 必须使用 HTTPS"
-        }
-        if (uri.userInfo != null || uri.query != null || uri.fragment != null) {
-            return "Gateway 地址不能包含凭据、查询参数或片段"
-        }
-        return null
-    }
-
-    fun validationError(): String? {
-        val normalized = normalized()
-        gatewayError()?.let { return it }
-        val host = runCatching { URI(normalized.gatewayBase) }.getOrNull()?.host?.lowercase().orEmpty()
-        val loopback = isLoopbackUriHost(host)
-        if (!loopback && !hasCredential) {
-            return "生产 Gateway 必须登录账号或填写访问令牌"
-        }
-        if (loopback && !hasCredential && normalized.developmentUserId.isBlank()) {
-            return "请登录账号或填写访问令牌；本机开发模式可填写开发用户"
-        }
-        if (normalized.accessToken.any { it.isISOControl() }) {
-            return "访问令牌包含非法控制字符"
-        }
-        if (normalized.sessionCookie.any { it.isISOControl() || it == '\n' }) {
-            return "登录凭据格式无效"
-        }
-        if (normalized.developmentUserId.length > 128) {
-            return "开发用户标识过长"
-        }
-        if (normalized.developmentUserId.any { it.isISOControl() }) {
-            return "开发用户标识包含非法控制字符"
-        }
-        return null
-    }
-
-    companion object {
-        internal fun isLoopbackUriHost(rawHost: String?): Boolean {
-            val host = rawHost?.lowercase()?.trim() ?: return false
-            return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
-        }
-
-        val LocalDevelopment =
-            AppConfig(
-                gatewayBase = "http://127.0.0.1:3001",
-                accessToken = "",
-                developmentUserId = "local-user",
-            )
-    }
-}
-
-// JSON helpers live in JsonHelpers.kt
+// AppConfig lives in AppConfig.kt; JSON helpers live in JsonHelpers.kt

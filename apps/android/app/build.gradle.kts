@@ -12,8 +12,8 @@ android {
         applicationId = "com.agentplatform.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 147
-        versionName = "2.8.10"
+        versionCode = 176
+        versionName = "2.8.39"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

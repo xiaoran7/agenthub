@@ -63,7 +63,7 @@
 }
 .cds-select-menu {
   position: fixed;
-  z-index: 1200;
+  z-index: 1300;
   max-height: 320px;
   display: flex;
   flex-direction: column;
@@ -88,7 +88,7 @@
 .cds-select-sheet-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1199;
+  z-index: 1299;
   background: rgba(0, 0, 0, 0.44);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
@@ -237,7 +237,7 @@
   padding: 0 4px;
   border-radius: 999px;
   background: var(--remote-terracotta);
-  color: #ffffff;
+  color: var(--cds-on-clay, #ffffff);
   font-size: 10.5px;
   font-weight: 700;
   line-height: 18px;
@@ -250,7 +250,7 @@
   gap: 8px;
   padding: 7px 12px;
   background: var(--remote-terracotta-soft);
-  border-bottom: 1px solid rgba(217, 119, 87, 0.24);
+  border-bottom: 1px solid color-mix(in srgb, var(--cds-clay) 24%, transparent);
   flex-shrink: 0;
 }
 .remote-mobile-attention-dot {
@@ -334,9 +334,17 @@
 /* 平板竖屏与紧凑分栏适配 (701px ~ 1024px，如 iPad 768x1024 / 桌面半屏分栏) */
 @media (min-width: 701px) and (max-width: 1024px) {
   .remote-sidebar:not(.collapsed) {
-    width: clamp(236px, 31vw, 280px) !important;
-    min-width: clamp(236px, 31vw, 280px) !important;
-    max-width: clamp(236px, 31vw, 280px) !important;
+    width: clamp(248px, 31vw, 280px) !important;
+    min-width: clamp(248px, 31vw, 280px) !important;
+    max-width: clamp(248px, 31vw, 280px) !important;
+  }
+
+  .remote-account-btn {
+    padding: 4px 7px !important;
+  }
+
+  .remote-account-btn span {
+    display: none;
   }
 
   .remote-main > header {
@@ -612,9 +620,9 @@
   cursor: default;
 }
 .cds-confirm-primary {
-  background: var(--cds-clay, #d97757);
+  background: var(--cds-clay, var(--remote-terracotta));
   border-color: transparent;
-  color: #fff;
+  color: var(--cds-on-clay, #ffffff);
 }
 .cds-confirm-primary:hover:not(:disabled) {
   background: var(--cds-clay-hover, #cc5a36);

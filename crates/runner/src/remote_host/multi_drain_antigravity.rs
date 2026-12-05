@@ -1,5 +1,14 @@
 use super::*;
 
+fn antigravity_item_id(base: &str, turn_id: &str) -> String {
+    let trimmed = turn_id.trim();
+    if trimmed.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}:{trimmed}")
+    }
+}
+
 fn truncate_utf8_bytes(text: &mut String, max_bytes: usize) {
     if text.len() <= max_bytes {
         return;
@@ -75,7 +84,7 @@ impl MultiProviderTransport {
                         "params": {
                             "threadId": session_id,
                             "turnId": turn_id,
-                            "itemId": "antigravity_reason",
+                            "itemId": antigravity_item_id("antigravity_reason", turn_id),
                             "delta": thinking
                         }
                     }));
@@ -96,7 +105,7 @@ impl MultiProviderTransport {
                         "params": {
                             "threadId": session_id,
                             "turnId": turn_id,
-                            "itemId": "antigravity_msg",
+                            "itemId": antigravity_item_id("antigravity_msg", turn_id),
                             "delta": delta
                         }
                     }));
@@ -114,7 +123,7 @@ impl MultiProviderTransport {
                         "params": {
                             "threadId": session_id,
                             "turnId": turn_id,
-                            "itemId": "antigravity_msg",
+                            "itemId": antigravity_item_id("antigravity_msg", turn_id),
                             "delta": full_text
                         }
                     }));
@@ -328,7 +337,7 @@ impl MultiProviderTransport {
                         "params": {
                             "threadId": session_id,
                             "turnId": turn_id,
-                            "itemId": "antigravity_msg",
+                            "itemId": antigravity_item_id("antigravity_msg", turn_id),
                             "delta": &result_text
                         }
                     }));
@@ -403,7 +412,6 @@ impl MultiProviderTransport {
                 .unwrap_or_default();
             match drained {
                 Ok(msgs) => {
-                    let mut promoted_real: Option<String> = None;
                     for msg in msgs {
                         if self.normalize_antigravity_stream_msg(
                             &session_id,
@@ -413,25 +421,16 @@ impl MultiProviderTransport {
                             messages,
                         ) {
                             completed_sids.push(session_id.clone());
-                            if let Some(last) = messages.last_mut() {
-                                if last["params"].get("realSessionId").is_none()
-                                    && let Some(ref real) = fallback_real
-                                {
-                                    last["params"]["realSessionId"] = json!(real);
-                                }
-                                if let Some(real) =
-                                    last["params"].get("realSessionId").and_then(Value::as_str)
-                                {
-                                    promoted_real = Some(real.to_string());
-                                }
+                            if let Some(last) = messages.last_mut()
+                                && last["params"].get("realSessionId").is_none()
+                                && let Some(ref real) = fallback_real
+                            {
+                                last["params"]["realSessionId"] = json!(real);
                             }
                         }
                     }
-                    if let Some(ref real) = promoted_real {
-                        self.promote_antigravity_real_session_id(&session_id, real);
-                    }
                     if is_dead {
-                        dead_sids.push(promoted_real.unwrap_or(session_id));
+                        dead_sids.push(session_id);
                     }
                 }
                 Err(err) => {
@@ -524,30 +523,38 @@ impl MultiProviderTransport {
         }
     }
 
-    pub(crate) fn promote_antigravity_real_session_id(&mut self, temp_sid: &str, real_sid: &str) {
-        let clean_real = real_sid.trim();
-        if clean_real.is_empty() || clean_real == temp_sid {
+    pub(crate) fn reconcile_antigravity_native_id(
+        &mut self,
+        previous: &str,
+        confirmed: Option<&str>,
+    ) {
+        let previous_raw = previous.strip_prefix("antigravity_").unwrap_or(previous);
+        let session = self.antigravity_sessions.remove(previous);
+        let cwd = self.antigravity_cached_cwds.remove(previous);
+        let model = self.antigravity_cached_models.remove(previous);
+        self.antigravity_cached_cwds.remove(previous_raw);
+        self.antigravity_cached_models.remove(previous_raw);
+        let Some(confirmed) = confirmed else {
+            self.antigravity_pending_requests
+                .retain_values(|owner| owner != previous);
             return;
-        }
-        let raw_real = clean_real
-            .strip_prefix("antigravity_")
-            .unwrap_or(clean_real);
-        self.antigravity_known_real_ids
-            .insert(clean_real.to_string());
+        };
+        let raw_real = confirmed.strip_prefix("antigravity_").unwrap_or(confirmed);
+        self.antigravity_known_real_ids.insert(confirmed.to_owned());
         self.antigravity_known_real_ids.insert(raw_real.to_string());
-        if let Some(session) = self.antigravity_sessions.remove(temp_sid) {
+        if let Some(session) = session {
             self.antigravity_sessions
-                .insert(clean_real.to_string(), session);
+                .insert(confirmed.to_owned(), session);
         }
-        if let Some(cwd) = self.antigravity_cached_cwds.get(temp_sid).cloned() {
+        if let Some(cwd) = cwd {
             self.antigravity_cached_cwds
-                .insert(clean_real.to_string(), cwd.clone());
+                .insert(confirmed.to_owned(), cwd.clone());
             self.antigravity_cached_cwds
                 .insert(raw_real.to_string(), cwd);
         }
-        if let Some(model) = self.antigravity_cached_models.get(temp_sid).cloned() {
+        if let Some(model) = model {
             self.antigravity_cached_models
-                .insert(clean_real.to_string(), model.clone());
+                .insert(confirmed.to_owned(), model.clone());
             self.antigravity_cached_models
                 .insert(raw_real.to_string(), model);
         }

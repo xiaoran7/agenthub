@@ -210,6 +210,15 @@ docker exec "$NET-web" touch /usr/share/nginx/html/remote/index.html
 REMOTE_CC="$(curl -s -I "$WEB/remote" | tr -d "\r" | grep -i "^cache-control:" | awk '{print $2}')"
 assert_eq "/remote 子页面 Cache-Control" "$REMOTE_CC" "no-cache"
 
+docker exec "$NET-web" mkdir -p /usr/share/nginx/html/assets
+docker exec "$NET-web" sh -c 'printf "console.log(1);" > /usr/share/nginx/html/assets/present-chunk.js'
+ASSET_OK_CC="$(curl -s -I "$WEB/assets/present-chunk.js" | tr -d "\r" | grep -i "^cache-control:" | cut -d' ' -f2-)"
+assert_eq "命中哈希资源 200 Cache-Control" "$ASSET_OK_CC" "public, max-age=31536000, immutable"
+ASSET_404_STATUS="$(curl -s -o /dev/null -w '%{http_code}' "$WEB/assets/missing-chunk.js")"
+ASSET_404_CC="$(curl -s -I "$WEB/assets/missing-chunk.js" | tr -d "\r" | grep -i "^cache-control:" || true)"
+assert_eq "缺失旧哈希资源返回 404" "$ASSET_404_STATUS" "404"
+assert_eq "缺失旧哈希资源 404 不得携带一年强缓存头" "$ASSET_404_CC" ""
+
 echo "== 契约 5：/v3 非 remote 前缀返回 404 JSON =="
 BODY="$(curl -s --max-time 10 "$WEB/v3/foo")"
 assert_eq "/v3/foo 响应体" "$BODY" '{"error":"not_found"}'

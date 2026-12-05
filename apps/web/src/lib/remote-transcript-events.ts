@@ -22,26 +22,52 @@ export interface ConversationFold {
   history: Array<Record<string, unknown>> | undefined;
   frozen: WeakSet<ConversationItem>;
   trailingPromptIds: string[];
+  /** Earliest item index touched since the last incremental render. */
+  dirtyFrom?: number;
+}
+
+export function markFoldDirty(fold: ConversationFold, index: number): void {
+  if (fold.dirtyFrom === undefined || index < fold.dirtyFrom) {
+    fold.dirtyFrom = Math.max(0, index);
+  }
 }
 
 export function mutableItem(
   fold: ConversationFold,
   target: ConversationItem,
 ): ConversationItem {
+  // Fast tail check: 99%+ of streaming deltas update the last 1-2 items.
+  const len = fold.items.length;
+  let position = -1;
+  if (len > 0 && fold.items[len - 1] === target) {
+    position = len - 1;
+  } else if (len > 1 && fold.items[len - 2] === target) {
+    position = len - 2;
+  } else {
+    position = fold.items.lastIndexOf(target);
+  }
+  if (position >= 0) {
+    markFoldDirty(fold, position);
+  }
   if (!fold.frozen.has(target)) return target;
   const copy = { ...target };
   fold.frozen.delete(target);
   fold.byId.set(copy.id, copy);
-  for (const [key, item] of fold.byId) {
-    if (item === target) fold.byId.set(key, copy);
+  if (target.kind === "tool") {
+    for (const [key, item] of fold.byId) {
+      if (item === target) fold.byId.set(key, copy);
+    }
+    if (fold.runningToolsByTurn.size > 0) {
+      for (const [key, item] of fold.runningToolsByTurn) {
+        if (item === target) fold.runningToolsByTurn.set(key, copy);
+      }
+    }
+    if (fold.runningToolsByCmd.size > 0) {
+      for (const [key, item] of fold.runningToolsByCmd) {
+        if (item === target) fold.runningToolsByCmd.set(key, copy);
+      }
+    }
   }
-  for (const [key, item] of fold.runningToolsByTurn) {
-    if (item === target) fold.runningToolsByTurn.set(key, copy);
-  }
-  for (const [key, item] of fold.runningToolsByCmd) {
-    if (item === target) fold.runningToolsByCmd.set(key, copy);
-  }
-  const position = fold.items.indexOf(target);
   if (position >= 0) fold.items[position] = copy;
   return copy;
 }
@@ -266,7 +292,11 @@ export function foldEventsInto(
     const turnId =
       evtTurnId ?? native.binding?.current_turn_id ?? fold.currentTurnId;
     const id =
-      turnId && (itemId === "claude_msg" || itemId === "claude_thinking")
+      turnId &&
+      (itemId === "claude_msg" ||
+        itemId === "claude_thinking" ||
+        itemId === "antigravity_msg" ||
+        itemId === "antigravity_reason")
         ? `${itemId}:${turnId}`
         : itemId;
 
@@ -282,17 +312,31 @@ export function foldEventsInto(
           .join("\n") ??
         item.text ??
         "";
+      const trimmedUserText = userText.trim();
       const effectiveTurnId = evtTurnId ?? fold.currentTurnId ?? undefined;
-      const lastRendered = result[result.length - 1];
+      let lastUserIndex = -1;
+      for (let i = result.length - 1; i >= 0; i--) {
+        if (result[i]!.kind === "user") {
+          lastUserIndex = i;
+          break;
+        }
+      }
+      const lastUser = lastUserIndex >= 0 ? result[lastUserIndex] : undefined;
+      const hasAssistantAfterLastUser =
+        lastUserIndex >= 0 &&
+        result
+          .slice(lastUserIndex + 1)
+          .some((entry) => entry.kind === "assistant");
+      const matchesRecentCommandUser = Boolean(
+        lastUser &&
+        !hasAssistantAfterLastUser &&
+        renderedPromptCmdIds.has(lastUser.id) &&
+        lastUser.text.trim() === trimmedUserText,
+      );
       const alreadyRenderedFromCommand =
         (effectiveTurnId !== undefined &&
           fold.promptedTurnIds.has(effectiveTurnId)) ||
-        Boolean(
-          effectiveTurnId === undefined &&
-          lastRendered?.kind === "user" &&
-          renderedPromptCmdIds.has(lastRendered.id) &&
-          lastRendered.text.trim() === userText.trim(),
-        );
+        matchesRecentCommandUser;
       if (userText && !alreadyRenderedFromCommand) {
         const target: ConversationItem = { id, kind: "user", text: userText };
         items.set(id, target);
@@ -559,14 +603,18 @@ export function foldEventsInto(
       )
     ) {
       const label =
-        [item?.server, item?.tool ?? item?.name]
+        [item?.server, item?.tool ?? item?.name ?? item?.toolName]
           .filter((part) => typeof part === "string" && part.length > 0)
           .join(" · ") || "工具调用";
       let target = lookup(id);
+      const statusText =
+        native.kind === "item/completed" ? "工具执行已完成" : "工具执行中…";
       if (!target) {
-        target = { id, kind: "tool", text: "", title: label };
+        target = { id, kind: "tool", text: statusText, title: label };
         items.set(id, target);
         result.push(target);
+      } else if (native.kind === "item/completed") {
+        target.text = statusText;
       }
       target.title = label;
       const rawInput =

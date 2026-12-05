@@ -360,6 +360,46 @@ pub fn query_plugin_history(
                         status,
                     ))
                 }
+                "fileChange" | "toolCall" | "functionCall" | "mcpToolCall" => {
+                    let label = item
+                        .get("name")
+                        .or_else(|| item.get("tool"))
+                        .or_else(|| item.get("path"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(if item_type == "fileChange" {
+                            "文件修改"
+                        } else {
+                            "工具调用"
+                        });
+                    let input = item
+                        .get("diff")
+                        .or_else(|| item.get("input"))
+                        .or_else(|| item.get("path"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let output = item.get("output").and_then(Value::as_str).unwrap_or("");
+                    let status = item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("completed");
+                    let content = match (input.trim().is_empty(), output.trim().is_empty()) {
+                        (false, false) => format!(
+                            "{input}
+{output}"
+                        ),
+                        (false, true) => input.to_string(),
+                        (true, false) => output.to_string(),
+                        (true, true) => label.to_string(),
+                    };
+                    Some(crate::conversation::conversation_item(
+                        "assistant",
+                        "tool",
+                        label,
+                        &content,
+                        status,
+                    ))
+                }
                 _ => None,
             }
         })

@@ -14,10 +14,11 @@ fn format_antigravity_turn_error(err: &crate::collectors::CollectorError) -> Str
 }
 
 impl MultiProviderTransport {
-    fn resolve_antigravity_cwd(
+    fn resolve_antigravity_cwd_with_detail(
         &mut self,
         session_id: &str,
         param_cwd: Option<&str>,
+        detail: Option<&crate::collectors::AntigravitySessionLookup>,
     ) -> Option<(PathBuf, Option<String>, bool)> {
         let raw_id = session_id
             .strip_prefix("antigravity_")
@@ -35,11 +36,8 @@ impl MultiProviderTransport {
                 let p = PathBuf::from(s);
                 dunce::canonicalize(&p).unwrap_or(p)
             });
-        let detail = crate::collectors::find_antigravity_session_detail(raw_id)
-            .ok()
-            .flatten();
 
-        if let Some(ref det) = detail
+        if let Some(det) = detail
             && let Some(ref model) = det.model
             && !self.antigravity_cached_models.contains_key(session_id)
         {
@@ -52,7 +50,6 @@ impl MultiProviderTransport {
         let resolved = cached
             .or_else(|| {
                 detail
-                    .as_ref()
                     .map(|d| d.cwd.clone())
                     .filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."))
             })
@@ -63,10 +60,24 @@ impl MultiProviderTransport {
             self.antigravity_cached_cwds
                 .insert(raw_id.to_string(), cwd.clone());
         }
-        let title = detail.as_ref().and_then(|d| d.title.clone());
-        let is_running = detail.as_ref().is_some_and(|d| d.is_running)
+        let title = detail.and_then(|d| d.title.clone());
+        let is_running = detail.is_some_and(|d| d.is_running)
             || self.antigravity_active_turns.contains_key(session_id);
         resolved.map(|cwd| (cwd, title, is_running))
+    }
+
+    fn resolve_antigravity_cwd(
+        &mut self,
+        session_id: &str,
+        param_cwd: Option<&str>,
+    ) -> Option<(PathBuf, Option<String>, bool)> {
+        let raw_id = session_id
+            .strip_prefix("antigravity_")
+            .unwrap_or(session_id);
+        let detail = crate::collectors::find_antigravity_session_detail(raw_id)
+            .ok()
+            .flatten();
+        self.resolve_antigravity_cwd_with_detail(session_id, param_cwd, detail.as_ref())
     }
 
     fn resolve_existing_antigravity_session(
@@ -77,6 +88,9 @@ impl MultiProviderTransport {
         let raw_id = session_id
             .strip_prefix("antigravity_")
             .unwrap_or(session_id);
+        if !crate::collectors::antigravity::is_safe_antigravity_session_id(raw_id) {
+            return Err(NativeError::rejected("native_session_not_found"));
+        }
         let in_memory = self.antigravity_sessions.contains_key(session_id)
             || self.antigravity_active_turns.contains_key(session_id)
             || self.antigravity_known_real_ids.contains(session_id)
@@ -86,19 +100,67 @@ impl MultiProviderTransport {
         let detail = crate::collectors::find_antigravity_session_detail(raw_id)
             .ok()
             .flatten();
-        let running_on_disk = crate::collectors::is_antigravity_session_running(raw_id);
-        if raw_id.is_empty() || (!in_memory && detail.is_none() && !running_on_disk) {
+        if !in_memory && detail.is_none() {
             return Err(NativeError::rejected("native_session_not_found"));
         }
-        let info = self.resolve_antigravity_cwd(session_id, param_cwd);
-        Ok(match info {
-            Some((cwd, title, is_running)) => (cwd, title, is_running || running_on_disk),
-            None => (
-                PathBuf::from("."),
-                detail.and_then(|d| d.title),
-                running_on_disk || self.antigravity_active_turns.contains_key(session_id),
-            ),
-        })
+        let live_busy = self.antigravity_daemon().and_then(|endpoint| {
+            crate::collectors::antigravity::query_live_session_busy(&endpoint, raw_id)
+                .ok()
+                .flatten()
+        });
+        let (cwd, title, cached_busy) = self
+            .resolve_antigravity_cwd_with_detail(session_id, param_cwd, detail.as_ref())
+            .unwrap_or_else(|| {
+                (
+                    PathBuf::from("."),
+                    detail.as_ref().and_then(|entry| entry.title.clone()),
+                    detail.as_ref().is_some_and(|entry| entry.is_running),
+                )
+            });
+        let busy = self.antigravity_active_turns.contains_key(session_id)
+            || live_busy.unwrap_or(cached_busy);
+        Ok((cwd, title, busy))
+    }
+
+    pub(crate) fn start_antigravity_thread(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, NativeError> {
+        let cwd = params["cwd"].as_str().unwrap_or(".");
+        let model = params["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let session_id =
+            if crate::collectors::is_antigravity_cli_available(&self.antigravity_binary) {
+                format!("antigravity_{}", uuid::Uuid::new_v4())
+            } else {
+                let daemon = self
+                    .antigravity_daemon_fresh()
+                    .ok_or_else(|| NativeError::rejected("antigravity_not_available"))?;
+                let raw_id = crate::collectors::antigravity::start_daemon_cascade(
+                    &daemon,
+                    Some(Path::new(cwd)),
+                    model,
+                )
+                .map_err(|_| NativeError::uncertain("provider_missing_native_id"))?;
+                let native_id = format!("antigravity_{raw_id}");
+                self.antigravity_known_real_ids.insert(native_id.clone());
+                native_id
+            };
+        self.antigravity_cached_cwds
+            .insert(session_id.clone(), PathBuf::from(cwd));
+        if let Some(model) = model {
+            self.antigravity_cached_models
+                .insert(session_id.clone(), model.to_owned());
+        }
+        Ok(json!({
+            "thread": {
+                "id": session_id,
+                "cwd": cwd,
+                "status": { "type": "idle" }
+            }
+        }))
     }
 
     pub(crate) fn handle_antigravity_request(
@@ -129,12 +191,20 @@ impl MultiProviderTransport {
                 }))
             }
             "thread/resume" => {
+                if !crate::collectors::is_antigravity_cli_available(&self.antigravity_binary)
+                    && self.antigravity_daemon_fresh().is_none()
+                {
+                    return Err(NativeError::rejected("antigravity_not_available"));
+                }
                 let session_id = params["threadId"].as_str().unwrap_or("");
                 let raw_id = session_id
                     .strip_prefix("antigravity_")
                     .unwrap_or(session_id);
                 let (cwd, _, is_running) =
                     self.resolve_existing_antigravity_session(session_id, params["cwd"].as_str())?;
+                if is_running {
+                    return Err(NativeError::rejected("external_session_not_resumable"));
+                }
                 if let Some(m) = params["model"]
                     .as_str()
                     .map(str::trim)
@@ -145,26 +215,35 @@ impl MultiProviderTransport {
                     self.antigravity_cached_models
                         .insert(raw_id.to_string(), m.to_string());
                 }
-                let status = if is_running {
-                    json!({ "type": "running" })
-                } else {
-                    json!({ "type": "idle" })
-                };
                 Ok(json!({
                     "thread": {
                         "id": session_id,
                         "cwd": cwd.to_string_lossy(),
-                        "status": status
+                        "status": { "type": "idle" }
                     }
                 }))
             }
             "turn/start" => {
+                let cli_available =
+                    crate::collectors::is_antigravity_cli_available(&self.antigravity_binary);
+                let daemon = if cli_available {
+                    None
+                } else {
+                    Some(
+                        self.antigravity_daemon_fresh()
+                            .ok_or_else(|| NativeError::rejected("antigravity_not_available"))?,
+                    )
+                };
                 let session_id = params["threadId"].as_str().unwrap_or("").to_string();
                 let raw_id = session_id
                     .strip_prefix("antigravity_")
                     .unwrap_or(&session_id)
                     .to_string();
-                let session_exists = params.get("sessionExists").and_then(Value::as_bool);
+                let session_exists = if self.antigravity_known_real_ids.contains(&session_id) {
+                    Some(true)
+                } else {
+                    params.get("sessionExists").and_then(Value::as_bool)
+                };
                 let text = params["input"]
                     .as_array()
                     .and_then(|arr| arr.iter().find_map(|item| item["text"].as_str()))
@@ -226,7 +305,7 @@ impl MultiProviderTransport {
 
                 // Attempt persistent bidirectional `agy --input-format stream-json` session first.
                 if let Some(ref cwd_path) = cwd
-                    && crate::collectors::is_antigravity_cli_available(&self.antigravity_binary)
+                    && cli_available
                 {
                     match self.get_or_spawn_antigravity_session(
                         &session_id,
@@ -257,9 +336,7 @@ impl MultiProviderTransport {
                 }
 
                 // Native Antigravity 2.0 Desktop daemon (`language_server` ConnectRPC) path
-                if self.allow_antigravity_daemon_fallback()
-                    && crate::collectors::antigravity::discover_live_antigravity_daemon().is_some()
-                {
+                if let Some(daemon) = daemon.or_else(|| self.antigravity_daemon()) {
                     let s_id = session_id.clone();
                     let r_id = raw_id.clone();
                     let t_id = turn_id.clone();
@@ -270,6 +347,7 @@ impl MultiProviderTransport {
                         let outcome =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 crate::collectors::antigravity::run_antigravity_daemon_turn(
+                                    &daemon,
                                     crate::collectors::antigravity::DaemonTurnSpec {
                                         session_id: &s_id,
                                         raw_id: &r_id,
@@ -285,14 +363,15 @@ impl MultiProviderTransport {
                                 )
                             }));
                         if let Ok(mut q) = events_tx.lock() {
-                            let status_type = if cancel.load(Ordering::Relaxed)
+                            let status_type = if matches!(outcome, Ok(Ok(_))) {
+                                "completed"
+                            } else if cancel.load(Ordering::SeqCst)
                                 || matches!(
                                     outcome,
                                     Ok(Err(crate::collectors::CollectorError::Cancelled { .. }))
-                                ) {
+                                )
+                            {
                                 "interrupted"
-                            } else if matches!(outcome, Ok(Ok(_))) {
-                                "completed"
                             } else {
                                 "failed"
                             };
@@ -363,7 +442,7 @@ impl MultiProviderTransport {
                                         "params": {
                                             "threadId": s_id,
                                             "turnId": t_id,
-                                            "itemId": "antigravity_msg",
+                                            "itemId": format!("antigravity_msg:{t_id}"),
                                             "delta": delta
                                         }
                                     }));
@@ -379,7 +458,7 @@ impl MultiProviderTransport {
                                         "params": {
                                             "threadId": s_id,
                                             "turnId": t_id,
-                                            "itemId": "antigravity_msg",
+                                            "itemId": format!("antigravity_msg:{t_id}"),
                                             "delta": msg
                                         }
                                     }));
@@ -425,10 +504,15 @@ impl MultiProviderTransport {
                     }));
 
                     if let Ok(mut q) = events_queue.lock() {
-                        let status_type = if cancel.load(Ordering::Relaxed) {
-                            "interrupted"
-                        } else if matches!(outcome, Ok(Ok(_))) {
+                        let status_type = if matches!(outcome, Ok(Ok(_))) {
                             "completed"
+                        } else if cancel.load(Ordering::SeqCst)
+                            || matches!(
+                                outcome,
+                                Ok(Err(crate::collectors::CollectorError::Cancelled { .. }))
+                            )
+                        {
+                            "interrupted"
                         } else {
                             "failed"
                         };
@@ -446,7 +530,7 @@ impl MultiProviderTransport {
                                     "params": {
                                         "threadId": session_id_clone,
                                         "turnId": turn_id_clone,
-                                        "itemId": "antigravity_msg",
+                                        "itemId": format!("antigravity_msg:{turn_id_clone}"),
                                         "delta": &res.response
                                     }
                                 }));
@@ -512,6 +596,23 @@ impl MultiProviderTransport {
             }
             "turn/interrupt" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
+                if let Some(req_turn_id) = params
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    match self
+                        .antigravity_active_turns
+                        .get(session_id)
+                        .map(String::as_str)
+                    {
+                        None => return Ok(json!({"ok": true, "already_completed": true})),
+                        Some(active) if active != req_turn_id => {
+                            return Ok(json!({"ok": true, "stale_turn": true}));
+                        }
+                        Some(_) => {}
+                    }
+                }
                 let has_session =
                     if let Some(session) = self.antigravity_sessions.get_mut(session_id) {
                         let _ = session.interrupt();
@@ -533,8 +634,19 @@ impl MultiProviderTransport {
                 }
                 Ok(json!({"ok": true}))
             }
+            "thread/unsubscribe" => {
+                let session_id = params["threadId"].as_str().unwrap_or("");
+                self.antigravity_sessions.remove(session_id);
+                self.antigravity_active_turns.remove(session_id);
+                self.antigravity_cancels.remove(session_id);
+                self.antigravity_pending_requests
+                    .retain_values(|owner| owner != session_id);
+                Ok(json!({ "status": "notLoaded" }))
+            }
             "thread/archive" | "thread/unarchive" => Ok(json!({"ok": true})),
-            _ => self.codex_request(method, params),
+            _ => Err(NativeError::rejected(format!(
+                "unsupported_antigravity_method:{method}"
+            ))),
         }
     }
 }

@@ -1,16 +1,20 @@
 use std::{
     collections::HashMap,
     path::Path,
-    sync::{OnceLock, RwLock},
+    sync::{
+        OnceLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
 use super::{
-    AntigravityDaemonEndpoint, DAEMON_QUERY_TIMEOUT, MAX_DAEMON_CANDIDATES,
+    AntigravityDaemonEndpoint, DAEMON_CONNECT_TIMEOUT, DAEMON_QUERY_TIMEOUT, MAX_DAEMON_CANDIDATES,
     config::decode_file_uri_to_path, discover_antigravity_homes, read_daemon_endpoints,
     resolve_antigravity_model_reference, resolve_antigravity_rpc_model_enum,
+    resolve_default_antigravity_rpc_model_enum,
 };
 use crate::collectors::{BoundedLruCache, CollectorError};
 
@@ -18,6 +22,9 @@ const DAEMON_RPC_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_DAEMON_RPC_BODY_BYTES: u64 = 64 * 1024 * 1024;
 const LIVE_TRAJECTORIES_TTL: Duration = Duration::from_secs(3);
 const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(5);
+const ENDPOINT_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(1);
+const FRESH_PROBE_RETRY_DELAY: Duration = Duration::from_millis(250);
+const DAEMON_AVAILABILITY_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveTrajectorySummary {
@@ -70,6 +77,7 @@ pub fn call_daemon_rpc(
     let agent = ureq::Agent::config_builder()
         .proxy(None)
         .http_status_as_error(false)
+        .timeout_connect(Some(timeout.min(DAEMON_CONNECT_TIMEOUT)))
         .timeout_global(Some(timeout))
         .build()
         .new_agent();
@@ -108,15 +116,37 @@ pub fn call_daemon_rpc(
         .map_err(|source| CollectorError::InvalidJson { program, source })
 }
 
-/// Discovers a responsive local Antigravity 2.0 `language_server` endpoint.
-pub fn discover_live_antigravity_daemon() -> Option<AntigravityDaemonEndpoint> {
-    if let Ok(guard) = daemon_endpoint_cache().read()
-        && let Some((ts, ref cached)) = *guard
-        && ts.elapsed() < ENDPOINT_CACHE_TTL
-    {
-        return cached.clone();
+/// Returns the last known desktop capability and schedules a bounded refresh when stale.
+pub fn poll_live_antigravity_daemon() -> bool {
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    let (available, stale) = daemon_endpoint_cache()
+        .read()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().map(|(timestamp, endpoint)| {
+                (
+                    endpoint.is_some(),
+                    timestamp.elapsed() >= DAEMON_AVAILABILITY_REFRESH_INTERVAL,
+                )
+            })
+        })
+        .unwrap_or((false, true));
+    if cfg!(test) || !stale || REFRESHING.swap(true, Ordering::AcqRel) {
+        return available;
     }
+    let worker = std::thread::Builder::new()
+        .name("antigravity-capability".into())
+        .spawn(|| {
+            let _ = discover_live_antigravity_daemon();
+            REFRESHING.store(false, Ordering::Release);
+        });
+    if worker.is_err() {
+        REFRESHING.store(false, Ordering::Release);
+    }
+    available
+}
 
+fn probe_live_antigravity_daemon() -> Option<AntigravityDaemonEndpoint> {
     let mut found = None;
     'outer: for ag_home in discover_antigravity_homes() {
         for ep in read_daemon_endpoints(&ag_home)
@@ -125,7 +155,7 @@ pub fn discover_live_antigravity_daemon() -> Option<AntigravityDaemonEndpoint> {
         {
             if call_daemon_rpc(
                 &ep,
-                "GetAllCascadeTrajectories",
+                "GetCascadeModelConfigData",
                 &json!({}),
                 DAEMON_QUERY_TIMEOUT,
             )
@@ -141,6 +171,39 @@ pub fn discover_live_antigravity_daemon() -> Option<AntigravityDaemonEndpoint> {
         *guard = Some((Instant::now(), found.clone()));
     }
     found
+}
+
+/// Discovers a responsive local Antigravity 2.0 `language_server` endpoint.
+pub fn discover_live_antigravity_daemon() -> Option<AntigravityDaemonEndpoint> {
+    if let Ok(guard) = daemon_endpoint_cache().read()
+        && let Some((ts, ref cached)) = *guard
+    {
+        let ttl = if cached.is_some() {
+            ENDPOINT_CACHE_TTL
+        } else {
+            ENDPOINT_NEGATIVE_CACHE_TTL
+        };
+        if ts.elapsed() < ttl {
+            return cached.clone();
+        }
+    }
+    probe_live_antigravity_daemon()
+}
+
+/// Discovers a live Antigravity daemon for interactive user commands, bypassing stale
+/// negative caches and retrying once after a short pause to absorb transient RPC stalls.
+pub fn discover_live_antigravity_daemon_fresh() -> Option<AntigravityDaemonEndpoint> {
+    if let Ok(guard) = daemon_endpoint_cache().read()
+        && let Some((ts, Some(ref cached))) = *guard
+        && ts.elapsed() < ENDPOINT_CACHE_TTL
+    {
+        return Some(cached.clone());
+    }
+    if let Some(ep) = probe_live_antigravity_daemon() {
+        return Some(ep);
+    }
+    std::thread::sleep(FRESH_PROBE_RETRY_DELAY);
+    probe_live_antigravity_daemon()
 }
 
 pub fn parse_live_trajectories_response(val: &Value) -> HashMap<String, LiveTrajectorySummary> {
@@ -284,18 +347,26 @@ pub fn path_to_file_uri(path: &Path) -> String {
     encoded
 }
 
+fn resolve_effective_rpc_model(model: Option<&str>) -> Option<String> {
+    model
+        .and_then(resolve_antigravity_rpc_model_enum)
+        .or_else(resolve_default_antigravity_rpc_model_enum)
+}
+
 /// Starts a new Antigravity Desktop conversation via ConnectRPC `StartCascade`.
 pub fn start_daemon_cascade(
     endpoint: &AntigravityDaemonEndpoint,
     workspace: Option<&Path>,
     model: Option<&str>,
 ) -> Result<String, CollectorError> {
-    let mut body = json!({});
+    let mut body = json!({
+        "source": "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE",
+    });
     if let Some(ws) = workspace.filter(|p| !p.as_os_str().is_empty() && *p != Path::new(".")) {
         let uri = path_to_file_uri(ws);
         body["workspaceUris"] = json!([uri]);
     }
-    if let Some(m) = model.and_then(resolve_antigravity_rpc_model_enum) {
+    if let Some(m) = resolve_effective_rpc_model(model) {
         body["requestedModel"] = json!(m);
     }
     let res = call_daemon_rpc(endpoint, "StartCascade", &body, DAEMON_RPC_TIMEOUT)?;
@@ -346,7 +417,7 @@ pub fn send_daemon_cascade_message(
     if !images.is_empty() {
         body["images"] = Value::Array(images);
     }
-    if let Some(m) = model.and_then(resolve_antigravity_rpc_model_enum) {
+    if let Some(m) = resolve_effective_rpc_model(model) {
         body["cascadeConfig"] = json!({
             "plannerConfig": {
                 "requestedModel": { "model": m }

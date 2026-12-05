@@ -794,6 +794,100 @@ fn windows_msix_claude_roots_in_discovers_packaged_profiles() {
             )
     }));
 }
+
+#[test]
+fn enforces_https_for_public_gateways_and_bounds_models_body_and_cache() {
+    use std::io::{Read, Write};
+
+    // Public WAN endpoints MUST use https://; cleartext http:// is allowed only for loopback/RFC1918/Tailnet.
+    assert!(!is_secure_or_private_gateway_url(
+        "http://api.example.com/v1"
+    ));
+    assert!(!is_secure_or_private_gateway_url("http://8.8.8.8:8080/v1"));
+    assert!(!is_token_compatible_with_endpoint(
+        "http://api.example.com/v1",
+        "sk-live-secret"
+    ));
+    assert!(!is_gateway_url_reachable("http://1.1.1.1/v1"));
+    assert_eq!(
+        gateway_pair_from_values(
+            Some("http://api.example.com/v1"),
+            Some("sk-live-secret"),
+            None
+        ),
+        None
+    );
+
+    assert!(is_secure_or_private_gateway_url(
+        "https://api.example.com/v1"
+    ));
+    assert!(is_secure_or_private_gateway_url("http://127.0.0.1:3425/v1"));
+    assert!(is_secure_or_private_gateway_url(
+        "http://192.168.1.10:8080/v1"
+    ));
+    assert!(is_secure_or_private_gateway_url(
+        "http://100.64.0.10:3425/v1"
+    ));
+    assert!(is_token_compatible_with_endpoint(
+        "http://100.64.0.10:3425/v1",
+        "sk-tailnet-ok"
+    ));
+
+    // Oversized (> 512 KiB) /v1/models response must be rejected cleanly.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let huge_id = "m".repeat(540 * 1024);
+                let body = format!(r#"{{"data":[{{"id":"{huge_id}"}}]}}"#);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+                break;
+            }
+        }
+    });
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+    assert!(fetch_live_upstream_models(&base_url, "sk-oversized-test").is_empty());
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = srv.join();
+
+    // Cache must remain bounded at <= 64 entries even after 80 distinct insertions.
+    invalidate_claude_gateway_cache();
+    for idx in 0..80_u64 {
+        if let Ok(mut guard) = UPSTREAM_MODELS_CACHE.write() {
+            let map = guard.get_or_insert_with(HashMap::new);
+            if map.len() >= 64 {
+                map.retain(|_, (cached_at, ttl, _)| cached_at.elapsed() < *ttl);
+                if map.len() >= 64 {
+                    map.clear();
+                }
+            }
+            map.insert(
+                (format!("https://gw-{idx}.example"), idx),
+                (Instant::now(), Duration::from_secs(60), Vec::new()),
+            );
+        }
+    }
+    let dead_port_url = "http://127.0.0.1:9";
+    let _ = fetch_live_upstream_models(dead_port_url, "sk-cap-trigger");
+    let cache_len = UPSTREAM_MODELS_CACHE
+        .read()
+        .unwrap()
+        .as_ref()
+        .map_or(0, HashMap::len);
+    assert!(cache_len <= 64, "cache exceeded cap: {cache_len}");
+}
+
 #[test]
 fn codex_and_antigravity_gateways_skip_invalid_session_id_injection() {
     let codex = CodexGatewayProfile::new("http://127.0.0.1:3425/v1", "sk-test", "test", vec![]);

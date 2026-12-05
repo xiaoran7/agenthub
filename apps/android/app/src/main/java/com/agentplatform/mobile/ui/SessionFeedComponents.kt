@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -98,13 +99,13 @@ internal fun SessionFeedHeader(
                 onClick = onOpenNavigation,
                 modifier = Modifier.align(Alignment.CenterStart),
             ) {
-                Canvas(Modifier.size(20.dp)) {
+                Canvas(Modifier.size(17.dp)) {
                     listOf(0.25f, 0.50f, 0.75f).forEach { y ->
                         drawLine(
                             color = ink,
                             start = Offset(size.width * 0.12f, size.height * y),
                             end = Offset(size.width * if (y == 0.50f) 0.68f else 0.88f, size.height * y),
-                            strokeWidth = 2.dp.toPx(),
+                            strokeWidth = 1.8.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
                     }
@@ -114,11 +115,11 @@ internal fun SessionFeedHeader(
         Box(Modifier.align(Alignment.CenterEnd)) {
             SessionHeaderButton(label = "会话筛选与选项", onClick = { menuOpen = true }) {
                 if (refreshing) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp)
                 } else {
-                    Canvas(Modifier.size(20.dp)) {
+                    Canvas(Modifier.size(16.dp)) {
                         listOf(0.20f, 0.50f, 0.80f).forEach { x ->
-                            drawCircle(ink, radius = 1.7.dp.toPx(), center = Offset(size.width * x, center.y))
+                            drawCircle(ink, radius = 1.5.dp.toPx(), center = Offset(size.width * x, center.y))
                         }
                     }
                 }
@@ -210,15 +211,20 @@ private fun SessionHeaderButton(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.size(48.dp).semantics { contentDescription = label },
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, OrcaColors.borderSubtle),
-        shadowElevation = 1.dp,
+    Box(
+        modifier = modifier.size(44.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) { content() }
+        Surface(
+            onClick = onClick,
+            modifier = Modifier.size(36.dp).semantics { contentDescription = label },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, OrcaColors.borderSubtle),
+            shadowElevation = 0.dp,
+        ) {
+            Box(contentAlignment = Alignment.Center) { content() }
+        }
     }
 }
 
@@ -325,13 +331,19 @@ internal fun SessionFeedRow(
     val colors = MaterialTheme.colorScheme
     val canOpen = when (entry) {
         is TreeEntry.Active -> true
-        is TreeEntry.Candidate -> row.online && (entry.resumable || isCodexThreadId(entry.providerSessionId))
+        is TreeEntry.Candidate -> row.online
     }
-    val status = if (resuming) "打开中…" else row.status
+    val status =
+        when {
+            resuming -> "打开中…"
+            entry is TreeEntry.Candidate && row.online && !entry.resumable && !isCodexThreadId(entry.providerSessionId) ->
+                "只读"
+            else -> row.status
+        }
     val statusColor = when {
         resuming -> colors.primary
         !row.online -> colors.onSurfaceVariant
-        entry is TreeEntry.Active && !entry.controlConnected -> OrcaColors.accentAmber
+        entry is TreeEntry.Active && !entry.controlConnected -> colors.onSurfaceVariant
         entry is TreeEntry.Active -> stateColorOf(entry.executionState)
         else -> colors.onSurfaceVariant
     }
@@ -366,7 +378,7 @@ internal fun SessionFeedRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OrcaStatusDot(statusColor, 5.dp)
-                Text(status, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1)
+                Text(status, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (location.isNotBlank()) {
                     Text(
                         text = "· $location",

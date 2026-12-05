@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -23,9 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +38,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,14 +92,18 @@ fun OrcaCard(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val acrylic = LocalAcrylicGlass.current
     val shape = RoundedCornerShape(OrcaRadius.card)
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    val bg =
+        if (acrylic) acrylicSurfaceColor(MaterialTheme.colorScheme.surface, lightAlpha = 0.78f, darkAlpha = 0.66f)
+        else MaterialTheme.colorScheme.surface
+    val border = BorderStroke(1.dp, if (acrylic) acrylicBorderColor() else MaterialTheme.colorScheme.outline)
     if (onClick != null) {
         Surface(
             onClick = onClick,
             modifier = modifier.fillMaxWidth(),
             shape = shape,
-            color = MaterialTheme.colorScheme.surface,
+            color = bg,
             border = border,
             content = content,
         )
@@ -102,7 +111,7 @@ fun OrcaCard(
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = shape,
-            color = MaterialTheme.colorScheme.surface,
+            color = bg,
             border = border,
             content = content,
         )
@@ -192,6 +201,7 @@ fun OrcaRow(
                             style = MaterialTheme.typography.bodySmall,
                             color = statusColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (statusText != null && meta != null) OrcaDotSeparator()
@@ -212,6 +222,59 @@ fun OrcaRow(
 }
 
 @Composable
+fun OrcaSwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = OrcaSpace.touch)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
+                .padding(horizontal = OrcaSpace.rowH, vertical = OrcaSpace.rowV),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
+        ) {
+            Text(
+                text = title,
+                style = OrcaType.rowTitle,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            subtitle?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
 fun OrcaDotSeparator() {
     Text(
         "·",
@@ -226,6 +289,7 @@ fun OrcaTextAction(
     label: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    color: Color = OrcaColors.accentBlue,
     onClick: () -> Unit,
 ) {
     Box(
@@ -243,10 +307,42 @@ fun OrcaTextAction(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color =
-                if (enabled) OrcaColors.accentBlue
+                if (enabled) color
                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+fun OrcaCompactBannerAction(
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    color: Color = OrcaColors.accentBlue,
+    onClick: () -> Unit,
+) {
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Box(
+            modifier =
+                modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color =
+                    if (enabled) color
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -288,6 +384,7 @@ private fun OrcaChipLabel(text: String, color: Color) {
         style = OrcaType.mono,
         color = color,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.padding(horizontal = OrcaSpace.sm, vertical = 4.dp),
     )
 }
@@ -340,7 +437,7 @@ fun OrcaSecondaryButton(
         modifier = modifier.heightIn(min = OrcaSpace.touch),
         enabled = enabled,
         shape = RoundedCornerShape(OrcaRadius.button),
-        color = Color.Transparent,
+        color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Box(
@@ -453,17 +550,21 @@ fun OrcaNoticeCard(
 }
 
 @Composable
-fun OrcaInlineError(message: String, modifier: Modifier = Modifier) {
+fun OrcaInlineError(
+    message: String,
+    modifier: Modifier = Modifier,
+    onDismiss: (() -> Unit)? = null,
+) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(OrcaRadius.button),
-        color = OrcaColors.accentRed.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, OrcaColors.accentRed.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(14.dp),
+        color = OrcaColors.accentRed.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, OrcaColors.accentRed.copy(alpha = 0.34f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = OrcaSpace.md, vertical = OrcaSpace.sm),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OrcaStatusDot(OrcaColors.accentRed, 6.dp)
             Text(
@@ -472,6 +573,13 @@ fun OrcaInlineError(message: String, modifier: Modifier = Modifier) {
                 color = OrcaColors.accentRed,
                 modifier = Modifier.weight(1f),
             )
+            if (onDismiss != null) {
+                OrcaCompactBannerAction(
+                    label = "关闭",
+                    color = OrcaColors.accentRed,
+                    onClick = onDismiss,
+                )
+            }
         }
     }
 }

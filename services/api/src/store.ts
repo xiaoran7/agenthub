@@ -9,6 +9,7 @@ import type {
   SyncEvent,
 } from "@agent-pulse/contracts";
 
+import { AccountError } from "./account-helpers.js";
 import type { AccountStore, AuditRecordInput } from "./account-types.js";
 import type { PushSubscription } from "./push.js";
 import {
@@ -53,13 +54,19 @@ export class InMemoryGatewayStore implements GatewayStore {
   readonly #authSnapshots = new Map<string, StoredAuthSnapshot>();
   readonly #heartbeatSentAtByDevice = new Map<string, string>();
   readonly #now: () => Date;
-  #auditRecorder: Pick<AccountStore, "recordAuditEvent"> | undefined;
+  #auditRecorder:
+    | (Pick<AccountStore, "recordAuditEvent"> &
+        Partial<Pick<AccountStore, "accountView">>)
+    | undefined;
 
   constructor(now: () => Date = () => new Date()) {
     this.#now = now;
   }
 
-  setAuditRecorder(recorder: Pick<AccountStore, "recordAuditEvent">): void {
+  setAuditRecorder(
+    recorder: Pick<AccountStore, "recordAuditEvent"> &
+      Partial<Pick<AccountStore, "accountView">>,
+  ): void {
     this.#auditRecorder = recorder;
   }
 
@@ -154,6 +161,39 @@ export class InMemoryGatewayStore implements GatewayStore {
         "invalid_binding_code",
         "binding code is invalid or expired",
       );
+    }
+    if (this.#auditRecorder?.accountView !== undefined) {
+      const existing = this.#devices.get(deviceId);
+      const needsSlot =
+        existing === undefined || existing.revoked_at !== undefined;
+      if (needsSlot) {
+        const account = await this.#auditRecorder.accountView(binding.ownerId);
+        if (binding.claimedDeviceId !== undefined) {
+          if (binding.claimedDeviceId !== deviceId) {
+            throw new GatewayStoreError(
+              "binding_code_used",
+              "binding code has already been used",
+            );
+          }
+          return this.registerDevice(
+            binding.ownerId,
+            deviceId,
+            publicKey,
+            binding.issuedBy,
+            false,
+          );
+        }
+        if (account !== undefined) {
+          const activeCount = await this.countActiveDevices(binding.ownerId);
+          if (activeCount >= account.entitlements.max_devices) {
+            throw new AccountError(
+              "device_limit_reached",
+              "subscription device limit reached",
+              403,
+            );
+          }
+        }
+      }
     }
     binding.claimedDeviceId = deviceId;
     try {
@@ -378,7 +418,8 @@ export class InMemoryGatewayStore implements GatewayStore {
       }
     }
 
-    const receivedAt = this.#now().toISOString();
+    const receivedAtDate = this.#now();
+    const receivedAt = receivedAtDate.toISOString();
     const touched = new Set<string>();
     for (const event of newEvents) {
       this.#eventsById.set(event.event_id, {
@@ -397,7 +438,12 @@ export class InMemoryGatewayStore implements GatewayStore {
         this.#sessions.set(key, { ...event, received_at: receivedAt });
       }
     }
-    device.last_seen_at = receivedAt;
+    if (
+      newEvents.length > 0 ||
+      isBatchTimestampFresh(batch.created_at, receivedAtDate.getTime())
+    ) {
+      device.last_seen_at = receivedAt;
+    }
 
     const changes: SessionStatusChange[] = [];
     for (const key of touched) {
@@ -473,7 +519,8 @@ export class InMemoryGatewayStore implements GatewayStore {
       );
     }
 
-    const receivedAt = this.#now().toISOString();
+    const receivedAtDate = this.#now();
+    const receivedAt = receivedAtDate.toISOString();
     const accepted: StoredAuthSnapshot[] = [];
     let acceptedCount = 0;
     for (const snapshot of batch.snapshots) {
@@ -505,7 +552,12 @@ export class InMemoryGatewayStore implements GatewayStore {
       accepted.push(stored);
       acceptedCount += 1;
     }
-    device.last_seen_at = receivedAt;
+    if (
+      acceptedCount > 0 ||
+      isBatchTimestampFresh(batch.checked_at, receivedAtDate.getTime())
+    ) {
+      device.last_seen_at = receivedAt;
+    }
     return {
       accepted: acceptedCount,
       owner_id: device.owner_id,
@@ -555,7 +607,10 @@ export class InMemoryGatewayStore implements GatewayStore {
   ): Promise<StoredSession[]> {
     const ownedDevices = new Set(
       [...this.#devices.values()]
-        .filter((device) => device.owner_id === ownerId)
+        .filter(
+          (device) =>
+            device.owner_id === ownerId && device.revoked_at === undefined,
+        )
         .map((device) => device.device_id),
     );
     return [...this.#sessions.values()]
@@ -604,7 +659,10 @@ export class InMemoryGatewayStore implements GatewayStore {
   ): Promise<StoredAuthSnapshot[]> {
     const ownedDevices = new Set(
       [...this.#devices.values()]
-        .filter((device) => device.owner_id === ownerId)
+        .filter(
+          (device) =>
+            device.owner_id === ownerId && device.revoked_at === undefined,
+        )
         .map((device) => device.device_id),
     );
     return [...this.#authSnapshots.values()]
@@ -632,6 +690,7 @@ export class InMemoryGatewayStore implements GatewayStore {
 
 export { bindingCodeDigest, sessionStatusChange } from "./store-schemas.js";
 import {
+  isBatchTimestampFresh,
   sessionKey,
   sessionStatusChange,
   shouldReplaceSnapshot,

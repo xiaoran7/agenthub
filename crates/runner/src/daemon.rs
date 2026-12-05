@@ -5,7 +5,8 @@ use crate::{
     device::DeviceIdentity,
     domain::AgentType,
     remote_network::{
-        LocalHostClient, RemoteControl, create_local_host_channel, run_with_local_control,
+        LocalHostClient, RemoteControl, create_local_host_channel,
+        run_with_local_control_and_endpoints,
     },
 };
 use anyhow::{Context, Result};
@@ -22,6 +23,8 @@ pub struct DaemonConfig {
     pub database: PathBuf,
     pub identity: DeviceIdentity,
     pub server: Option<String>,
+    pub preferred_servers: Vec<String>,
+    pub fallback_servers: Vec<String>,
     pub ipc_endpoint: Option<String>,
     pub enable_web: bool,
     pub web_port: Option<u16>,
@@ -185,16 +188,35 @@ pub fn run(config: DaemonConfig) -> Result<()> {
             port: config.web_port.unwrap_or(4200),
             open_browser: config.open_browser,
             identity_path: config.identity_path.clone(),
+            auth_token: None,
         };
-        let _ = crate::web_server::serve(web_cfg, ipc_handler.clone(), ipc_stopped.clone());
+        if let Err(err) =
+            crate::web_server::serve(web_cfg, ipc_handler.clone(), ipc_stopped.clone())
+        {
+            control.stopped.store(true, Ordering::Release);
+            ipc_stopped.store(true, Ordering::Release);
+            #[cfg(windows)]
+            let _ = daemon_ipc::request(
+                &endpoint,
+                &crate::daemon_protocol::DaemonRequestEnvelope {
+                    protocol_version: crate::daemon_protocol::DAEMON_PROTOCOL_VERSION,
+                    request_id: "daemon-shutdown".into(),
+                    request: DaemonRequest::GetSnapshot,
+                },
+            );
+            let _ = ipc_thread.join();
+            return Err(err);
+        }
     }
 
-    let result = run_with_local_control(
+    let result = run_with_local_control_and_endpoints(
         config.codex_binary,
         config.workspaces,
         config.database,
         config.identity,
         config.server,
+        config.preferred_servers,
+        config.fallback_servers,
         control.clone(),
         Some(channel),
         &config.device_name,

@@ -8,6 +8,10 @@ pub struct DurableHost<T: NativeTransport> {
 impl<T: NativeTransport> DurableHost<T> {
     pub fn new(mut host: NativeSessionHost<T>, mut journal: RemoteJournal) -> Result<Self> {
         host.restore_detached(journal.bindings()?);
+        let mirror_hashes = journal.load_mirror_snapshot_hashes()?;
+        if !mirror_hashes.is_empty() {
+            host.seed_restored_mirror_hashes(mirror_hashes);
+        }
         let detached = host.sessions();
         if !detached.is_empty() {
             let tx = journal.connection.transaction()?;
@@ -46,7 +50,7 @@ impl<T: NativeTransport> DurableHost<T> {
             BeginInboundCommand::AlreadyCompleted(receipt) => Ok(receipt),
             BeginInboundCommand::CompleteExisting(receipt) => {
                 self.journal
-                    .finish_inbound_command(seq, &receipt, &self.host.sessions())?;
+                    .finish_recovered_inbound_command(seq, &receipt)?;
                 Ok(receipt)
             }
             BeginInboundCommand::New => {

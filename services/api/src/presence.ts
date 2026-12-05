@@ -7,37 +7,78 @@
  * device list reported a connected Runner as offline forever. The console and
  * the device list read this set, so the two surfaces cannot disagree.
  */
+export type PresenceChangeListener = (
+  runner: string,
+  online: boolean,
+  owner?: string,
+) => void;
+
 export class RunnerPresence {
   readonly #online = new Set<string>();
+  readonly #owners = new Map<string, string>();
   readonly #offlineTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #listeners = new Set<PresenceChangeListener>();
 
-  markOnline(runner: string): boolean {
+  onChange(listener: PresenceChangeListener): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  #emit(runner: string, online: boolean, owner?: string): void {
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener(runner, online, owner);
+      } catch {
+        // Presence wakeup failures must never break socket lifecycle.
+      }
+    }
+  }
+
+  markOnline(runner: string, owner?: string): boolean {
     const pending = this.#offlineTimers.get(runner);
     if (pending !== undefined) {
       clearTimeout(pending);
       this.#offlineTimers.delete(runner);
+    }
+    if (owner !== undefined) {
+      this.#owners.set(runner, owner);
     }
     const wasOnline = this.#online.has(runner);
     this.#online.add(runner);
+    if (!wasOnline) {
+      this.#emit(runner, true, owner ?? this.#owners.get(runner));
+    }
     return !wasOnline;
   }
 
-  markOffline(runner: string): boolean {
+  markOffline(runner: string, owner?: string): boolean {
     const pending = this.#offlineTimers.get(runner);
     if (pending !== undefined) {
       clearTimeout(pending);
       this.#offlineTimers.delete(runner);
     }
-    return this.#online.delete(runner);
+    const resolvedOwner = owner ?? this.#owners.get(runner);
+    const removed = this.#online.delete(runner);
+    this.#owners.delete(runner);
+    if (removed) {
+      this.#emit(runner, false, resolvedOwner);
+    }
+    return removed;
   }
 
   scheduleOffline(
     runner: string,
     graceMs: number,
     onOffline?: () => void,
+    owner?: string,
   ): void {
+    if (owner !== undefined) {
+      this.#owners.set(runner, owner);
+    }
     if (graceMs <= 0) {
-      if (this.markOffline(runner)) {
+      if (this.markOffline(runner, owner)) {
         onOffline?.();
       }
       return;
@@ -48,7 +89,10 @@ export class RunnerPresence {
     }
     const timer = setTimeout(() => {
       this.#offlineTimers.delete(runner);
+      const resolvedOwner = owner ?? this.#owners.get(runner);
       if (this.#online.delete(runner)) {
+        this.#owners.delete(runner);
+        this.#emit(runner, false, resolvedOwner);
         onOffline?.();
       }
     }, graceMs);
@@ -61,6 +105,8 @@ export class RunnerPresence {
       clearTimeout(timer);
     }
     this.#offlineTimers.clear();
+    this.#owners.clear();
+    this.#listeners.clear();
   }
 
   isOnline(runner: string): boolean {

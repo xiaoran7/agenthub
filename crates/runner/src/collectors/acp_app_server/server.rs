@@ -1,6 +1,50 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use super::*;
+
+const MAX_ACP_STDERR_CAPTURE_BYTES: usize = 8192;
+
+fn append_bounded_stderr(buf: &mut String, piece: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(buf.len());
+    if remaining == 0 {
+        return;
+    }
+    if piece.len() <= remaining {
+        buf.push_str(piece);
+        return;
+    }
+    let mut end = remaining;
+    while end > 0 && !piece.is_char_boundary(end) {
+        end -= 1;
+    }
+    buf.push_str(&piece[..end]);
+}
+
+fn convert_image_block_to_acp(block: &Value) -> Option<Value> {
+    if let (Some(mime), Some(data)) = (
+        block
+            .get("mimeType")
+            .or_else(|| block.pointer("/source/media_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        block
+            .get("data")
+            .or_else(|| block.pointer("/source/data"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+    ) {
+        return Some(json!({
+            "type": "image",
+            "mimeType": mime,
+            "data": data
+        }));
+    }
+    None
+}
 
 impl AcpAppServer {
     pub fn start(
@@ -33,7 +77,7 @@ impl AcpAppServer {
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         if let Some(dir) = working_dir {
             command.current_dir(dir);
         }
@@ -77,6 +121,23 @@ impl AcpAppServer {
                 });
             }
         };
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr_reader = child.stderr.take().map(|stderr| {
+            let buf = stderr_buf.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                let mut chunk = [0_u8; 1024];
+                while let Ok(n) = reader.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    let piece = String::from_utf8_lossy(&chunk[..n]);
+                    if let Ok(mut guard) = buf.lock() {
+                        append_bounded_stderr(&mut guard, &piece, MAX_ACP_STDERR_CAPTURE_BYTES);
+                    }
+                }
+            })
+        });
         let (sender, receiver) = mpsc::channel();
         let reader = thread::spawn(move || read_acp_protocol(stdout, sender));
         let mut server = Self {
@@ -85,6 +146,8 @@ impl AcpAppServer {
             stdin: BufWriter::new(stdin),
             receiver,
             reader: Some(reader),
+            stderr_reader,
+            stderr_buf,
             pending_messages: VecDeque::new(),
             next_request_id: 1,
             response_timeout,
@@ -92,6 +155,7 @@ impl AcpAppServer {
             pending_prompts: HashMap::new(),
             pending_permissions: HashMap::new(),
             active_turns: HashMap::new(),
+            active_tools: HashMap::new(),
             eof_reached: false,
             deferred_read_error: None,
         };
@@ -99,11 +163,27 @@ impl AcpAppServer {
         Ok(server)
     }
 
+    pub fn last_stderr(&self) -> String {
+        let raw = self
+            .stderr_buf
+            .lock()
+            .ok()
+            .map(|g| g.trim().to_string())
+            .unwrap_or_default();
+        if raw.is_empty() {
+            return String::new();
+        }
+        crate::privacy::redact_paths_inside_text(&raw)
+            .chars()
+            .take(512)
+            .collect()
+    }
+
     fn initialize(&mut self) -> Result<Value, CollectorError> {
         self.request(
             "initialize",
             json!({
-                "protocolVersion": "1.0",
+                "protocolVersion": 1,
                 "clientInfo": {
                     "name": "AgentHub",
                     "title": "AgentHub Runner",
@@ -130,15 +210,21 @@ impl AcpAppServer {
             "mcpServers": []
         });
         if model.is_some() || permission_mode.is_some() {
-            params["_meta"] = json!({
-                "model": model,
-                "permissionMode": permission_mode,
-            });
+            let mut meta = serde_json::Map::new();
+            if let Some(m) = model {
+                meta.insert("model".into(), json!(m));
+            }
+            if let Some(pm) = permission_mode {
+                meta.insert("permissionMode".into(), json!(pm));
+            }
+            params["_meta"] = Value::Object(meta);
         }
         let result = self.request("session/new", params)?;
         let session_id = result
             .get("sessionId")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| CollectorError::Protocol {
                 program: self.program.clone(),
                 code: "missing_session_id".into(),
@@ -166,6 +252,34 @@ impl AcpAppServer {
         self.request("session/load", params)
     }
 
+    pub fn set_session_model(
+        &mut self,
+        session_id: &str,
+        model_id: &str,
+    ) -> Result<Value, CollectorError> {
+        self.request(
+            "session/set_model",
+            json!({
+                "sessionId": session_id,
+                "modelId": model_id
+            }),
+        )
+    }
+
+    pub fn set_session_mode(
+        &mut self,
+        session_id: &str,
+        mode_id: &str,
+    ) -> Result<Value, CollectorError> {
+        self.request(
+            "session/set_mode",
+            json!({
+                "sessionId": session_id,
+                "modeId": mode_id
+            }),
+        )
+    }
+
     pub fn session_cancel(&mut self, session_id: &str) -> Result<(), CollectorError> {
         self.send_notification(
             "session/cancel",
@@ -181,7 +295,7 @@ impl AcpAppServer {
         text: &str,
         turn_id: &str,
     ) -> Result<u64, CollectorError> {
-        self.send_tracked_prompt_with_options(session_id, text, turn_id, None, None)
+        self.send_tracked_prompt_full(session_id, text, turn_id, None, None, None, &[])
     }
 
     pub fn send_tracked_prompt_with_options(
@@ -192,22 +306,47 @@ impl AcpAppServer {
         model: Option<&str>,
         permission_mode: Option<&str>,
     ) -> Result<u64, CollectorError> {
+        self.send_tracked_prompt_full(session_id, text, turn_id, model, permission_mode, None, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_tracked_prompt_full(
+        &mut self,
+        session_id: &str,
+        text: &str,
+        turn_id: &str,
+        model: Option<&str>,
+        permission_mode: Option<&str>,
+        effort: Option<&str>,
+        image_blocks: &[Value],
+    ) -> Result<u64, CollectorError> {
         let request_id = self.next_request_id;
         self.next_request_id += 1;
+        let mut prompt_blocks = vec![json!({
+            "type": "text",
+            "text": text
+        })];
+        for block in image_blocks {
+            if let Some(acp_img) = convert_image_block_to_acp(block) {
+                prompt_blocks.push(acp_img);
+            }
+        }
         let mut params = json!({
             "sessionId": session_id,
-            "prompt": [
-                {
-                    "type": "text",
-                    "text": text
-                }
-            ]
+            "prompt": prompt_blocks
         });
-        if model.is_some() || permission_mode.is_some() {
-            params["_meta"] = json!({
-                "model": model,
-                "permissionMode": permission_mode,
-            });
+        if model.is_some() || permission_mode.is_some() || effort.is_some() {
+            let mut meta = serde_json::Map::new();
+            if let Some(m) = model {
+                meta.insert("model".into(), json!(m));
+            }
+            if let Some(pm) = permission_mode {
+                meta.insert("permissionMode".into(), json!(pm));
+            }
+            if let Some(ef) = effort {
+                meta.insert("effort".into(), json!(ef));
+            }
+            params["_meta"] = Value::Object(meta);
         }
         self.send_json(&json!({
             "jsonrpc": "2.0",
@@ -407,17 +546,17 @@ impl AcpAppServer {
             if incoming.is_empty() {
                 return Err(err);
             }
-            // Preserve already-dequeued messages and surface the error on next drain.
             self.deferred_read_error = Some(err);
         }
 
         let mut normalized = Vec::new();
         for msg in incoming {
-            normalized.extend(normalize_acp_message(
+            normalized.extend(normalize_acp_message_with_tools(
                 msg,
                 &mut self.pending_prompts,
                 &mut self.pending_permissions,
                 &mut self.active_turns,
+                &mut self.active_tools,
             ));
         }
 
@@ -451,10 +590,20 @@ impl AcpAppServer {
                 program: self.program.clone(),
                 source,
             }),
-            Ok(ProtocolRead::Eof) => Err(CollectorError::UnexpectedEof {
-                program: self.program.clone(),
-                request_id,
-            }),
+            Ok(ProtocolRead::Eof) => {
+                let stderr = self.last_stderr();
+                if !stderr.is_empty() {
+                    Err(CollectorError::Exit {
+                        program: self.program.clone(),
+                        status: stderr,
+                    })
+                } else {
+                    Err(CollectorError::UnexpectedEof {
+                        program: self.program.clone(),
+                        request_id,
+                    })
+                }
+            }
             Err(RecvTimeoutError::Timeout) => Err(CollectorError::Timeout {
                 program: self.program.clone(),
                 timeout_ms: timeout.as_millis(),
@@ -475,6 +624,9 @@ impl Drop for AcpAppServer {
         let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Some(stderr_reader) = self.stderr_reader.take() {
+            let _ = stderr_reader.join();
         }
     }
 }

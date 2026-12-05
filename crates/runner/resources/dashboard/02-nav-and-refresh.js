@@ -159,6 +159,10 @@ function leaveSettings() {
 // cleared once it is taken, so a reload keeps the reader's saved page.
 let dashboardEtag = "";
 let sessionsJustDeleted = false;
+const SESSIONS_LOADING_INITIAL_MS = 250;
+const SESSIONS_LOADING_MAX_MS = 2000;
+let sessionsLoadingDelayMs = SESSIONS_LOADING_INITIAL_MS;
+let sessionsLoadingTimer = 0;
 
 function applySettingsHash() {
   const raw = location.hash || "";
@@ -285,10 +289,28 @@ async function refreshDashboard(manual) {
       if (lastGoodSessions.length === 0) {
         renderSessions([], "loading");
       }
-      setTimeout(() => {
-        if (!refreshing) refreshDashboard();
-      }, 250);
-    } else if (sessions.length > 0) {
+      if (sessionsLoadingTimer) {
+        clearTimeout(sessionsLoadingTimer);
+        sessionsLoadingTimer = 0;
+      }
+      if (!document.hidden) {
+        const delay = sessionsLoadingDelayMs;
+        sessionsLoadingDelayMs = Math.min(
+          sessionsLoadingDelayMs * 2,
+          SESSIONS_LOADING_MAX_MS,
+        );
+        sessionsLoadingTimer = setTimeout(() => {
+          sessionsLoadingTimer = 0;
+          if (!document.hidden && !refreshing) refreshDashboard();
+        }, delay);
+      }
+    } else {
+      if (sessionsLoadingTimer) {
+        clearTimeout(sessionsLoadingTimer);
+        sessionsLoadingTimer = 0;
+      }
+      sessionsLoadingDelayMs = SESSIONS_LOADING_INITIAL_MS;
+      if (sessions.length > 0) {
       consecutiveEmptyResponses = 0;
       sessionsJustDeleted = false;
       const sessionsStr = JSON.stringify(sessions);
@@ -298,7 +320,7 @@ async function refreshDashboard(manual) {
       lastRenderState.sessionsJson = sessionsStr;
 
       if (sessionsChanged) {
-        renderSessions(sessions);
+        filterSessionsList();
       }
     } else {
       // an empty answer earns the empty state immediately after an explicit
@@ -318,6 +340,7 @@ async function refreshDashboard(manual) {
         renderSessions([], "empty");
       } else if (lastGoodSessions.length === 0) {
         renderSessions([], "pending");
+      }
       }
     }
 
@@ -413,12 +436,16 @@ function renderStats(stats, gateway) {
     "deepseek_harness",
   ]);
   const parts = [
-    `Coding Assistant ${stats.claude_sessions || 0}`,
-    `Claude Desktop ${stats.claude_desktop_sessions || 0}`,
-    `Antigravity ${stats.antigravity_sessions || 0}`,
+    `Claude Code ${stats.claude_sessions || 0}`,
     `Codex ${stats.codex_sessions || 0}`,
-    `DeepSeek Harness ${stats.deepseek_harness_sessions || 0}`,
+    `Antigravity ${stats.antigravity_sessions || 0}`,
   ];
+  if (stats.claude_desktop_sessions > 0) {
+    parts.push(`Claude Desktop ${stats.claude_desktop_sessions}`);
+  }
+  if (stats.deepseek_harness_sessions > 0) {
+    parts.push(`DeepSeek Harness ${stats.deepseek_harness_sessions}`);
+  }
   for (const [k, v] of Object.entries(counts)) {
     if (nativeKeys.has(k)) continue;
     if (Number(v) > 0) parts.push(`${providerLabel(k)} ${v}`);

@@ -1,3 +1,4 @@
+use super::multi_request_claude::ClaudePendingRequest;
 use super::*;
 
 const MAX_TRANSPORT_SESSION_CACHE: usize = 4096;
@@ -25,6 +26,11 @@ impl<K: Clone + Eq + std::hash::Hash, V> BoundedMap<K, V> {
         Q: ?Sized + std::hash::Hash + Eq,
     {
         self.map.get(key)
+    }
+
+    pub(crate) fn retain_values<F: FnMut(&V) -> bool>(&mut self, mut keep: F) {
+        self.map.retain(|_, v| keep(v));
+        self.order.retain(|k| self.map.contains_key(k));
     }
 
     pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
@@ -140,9 +146,24 @@ impl<K: Clone + Eq + std::hash::Hash> BoundedSet<K> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ClaudePendingTool {
+    pub(crate) id: String,
+    pub(crate) turn_id: String,
+    pub(crate) item_type: String,
+    pub(crate) name: String,
+    pub(crate) command: Option<String>,
+    pub(crate) path: Option<String>,
+    pub(crate) input: Option<String>,
+}
+
 pub struct MultiProviderTransport {
     pub(crate) codex: Option<CodexAppServer>,
-    pub(crate) codex_boot: Option<std::sync::mpsc::Receiver<Option<CodexAppServer>>>,
+    pub(crate) codex_boot:
+        Option<std::sync::mpsc::Receiver<(Option<CodexAppServer>, PathBuf, PathBuf)>>,
+    pub(crate) codex_launch: Option<(PathBuf, Duration)>,
+    codex_transport_lost: bool,
+    pub(crate) codex_idle_since: Instant,
     pub(crate) codex_models_cache: Option<(Instant, Value)>,
     pub(crate) codex_active_turns: HashMap<String, String>,
     pub(crate) codex_pending_requests: HashMap<String, (String, Value)>,
@@ -156,7 +177,9 @@ pub struct MultiProviderTransport {
     pub(crate) claude_desktop_sessions: BoundedSet<String>,
     pub(crate) claude_turn_emitted_text: BoundedSet<String>,
     pub(crate) claude_turn_streamed_deltas: BoundedSet<String>,
-    pub(crate) claude_pending_requests: BoundedMap<String, String>,
+    pub(crate) claude_pending_requests: BoundedMap<String, ClaudePendingRequest>,
+    pub(crate) claude_known_real_ids: BoundedSet<String>,
+    pub(crate) claude_pending_tools: HashMap<String, Vec<ClaudePendingTool>>,
     pub(crate) claude_sessions: HashMap<String, ClaudeProcessSession>,
     pub(crate) antigravity_binary: PathBuf,
     pub(crate) antigravity_active_turns: HashMap<String, String>,
@@ -181,14 +204,61 @@ pub struct MultiProviderTransport {
 
 impl MultiProviderTransport {
     pub fn new(codex: Option<CodexAppServer>) -> Self {
+        Self::with_binaries(
+            codex,
+            crate::collectors::discover_claude_binary(),
+            crate::collectors::discover_antigravity_binary(),
+        )
+    }
+
+    /// Constructs a transport immediately while starting the interactive Codex
+    /// app-server and version-ranked CLI discovery on a background thread so
+    /// remote WS registration never waits on cold child process launches.
+    pub fn with_async_codex(binary: PathBuf, timeout: Duration) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let boot_binary = binary.clone();
+        let spawned = std::thread::Builder::new()
+            .name("agenthub-codex-boot".into())
+            .spawn(move || {
+                let codex = CodexAppServer::start_interactive(&boot_binary, timeout).ok();
+                let claude_bin = crate::collectors::discover_claude_binary();
+                let agy_bin = crate::collectors::discover_antigravity_binary();
+                let _ = tx.send((codex, claude_bin, agy_bin));
+            });
+        let fast_claude = crate::agent_binary::claude_candidates()
+            .candidates()
+            .first()
+            .map(|c| c.path.clone())
+            .unwrap_or_else(|| PathBuf::from("claude"));
+        let fast_agy = crate::collectors::antigravity_candidate_set()
+            .candidates()
+            .first()
+            .map(|c| c.path.clone())
+            .unwrap_or_else(|| PathBuf::from("agy"));
+        let mut transport = Self::with_binaries(None, fast_claude, fast_agy);
+        transport.codex_launch = Some((binary, timeout));
+        if spawned.is_ok() {
+            transport.codex_boot = Some(rx);
+        }
+        transport
+    }
+
+    fn with_binaries(
+        codex: Option<CodexAppServer>,
+        claude_binary: PathBuf,
+        antigravity_binary: PathBuf,
+    ) -> Self {
         Self {
             codex,
             codex_boot: None,
+            codex_launch: None,
+            codex_transport_lost: false,
+            codex_idle_since: Instant::now(),
             codex_models_cache: None,
             codex_active_turns: HashMap::new(),
             codex_pending_requests: HashMap::new(),
             codex_buffered_events: VecDeque::new(),
-            claude_binary: crate::collectors::discover_claude_binary(),
+            claude_binary,
             claude_active_turns: HashMap::new(),
             claude_cancels: HashMap::new(),
             claude_buffered_events: Arc::new(Mutex::new(VecDeque::new())),
@@ -198,8 +268,10 @@ impl MultiProviderTransport {
             claude_turn_emitted_text: BoundedSet::new(MAX_ACTIVE_TURN_FLAGS),
             claude_turn_streamed_deltas: BoundedSet::new(MAX_ACTIVE_TURN_FLAGS),
             claude_pending_requests: BoundedMap::new(MAX_ACTIVE_TURN_FLAGS),
+            claude_known_real_ids: BoundedSet::new(MAX_TRANSPORT_SESSION_CACHE),
+            claude_pending_tools: HashMap::new(),
             claude_sessions: HashMap::new(),
-            antigravity_binary: crate::collectors::discover_antigravity_binary(),
+            antigravity_binary,
             antigravity_active_turns: HashMap::new(),
             antigravity_cancels: HashMap::new(),
             antigravity_buffered_events: Arc::new(Mutex::new(VecDeque::new())),
@@ -221,33 +293,18 @@ impl MultiProviderTransport {
         }
     }
 
-    /// Constructs a transport immediately while starting the interactive Codex
-    /// app-server on a background thread so remote WS registration never waits
-    /// on a cold Node/Codex child process launch.
-    pub fn with_async_codex(binary: PathBuf, timeout: Duration) -> Self {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let spawned = std::thread::Builder::new()
-            .name("agenthub-codex-boot".into())
-            .spawn(move || {
-                let codex = CodexAppServer::start_interactive(&binary, timeout).ok();
-                let _ = tx.send(codex);
-            });
-        let mut transport = Self::new(None);
-        if spawned.is_ok() {
-            transport.codex_boot = Some(rx);
-        }
-        transport
-    }
-
     pub(crate) fn poll_codex_boot(&mut self) {
         let Some(ref rx) = self.codex_boot else {
             return;
         };
         match rx.try_recv() {
-            Ok(codex) => {
+            Ok((codex, claude_bin, agy_bin)) => {
                 if self.codex.is_none() {
                     self.codex = codex;
+                    self.codex_idle_since = Instant::now();
                 }
+                self.claude_binary = claude_bin;
+                self.antigravity_binary = agy_bin;
                 self.codex_boot = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -263,21 +320,33 @@ impl MultiProviderTransport {
             return;
         }
         if let Some(rx) = self.codex_boot.take() {
-            if let Ok(codex) = rx.recv() {
+            if let Ok((codex, claude_bin, agy_bin)) = rx.recv() {
                 self.codex = codex;
+                self.codex_idle_since = Instant::now();
+                self.claude_binary = claude_bin;
+                self.antigravity_binary = agy_bin;
             }
         }
     }
 
-    pub(crate) fn allow_antigravity_daemon_fallback(&self) -> bool {
+    pub(crate) fn antigravity_daemon(
+        &self,
+    ) -> Option<crate::collectors::antigravity::AntigravityDaemonEndpoint> {
         #[cfg(test)]
-        {
-            !self.skip_antigravity_daemon
+        if self.skip_antigravity_daemon {
+            return None;
         }
-        #[cfg(not(test))]
-        {
-            true
+        crate::collectors::antigravity::discover_live_antigravity_daemon()
+    }
+
+    pub(crate) fn antigravity_daemon_fresh(
+        &self,
+    ) -> Option<crate::collectors::antigravity::AntigravityDaemonEndpoint> {
+        #[cfg(test)]
+        if self.skip_antigravity_daemon {
+            return None;
         }
+        crate::collectors::antigravity::discover_live_antigravity_daemon_fresh()
     }
 
     pub fn add_acp_server(
@@ -289,6 +358,52 @@ impl MultiProviderTransport {
         let sid = session_id.into();
         self.acp_cached_cwds.insert(sid.clone(), cwd);
         self.acp_servers.insert(sid, server);
+    }
+
+    pub(crate) fn promote_claude_real_session_id(&mut self, temp_sid: &str, real_sid: &str) {
+        let real = real_sid.trim();
+        if real.is_empty() {
+            return;
+        }
+        let real_raw = real.strip_prefix("claude_").unwrap_or(real);
+        self.claude_known_real_ids.insert(real.to_string());
+        if !real_raw.is_empty() {
+            self.claude_known_real_ids.insert(real_raw.to_string());
+        }
+        if temp_sid == real {
+            return;
+        }
+        let temp_raw = temp_sid.strip_prefix("claude_").unwrap_or(temp_sid);
+        if let Some(session) = self.claude_sessions.remove(temp_sid) {
+            self.claude_sessions.insert(real.to_string(), session);
+        }
+        if let Some(cwd) = self.claude_cached_cwds.remove(temp_sid) {
+            self.claude_cached_cwds.insert(real.to_string(), cwd);
+        }
+        if let Some(model) = self.claude_cached_models.remove(temp_sid) {
+            self.claude_cached_models.insert(real.to_string(), model);
+        }
+        let was_desktop = self.claude_desktop_sessions.remove(temp_sid)
+            || (!temp_raw.is_empty() && self.claude_desktop_sessions.remove(temp_raw));
+        if was_desktop {
+            self.claude_desktop_sessions.insert(real.to_string());
+            if !real_raw.is_empty() {
+                self.claude_desktop_sessions.insert(real_raw.to_string());
+            }
+        }
+        if let Some(tools) = self.claude_pending_tools.remove(temp_sid) {
+            self.claude_pending_tools.insert(real.to_string(), tools);
+        }
+        let pending_requests: Vec<_> = self
+            .claude_pending_requests
+            .iter()
+            .filter(|(_, pending)| pending.session_id == temp_sid)
+            .map(|(request_id, pending)| (request_id.clone(), pending.clone()))
+            .collect();
+        for (request_id, mut pending) in pending_requests {
+            pending.session_id = real.to_owned();
+            self.claude_pending_requests.insert(request_id, pending);
+        }
     }
 
     pub(crate) fn is_claude_desktop_session(&mut self, session_id: &str) -> bool {
@@ -335,12 +450,15 @@ impl MultiProviderTransport {
         }
         if !self.claude_sessions.contains_key(session_id) {
             let raw_id = session_id.trim_start_matches("claude_");
+            let known_real = self.claude_known_real_ids.contains(session_id)
+                || self.claude_known_real_ids.contains(raw_id);
             let resume_id = if raw_id.is_empty() {
                 None
-            } else if crate::collectors::find_claude_session_info(raw_id)
-                .ok()
-                .flatten()
-                .is_some()
+            } else if known_real
+                || crate::collectors::find_claude_session_info(raw_id)
+                    .ok()
+                    .flatten()
+                    .is_some()
             {
                 Some(raw_id)
             } else {
@@ -448,6 +566,80 @@ impl NativeTransport for MultiProviderTransport {
     fn drain(&mut self) -> Result<Vec<Value>, NativeError> {
         self.handle_drain()
     }
+
+    fn codex_is_shared(&self) -> bool {
+        self.codex.as_ref().is_some_and(CodexAppServer::is_shared)
+    }
+
+    fn take_codex_transport_loss(&mut self) -> bool {
+        std::mem::take(&mut self.codex_transport_lost)
+    }
+
+    fn reconcile_native_id(&mut self, previous: &str, confirmed: Option<&str>) {
+        if previous.starts_with("antigravity_") {
+            self.reconcile_antigravity_native_id(previous, confirmed);
+        }
+    }
+
+    fn persist_empty_codex_thread(&mut self, thread_id: &str) -> bool {
+        if self.codex.as_ref().is_none_or(CodexAppServer::is_shared) {
+            return false;
+        }
+        let read_params = json!({ "threadId": thread_id, "includeTurns": false });
+        let Ok(response) = self.codex_request("thread/read", read_params.clone()) else {
+            return false;
+        };
+        let thread = &response["thread"];
+        if thread["id"].as_str() != Some(thread_id)
+            || thread["status"]["type"].as_str() != Some("idle")
+        {
+            return false;
+        }
+        if codex_rollout_exists(thread) {
+            return true;
+        }
+        let name = thread["name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("新 Codex 会话");
+        self.codex_request(
+            "thread/name/set",
+            json!({ "threadId": thread_id, "name": name }),
+        )
+        .is_ok()
+            && self
+                .codex_request("thread/read", read_params)
+                .is_ok_and(|response| {
+                    let thread = &response["thread"];
+                    thread["id"].as_str() == Some(thread_id)
+                        && thread["status"]["type"].as_str() == Some("idle")
+                        && codex_rollout_exists(thread)
+                })
+    }
+
+    fn reclaim_idle_codex(&mut self, now: Instant, timeout: Duration) {
+        if self.codex_launch.is_some()
+            && self
+                .codex
+                .as_ref()
+                .is_some_and(|server| !server.is_shared())
+            && self.codex_active_turns.is_empty()
+            && self.codex_pending_requests.is_empty()
+            && now.saturating_duration_since(self.codex_idle_since) >= timeout
+        {
+            self.codex = None;
+            self.codex_models_cache = None;
+        }
+    }
+}
+
+fn codex_rollout_exists(thread: &Value) -> bool {
+    thread["path"].as_str().map(Path::new).is_some_and(|path| {
+        path.is_absolute()
+            && path
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    })
 }
 
 pub(crate) fn resolve_antigravity_control_decision(result: &Value) -> &str {
@@ -465,8 +657,12 @@ pub(crate) fn resolve_antigravity_control_decision(result: &Value) -> &str {
 
 impl MultiProviderTransport {
     pub(crate) fn handle_codex_transport_loss(&mut self) {
+        let mut buffered = Vec::new();
+        let _ = self.drain_codex_messages(&mut buffered);
+        self.codex_buffered_events.extend(buffered);
         self.codex = None;
         self.codex_models_cache = None;
+        self.codex_transport_lost = true;
         for (_, (thread_id, request_id)) in self.codex_pending_requests.drain() {
             self.codex_buffered_events.push_back(json!({
                 "method": "serverRequest/resolved",
@@ -494,7 +690,7 @@ impl MultiProviderTransport {
                     "turn": {
                         "id": turn_id,
                         "status": "failed",
-                        "error": err_msg
+                        "error": {"message": err_msg}
                     }
                 }
             }));
@@ -506,28 +702,14 @@ impl MultiProviderTransport {
         if let Some(id_str) = id.as_str()
             && let Some(actual_id) = id_str.strip_prefix("claude_req_")
         {
-            let response_payload =
-                if let Some(decision) = result.get("decision").and_then(Value::as_str) {
-                    let behavior = if decision == "accept" {
-                        "allow"
-                    } else {
-                        "deny"
-                    };
-                    json!({
-                        "decision": decision,
-                        "behavior": behavior
-                    })
-                } else {
-                    result
-                };
-            let Some(owner_sid) = self.claude_pending_requests.get(actual_id).cloned() else {
+            let Some(pending) = self.claude_pending_requests.get(actual_id) else {
                 return Err(NativeError::rejected("pending_request_not_found"));
             };
-            let Some(session) = self.claude_sessions.get_mut(&owner_sid) else {
+            let Some(session) = self.claude_sessions.get_mut(&pending.session_id) else {
                 return Err(NativeError::rejected("pending_request_not_found"));
             };
             session
-                .send_control_response(actual_id, "success", response_payload)
+                .send_control_response(actual_id, "success", pending.permission_response(result))
                 .map_err(|_| NativeError::rejected("control_response_failed"))?;
             self.claude_pending_requests.remove(actual_id);
             return Ok(());
@@ -603,7 +785,7 @@ impl MultiProviderTransport {
                 }
                 Err(_) => {
                     self.handle_codex_transport_loss();
-                    Err(NativeError::rejected("codex_provider_lost"))
+                    Err(NativeError::uncertain("codex_provider_lost"))
                 }
             }
         } else {

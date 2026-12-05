@@ -72,8 +72,16 @@ pub(crate) fn validate_server(server: &str) -> Result<String> {
 
 pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
-pub(crate) fn connect_with_timeout(url_str: &str, timeout: Duration) -> Result<Socket> {
+pub(crate) fn connect_with_timeout(
+    url_str: &str,
+    timeout: Duration,
+    stopped: &AtomicBool,
+) -> Result<Socket> {
     use std::net::ToSocketAddrs;
+    if stopped.load(Ordering::Acquire) {
+        bail!("remote_stopped");
+    }
+    let deadline = Instant::now() + timeout;
     let parsed = url::Url::parse(url_str)?;
     let host = parsed
         .host_str()
@@ -86,7 +94,14 @@ pub(crate) fn connect_with_timeout(url_str: &str, timeout: Duration) -> Result<S
     let mut last_err = None;
     let mut tcp = None;
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
+        if stopped.load(Ordering::Acquire) {
+            bail!("remote_stopped");
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            bail!("remote_connect_timeout");
+        };
+        let step_timeout = remaining.min(Duration::from_secs(4));
+        match TcpStream::connect_timeout(&addr, step_timeout) {
             Ok(s) => {
                 tcp = Some(s);
                 break;
@@ -102,15 +117,48 @@ pub(crate) fn connect_with_timeout(url_str: &str, timeout: Duration) -> Result<S
                 .unwrap_or_else(|| anyhow::anyhow!("remote_connect_failed")));
         }
     };
+    if stopped.load(Ordering::Acquire) {
+        bail!("remote_stopped");
+    }
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        bail!("remote_connect_timeout");
+    };
     let _ = stream.set_nodelay(true);
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+    configure_tcp_keepalive(&stream);
+    stream.set_read_timeout(Some(remaining))?;
+    stream.set_write_timeout(Some(
+        Duration::from_secs(15).min(remaining.max(Duration::from_millis(1))),
+    ))?;
     let ws_config = tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(16 * 1024 * 1024))
         .max_frame_size(Some(4 * 1024 * 1024));
     let (socket, _) = tungstenite::client_tls_with_config(url_str, stream, Some(ws_config), None)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(socket)
+}
+
+pub(crate) fn probe_endpoint_reachable(url_str: &str, timeout: Duration) -> bool {
+    use std::net::ToSocketAddrs;
+    let Ok(parsed) = url::Url::parse(url_str) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let Ok(addrs) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    for addr in addrs {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        if TcpStream::connect_timeout(&addr, remaining.min(Duration::from_secs(2))).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn set_timeouts(socket: &mut Socket, read: Duration) -> Result<()> {
@@ -124,10 +172,88 @@ pub(crate) fn set_timeouts(socket: &mut Socket, read: Duration) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn send(socket: &mut Socket, value: Value) -> Result<()> {
-    socket.send(Message::Text(value.to_string().into()))?;
-    Ok(())
+pub(crate) fn send(socket: &mut Socket, value: Value) -> Result<usize> {
+    let text = value.to_string();
+    let len = text.len();
+    socket.send(Message::Text(text.into()))?;
+    Ok(len)
 }
+
+/// Enables OS-level TCP keepalive probes (20s idle, 5s interval) so half-open
+/// NAT / TUN / proxy blackholes surface quickly instead of stalling silently.
+#[cfg(unix)]
+fn configure_tcp_keepalive(stream: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    let fd = stream.as_raw_fd();
+    let one: libc::c_int = 1;
+    unsafe {
+        let _ = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_KEEPALIVE,
+            (&raw const one).cast::<libc::c_void>(),
+            std::mem::size_of_val(&one) as libc::socklen_t,
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let idle: libc::c_int = 20;
+            let interval: libc::c_int = 5;
+            let count: libc::c_int = 3;
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPIDLE,
+                (&raw const idle).cast::<libc::c_void>(),
+                std::mem::size_of_val(&idle) as libc::socklen_t,
+            );
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPINTVL,
+                (&raw const interval).cast::<libc::c_void>(),
+                std::mem::size_of_val(&interval) as libc::socklen_t,
+            );
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPCNT,
+                (&raw const count).cast::<libc::c_void>(),
+                std::mem::size_of_val(&count) as libc::socklen_t,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn configure_tcp_keepalive(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        SIO_KEEPALIVE_VALS, SOCKET, WSAIoctl, tcp_keepalive,
+    };
+    let sock = stream.as_raw_socket() as SOCKET;
+    let keepalive = tcp_keepalive {
+        onoff: 1,
+        keepalivetime: 20_000,
+        keepaliveinterval: 5_000,
+    };
+    let mut returned: u32 = 0;
+    unsafe {
+        let _ = WSAIoctl(
+            sock,
+            SIO_KEEPALIVE_VALS,
+            (&raw const keepalive).cast::<std::ffi::c_void>(),
+            std::mem::size_of_val(&keepalive) as u32,
+            std::ptr::null_mut(),
+            0,
+            &raw mut returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn configure_tcp_keepalive(_stream: &TcpStream) {}
 
 pub(crate) fn receive_with_deadline(
     socket: &mut Socket,

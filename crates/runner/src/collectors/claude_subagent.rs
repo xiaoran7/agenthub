@@ -216,21 +216,14 @@ pub(crate) fn read_claude_subagent(path: &Path) -> Option<ClaudeSubagentEntry> {
         let input = usage.input_tokens.unwrap_or(0);
         let output = usage.output_tokens.unwrap_or(0);
         let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
-        let cache_write = usage.cache_creation_input_tokens.unwrap_or(0);
+        let cache_write = usage.effective_cache_write();
         let key = msg
             .id
             .as_deref()
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("line-{}", usage_acc.request_count));
-        usage_acc.record(
-            key,
-            (
-                input.saturating_add(cache_read).saturating_add(cache_write),
-                output,
-                cache_read,
-            ),
-        );
+        usage_acc.record(key, (input, output, cache_read, cache_write));
         if model.is_none() {
             model = msg
                 .model
@@ -242,7 +235,8 @@ pub(crate) fn read_claude_subagent(path: &Path) -> Option<ClaudeSubagentEntry> {
     if usage_acc.request_count == 0 {
         return None;
     }
-    let (prompt_tokens, completion_tokens, cache_read_tokens) = usage_acc.totals();
+    let (input_tokens, prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens) =
+        usage_acc.detailed_totals();
     Some(ClaudeSubagentEntry {
         id,
         kind,
@@ -251,9 +245,11 @@ pub(crate) fn read_claude_subagent(path: &Path) -> Option<ClaudeSubagentEntry> {
         depth,
         last_activity_at_ms,
         model,
+        input_tokens,
         prompt_tokens,
         completion_tokens,
         cache_read_tokens,
+        cache_write_tokens,
         request_count: usage_acc.request_count,
     })
 }

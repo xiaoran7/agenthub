@@ -8,6 +8,10 @@ import {
   type RemoteRunner,
   type RemoteSession,
 } from "../../lib/remote";
+import {
+  isIndeterminateCommandError,
+  reconcileTimedOutPromptCommand,
+} from "../../lib/remote-command-helpers";
 import { buildCommandAttemptKey } from "../../lib/remote-session-state";
 import { safeRandomUUID } from "../../lib/uuid";
 import { isCodexThreadId, sessionKey } from "./remote-model-options";
@@ -33,6 +37,7 @@ export interface UseRemoteCommandDispatchParams {
   setError: (msg: string) => void;
   setDismissedFailure: (val: string | null) => void;
   supportsCodexControl: (runnerId: string) => boolean;
+  supportsUniversalPreview?: ((runnerId: string) => boolean) | undefined;
   composerCallbacksRef: MutableRefObject<{
     setTakeoverDrafts: React.Dispatch<
       React.SetStateAction<Record<string, TakeoverDraft>>
@@ -62,6 +67,7 @@ export function useRemoteCommandDispatch({
   setError,
   setDismissedFailure,
   supportsCodexControl,
+  supportsUniversalPreview,
   composerCallbacksRef,
 }: UseRemoteCommandDispatchParams) {
   const [submittingApproval, setSubmittingApproval] = useState<{
@@ -168,6 +174,40 @@ export function useRemoteCommandDispatch({
       refreshSessionDetail.current();
       return true;
     } catch (err) {
+      if (action.action === "send_prompt" && isIndeterminateCommandError(err)) {
+        const reconciled = await reconcileTimedOutPromptCommand(
+          requestWithIdentity,
+          target.runner_id,
+          target.binding.hub_session_id,
+          command.client_cmd_id,
+        );
+        if (reconciled.status === "accepted") {
+          attempts.current.delete(attemptKey);
+          setDismissedFailure(null);
+          refresh.current();
+          refreshSessionDetail.current();
+          return true;
+        }
+        if (reconciled.status === "rejected") {
+          attempts.current.delete(attemptKey);
+          if (action.acquire_control)
+            composerCbs.forgetTakeoverDraft(targetKey);
+          composerCbs.updateOptimisticForSession(targetKey, (prev) =>
+            prev.filter(
+              (opt) =>
+                opt.id !== command.client_cmd_id &&
+                (clientCmdId === undefined || opt.id !== clientCmdId),
+            ),
+          );
+          if (rollbackDraft) {
+            composerCbs.restoreRollbackDraft(targetKey, rollbackDraft);
+          }
+          refresh.current();
+          refreshSessionDetail.current();
+          setError(remoteError(new Error(reconciled.code)));
+          return false;
+        }
+      }
       if (!(err instanceof Error) || err.name === "RemoteRequestRejected") {
         attempts.current.delete(attemptKey);
       }
@@ -220,14 +260,12 @@ export function useRemoteCommandDispatch({
 
   // History hydration never acquires native control.
   useEffect(() => {
-    if (
-      !session ||
-      !session.online ||
-      !codexSession ||
-      sessionLoading ||
-      itemsCount > 0
-    )
-      return;
+    if (!session || !session.online || sessionLoading || itemsCount > 0) return;
+    const canAutoPreview =
+      codexSession ||
+      (!session.binding.control_connected &&
+        supportsUniversalPreview?.(session.runner_id) === true);
+    if (!canAutoPreview) return;
     const previewKey =
       sessionKey(session) + "/" + session.binding.host_generation;
     if (previewedHistory.current === previewKey) return;
@@ -241,7 +279,13 @@ export function useRemoteCommandDispatch({
       },
       session,
     );
-  }, [session, codexSession, sessionLoading, itemsCount]);
+  }, [
+    session,
+    codexSession,
+    supportsUniversalPreview,
+    sessionLoading,
+    itemsCount,
+  ]);
 
   const reconnectActiveSession = (activeSession: RemoteSession) => {
     void submit(

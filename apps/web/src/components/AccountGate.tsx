@@ -1,3 +1,4 @@
+import { AgentHubLogoMark } from "./AgentHubLogoMark";
 import { useEffect, useState, type FormEvent } from "react";
 
 import {
@@ -11,8 +12,10 @@ import "./account-desktop.css";
 
 export function AccountGate({
   onAuthenticated,
+  notice,
 }: {
   onAuthenticated: (account: AccountView) => void;
+  notice?: string | undefined;
 }) {
   const [needsSetup, setNeedsSetup] = useState<boolean | undefined>(undefined);
   const [email, setEmail] = useState("");
@@ -39,6 +42,7 @@ export function AccountGate({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (busy) return;
     setError(undefined);
 
     if (needsSetup) {
@@ -87,7 +91,7 @@ export function AccountGate({
             className="account-panel-inner"
             style={{ textAlign: "center", padding: "48px 24px" }}
           >
-            <p style={{ color: "#5b5d63", fontSize: "14px" }}>
+            <p style={{ color: "var(--remote-muted)", fontSize: "14px" }}>
               正在检测服务器初始化状态…
             </p>
           </div>
@@ -101,35 +105,7 @@ export function AccountGate({
       <section className="account-panel">
         <div className="account-panel-inner">
           <div className="account-brand">
-            <svg
-              width="34"
-              height="34"
-              viewBox="0 0 48 48"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect
-                x="3"
-                y="3"
-                width="42"
-                height="42"
-                rx="12"
-                fill="currentColor"
-                fillOpacity="0.08"
-                stroke="currentColor"
-                strokeOpacity="0.25"
-                strokeWidth="2.5"
-              />
-              <path
-                d="M12 25h6l3-9 6 16 3-10 3 3h3"
-                stroke="currentColor"
-                strokeWidth="3.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <circle cx="21" cy="16" r="2.2" fill="currentColor" />
-              <circle cx="27" cy="32" r="2.2" fill="currentColor" />
-            </svg>
+            <AgentHubLogoMark size={34} />
             <span>AgentHub</span>
           </div>
 
@@ -158,28 +134,35 @@ export function AccountGate({
               </label>
             )}
 
-            <label>
+            <label htmlFor="account-email">
               <span>管理员邮箱</span>
               <input
-                autoComplete="email"
+                id="account-email"
+                name="email"
+                autoComplete={needsSetup ? "email" : "username"}
+                enterKeyHint="next"
                 inputMode="email"
                 onChange={(event) => setEmail(event.target.value)}
                 placeholder="admin@example.com"
                 required
+                spellCheck={false}
                 type="email"
                 value={email}
                 autoFocus
               />
             </label>
 
-            <label>
+            <label htmlFor="account-password">
               <span>{needsSetup ? "设置密码（至少 10 位）" : "密码"}</span>
               <div className="account-password-wrap">
                 <input
+                  id="account-password"
+                  name="password"
                   autoComplete={
                     needsSetup ? "new-password" : "current-password"
                   }
-                  minLength={10}
+                  enterKeyHint={needsSetup ? "next" : "done"}
+                  minLength={needsSetup ? 10 : undefined}
                   onChange={(event) => setPassword(event.target.value)}
                   placeholder={needsSetup ? "至少 10 个字符" : "••••••••••"}
                   required
@@ -244,9 +227,9 @@ export function AccountGate({
               </label>
             )}
 
-            {error !== undefined && (
+            {(error ?? notice) !== undefined && (
               <p className="account-error" role="alert">
-                {error}
+                {error ?? notice}
               </p>
             )}
 

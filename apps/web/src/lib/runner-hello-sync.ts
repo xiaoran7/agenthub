@@ -83,9 +83,27 @@ export function mergeRunnerHelloEntries(
     if (hello === undefined || hello === null) {
       return runner;
     }
+    const sameGen =
+      !hello.host_generation ||
+      !runner.hello.host_generation ||
+      hello.host_generation === runner.hello.host_generation;
+    const mergedWorkspaces = sameGen
+      ? Array.from(
+          new Set([...runner.hello.workspaces, ...(hello.workspaces ?? [])]),
+        )
+      : runner.hello.workspaces;
+    const mergedLabels =
+      sameGen && (hello.workspace_labels || runner.hello.workspace_labels)
+        ? {
+            ...(hello.workspace_labels ?? {}),
+            ...(runner.hello.workspace_labels ?? {}),
+          }
+        : runner.hello.workspace_labels;
     const merged = {
       ...hello,
       ...runner.hello,
+      workspaces: mergedWorkspaces,
+      ...(mergedLabels !== undefined ? { workspace_labels: mergedLabels } : {}),
     } as RemoteRunnerHello;
     return { ...runner, hello: merged };
   });
@@ -202,6 +220,36 @@ export class RunnerHelloSyncController {
     if (changed) {
       this.emit();
     }
+  }
+
+  authorizeWorkspace(
+    runnerId: string,
+    workspaceId: string,
+    label?: string,
+  ): void {
+    if (this.disposed || !workspaceId) return;
+    const prev = this.entries[runnerId];
+    if (!prev || !prev.hello) return;
+    const nextWorkspaces = prev.hello.workspaces.includes(workspaceId)
+      ? prev.hello.workspaces
+      : [...prev.hello.workspaces, workspaceId];
+    const trimmedLabel = label?.trim() ?? "";
+    const nextLabels =
+      trimmedLabel !== ""
+        ? {
+            ...(prev.hello.workspace_labels ?? {}),
+            [workspaceId]: trimmedLabel,
+          }
+        : prev.hello.workspace_labels;
+    this.entries[runnerId] = {
+      ...prev,
+      hello: {
+        ...prev.hello,
+        workspaces: nextWorkspaces,
+        ...(nextLabels !== undefined ? { workspace_labels: nextLabels } : {}),
+      },
+    };
+    this.emit();
   }
 
   dispose(): void {

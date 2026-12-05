@@ -45,7 +45,7 @@
 }
 .remote-approval-badge.high {
   background: rgba(239, 68, 68, 0.12);
-  color: #dc2626;
+  color: var(--remote-red);
   border: 1px solid rgba(239, 68, 68, 0.3);
 }
 [data-theme="dark"] .remote-approval-badge.high,
@@ -55,7 +55,7 @@
 }
 .remote-approval-badge.medium {
   background: rgba(217, 119, 6, 0.12);
-  color: #d97706;
+  color: var(--remote-amber);
   border: 1px solid rgba(217, 119, 6, 0.3);
 }
 [data-theme="dark"] .remote-approval-badge.medium,
@@ -65,7 +65,7 @@
 }
 .remote-approval-badge.low {
   background: rgba(59, 130, 246, 0.1);
-  color: #2563eb;
+  color: var(--remote-blue);
   border: 1px solid rgba(59, 130, 246, 0.28);
 }
 [data-theme="dark"] .remote-approval-badge.low,
@@ -104,7 +104,7 @@
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.55;
-  color: #16a34a;
+  color: var(--remote-green);
   word-break: break-all;
   white-space: pre-wrap;
   max-height: 200px;
@@ -153,7 +153,7 @@
   background: rgba(255, 255, 255, 0.06);
 }
 .remote-diff-stat-add {
-  color: #16a34a;
+  color: var(--remote-green);
 }
 [data-theme="dark"] .remote-diff-stat-add {
   color: #4ade80;
@@ -249,7 +249,7 @@
 }
 .remote-approval-btn-decline:hover:not(:disabled) {
   background: rgba(239, 68, 68, 0.08);
-  color: #dc2626;
+  color: var(--remote-red);
   border-color: rgba(239, 68, 68, 0.35);
   transform: translateY(-1px);
 }
@@ -264,7 +264,7 @@
   border-radius: var(--radius-lg, 10px);
   border: 1px solid transparent;
   background: var(--cds-clay, #d97757);
-  color: #ffffff;
+  color: var(--cds-on-clay, #ffffff);
   cursor: pointer;
   box-shadow: 0 1px 3px rgba(217, 119, 87, 0.3);
   transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
@@ -314,7 +314,7 @@
   height: 24px;
   border-radius: 50%;
   background: rgba(59, 130, 246, 0.12);
-  color: #2563eb;
+  color: var(--remote-blue);
   flex-shrink: 0;
 }
 [data-theme="dark"] .remote-question-glyph,
@@ -327,7 +327,7 @@
   padding: 2px 8px;
   border-radius: var(--df-radius-pill, 999px);
   background: rgba(59, 130, 246, 0.1);
-  color: #2563eb;
+  color: var(--remote-blue);
   border: 1px solid rgba(59, 130, 246, 0.25);
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -374,7 +374,7 @@
 }
 .remote-option-btn.selected {
   background: rgba(59, 130, 246, 0.1);
-  border-color: #2563eb;
+  border-color: var(--remote-blue);
   box-shadow: 0 0 0 1.5px #2563eb;
 }
 [data-theme="dark"] .remote-option-btn.selected,
@@ -403,7 +403,7 @@
 }
 .remote-option-check.checked {
   background: #2563eb;
-  border-color: #2563eb;
+  border-color: var(--remote-blue);
   color: #ffffff;
 }
 [data-theme="dark"] .remote-option-check.checked,
@@ -478,6 +478,6 @@
   transition: all 0.15s ease;
 }
 .remote-question-input:focus {
-  border-color: #2563eb;
+  border-color: var(--remote-blue);
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
 }

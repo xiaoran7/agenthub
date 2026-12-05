@@ -1,3 +1,4 @@
+use super::digest_agg::{BucketRankAcc, FastMap, FxBuildHasher, LocalTzCache, merge_rank_acc};
 use super::*;
 
 /// What the page's overview needs from the calls of one period: the totals,
@@ -106,7 +107,7 @@ pub struct Timing {
 }
 
 impl Timing {
-    fn observe(&mut self, record: &LedgerRecord) {
+    pub(crate) fn observe(&mut self, record: &LedgerRecord) {
         if let Some(ms) = record.floor_ms() {
             self.floor_out = self.floor_out.saturating_add(record.output);
             self.floor_ms = self.floor_ms.saturating_add(ms);
@@ -203,28 +204,32 @@ pub(crate) fn digest_with_heat(
 ) -> LedgerDigest {
     let now = chrono::Local::now().timestamp_millis();
     let since = period.since_ms(now);
-    let selected: Vec<&LedgerRecord> = records.iter().filter(|r| r.t >= since).collect();
+    let mut tz = LocalTzCache::new(now);
 
     let mut digest = LedgerDigest {
         period: period.key(),
         ..LedgerDigest::default()
     };
-    let (from, to) = local_day_bounds(period, now, &selected);
-    digest.from = from;
-    digest.to = to;
     digest.heat_from = local_day(heat_window_start(now));
     digest.heat_to = local_day(now);
 
     let bucket = bucket_of(period);
-    let mut points: std::collections::BTreeMap<i64, SeriesPoint> = Default::default();
-    let mut models: HashMap<String, RankRow> = HashMap::new();
-    let mut model_at: HashMap<(String, &'static str), RankRow> = HashMap::new();
-    let mut agents: HashMap<&'static str, RankRow> = HashMap::new();
-    let mut providers: HashMap<String, RankRow> = HashMap::new();
-    let mut sessions: HashMap<&str, SessionAgg> = HashMap::new();
+    let mut points: FastMap<i64, SeriesPointAgg<'_>> = FastMap::with_hasher(FxBuildHasher);
+    let mut sessions: FastMap<&str, SessionAgg<'_>> = FastMap::with_hasher(FxBuildHasher);
+    let empty_routed: HashMap<String, String> = HashMap::new();
+    let mut latest_selected_t = now;
+    let mut recent: Vec<LedgerRecord> = Vec::with_capacity(recent_limit.min(records.len()));
 
-    let mut recent: Vec<&LedgerRecord> = Vec::new();
-    for record in &selected {
+    for record in records {
+        if record.t < since {
+            continue;
+        }
+        if record.t > latest_selected_t {
+            latest_selected_t = record.t;
+        }
+        if recent.len() < recent_limit {
+            recent.push(record.clone());
+        }
         let failed = record.error.is_some() && !record.recovered;
         digest.calls = digest.calls.saturating_add(1);
         digest.input = digest.input.saturating_add(record.input);
@@ -243,73 +248,39 @@ pub(crate) fn digest_with_heat(
         }
         digest.timing.observe(record);
 
-        let at = bucket_start(record.t, bucket);
-        let point = points.entry(at).or_insert_with(|| SeriesPoint {
+        let prov_fallback = if record.error.is_none() && record.provider.is_empty() {
+            Some(resolve_provider_label(
+                record.agent,
+                &record.model,
+                &empty_routed,
+            ))
+        } else {
+            None
+        };
+        let prov_str: &str = match &prov_fallback {
+            Some(arc) => arc.as_ref(),
+            None => record.provider.as_ref(),
+        };
+
+        let at = bucket_start_with_offset(record.t, bucket, tz.offset_ms(record.t));
+        let point = points.entry(at).or_insert_with(|| SeriesPointAgg {
             t: at,
-            ..SeriesPoint::default()
+            ..SeriesPointAgg::default()
         });
-        accumulate(point, record);
+        accumulate_agg(point, record, prov_str);
 
         sessions
             .entry(record.session.as_ref())
             .or_insert_with(|| SessionAgg {
-                id: record.session.to_string(),
+                id: record.session.as_ref(),
                 first: record.t,
                 ..SessionAgg::default()
             })
             .observe(record, failed);
-
-        // A failed call names no model; the rankings are about what answered.
-        if record.error.is_none() {
-            rank(
-                models
-                    .entry(record.model.to_string())
-                    .or_insert_with(|| RankRow {
-                        id: record.model.to_string(),
-                        name: record.model.to_string(),
-                        ..RankRow::default()
-                    }),
-                record,
-            );
-            rank(
-                model_at
-                    .entry((record.model.to_string(), record.agent))
-                    .or_insert_with(|| RankRow {
-                        id: format!("{}@{}", record.model, record.agent),
-                        name: record.model.to_string(),
-                        agent: record.agent.to_owned(),
-                        ..RankRow::default()
-                    }),
-                record,
-            );
-            rank(
-                agents.entry(record.agent).or_insert_with(|| RankRow {
-                    id: record.agent.to_owned(),
-                    name: agent_label(record.agent).to_owned(),
-                    agent: record.agent.to_owned(),
-                    ..RankRow::default()
-                }),
-                record,
-            );
-            let prov_label = if record.provider.is_empty() {
-                resolve_provider_label(record.agent, &record.model, &HashMap::new())
-            } else {
-                Arc::clone(&record.provider)
-            };
-            rank(
-                providers
-                    .entry(prov_label.to_string())
-                    .or_insert_with(|| RankRow {
-                        id: prov_label.to_string(),
-                        name: prov_label.to_string(),
-                        ..RankRow::default()
-                    }),
-                record,
-            );
-        }
-        recent.push(record);
     }
 
+    digest.from = local_day(since.max(0));
+    digest.to = local_day(latest_selected_t);
     digest.sessions = sessions.len() as u64;
     digest.tokens = digest
         .input
@@ -317,13 +288,69 @@ pub(crate) fn digest_with_heat(
         .saturating_add(digest.cache_read)
         .saturating_add(digest.cache_write);
     digest.cost = round_money(digest.cost);
-    // the trend reads left to right: a HashMap's order would scatter the
-    // buckets across the chart
-    digest.series = points.into_values().collect();
-    digest.series.sort_by_key(|p| p.t);
-    digest.heat = precomputed_heat.unwrap_or_else(|| build_heat_days(records, now));
 
-    // every ranking sorts by tokens, then by name so a tie never reshuffles
+    // Roll up global rankings from the ~10-60 series buckets instead of hashing
+    // every single record a second time inside the hot loop.
+    let mut models: FastMap<&str, RankRow> = FastMap::with_hasher(FxBuildHasher);
+    let mut model_at: FastMap<(&str, &'static str), RankRow> = FastMap::with_hasher(FxBuildHasher);
+    let mut agents: FastMap<&'static str, RankRow> = FastMap::with_hasher(FxBuildHasher);
+    let mut providers: FastMap<String, RankRow> = FastMap::with_hasher(FxBuildHasher);
+
+    let mut point_list: Vec<SeriesPointAgg<'_>> = points.into_values().collect();
+    point_list.sort_unstable_by_key(|p| p.t);
+    let mut series_out = Vec::with_capacity(point_list.len());
+    for agg in point_list {
+        for (m, acc) in &agg.by_model {
+            merge_rank_acc(
+                models.entry(*m).or_insert_with(|| RankRow {
+                    id: (*m).to_owned(),
+                    name: (*m).to_owned(),
+                    ..RankRow::default()
+                }),
+                acc,
+            );
+        }
+        for ((m, a), acc) in &agg.by_model_at {
+            merge_rank_acc(
+                model_at.entry((*m, *a)).or_insert_with(|| RankRow {
+                    id: format!("{m}@{a}"),
+                    name: (*m).to_owned(),
+                    agent: (*a).to_owned(),
+                    ..RankRow::default()
+                }),
+                acc,
+            );
+        }
+        for (a, acc) in &agg.by_agent {
+            merge_rank_acc(
+                agents.entry(*a).or_insert_with(|| RankRow {
+                    id: (*a).to_owned(),
+                    name: agent_label(a).to_owned(),
+                    agent: (*a).to_owned(),
+                    ..RankRow::default()
+                }),
+                acc,
+            );
+        }
+        for (p, acc) in &agg.by_provider {
+            if let Some(row) = providers.get_mut(p.as_str()) {
+                merge_rank_acc(row, acc);
+            } else {
+                let mut row = RankRow {
+                    id: p.clone(),
+                    name: p.clone(),
+                    ..RankRow::default()
+                };
+                merge_rank_acc(&mut row, acc);
+                providers.insert(p.clone(), row);
+            }
+        }
+        series_out.push(SeriesPoint::from(agg));
+    }
+    digest.series = series_out;
+    digest.heat =
+        precomputed_heat.unwrap_or_else(|| build_heat_days_with_tz(records, now, &mut tz));
+
     let sorted = |mut rows: Vec<RankRow>| {
         rows.sort_by(|a, b| {
             b.tokens
@@ -343,8 +370,7 @@ pub(crate) fn digest_with_heat(
     session_rows.truncate(SESSION_ROW_LIMIT);
     digest.session_rows = session_rows;
 
-    recent.truncate(recent_limit);
-    digest.recent = recent.into_iter().cloned().collect();
+    digest.recent = recent;
     digest
 }
 
@@ -353,10 +379,10 @@ pub(crate) fn digest_with_heat(
 const SESSION_ROW_LIMIT: usize = 300;
 
 #[derive(Debug, Default)]
-struct SessionAgg {
-    id: String,
+struct SessionAgg<'a> {
+    id: &'a str,
     agent: &'static str,
-    cwd: String,
+    cwd: &'a str,
     calls: u64,
     tokens: u64,
     cost: f64,
@@ -364,104 +390,129 @@ struct SessionAgg {
     first: i64,
     last: i64,
     latest_t: i64,
-    model: String,
+    model: &'a str,
     context: u64,
-    models: HashMap<String, u64>,
+    models: Vec<(&'a str, u64)>,
 }
 
-impl SessionAgg {
-    fn observe(&mut self, record: &LedgerRecord, failed: bool) {
+impl<'a> SessionAgg<'a> {
+    fn observe(&mut self, record: &'a LedgerRecord, failed: bool) {
         if self.agent.is_empty() {
             self.agent = record.agent;
         }
         if self.cwd.is_empty() && !record.cwd.is_empty() {
-            self.cwd = record.cwd.to_string();
+            self.cwd = record.cwd.as_ref();
         }
         self.calls = self.calls.saturating_add(1);
-        self.tokens = self.tokens.saturating_add(record.total_tokens());
+        let total = record.total_tokens();
+        self.tokens = self.tokens.saturating_add(total);
         self.cost += record.cost;
         if failed {
             self.errors = self.errors.saturating_add(1);
         }
         self.first = self.first.min(record.t);
         self.last = self.last.max(record.t);
-        // the latest successful call is the session's last state: its model
-        // and the prompt it was handed
         if record.error.is_none() && record.t >= self.latest_t {
             self.latest_t = record.t;
             self.agent = record.agent;
-            self.model = record.model.to_string();
+            self.model = record.model.as_ref();
             self.context = record.prompt_tokens();
         }
         if record.error.is_none() && !record.model.is_empty() {
-            *self.models.entry(record.model.to_string()).or_insert(0) += record.total_tokens();
+            let m = record.model.as_ref();
+            if let Some(entry) = self.models.iter_mut().find(|(k, _)| *k == m) {
+                entry.1 = entry.1.saturating_add(total);
+            } else {
+                self.models.push((m, total));
+            }
         }
     }
 }
 
-impl From<SessionAgg> for SessionRow {
-    fn from(mut agg: SessionAgg) -> Self {
-        let mut models: Vec<(String, u64)> = agg.models.drain().collect();
-        models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+impl From<SessionAgg<'_>> for SessionRow {
+    fn from(mut agg: SessionAgg<'_>) -> Self {
+        let models = &mut agg.models;
+        models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         SessionRow {
-            id: agg.id,
+            id: agg.id.to_owned(),
             agent: agg.agent,
             agent_name: agent_label(agg.agent),
-            cwd: agg.cwd,
+            cwd: agg.cwd.to_owned(),
             calls: agg.calls,
             tokens: agg.tokens,
             cost: round_money(agg.cost),
             errors: agg.errors,
             first: agg.first,
             last: agg.last,
-            models: models.into_iter().take(3).map(|(m, _)| m).collect(),
-            model: agg.model,
+            models: models
+                .iter()
+                .take(3)
+                .map(|(m, _)| (*m).to_owned())
+                .collect(),
+            model: agg.model.to_owned(),
             context: agg.context,
         }
     }
 }
 
-/// Computes the 53-week daily activity heatmap from every record in the calendar
-/// window, decoupled from the selected period totals.
-pub(crate) fn build_heat_days(records: &[LedgerRecord], now: i64) -> Vec<DayPoint> {
-    let heat_since = heat_window_start(now);
-    let heat_from = local_day(heat_since);
-    let rough_floor = heat_since.saturating_sub(86_400_000);
-    let mut heat: std::collections::BTreeMap<String, DayPoint> = Default::default();
-    for record in records {
-        if record.t < rough_floor {
-            continue;
-        }
-        let day = local_day(record.t);
-        if day.as_str() < heat_from.as_str() {
-            continue;
-        }
-        let failed = record.error.is_some() && !record.recovered;
-        let day_point = heat.entry(day.clone()).or_insert_with(|| DayPoint {
-            date: day,
-            ..DayPoint::default()
-        });
-        day_point.calls = day_point.calls.saturating_add(1);
-        day_point.tokens = day_point.tokens.saturating_add(record.total_tokens());
-        day_point.cost += record.cost;
-        if failed {
-            day_point.errors = day_point.errors.saturating_add(1);
+#[derive(Default)]
+struct SeriesPointAgg<'a> {
+    t: i64,
+    calls: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    tokens: u64,
+    cost: f64,
+    errors: u64,
+    timing: Timing,
+    by_model: FastMap<&'a str, BucketRankAcc>,
+    by_model_at: FastMap<(&'a str, &'static str), BucketRankAcc>,
+    by_agent: FastMap<&'static str, BucketRankAcc>,
+    by_provider: FastMap<String, BucketRankAcc>,
+}
+
+impl From<SeriesPointAgg<'_>> for SeriesPoint {
+    fn from(agg: SeriesPointAgg<'_>) -> Self {
+        SeriesPoint {
+            t: agg.t,
+            calls: agg.calls,
+            input: agg.input,
+            output: agg.output,
+            cache_read: agg.cache_read,
+            cache_write: agg.cache_write,
+            tokens: agg.tokens,
+            cost: agg.cost,
+            errors: agg.errors,
+            timing: agg.timing,
+            by: SeriesBy {
+                model: agg
+                    .by_model
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_part()))
+                    .collect(),
+                model_at: agg
+                    .by_model_at
+                    .into_iter()
+                    .map(|((m, a), v)| (format!("{m}@{a}"), v.to_part()))
+                    .collect(),
+                agent: agg
+                    .by_agent
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_part()))
+                    .collect(),
+                provider: agg
+                    .by_provider
+                    .into_iter()
+                    .map(|(k, v)| (k, v.to_part()))
+                    .collect(),
+            },
         }
     }
-    heat.into_values().collect()
 }
 
-/// The heatmap's first day: 53 weeks back, Monday-first, so the grid is whole.
-pub(crate) fn heat_window_start(now: i64) -> i64 {
-    let day = 86_400_000i64;
-    let offset = local_offset_ms(now);
-    let local = now + offset;
-    let day_index = local.div_euclid(day);
-    let monday_index = day_index - (day_index + 3).rem_euclid(7);
-    (monday_index - 52 * 7) * day - offset
-}
-
-fn accumulate(point: &mut SeriesPoint, record: &LedgerRecord) {
+fn accumulate_agg<'a>(point: &mut SeriesPointAgg<'a>, record: &'a LedgerRecord, prov_str: &str) {
     point.calls = point.calls.saturating_add(1);
     point.input = point.input.saturating_add(record.input);
     point.output = point.output.saturating_add(record.output);
@@ -474,54 +525,110 @@ fn accumulate(point: &mut SeriesPoint, record: &LedgerRecord) {
     }
     point.timing.observe(record);
     if record.error.is_none() {
-        part(
-            point.by.model.entry(record.model.to_string()).or_default(),
-            record,
-        );
-        part(
-            point
-                .by
-                .model_at
-                .entry(format!("{}@{}", record.model, record.agent))
-                .or_default(),
-            record,
-        );
-        part(
-            point.by.agent.entry(record.agent.to_owned()).or_default(),
-            record,
-        );
-        let prov_label = if record.provider.is_empty() {
-            resolve_provider_label(record.agent, &record.model, &HashMap::new())
+        let model_str = record.model.as_ref();
+        point.by_model.entry(model_str).or_default().observe(record);
+        point
+            .by_model_at
+            .entry((model_str, record.agent))
+            .or_default()
+            .observe(record);
+        point
+            .by_agent
+            .entry(record.agent)
+            .or_default()
+            .observe(record);
+        if let Some(p) = point.by_provider.get_mut(prov_str) {
+            p.observe(record);
         } else {
-            Arc::clone(&record.provider)
+            let mut p = BucketRankAcc::default();
+            p.observe(record);
+            point.by_provider.insert(prov_str.to_owned(), p);
+        }
+    }
+}
+
+fn build_heat_days_with_tz(
+    records: &[LedgerRecord],
+    now: i64,
+    tz: &mut LocalTzCache,
+) -> Vec<DayPoint> {
+    const DAY_MS: i64 = 86_400_000;
+    let heat_since = heat_window_start(now);
+    let heat_since_day_idx = (heat_since + tz.offset_ms(heat_since)).div_euclid(DAY_MS);
+    let rough_floor = heat_since.saturating_sub(DAY_MS);
+
+    #[derive(Default, Clone, Copy)]
+    struct DayBucket {
+        calls: u64,
+        tokens: u64,
+        cost: f64,
+        errors: u64,
+    }
+
+    // 53 weeks = 371 days; keep extra headroom for clock skew / future dates.
+    let mut fast_days = vec![DayBucket::default(); 400];
+    let mut overflow: std::collections::BTreeMap<i64, DayBucket> = Default::default();
+    for record in records {
+        if record.t < rough_floor {
+            continue;
+        }
+        let day_idx = (record.t + tz.offset_ms(record.t)).div_euclid(DAY_MS);
+        if day_idx < heat_since_day_idx {
+            continue;
+        }
+        let failed = record.error.is_some() && !record.recovered;
+        let offset = (day_idx - heat_since_day_idx) as usize;
+        let bucket = if offset < fast_days.len() {
+            &mut fast_days[offset]
+        } else {
+            overflow.entry(day_idx).or_default()
         };
-        part(
-            point.by.provider.entry(prov_label.to_string()).or_default(),
-            record,
-        );
+        bucket.calls = bucket.calls.saturating_add(1);
+        bucket.tokens = bucket.tokens.saturating_add(record.total_tokens());
+        bucket.cost += record.cost;
+        if failed {
+            bucket.errors = bucket.errors.saturating_add(1);
+        }
     }
+
+    let format_day_idx = |day_idx: i64| -> String {
+        chrono::DateTime::from_timestamp_millis(day_idx * DAY_MS)
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_default()
+    };
+
+    let mut out = Vec::new();
+    for (offset, b) in fast_days.into_iter().enumerate() {
+        if b.calls > 0 {
+            out.push(DayPoint {
+                date: format_day_idx(heat_since_day_idx + offset as i64),
+                calls: b.calls,
+                tokens: b.tokens,
+                cost: b.cost,
+                errors: b.errors,
+            });
+        }
+    }
+    for (day_idx, b) in overflow {
+        out.push(DayPoint {
+            date: format_day_idx(day_idx),
+            calls: b.calls,
+            tokens: b.tokens,
+            cost: b.cost,
+            errors: b.errors,
+        });
+    }
+    out
 }
 
-fn part(p: &mut Part, record: &LedgerRecord) {
-    p.calls = p.calls.saturating_add(1);
-    p.tokens = p.tokens.saturating_add(record.total_tokens());
-    p.output = p.output.saturating_add(record.output);
-    p.cost += record.cost;
-    p.timing.observe(record);
-}
-
-fn rank(row: &mut RankRow, record: &LedgerRecord) {
-    row.calls = row.calls.saturating_add(1);
-    row.input = row.input.saturating_add(record.input);
-    row.output = row.output.saturating_add(record.output);
-    row.cache_read = row.cache_read.saturating_add(record.cache_read);
-    row.cache_write = row.cache_write.saturating_add(record.cache_write);
-    row.tokens = row.tokens.saturating_add(record.total_tokens());
-    row.cost += record.cost;
-    if record.error.is_some() && !record.recovered {
-        row.errors = row.errors.saturating_add(1);
-    }
-    row.timing.observe(record);
+/// The heatmap's first day: 53 weeks back, Monday-first, so the grid is whole.
+pub(crate) fn heat_window_start(now: i64) -> i64 {
+    let day = 86_400_000i64;
+    let offset = local_offset_ms(now);
+    let local = now + offset;
+    let day_index = local.div_euclid(day);
+    let monday_index = day_index - (day_index + 3).rem_euclid(7);
+    (monday_index - 52 * 7) * day - offset
 }
 
 fn round_money(v: f64) -> f64 {
@@ -558,23 +665,20 @@ fn bucket_of(period: Period) -> Bucket {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn bucket_start(t: i64, bucket: Bucket) -> i64 {
+    bucket_start_with_offset(t, bucket, local_offset_ms(t))
+}
+
+#[inline]
+fn bucket_start_with_offset(t: i64, bucket: Bucket, offset: i64) -> i64 {
     let day = 86_400_000i64;
+    let local = t + offset;
     match bucket {
-        Bucket::Hour => {
-            let offset = local_offset_ms(t);
-            let local = t + offset;
-            (local / 3_600_000) * 3_600_000 - offset
-        }
-        Bucket::Day => {
-            let offset = local_offset_ms(t);
-            let local = t + offset;
-            (local / day) * day - offset
-        }
+        Bucket::Hour => (local / 3_600_000) * 3_600_000 - offset,
+        Bucket::Day => (local / day) * day - offset,
         Bucket::Week => {
             // Monday first, as magpie's heatmap and every weekly chart read
-            let offset = local_offset_ms(t);
-            let local = t + offset;
             let day_index = local.div_euclid(day);
             let monday_index = day_index - (day_index + 3).rem_euclid(7);
             monday_index * day - offset
@@ -587,15 +691,4 @@ pub(crate) fn local_day(t: i64) -> String {
     chrono::DateTime::from_timestamp_millis(t + offset)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default()
-}
-
-/// The first and last local day the period covers. For a rolling window the
-/// first is the window's own edge; the last is the latest call's day, or
-/// today — the heatmap should reach the reader's now, not stop at the last
-/// quiet day.
-fn local_day_bounds(period: Period, now: i64, selected: &[&LedgerRecord]) -> (String, String) {
-    let since = period.since_ms(now);
-    let from = local_day(since.max(0));
-    let latest = selected.iter().map(|r| r.t).max().unwrap_or(now);
-    (from, local_day(latest.max(now)))
 }

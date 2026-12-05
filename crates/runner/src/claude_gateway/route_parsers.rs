@@ -72,34 +72,6 @@ pub(crate) fn discover_local_gateway_label(
     None
 }
 
-pub(crate) fn extract_dotenv_value(text: &str, keys: &[&str]) -> Option<String> {
-    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut parsed = HashMap::new();
-    for line in clean.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let body = trimmed
-            .strip_prefix("export")
-            .filter(|rest| rest.starts_with(char::is_whitespace))
-            .map(str::trim_start)
-            .unwrap_or(trimmed);
-        let Some((lhs, rhs)) = body.split_once('=') else {
-            continue;
-        };
-        let key = lhs.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let val = parse_env_or_toml_value(rhs);
-        if !val.is_empty() {
-            parsed.insert(key, val);
-        }
-    }
-    keys.iter().find_map(|k| parsed.get(*k).cloned())
-}
-
 pub(crate) fn parse_codex_toml_route(toml_text: &str) -> CodexTomlRoute {
     #[derive(Default)]
     struct ProviderEntry {

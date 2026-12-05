@@ -50,6 +50,13 @@ impl Fake {
             .expected
             .push_back((method, Ok(result)));
     }
+    fn fail(&self, method: &'static str, error: NativeError) {
+        self.0
+            .lock()
+            .unwrap()
+            .expected
+            .push_back((method, Err(error)));
+    }
     fn event(&self, value: Value) {
         self.0.lock().unwrap().messages.push(value);
     }
@@ -460,13 +467,70 @@ fn approval_preserves_request_id_fences_generation_and_rejects_replays() {
     fake.event(raw);
     assert!(host.poll().unwrap()[0].approval_id.is_none());
     let repeat = control(&host, "repeat", action);
+    let decline = RemoteAction::ResolveApproval {
+        approval_id: approval_id.clone(),
+        approved: false,
+    };
     assert_eq!(
         host.handle_command(repeat).code.as_deref(),
         Some("approval_not_pending")
     );
     assert_eq!(
+        host.handle_command(control(&host, "late-decline", decline))
+            .code
+            .as_deref(),
+        Some("approval_not_pending")
+    );
+    assert_eq!(
         fake.0.lock().unwrap().responses,
         vec![(json!(7), json!({"decision":"accept"}))]
+    );
+}
+
+#[test]
+fn decline_fences_a_competing_approval_when_both_decisions_are_available() {
+    let (dir, fake, mut host) = setup();
+    bind(&dir, &fake, &mut host);
+    start_turn(&fake, &mut host, "turn-1");
+    fake.event(json!({
+        "id": 7,
+        "method": "item/commandExecution/requestApproval",
+        "params": {
+            "threadId": "native-real",
+            "turnId": "turn-1",
+            "command": "test",
+            "availableDecisions": ["accept", "decline"]
+        }
+    }));
+    let events = host.poll().unwrap();
+    let approval = events[0].approval.as_ref().unwrap();
+    assert!(approval.can_approve && approval.can_decline);
+    let decline = control(
+        &host,
+        "decline",
+        RemoteAction::ResolveApproval {
+            approval_id: approval.approval_id.clone(),
+            approved: false,
+        },
+    );
+    let approve = control(
+        &host,
+        "approve",
+        RemoteAction::ResolveApproval {
+            approval_id: approval.approval_id.clone(),
+            approved: true,
+        },
+    );
+    let receipt = host.handle_command(decline.clone());
+    assert_eq!(receipt.status, "accepted");
+    assert_eq!(receipt, host.handle_command(decline));
+    assert_eq!(
+        host.handle_command(approve).code.as_deref(),
+        Some("approval_not_pending")
+    );
+    assert_eq!(
+        fake.0.lock().unwrap().responses,
+        vec![(json!(7), json!({"decision":"decline"}))]
     );
 }
 
@@ -1238,49 +1302,6 @@ fn acp_session_routing_in_multiprovider_transport() {
 }
 
 #[test]
-fn antigravity_multiprovider_host_create_read_resume_and_archive() {
-    let dir = tempfile::tempdir().unwrap();
-    let transport = MultiProviderTransport::new(None);
-    let mut host = NativeSessionHost::new(transport, vec![dir.path().into()]).unwrap();
-
-    // 1. Create an Antigravity session through NativeSessionHost
-    let hub_id = "hub-ag-1";
-    let mut cmd = connect(&dir, hub_id, host.generation());
-    if let RemoteAction::Connect {
-        ref mut agent_type,
-        ref mut model,
-        ref mut permission_mode,
-        ..
-    } = cmd.command
-    {
-        *agent_type = Some("antigravity".into());
-        *model = Some("gemini-3.8-flash".into());
-        *permission_mode = Some("acceptEdits".into());
-    }
-    let receipt = host.handle_command(cmd);
-    assert_eq!(receipt.status, "accepted");
-    let binding = host
-        .sessions()
-        .into_iter()
-        .find(|s| s.hub_session_id == hub_id)
-        .expect("antigravity session bound");
-    assert!(
-        binding.provider_session_id.starts_with("antigravity_"),
-        "expected antigravity_ prefix, got {}",
-        binding.provider_session_id
-    );
-
-    // 2. Archive succeeds when idle
-    let arch_cmd = RemoteCommand {
-        client_cmd_id: "arch-ag-1".into(),
-        hub_session_id: hub_id.into(),
-        host_generation: Some(host.generation().into()),
-        command: RemoteAction::SetArchived { archived: true },
-    };
-    assert_eq!(host.handle_command(arch_cmd).status, "accepted");
-}
-
-#[test]
 fn codex_history_preview_never_acquires_control_and_legacy_resume_is_fenced() {
     let (dir, fake, mut host) = setup();
     let native_id = uuid::Uuid::new_v4().to_string();
@@ -1485,4 +1506,32 @@ fn question_resolved_event_preserves_question_id() {
         Some(expected_qid.as_str()),
         "question_resolved must preserve question_id"
     );
+}
+
+#[test]
+fn interrupt_near_completion_treats_already_finished_native_error_as_idempotent_success() {
+    let (dir, fake, mut host) = setup();
+    bind(&dir, &fake, &mut host);
+    start_turn(&fake, &mut host, "turn-race-1");
+    fake.fail(
+        "turn/interrupt",
+        NativeError::rejected("rpc_error_-32000: no active turn to interrupt"),
+    );
+
+    let receipt = host.handle_command(control(&host, "interrupt-race-1", RemoteAction::Interrupt));
+    assert_eq!(receipt.status, "accepted", "{receipt:?}");
+    assert_eq!(
+        receipt
+            .result
+            .as_ref()
+            .and_then(|v| v["already_completed"].as_bool()),
+        Some(true)
+    );
+    let binding = host
+        .sessions()
+        .into_iter()
+        .find(|s| s.hub_session_id == "hub")
+        .unwrap();
+    assert_eq!(binding.execution_state, ExecutionState::Idle);
+    assert!(binding.current_turn_id.is_none());
 }

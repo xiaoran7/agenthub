@@ -116,11 +116,6 @@ pub fn collect_codex_local_threads_shared_from(
         (false, true) => "COALESCE(source, '')",
         (false, false) => "''",
     };
-    let archived_filter = if columns.contains("archived") {
-        " WHERE archived = 0"
-    } else {
-        ""
-    };
     let order_by = if columns.contains("recency_at_ms") {
         "recency_at_ms"
     } else if columns.contains("recency_at") {
@@ -132,15 +127,39 @@ pub fn collect_codex_local_threads_shared_from(
     };
     let model_expr = optional_column(&columns, &["model"]);
     let tokens_expr = optional_column(&columns, &["tokens_used"]);
+    let archived_expr = if columns.contains("archived") {
+        "COALESCE(archived, 0)"
+    } else {
+        "0"
+    };
+    let rollout_expr = optional_column(&columns, &["rollout_path"]);
+    let title_cols: Vec<&str> = ["name", "title"]
+        .into_iter()
+        .filter(|c| columns.contains(*c))
+        .collect();
+    // Privacy: check title presence as a boolean only; never select raw DB title/preview text here.
+    let has_title_expr = if title_cols.is_empty() {
+        "0".to_owned()
+    } else {
+        let non_empty: Vec<String> = title_cols
+            .iter()
+            .map(|c| format!("NULLIF(TRIM({c}), '')"))
+            .collect();
+        let coalesced = if non_empty.len() == 1 {
+            non_empty[0].clone()
+        } else {
+            format!("COALESCE({})", non_empty.join(", "))
+        };
+        format!("CASE WHEN {coalesced} IS NOT NULL THEN 1 ELSE 0 END")
+    };
 
-    let magpie_codex = load_magpie_codex_stats();
-    let history_counts = database
-        .parent()
-        .map(|parent_dir| load_codex_history_counts(&parent_dir.join("thread_history_1.sqlite")))
-        .unwrap_or_default();
+    let root = database.parent().unwrap_or_else(|| Path::new("."));
+    let session_titles = super::codex_rollout::load_codex_session_index(root);
+    let rollout_index = super::codex_rollout::discover_codex_rollout_index(root);
+    let history_counts = load_codex_history_counts(&root.join("thread_history_1.sqlite"));
 
     let sql = format!(
-        "SELECT id, cwd, {created}, {updated}, {recency}, {source}, {model_expr}, {tokens_expr}, {created_ms}, {updated_ms}, {recency_ms} FROM threads{archived_filter} ORDER BY {order_by} DESC LIMIT ?1"
+        "SELECT id, cwd, {created}, {updated}, {recency}, {source}, {model_expr}, {tokens_expr}, {created_ms}, {updated_ms}, {recency_ms}, {archived_expr}, {rollout_expr}, {has_title_expr} FROM threads ORDER BY {order_by} DESC LIMIT ?1"
     );
     let mut statement = connection
         .prepare(&sql)
@@ -148,7 +167,8 @@ pub fn collect_codex_local_threads_shared_from(
             program: program.clone(),
             source,
         })?;
-    let rows = statement
+    let mut seen_ids = HashSet::new();
+    let mut rows = statement
         .query_map([i64::from(limit)], |row| {
             let id = row.get::<_, String>(0)?;
             let raw_cwd = row.get::<_, String>(1).unwrap_or_default();
@@ -159,7 +179,7 @@ pub fn collect_codex_local_threads_shared_from(
             let source = row
                 .get::<_, String>(5)
                 .unwrap_or_else(|_| "localStore".to_owned());
-            let model = row.get::<_, Option<String>>(6).ok().flatten();
+            let mut model = row.get::<_, Option<String>>(6).ok().flatten();
             let tokens_used = row
                 .get::<_, Option<i64>>(7)
                 .ok()
@@ -169,25 +189,57 @@ pub fn collect_codex_local_threads_shared_from(
             let c_ms = row.get::<_, Option<i64>>(8)?.unwrap_or_default();
             let u_ms = row.get::<_, Option<i64>>(9)?.unwrap_or_default();
             let r_ms = row.get::<_, Option<i64>>(10)?.unwrap_or_default();
-            let last_activity_at_ms = r_ms.max(u_ms).max(c_ms);
+            let archived = row.get::<_, i64>(11).unwrap_or(0) != 0;
+            let rollout_opt = row.get::<_, Option<String>>(12).ok().flatten();
+            let has_db_title = row.get::<_, i64>(13).unwrap_or(0) != 0;
+            let mut last_activity_at_ms = r_ms.max(u_ms).max(c_ms);
 
-            let (tt, pt, ct, cr, reqs) =
-                if let Some(&(m_pt, m_ct, m_cr, m_reqs)) = magpie_codex.get(&id) {
-                    let actual_tt = tokens_used.max(m_pt.saturating_add(m_ct));
-                    let actual_cr = if m_cr > 0 {
-                        m_cr
-                    } else {
-                        ((actual_tt as f64) * 0.954) as u64
-                    };
-                    (actual_tt, m_pt, m_ct, actual_cr, m_reqs.max(1))
+            let rollout_summary = super::codex_rollout::resolve_codex_rollout_path(
+                root,
+                rollout_opt.as_deref(),
+                &id,
+                &rollout_index,
+            )
+            .filter(|p| {
+                !super::codex_rollout::should_defer_large_zst_rollout(
+                    p,
+                    !cwd.is_empty(),
+                    model.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                    session_titles.contains_key(&id) || has_db_title,
+                    tokens_used > 0,
+                    archived,
+                )
+            })
+            .and_then(|p| super::codex_rollout::read_codex_rollout_summary_cached(&p));
+
+            let base_reqs = history_counts.get(&id).copied().unwrap_or(1).max(1);
+            let (in_tok, pt, ct, cr, cw, net_tt, reqs) = if let Some(ref sum) = rollout_summary {
+                if sum.last_event_at_ms > last_activity_at_ms {
+                    last_activity_at_ms = sum.last_event_at_ms;
+                }
+                if model.as_deref().is_none_or(|s| s.trim().is_empty()) && sum.model.is_some() {
+                    model = sum.model.clone();
+                }
+                if sum.prompt_tokens > 0 || sum.completion_tokens > 0 {
+                    (
+                        sum.input_tokens,
+                        sum.prompt_tokens,
+                        sum.completion_tokens,
+                        sum.cache_read_tokens,
+                        sum.cache_write_tokens,
+                        sum.net_total_tokens,
+                        sum.request_count.max(base_reqs),
+                    )
                 } else if tokens_used > 0 {
-                    let cr = ((tokens_used as f64) * 0.954) as u64;
-                    let reqs = history_counts.get(&id).copied().unwrap_or(1).max(1);
-                    (tokens_used, tokens_used, 0, cr, reqs)
+                    (tokens_used, tokens_used, 0, 0, 0, tokens_used, base_reqs)
                 } else {
-                    let reqs = history_counts.get(&id).copied().unwrap_or(1).max(1);
-                    (0, 0, 0, 0, reqs)
-                };
+                    (0, 0, 0, 0, 0, 0, base_reqs)
+                }
+            } else if tokens_used > 0 {
+                (tokens_used, tokens_used, 0, 0, 0, tokens_used, base_reqs)
+            } else {
+                (0, 0, 0, 0, 0, 0, base_reqs)
+            };
 
             let mut item = json!({
                 "id": id,
@@ -199,18 +251,29 @@ pub fn collect_codex_local_threads_shared_from(
                 "recencyAt": recency_at,
                 "last_activity_at_ms": last_activity_at_ms,
                 "source": source,
+                "archived": archived,
                 "status": { "type": "persisted" },
                 "request_count": reqs,
                 "calls": reqs
             });
+            if let Some(t) = session_titles
+                .get(&id)
+                .cloned()
+                .or_else(|| rollout_summary.as_ref().and_then(|s| s.title.clone()))
+            {
+                item["title"] = json!(t);
+                item["name"] = json!(t);
+            }
             if let Some(m) = model {
                 item["model"] = json!(m);
             }
-            if tt > 0 {
-                item["total_tokens"] = json!(tt);
+            if net_tt > 0 || pt > 0 || cr > 0 {
+                item["input_tokens"] = json!(in_tok);
+                item["total_tokens"] = json!(net_tt);
                 item["prompt_tokens"] = json!(pt);
                 item["completion_tokens"] = json!(ct);
                 item["cache_read_tokens"] = json!(cr);
+                item["cache_write_tokens"] = json!(cw);
             }
             Ok(item)
         })
@@ -220,7 +283,76 @@ pub fn collect_codex_local_threads_shared_from(
         })?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|source| CollectorError::Database { program, source })?;
+    for row in &rows {
+        if let Some(id) = row.get("id").and_then(Value::as_str) {
+            seen_ids.insert(id.to_owned());
+        }
+    }
+    // Include any on-disk rollouts in sessions/ or archived_sessions/ not present in state_5.sqlite.
+    for (tid, path) in &rollout_index {
+        if seen_ids.contains(tid) {
+            continue;
+        }
+        let Some(sum) = super::codex_rollout::read_codex_rollout_summary_cached(path) else {
+            continue;
+        };
+        if sum.parent_id.is_some() {
+            continue;
+        }
+        let eff_id = sum.session_id.clone().unwrap_or_else(|| tid.clone());
+        if !seen_ids.insert(eff_id.clone()) {
+            continue;
+        }
+        let title = session_titles.get(&eff_id).cloned().or(sum.title.clone());
+        if title.is_none() && sum.net_total_tokens == 0 && sum.prompt_tokens == 0 {
+            continue;
+        }
+        let cwd = sum.cwd.unwrap_or_default();
+        let archived = path.to_string_lossy().contains("archived_sessions");
+        let eff_last_ms = if sum.last_event_at_ms > 0 {
+            sum.last_event_at_ms
+        } else {
+            sum.last_activity_at_ms
+        };
+        let mut item = json!({
+            "id": eff_id,
+            "session_id": eff_id,
+            "cwd": cwd,
+            "workspace_path": cwd,
+            "last_activity_at_ms": eff_last_ms,
+            "source": "rolloutDisk",
+            "archived": archived,
+            "status": { "type": "persisted" },
+            "request_count": sum.request_count.max(1),
+            "calls": sum.request_count.max(1)
+        });
+        if let Some(t) = title {
+            item["title"] = json!(t);
+            item["name"] = json!(t);
+        }
+        if let Some(m) = sum.model {
+            item["model"] = json!(m);
+        }
+        if sum.net_total_tokens > 0 || sum.prompt_tokens > 0 || sum.cache_read_tokens > 0 {
+            item["input_tokens"] = json!(sum.input_tokens);
+            item["total_tokens"] = json!(sum.net_total_tokens);
+            item["prompt_tokens"] = json!(sum.prompt_tokens);
+            item["completion_tokens"] = json!(sum.completion_tokens);
+            item["cache_read_tokens"] = json!(sum.cache_read_tokens);
+            item["cache_write_tokens"] = json!(sum.cache_write_tokens);
+        }
+        rows.push(item);
+    }
+    rows.sort_by_key(|r| {
+        std::cmp::Reverse(
+            r.get("last_activity_at_ms")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+        )
+    });
+    rows.truncate(limit as usize);
     let result = Arc::new(json!({ "data": rows, "nextCursor": null }));
+    super::codex_rollout::catalog_cache::flush();
     if let Ok(mut guard) = codex_threads_cache().write() {
         *guard = Some(CodexLocalThreadsCache {
             db_path: database.to_path_buf(),
@@ -233,111 +365,6 @@ pub fn collect_codex_local_threads_shared_from(
         });
     }
     Ok(result)
-}
-
-pub(crate) fn load_magpie_codex_stats() -> HashMap<String, (u64, u64, u64, u64)> {
-    static CACHE: OnceLock<
-        RwLock<
-            Option<(
-                u64,
-                Option<SystemTime>,
-                HashMap<String, (u64, u64, u64, u64)>,
-            )>,
-        >,
-    > = OnceLock::new();
-    let cache = CACHE.get_or_init(|| RwLock::new(None));
-
-    let Some(home) = home_dir() else {
-        return HashMap::new();
-    };
-    let magpie_path = home.join(".cache").join("magpie").join("sessions.json");
-    let Ok(meta) = fs::metadata(&magpie_path) else {
-        return HashMap::new();
-    };
-    let len = meta.len();
-    let mtime = meta.modified().ok();
-    if let Ok(guard) = cache.read()
-        && let Some((c_len, c_mtime, ref map)) = *guard
-        && c_len == len
-        && c_mtime == mtime
-    {
-        return map.clone();
-    }
-
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct MagpieModelStats {
-        input: JsonOptU64,
-        output: JsonOptU64,
-        cache_read: JsonOptU64,
-    }
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct MagpieDayStats {
-        r: JsonOptU64,
-    }
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct MagpieFileStats {
-        id: Option<String>,
-        models: JsonOptMap<HashMap<String, JsonOptMap<MagpieModelStats>>>,
-        days: JsonOptMap<HashMap<String, JsonOptMap<MagpieDayStats>>>,
-    }
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct MagpieSessionsFile {
-        files: JsonOptMap<HashMap<String, JsonOptMap<MagpieFileStats>>>,
-    }
-
-    let Ok(file) = fs::File::open(&magpie_path) else {
-        return HashMap::new();
-    };
-    let Ok(parsed) =
-        serde_json::from_reader::<_, MagpieSessionsFile>(std::io::BufReader::new(file))
-    else {
-        return HashMap::new();
-    };
-    let mut magpie_codex = HashMap::new();
-    if let Some(files) = parsed.files.0 {
-        for (k, v_wrap) in files {
-            if !k.contains(".codex") {
-                continue;
-            }
-            let Some(v) = v_wrap.0 else {
-                continue;
-            };
-            let Some(id) = v.id else {
-                continue;
-            };
-            let mut m_in: u64 = 0;
-            let mut m_out: u64 = 0;
-            let mut m_cr: u64 = 0;
-            if let Some(models) = v.models.0 {
-                for m_wrap in models.into_values() {
-                    if let Some(m) = m_wrap.0 {
-                        m_in = m_in.saturating_add(m.input.0.unwrap_or(0));
-                        m_out = m_out.saturating_add(m.output.0.unwrap_or(0));
-                        m_cr = m_cr.saturating_add(m.cache_read.0.unwrap_or(0));
-                    }
-                }
-            }
-            let mut reqs: u64 = 0;
-            if let Some(days) = v.days.0 {
-                for day_wrap in days.into_values() {
-                    if let Some(day) = day_wrap.0 {
-                        reqs = reqs.saturating_add(day.r.0.unwrap_or(0));
-                    }
-                }
-            }
-            let prompt = m_in.saturating_add(m_cr);
-            magpie_codex.insert(id, (prompt, m_out, m_cr, reqs));
-        }
-    }
-
-    if let Ok(mut guard) = cache.write() {
-        *guard = Some((len, mtime, magpie_codex.clone()));
-    }
-    magpie_codex
 }
 
 pub(crate) fn load_codex_history_counts(hist_path: &Path) -> HashMap<String, u64> {
@@ -383,9 +410,18 @@ pub(crate) fn load_codex_history_counts(hist_path: &Path) -> HashMap<String, u64
         return HashMap::new();
     };
     let _ = hist_conn.busy_timeout(Duration::from_millis(500));
-    let Ok(mut stmt) = hist_conn.prepare(
-        "SELECT thread_id, COUNT(*) FROM thread_items WHERE item_type = 'agentMessage' GROUP BY thread_id",
-    ) else {
+    // Prefer the tiny covering index on `thread_turns(thread_id, rollout_ordinal)`
+    // instead of scanning the full `thread_items` table (~400+ MiB).
+    let query = if hist_conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_turns'")
+        .and_then(|mut s| s.exists([]))
+        .unwrap_or(false)
+    {
+        "SELECT thread_id, COUNT(*) FROM thread_turns GROUP BY thread_id"
+    } else {
+        "SELECT thread_id, COUNT(*) FROM thread_items WHERE item_type = 'agentMessage' GROUP BY thread_id"
+    };
+    let Ok(mut stmt) = hist_conn.prepare(query) else {
         return HashMap::new();
     };
     let Ok(rows) = stmt.query_map([], |row| {

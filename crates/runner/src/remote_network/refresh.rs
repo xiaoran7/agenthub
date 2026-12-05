@@ -1,8 +1,122 @@
-use std::time::{Duration, Instant};
-
-use serde_json::{Value, json};
+use super::*;
 
 pub(crate) const TELEMETRY_REPUBLISH_INTERVAL: Duration = Duration::from_secs(120);
+
+/// Hard contract ceiling on `ready.workspaces` / `ready.workspace_labels`.
+const MAX_READY_WORKSPACES: usize = 512;
+
+pub(crate) fn sanitize_remote_discovery(mut discovery: Option<Value>) -> Option<Value> {
+    if let Some(candidates) = discovery
+        .as_mut()
+        .and_then(|value| value.get_mut("candidates"))
+        .and_then(Value::as_array_mut)
+    {
+        for candidate in candidates {
+            if let Some(path) = candidate.get("workspace_path").and_then(Value::as_str) {
+                candidate["workspace_path"] = json!(crate::privacy::workspace_id_for_path(path));
+            }
+        }
+    }
+    discovery
+}
+
+/// Builds the `ready` frame the Gateway stores as the authoritative session set.
+///
+/// The other half of this contract is `packages/contracts/src/remote.ts`
+/// (`parseRemoteReady`), which enforces the same allowlist on the Gateway
+/// side. Any change here has to land there too.
+pub(crate) fn remote_ready_payload<T: NativeTransport>(
+    durable: &DurableHost<T>,
+    codex_binary: Option<&std::path::Path>,
+    models: Option<&Value>,
+    discovery: Option<&Value>,
+    device_name: &crate::device_name::DeviceNameSource,
+) -> Value {
+    let mut workspace_labels = std::collections::BTreeMap::<String, String>::new();
+    let mut workspaces = Vec::new();
+    let mut seen_ws = std::collections::HashSet::<String>::new();
+    for path in durable.host.workspaces() {
+        if workspaces.len() >= MAX_READY_WORKSPACES {
+            break;
+        }
+        let raw = path.to_string_lossy();
+        let ws_id = crate::privacy::workspace_id_for_path(&raw);
+        if seen_ws.insert(ws_id.clone()) {
+            let display = truncate_utf16(
+                &crate::privacy::workspace_display_path(&raw),
+                MAX_WORKSPACE_LABEL_UTF16,
+            );
+            if !display.is_empty() {
+                workspace_labels.insert(ws_id.clone(), display);
+            }
+            workspaces.push(ws_id);
+        }
+    }
+    let mut discovered_keys: Vec<(&String, &PathBuf)> = durable
+        .host
+        .discovered_workspaces()
+        .iter()
+        .filter(|(key, _)| key.starts_with("ws-"))
+        .collect();
+    discovered_keys.sort_by_key(|(a, _)| *a);
+    for (key, path) in discovered_keys {
+        if workspaces.len() >= MAX_READY_WORKSPACES {
+            break;
+        }
+        if seen_ws.insert(key.clone()) {
+            let display = truncate_utf16(
+                &crate::privacy::workspace_display_path(&path.to_string_lossy()),
+                MAX_WORKSPACE_LABEL_UTF16,
+            );
+            if !display.is_empty() {
+                workspace_labels.entry(key.to_owned()).or_insert(display);
+            }
+            workspaces.push(key.to_owned());
+        }
+    }
+    let sessions = durable
+        .host
+        .sessions()
+        .into_iter()
+        .map(|session| {
+            json!({
+                "hub_session_id": session.hub_session_id,
+                "provider_session_id": session.provider_session_id,
+                "workspace_path": crate::privacy::workspace_id_for_path(
+                    &session.workspace_path.to_string_lossy(),
+                ),
+                "host_generation": durable.host.generation(),
+                "control_connected": session.control_connected,
+                "execution_state": session.execution_state,
+                "current_turn_id": session.current_turn_id,
+            })
+        })
+        .collect::<Vec<_>>();
+    let (plugins_view, _) = crate::plugins::list_local_plugins_view_cached();
+    let plugins_json: Vec<Value> = plugins_view
+        .iter()
+        .filter_map(|v| serde_json::to_value(v).ok())
+        .collect();
+    let available_agents = probe_available_agents(codex_binary, &plugins_view);
+    let mut payload = json!({
+        "type": "ready",
+        "provider": "codex_app_server",
+        "host_generation": durable.host.generation(),
+        "device_name": device_name.resolve(),
+        "workspaces": workspaces,
+        "workspace_labels": workspace_labels,
+        "sessions": sessions,
+        "models": models.cloned(),
+        "discovery": discovery.cloned(),
+        "plugins": plugins_json,
+        "available_agents": available_agents,
+        "pending_approvals": durable.host.pending_approvals(),
+        "attach_running": false,
+    });
+    crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
+    clamp_ready_payload_limits(&mut payload);
+    payload
+}
 
 /// Canonicalizes `discovery` to structural session fields only (id, provider,
 /// workspace_path, title, model, resumable, execution_state, subagent ids/kinds),
@@ -90,23 +204,27 @@ pub(crate) struct ReadyPublishDecision {
 pub(crate) fn evaluate_ready_publish(
     next_models: Option<&Value>,
     next_discovery: Option<&Value>,
+    next_agents: Option<&Value>,
     published_models: &Option<[u8; 32]>,
     published_discovery: &Option<[u8; 32]>,
     published_structural: &Option<[u8; 32]>,
+    published_agents: &Option<[u8; 32]>,
     last_ready_publish: Instant,
 ) -> ReadyPublishDecision {
     let next_models_hash = next_models.map(crate::collectors::json_sha256);
     let next_discovery_hash = next_discovery.map(crate::collectors::json_sha256);
     let next_structural_hash = structural_discovery_fingerprint(next_discovery);
+    let next_agents_hash = next_agents.map(crate::collectors::json_sha256);
 
     let models_changed = &next_models_hash != published_models;
     let structural_changed = &next_structural_hash != published_structural;
+    let agents_changed = &next_agents_hash != published_agents;
     let telemetry_changed = &next_discovery_hash != published_discovery;
     let telemetry_due =
         telemetry_changed && last_ready_publish.elapsed() >= TELEMETRY_REPUBLISH_INTERVAL;
 
     ReadyPublishDecision {
-        publish: models_changed || structural_changed || telemetry_due,
+        publish: models_changed || structural_changed || agents_changed || telemetry_due,
         next_models_hash,
         next_discovery_hash,
         next_structural_hash,

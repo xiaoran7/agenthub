@@ -180,8 +180,69 @@ test("remote tool events merge once and consecutive calls group like Desktop", (
   assert.equal(items[0]?.status, "completed");
   assert.equal(items[0]?.output, "/workspace");
   const groups = groupConversationItems(items);
-  assert.equal(groups[0]?.type, "tool_group");
-  if (groups[0]?.type === "tool_group") assert.equal(groups[0].items.length, 2);
+  const group = groups[0];
+  assert.equal(group?.type, "activity_group");
+  assert.deepEqual(
+    group.entries.map((entry) => entry.type),
+    ["tool", "tool"],
+  );
+});
+
+test("reasoning summaries and tools share one activity until the next message", () => {
+  const items = conversationItems(
+    [
+      event("history/snapshot", {
+        items: [
+          { id: "user", kind: "message", role: "user", text: "检查文件" },
+          { id: "first", kind: "thinking", text: "先看文件" },
+          {
+            id: "hidden-path",
+            kind: "message",
+            role: "assistant",
+            text: "[local_path_redacted]",
+          },
+          { id: "read", kind: "tool", text: "cat file" },
+          { id: "second", kind: "thinking", text: "整理结果" },
+          { id: "reply", kind: "message", role: "assistant", text: "文件正常" },
+        ],
+      }),
+      event("item/completed", {
+        turnId: "turn-2",
+        item: { id: "list", type: "commandExecution", command: "ls" },
+      }),
+      event("item/reasoning/summaryTextDelta", {
+        turnId: "turn-2",
+        itemId: "live",
+        delta: "正在核对",
+      }),
+    ],
+    [],
+  );
+  const groups = groupConversationItems(items);
+
+  assert.deepEqual(
+    groups.map((group) => group.type),
+    ["single", "activity_group", "single", "activity_group"],
+  );
+  const history = groups[1];
+  assert.equal(history?.type, "activity_group");
+  assert.deepEqual(
+    history.entries.map((entry) =>
+      entry.type === "thinking" ? entry.text : entry.item.id,
+    ),
+    ["先看文件", "read", "整理结果"],
+  );
+  const reply = groups[2];
+  assert.equal(reply?.type, "single");
+  assert.equal(reply.answerText, "文件正常");
+  const live = groups[3];
+  assert.equal(live?.type, "activity_group");
+  assert.deepEqual(live.entries[1], {
+    type: "thinking",
+    id: "live",
+    text: "正在核对",
+    unclosed: true,
+  });
 });
 
 test("redacted local paths read as privacy notices", () => {
@@ -1144,7 +1205,7 @@ import {
   type BoundedSessionState,
 } from "../src/lib/remote-session-state";
 import { parseQuestionData } from "../src/components/RemoteToolCard";
-import { splitThinkingContent } from "../src/components/RemoteMessageCard";
+import { splitThinkingContent } from "../src/lib/thinking-content";
 import {
   isSafeRasterDataUrl,
   safeMarkdownUrlTransform,
@@ -1515,4 +1576,53 @@ test("incremental conversationItems clones frozen fallback tool items without mu
   assert.equal(afterStart.status, "running");
   assert.equal(afterDone.status, "completed");
   assert.equal(afterDone.output, "hi\n");
+});
+
+test("unanswered prompt does not duplicate live userMessage and antigravity turns stay separate", () => {
+  const scope = "bugfix-dedup/";
+  const liveUser: RemoteEvent = {
+    ...event("item/completed", {
+      item: { id: "u-live-1", type: "userMessage", text: "你好" },
+    }),
+    cursor: 1,
+  };
+  const pendingCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-unanswered-1",
+      hub_session_id: "hub-1",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "你好" },
+    },
+    receipt: null,
+  };
+  const deduped = conversationItems([liveUser], [pendingCmd], scope);
+  assert.equal(deduped.filter((item) => item.kind === "user").length, 1);
+
+  const agEvents: RemoteEvent[] = [
+    { ...event("turn/started", { turn: { id: "turn-ag-1" } }), cursor: 1 },
+    {
+      ...event("item/agentMessage/delta", {
+        itemId: "antigravity_msg",
+        delta: "第一轮",
+      }),
+      cursor: 2,
+    },
+    { ...event("turn/completed", { turn: { id: "turn-ag-1" } }), cursor: 3 },
+    { ...event("turn/started", { turn: { id: "turn-ag-2" } }), cursor: 4 },
+    {
+      ...event("item/agentMessage/delta", {
+        itemId: "antigravity_msg",
+        delta: "第二轮",
+      }),
+      cursor: 5,
+    },
+    { ...event("turn/completed", { turn: { id: "turn-ag-2" } }), cursor: 6 },
+  ];
+  const assistants = conversationItems(agEvents, [], "bugfix-ag/").filter(
+    (item) => item.kind === "assistant",
+  );
+  assert.deepEqual(
+    assistants.map((item) => item.text),
+    ["第一轮", "第二轮"],
+  );
 });

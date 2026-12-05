@@ -1,6 +1,7 @@
 use super::*;
 
 /// Theme-synchronized color palette matching `dashboard.css` (`:root` and `html.dark`).
+#[cfg(target_os = "windows")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ThemePalette {
     pub surface: (u8, u8, u8),
@@ -41,6 +42,7 @@ pub(crate) struct ThemePalette {
     pub btn_sec_hover_fg: (u8, u8, u8),
 }
 
+#[cfg(target_os = "windows")]
 impl ThemePalette {
     pub fn for_theme(dark: bool) -> Self {
         if dark {
@@ -143,6 +145,7 @@ pub(crate) const DETAIL_MODELS_H: i32 = 60;
 pub(crate) const DETAIL_CTA_H: i32 = 34;
 pub(crate) const DETAIL_GAP: i32 = 7;
 pub(crate) const FOOTER_H: i32 = 46;
+#[cfg(target_os = "windows")]
 pub(crate) const RADIUS: i32 = 14;
 pub(crate) const SHADOW_PAD: i32 = 12;
 

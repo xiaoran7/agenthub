@@ -438,7 +438,7 @@ impl AuthManager {
         args: &[&str],
         envs: &[(&str, String)],
     ) -> Result<(), AuthError> {
-        let mut command = Command::new(binary);
+        let mut command = crate::collectors::command_for_binary(binary);
         command
             .args(args)
             .stdin(Stdio::inherit())

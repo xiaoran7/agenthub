@@ -19,7 +19,7 @@ internal data class SessionFeedEntry(
     val status: String
         get() = when {
             !online -> "电脑离线"
-            entry is TreeEntry.Active && !entry.controlConnected -> "控制断开"
+            entry is TreeEntry.Active && !entry.controlConnected -> "待续接"
             entry is TreeEntry.Active -> entry.executionState.label
             entry is TreeEntry.Candidate && isCodexThreadId(entry.providerSessionId) -> "历史可看"
             entry is TreeEntry.Candidate && entry.resumable -> "可接管"
@@ -32,6 +32,32 @@ internal data class SessionFeedGroup(
     val label: String,
     val entries: List<SessionFeedEntry>,
 )
+
+private fun activeFeedTier(row: SessionFeedEntry): Int {
+    val active = row.entry as? TreeEntry.Active ?: return 0
+    if (!row.online || !active.controlConnected) return 0
+    return when {
+        active.executionState.waiting -> 3
+        active.executionState.busy -> 2
+        else -> 1
+    }
+}
+
+private fun effectiveFeedDate(
+    row: SessionFeedEntry,
+    today: LocalDate,
+    zone: ZoneId,
+): LocalDate? {
+    val active = row.entry as? TreeEntry.Active
+    if (active != null && row.online && active.controlConnected) {
+        val rawStamp = active.lastActivityAtMs ?: 0L
+        if (active.executionState.waiting || active.executionState.busy || rawStamp <= 0L) {
+            return today
+        }
+    }
+    return row.entry.lastActivityAtMs?.takeIf { it > 0 }
+        ?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+}
 
 internal fun buildSessionFeed(
     devices: List<DeviceGroup>,
@@ -65,16 +91,26 @@ internal fun buildSessionFeed(
             }
         }
     }
-    val ordered = entries.sortedWith(
-        compareByDescending<SessionFeedEntry> { it.entry.lastActivityAtMs ?: 0L }
-            .thenBy { it.entry.title }
-            .thenBy { it.entry.key },
-    )
+    val comparator =
+        if (grouping == SessionFeedGrouping.DATE) {
+            compareByDescending<SessionFeedEntry> {
+                effectiveFeedDate(it, today, zone)?.toEpochDay() ?: Long.MIN_VALUE
+            }
+                .thenByDescending { activeFeedTier(it) }
+                .thenByDescending { it.entry.lastActivityAtMs ?: 0L }
+                .thenBy { it.entry.title }
+                .thenBy { it.entry.key }
+        } else {
+            compareByDescending<SessionFeedEntry> { activeFeedTier(it) }
+                .thenByDescending { it.entry.lastActivityAtMs ?: 0L }
+                .thenBy { it.entry.title }
+                .thenBy { it.entry.key }
+        }
+    val ordered = entries.sortedWith(comparator)
     return ordered.groupBy { row ->
         when (grouping) {
             SessionFeedGrouping.DATE -> {
-                val date = row.entry.lastActivityAtMs?.takeIf { it > 0 }
-                    ?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+                val date = effectiveFeedDate(row, today, zone)
                 val label = when (date) {
                     null -> "时间未知"
                     today -> "今天"

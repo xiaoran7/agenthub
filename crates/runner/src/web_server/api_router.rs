@@ -181,11 +181,18 @@ impl ApiRequest<'_> {
                             )?;
                             return Ok(());
                         };
+                        let _ = format_windows_explorer_select_raw_arg(&target);
                         #[cfg(target_os = "windows")]
                         {
-                            let _ = std::process::Command::new("explorer.exe")
-                                .arg(format!("/select,{}", target.display()))
-                                .spawn();
+                            use std::os::windows::process::CommandExt;
+                            if let Some(raw_select) =
+                                format_windows_explorer_select_raw_arg(&target)
+                            {
+                                let _ = std::process::Command::new("explorer.exe")
+                                    .raw_arg(raw_select)
+                                    .creation_flags(0x0800_0000)
+                                    .spawn();
+                            }
                         }
                         #[cfg(target_os = "macos")]
                         {
@@ -279,6 +286,7 @@ impl ApiRequest<'_> {
                 // "no such session" although the first one worked
                 if !deleted.is_empty() {
                     invalidate_dashboard_summary_cache();
+                    crate::collectors::workspace::invalidate_workspace_cache();
                     crate::usage_ledger::forget_transcripts();
                     // Every open console is told at once, not on the next
                     // pass: the row it still holds is the one just trashed.
@@ -324,7 +332,23 @@ impl ApiRequest<'_> {
             }
             ("GET", "/api/status") => {
                 let resp = handler.handle(DaemonRequest::GetStatus);
-                send_json_response(stream, 200, &resp)?;
+                let mut val = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
+                let diag = crate::remote_network::latest_remote_diagnostics();
+                if let Some(result_obj) = val
+                    .get_mut("result")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if let Some(transport) = diag.active_transport {
+                        result_obj.insert("remote_transport".into(), json!(transport));
+                    }
+                    if let Some(endpoint) = diag.active_endpoint {
+                        result_obj.insert("remote_endpoint".into(), json!(endpoint));
+                    }
+                    if let Some(err) = diag.last_error {
+                        result_obj.insert("remote_last_error".into(), json!(err));
+                    }
+                }
+                send_json_response(stream, 200, &val)?;
             }
             ("GET", "/api/snapshot") => {
                 let resp = handler.handle(DaemonRequest::GetSnapshot);
@@ -564,13 +588,19 @@ impl ApiRequest<'_> {
                                 });
                                 let binding_path =
                                     crate::device_name::binding_path_for_identity(&identity_path);
-                                if let Some(parent) = binding_path.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
+                                if let Ok(serialized) = serde_json::to_vec_pretty(&binding_info)
+                                    && let Err(err) = crate::device::write_private_file(
+                                        &binding_path,
+                                        &serialized,
+                                        ".binding-",
+                                        true,
+                                    )
+                                {
+                                    eprintln!(
+                                        "[agenthub-runner] Failed to persist binding {}: {err}",
+                                        binding_path.display()
+                                    );
                                 }
-                                let _ = std::fs::write(
-                                    &binding_path,
-                                    serde_json::to_string_pretty(&binding_info).unwrap_or_default(),
-                                );
                                 let _ = handler.handle(DaemonRequest::SetRemoteEnabled {
                                     server_url: Some(gateway_url),
                                 });

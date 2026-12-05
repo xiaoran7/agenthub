@@ -1,7 +1,9 @@
 .remote-scroll-bottom-btn {
   position: absolute;
-  bottom: 84px;
-  right: 24px;
+  bottom: 114px;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
   z-index: 10;
   display: inline-flex;
   align-items: center;
@@ -23,7 +25,7 @@
 }
 .remote-scroll-bottom-btn:hover {
   background: var(--remote-surface-strong, var(--remote-surface));
-  transform: translateY(-2px);
+  transform: translateX(-50%) translateY(-2px);
   border-color: var(--remote-line-strong);
 }
 .remote-scroll-bottom-btn svg {
@@ -38,9 +40,9 @@
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: rgba(245, 158, 11, 0.2);
-  border: 1px solid rgba(245, 158, 11, 0.5);
-  color: #fbbf24;
+  background: color-mix(in srgb, var(--remote-amber) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--remote-amber) 42%, transparent);
+  color: var(--remote-amber);
   font-size: 10px;
   font-weight: 700;
   margin-left: auto;
@@ -96,7 +98,7 @@
     width: min(84vw, 330px) !important;
     max-width: 330px !important;
     min-width: 0 !important;
-    height: 100svh !important;
+    height: var(--vvh, 100dvh) !important;
     max-height: none !important;
     z-index: 101;
     background: var(--cds-surface-0, var(--remote-sidebar)) !important;
@@ -471,11 +473,27 @@
 
   .remote-composer-toolbar {
     margin-top: 4px;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .remote-composer-left {
+    gap: 4px;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  .remote-composer-actions {
+    gap: 4px;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    min-width: 0;
   }
 
   .remote-scroll-bottom-btn {
-    bottom: 76px;
-    right: 16px;
+    bottom: 108px;
+    left: 50%;
+    right: auto;
     padding: 8px 16px;
     font-size: 13px;
   }

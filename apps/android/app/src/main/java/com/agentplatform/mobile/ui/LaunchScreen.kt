@@ -45,14 +45,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,38 +79,12 @@ import com.agentplatform.mobile.data.isCodexThreadId
 import com.agentplatform.mobile.data.matchCatalogModel
 import com.agentplatform.mobile.data.modelsForEngine
 import com.agentplatform.mobile.data.newHubSessionId
-import com.agentplatform.mobile.data.sendPromptCommand
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 // =========================================================================
 // LaunchScreen: branded welcome + unified floating composer with attachments
 // =========================================================================
-
-@Immutable
-data class ResumeDraft(
-    val runnerId: String,
-    val workspaceId: String,
-    val providerSessionId: String,
-)
-
-internal val ResumeDraftSaver: Saver<ResumeDraft?, Any> =
-    listSaver(
-        save = { draft ->
-            draft?.let { listOf(it.runnerId, it.workspaceId, it.providerSessionId) }.orEmpty()
-        },
-        restore = { parts ->
-            if (parts.size == 3) ResumeDraft(parts[0], parts[1], parts[2]) else null
-        },
-    )
-
-internal data class TurnSeed(
-    val effort: EffortLevel,
-    val model: String,
-    val permissionMode: PermissionMode,
-    val permissionTouched: Boolean = false,
-    val firstPrompt: JSONObject? = null,
-)
 
 @Composable
 internal fun LaunchScreen(
@@ -135,9 +107,17 @@ internal fun LaunchScreen(
     val host = allHosts.firstOrNull { it.runnerId == selectedRunnerId } ?: initialHost
     val resumedHere = resumeFrom?.takeIf { it.runnerId == host.runnerId }
     val hostDisplayName = deviceLabel(host.runnerId, host.hello?.deviceName)
+    val workspaceChoices =
+        remember(host, controller.state.snapshot.sessions) {
+            buildWorkspaceSheetChoices(host, controller.state.snapshot.sessions)
+        }
+    val defaultWorkspace = workspaceChoices.firstOrNull()?.id ?: host.workspaces.firstOrNull().orEmpty()
 
     var workspace by rememberSaveable(host.runnerId, draftKey) {
-        mutableStateOf(resumedHere?.workspaceId ?: host.workspaces.firstOrNull().orEmpty())
+        mutableStateOf(resumedHere?.workspaceId ?: defaultWorkspace)
+    }
+    var manuallySelectedWorkspace by rememberSaveable(host.runnerId, draftKey) {
+        mutableStateOf(false)
     }
     var prompt by rememberSaveable(draftKey) { mutableStateOf("") }
     var effort by rememberSaveable(draftKey) { mutableStateOf(EffortLevel.DEFAULT) }
@@ -151,9 +131,29 @@ internal fun LaunchScreen(
     var attachmentNotice by remember(draftKey) { mutableStateOf<String?>(null) }
 
     val hostPlugins =
-        host.hello?.plugins?.takeIf { it.isNotEmpty() }
-            ?: controller.state.plugins.orEmpty()
-    val launchOptions = EngineKind.launchableAgents(hostPlugins)
+        if (host.hello?.availableAgents?.isNotEmpty() == true) {
+            host.hello.plugins
+        } else {
+            host.hello?.plugins?.takeIf { it.isNotEmpty() }
+                ?: controller.state.plugins.orEmpty()
+        }
+    var probeReloadToken by remember(host.runnerId) { mutableIntStateOf(0) }
+    var probingAgents by remember(host.runnerId) {
+        mutableStateOf(host.online && host.hello?.availableAgents.isNullOrEmpty())
+    }
+    LaunchedEffect(host.runnerId, probeReloadToken) {
+        probingAgents = host.online && host.hello?.availableAgents.isNullOrEmpty()
+        try {
+            controller.loadRunnerHello(host.runnerId, force = true)
+            controller.loadPlugins(force = true)
+        } finally {
+            probingAgents = false
+        }
+    }
+    val launchOptions =
+        remember(host, hostPlugins) {
+            EngineKind.resolveAvailableAgents(host, hostPlugins)
+        }
     var engineManuallyPicked by rememberSaveable(host.runnerId, draftKey) {
         mutableStateOf(false)
     }
@@ -161,36 +161,37 @@ internal fun LaunchScreen(
         mutableStateOf(
             initialEngineWire
                 ?.takeIf { wire -> launchOptions.any { it.wire == wire } }
+                ?: launchOptions.firstOrNull()?.wire
                 ?: EngineKind.CODEX.wire,
         )
     }
     LaunchedEffect(initialEngineWire, launchOptions) {
-        if (
-            !engineManuallyPicked &&
-            !initialEngineWire.isNullOrBlank() &&
-            launchOptions.any { it.wire == initialEngineWire }
-        ) {
-            engineWire = initialEngineWire
+        if (launchOptions.isNotEmpty()) {
+            if (
+                !engineManuallyPicked &&
+                !initialEngineWire.isNullOrBlank() &&
+                launchOptions.any { it.wire == initialEngineWire }
+            ) {
+                engineWire = initialEngineWire
+            } else if (launchOptions.none { it.wire == engineWire }) {
+                engineWire = launchOptions.first().wire
+            }
         }
     }
-    val selectedOption =
-        launchOptions.firstOrNull { it.wire == engineWire } ?: launchOptions.first()
-    val engine = selectedOption.engine
+    val selectedOption = launchOptions.firstOrNull { it.wire == engineWire } ?: launchOptions.firstOrNull()
+    val engine = selectedOption?.engine ?: EngineKind.CODEX
     var model by rememberSaveable(host.runnerId, engineWire, draftKey) { mutableStateOf("") }
     var nativeId by rememberSaveable(host.runnerId, draftKey) {
         mutableStateOf(resumedHere?.providerSessionId.orEmpty())
     }
 
-    LaunchedEffect(host.runnerId) {
-        controller.loadRunnerHello(host.runnerId, force = false)
-    }
-
-    LaunchedEffect(host.runnerId, host.workspaces) {
+    LaunchedEffect(host.runnerId, host.workspaces, defaultWorkspace) {
+        if (manuallySelectedWorkspace && workspace.isNotBlank()) return@LaunchedEffect
         if (
             host.workspaces.isNotEmpty() &&
             (workspace.isBlank() || (resumedHere == null && workspace !in host.workspaces))
         ) {
-            workspace = host.workspaces.first()
+            workspace = defaultWorkspace.ifBlank { host.workspaces.first() }
         }
     }
 
@@ -222,7 +223,7 @@ internal fun LaunchScreen(
 
     val attachmentPicker =
         rememberAttachmentPicker(
-            onAttach = ::attachPicked,
+            onAttach = { attachPicked(it) },
             onError = { attachmentNotice = it },
         )
 
@@ -240,7 +241,7 @@ internal fun LaunchScreen(
         modelsForEngine(
             catalog = host.models,
             engine = resumedEngine ?: engine,
-            reportedProvider = candidateRecord?.provider ?: selectedOption.wire,
+            reportedProvider = candidateRecord?.provider ?: selectedOption?.wire,
             providerSessionId = nativeId.trim(),
         )
     val isResumeIntent = nativeId.isNotBlank()
@@ -249,21 +250,18 @@ internal fun LaunchScreen(
             !attaching &&
             workspace.isNotBlank() &&
             host.online &&
+            (isResumeIntent || selectedOption != null) &&
             (!isResumeIntent || nativeId.isNotBlank())
 
     fun dispatchLaunch() {
+        val currentOption =
+            launchOptions.firstOrNull { it.wire == engineWire } ?: launchOptions.firstOrNull()
+        val currentEngine = currentOption?.engine ?: EngineKind.CODEX
         if (!canSubmit) return
         val effectiveSandbox =
             if (permissionMode == PermissionMode.PLAN) SandboxMode.READ_ONLY
-            else if (!isResumeIntent && engine == EngineKind.CODEX) sandboxMode
+            else if (!isResumeIntent && currentEngine == EngineKind.CODEX) sandboxMode
             else SandboxMode.WORKSPACE_WRITE
-        val seed =
-            TurnSeed(
-                effort = effort,
-                model = model,
-                permissionMode = permissionMode,
-                permissionTouched = permissionMode != PermissionMode.DEFAULT,
-            )
         val firstPrompt = firstPromptOf(prompt, effort, model, permissionMode, attachments)
         if (isResumeIntent) {
             val trimmedNativeId = nativeId.trim()
@@ -273,6 +271,14 @@ internal fun LaunchScreen(
                         it.binding.providerSessionId == trimmedNativeId
                 }
             val hubId = existing?.binding?.hubSessionId ?: newHubSessionId()
+            val seed =
+                TurnSeed(
+                    targetSessionKey = "${host.runnerId}/$hubId",
+                    effort = effort,
+                    model = model,
+                    permissionMode = permissionMode,
+                    permissionTouched = permissionMode != PermissionMode.DEFAULT,
+                )
             onLaunch(
                 host.runnerId,
                 connectCommand(
@@ -295,17 +301,26 @@ internal fun LaunchScreen(
                 seed,
             )
         } else {
+            val pickedOption = currentOption ?: return
             val hubId = newHubSessionId()
+            val seed =
+                TurnSeed(
+                    targetSessionKey = "${host.runnerId}/$hubId",
+                    effort = effort,
+                    model = model,
+                    permissionMode = permissionMode,
+                    permissionTouched = permissionMode != PermissionMode.DEFAULT,
+                )
             onLaunch(
                 host.runnerId,
                 connectCommand(
                     mode = ConnectMode.CREATE,
                     workspacePath = workspace,
-                    agentType = engine,
+                    agentType = pickedOption.engine,
                     model = model,
                     permissionMode = permissionMode,
                     sandbox = effectiveSandbox,
-                    agentTypeWire = selectedOption.wire,
+                    agentTypeWire = pickedOption.wire,
                 ),
                 hubId,
                 firstPrompt,
@@ -314,10 +329,6 @@ internal fun LaunchScreen(
         }
     }
 
-    val workspaceChoices =
-        remember(host, controller.state.snapshot.sessions) {
-            buildWorkspaceSheetChoices(host, controller.state.snapshot.sessions)
-        }
     val onlineHostCount = remember(allHosts) { allHosts.count { it.online } }
 
     Box(
@@ -325,6 +336,7 @@ internal fun LaunchScreen(
             Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
+                .ambientHalo()
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
@@ -340,7 +352,7 @@ internal fun LaunchScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                OrcaIconButton(onClick = onBack) {
+                MobileRoundButton(label = "返回", onClick = onBack) {
                     OrcaBackChevron(MaterialTheme.colorScheme.onSurface)
                 }
                 Surface(
@@ -373,29 +385,11 @@ internal fun LaunchScreen(
                         }
                     }
                 }
-                Surface(
+                MobileHeaderPillButton(
+                    label = if (showAdvanced) "收起" else "高级",
+                    active = showAdvanced,
                     onClick = { showAdvanced = !showAdvanced },
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                    shape = RoundedCornerShape(OrcaRadius.pill),
-                    color =
-                        if (showAdvanced) OrcaColors.accentBlue.copy(alpha = 0.14f)
-                        else OrcaColors.bgPanel,
-                    border =
-                        BorderStroke(
-                            1.dp,
-                            if (showAdvanced) OrcaColors.accentBlue.copy(alpha = 0.5f)
-                            else OrcaColors.borderSubtle,
-                        ),
-                ) {
-                    Text(
-                        text = if (showAdvanced) "收起" else "高级",
-                        style = MaterialTheme.typography.labelMedium,
-                        color =
-                            if (showAdvanced) OrcaColors.accentBlue
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                }
+                )
             }
 
             // Stable top-anchored scrollable area (never snaps when toggling Advanced or IME)
@@ -420,11 +414,13 @@ internal fun LaunchScreen(
                             icon = { OrcaTerminalIcon(OrcaColors.accentAmber, 20.dp) },
                         )
                     }
-                } else if (host.workspaces.isEmpty()) {
+                } else if (host.workspaces.isEmpty() && workspace.isBlank()) {
                     item {
                         OrcaNoticeCard(
-                            title = "暂无已登记工作区",
-                            body = "请在电脑端 Runner 中授权目录，或切换其他在线电脑。",
+                            title = if (host.remoteFs) "尚未选择工作区目录" else "暂无已登记工作区",
+                            body =
+                                if (host.remoteFs) "点下方“目录”按钮即可实时浏览电脑上的文件夹并自动授权。"
+                                else "请在电脑端 Runner 中授权目录，或更新电脑端 AgentHub Runner。",
                             icon = { OrcaTerminalIcon(OrcaColors.accentBlue, 20.dp) },
                         )
                     }
@@ -470,19 +466,30 @@ internal fun LaunchScreen(
                     }
 
                     item {
-                        AgentEngineCardGrid(
-                            options = launchOptions,
-                            selectedWire = selectedOption.wire,
-                            onSelect = { picked ->
-                                engineManuallyPicked = true
-                                engineWire = picked.wire
-                                model = ""
-                            },
-                        )
-                    }
-
-                    item {
-                        LaunchQuickPromptChips(onPick = { prompt = it })
+                        when {
+                            probingAgents && host.hello?.availableAgents.isNullOrEmpty() -> AgentEngineSkeletonGrid()
+                            launchOptions.isEmpty() ->
+                                Column(verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs)) {
+                                    OrcaNoticeCard(
+                                        title = "当前电脑未检测到可用 Agent",
+                                        body = "请在 $hostDisplayName 安装 Codex / Claude Code / Antigravity 或启用 ACP 插件。",
+                                        icon = { OrcaMonitorIcon(OrcaColors.accentAmber, 20.dp) },
+                                    )
+                                    OrcaTextAction(label = "重新检测可用引擎") {
+                                        probeReloadToken += 1
+                                    }
+                                }
+                            else ->
+                                AgentEngineCardGrid(
+                                    options = launchOptions,
+                                    selectedWire = selectedOption?.wire.orEmpty(),
+                                    onSelect = { picked ->
+                                        engineManuallyPicked = true
+                                        engineWire = picked.wire
+                                        model = ""
+                                    },
+                                )
+                        }
                     }
                 }
 
@@ -564,163 +571,33 @@ internal fun LaunchScreen(
             val modelDisplay =
                 if (model.isBlank()) "默认"
                 else matchCatalogModel(modelOptions, model)?.label ?: model
-            Surface(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = OrcaSpace.md, vertical = OrcaSpace.sm),
-                shape = RoundedCornerShape(24.dp),
-                color = OrcaColors.bgPanel,
-                border =
-                    BorderStroke(
-                        1.dp,
-                        if (canSubmit) OrcaColors.accentBlue.copy(alpha = 0.5f)
-                        else OrcaColors.borderStrong,
-                    ),
-                shadowElevation = 4.dp,
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 40.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (prompt.isEmpty()) {
-                            Text(
-                                text =
-                                    when {
-                                        attachments.isNotEmpty() -> "补充说明，或直接发送所选附件…"
-                                        isResumeIntent -> "输入追问，或直接点右下角接管会话…"
-                                        else -> "给 ${selectedOption.label} 下达任务，留空直接进入…"
-                                    },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
-                            )
-                        }
-                        BasicTextField(
-                            value = prompt,
-                            onValueChange = { prompt = it },
-                            enabled = !submitting,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle =
-                                MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 15.sp,
-                                    lineHeight = 22.sp,
-                                ),
-                            cursorBrush = SolidColor(OrcaColors.accentBlue),
-                            maxLines = 5,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { dispatchLaunch() }),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Surface(
-                            onClick = { showAttachmentSheet = true },
-                            enabled = !submitting && !attaching,
-                            modifier =
-                                Modifier
-                                    .size(38.dp)
-                                    .semantics { contentDescription = "添加附件" },
-                            shape = CircleShape,
-                            color =
-                                if (attachments.isNotEmpty()) OrcaColors.accentBlue.copy(alpha = 0.14f)
-                                else OrcaColors.bgRaised,
-                            border =
-                                BorderStroke(
-                                    1.dp,
-                                    if (attachments.isNotEmpty()) OrcaColors.accentBlue.copy(alpha = 0.5f)
-                                    else OrcaColors.borderSubtle,
-                                ),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                OrcaPlusIcon(
-                                    tint =
-                                        if (attachments.isNotEmpty()) OrcaColors.accentBlue
-                                        else MaterialTheme.colorScheme.onSurface,
-                                    size = 17.dp,
-                                )
-                            }
-                        }
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            item(key = "chip_ws") {
-                                LaunchDockChip(
-                                    label = "目录",
-                                    value =
-                                        workspace.ifBlank { "选择" }.let {
-                                            if (workspace.isBlank()) it else workspaceLabel(it)
-                                        },
-                                    highlighted = workspace.isBlank(),
-                                    onClick = { activeSheet = ActiveLaunchSheet.WORKSPACE },
-                                )
-                            }
-                            item(key = "chip_model") {
-                                LaunchDockChip(
-                                    label = "模型",
-                                    value = modelDisplay,
-                                    highlighted = model.isNotBlank(),
-                                    onClick = { activeSheet = ActiveLaunchSheet.MODEL },
-                                )
-                            }
-                            item(key = "chip_effort") {
-                                LaunchDockChip(
-                                    label = "思考",
-                                    value = effort.label,
-                                    highlighted = effort != EffortLevel.DEFAULT,
-                                    onClick = { activeSheet = ActiveLaunchSheet.EFFORT },
-                                )
-                            }
-                            item(key = "chip_perm") {
-                                LaunchDockChip(
-                                    label = "权限",
-                                    value = permissionMode.label,
-                                    highlighted = permissionMode != PermissionMode.DEFAULT,
-                                    onClick = { activeSheet = ActiveLaunchSheet.PERMISSION },
-                                )
-                            }
-                        }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(40.dp)
-                                    .background(
-                                        if (canSubmit) OrcaColors.surfaceBright
-                                        else MaterialTheme.colorScheme.surfaceVariant,
-                                        CircleShape,
-                                    )
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canSubmit) { dispatchLaunch() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (submitting || attaching) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 1.6.dp,
-                                    color = OrcaColors.onBright,
-                                )
-                            } else {
-                                OrcaSendIcon(
-                                    tint =
-                                        if (canSubmit) OrcaColors.onBright
-                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                )
-                            }
-                        }
-                    }
+            val placeholderText =
+                when {
+                    attachments.isNotEmpty() -> "补充说明，或直接发送所选附件…"
+                    isResumeIntent -> "输入追问，或直接点右下角接管会话…"
+                    selectedOption != null -> "给 ${selectedOption.label} 下达任务，留空直接进入…"
+                    else -> "请先检测并选择可用 Agent…"
                 }
-            }
+            LaunchFloatingComposer(
+                prompt = prompt,
+                onPromptChange = { prompt = it },
+                placeholderText = placeholderText,
+                workspace = workspace,
+                modelDisplay = modelDisplay,
+                modelSelected = model.isNotBlank(),
+                effort = effort,
+                permissionMode = permissionMode,
+                attachments = attachments,
+                submitting = submitting,
+                attaching = attaching,
+                canSubmit = canSubmit,
+                onOpenAttach = { showAttachmentSheet = true },
+                onOpenWorkspace = { activeSheet = ActiveLaunchSheet.WORKSPACE },
+                onOpenModel = { activeSheet = ActiveLaunchSheet.MODEL },
+                onOpenEffort = { activeSheet = ActiveLaunchSheet.EFFORT },
+                onOpenPermission = { activeSheet = ActiveLaunchSheet.PERMISSION },
+                onSubmit = { dispatchLaunch() },
+            )
         }
     }
 
@@ -732,6 +609,7 @@ internal fun LaunchScreen(
     }
 
     LaunchActiveSheets(
+        controller = controller,
         activeSheet = activeSheet,
         allHosts = allHosts,
         host = host,
@@ -740,7 +618,7 @@ internal fun LaunchScreen(
         onlineHostCount = onlineHostCount,
         workspaceChoices = workspaceChoices,
         workspace = workspace,
-        selectedEngineLabel = selectedOption.label,
+        selectedEngineLabel = selectedOption?.label ?: "Agent",
         modelChoices =
             remember(modelOptions) {
                 listOf(LaunchSheetChoice(id = "", title = "使用引擎默认模型")) +
@@ -757,10 +635,14 @@ internal fun LaunchScreen(
         permissionMode = permissionMode,
         onSelectHost = { nextId ->
             selectedRunnerId = nextId
+            manuallySelectedWorkspace = false
             model = ""
         },
         onSwitchToHostSheet = { activeSheet = ActiveLaunchSheet.HOST },
-        onSelectWorkspace = { workspace = it },
+        onSelectWorkspace = { picked ->
+            manuallySelectedWorkspace = true
+            workspace = picked
+        },
         onSelectModel = { model = it },
         onSelectEffort = { effort = it },
         onSelectPermission = { nextPerm ->
@@ -775,20 +657,3 @@ internal fun LaunchScreen(
     )
 }
 
-private fun firstPromptOf(
-    prompt: String,
-    effort: EffortLevel,
-    model: String,
-    permissionMode: PermissionMode,
-    attachments: List<RemoteAttachment>,
-): JSONObject? {
-    val text = prompt.trim()
-    if (text.isEmpty() && attachments.isEmpty()) return null
-    return sendPromptCommand(
-        text = text,
-        effort = effort,
-        model = model,
-        permissionMode = permissionMode,
-        attachments = attachments,
-    )
-}

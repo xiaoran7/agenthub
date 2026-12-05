@@ -77,6 +77,7 @@ class SecureConfigStore(context: Context) {
                     accessToken = json.optNullableString("access_token").orEmpty(),
                     developmentUserId = json.optNullableString("development_user_id").orEmpty(),
                     sessionCookie = json.optNullableString("session_cookie").orEmpty(),
+                    fallbackGatewayBase = json.optNullableString("fallback_gateway_base").orEmpty(),
                 )
             }
             .getOrElse { failure ->
@@ -103,6 +104,7 @@ class SecureConfigStore(context: Context) {
                 .put("access_token", normalized.accessToken)
                 .put("development_user_id", normalized.developmentUserId)
                 .put("session_cookie", normalized.sessionCookie)
+                .put("fallback_gateway_base", normalized.fallbackGatewayBase)
                 .toString()
                 .toByteArray(StandardCharsets.UTF_8)
         val (iv, ciphertext) =
@@ -120,7 +122,51 @@ class SecureConfigStore(context: Context) {
 
     @Synchronized
     fun clear() {
-        preferences.edit().clear().apply()
+        preferences.edit().clear().commit()
+    }
+
+    @Synchronized
+    fun saveAuxiliarySecret(name: String, value: String) {
+        val ivKey = "aux_iv_$name"
+        val ctKey = "aux_ct_$name"
+        if (value.isBlank()) {
+            preferences.edit().remove(ivKey).remove(ctKey).apply()
+            return
+        }
+        runCatching {
+            val plaintext = value.toByteArray(StandardCharsets.UTF_8)
+            val (iv, ciphertext) =
+                encryptWithSingleKeyReset(resetKey = ::resetKey) {
+                    val cipher = Cipher.getInstance(TRANSFORMATION)
+                    cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                    cipher.iv to cipher.doFinal(plaintext)
+                }
+            preferences
+                .edit()
+                .putString(ivKey, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString(ctKey, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                .apply()
+        }
+    }
+
+    @Synchronized
+    fun loadAuxiliarySecret(name: String): String {
+        val iv = preferences.getString("aux_iv_$name", null) ?: return ""
+        val ciphertext = preferences.getString("aux_ct_$name", null) ?: return ""
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                getOrCreateKey(),
+                GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)),
+            )
+            String(cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP)), StandardCharsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    @Synchronized
+    fun clearAuxiliarySecret(name: String) {
+        preferences.edit().remove("aux_iv_$name").remove("aux_ct_$name").apply()
     }
 
     private fun resetKey() {

@@ -210,6 +210,10 @@ pub(crate) fn cached_local_store_sessions() -> Arc<Vec<Value>> {
 /// on its own thread and its result is cached between refreshes.
 fn local_store_sessions() -> Vec<Value> {
     let mut items = Vec::new();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     if let Ok(claude_entries) = crate::collectors::collect_claude_sessions_for_remote() {
         for entry in claude_entries {
             // Desktop and the CLI share one transcript tree; the entry point is
@@ -220,6 +224,14 @@ fn local_store_sessions() -> Vec<Value> {
             } else {
                 "claude_code"
             };
+            // Only probe JSONL tail for recently touched sessions (<= 60s) to avoid O(N) disk I/O.
+            let is_running = now_ms.saturating_sub(entry.last_activity_at_ms) <= 60_000
+                && crate::collectors::is_claude_session_running(&entry.session_id);
+            let status_type = if is_running { "running" } else { "idle" };
+            let net_total = entry
+                .input_tokens
+                .saturating_add(entry.cache_write_tokens)
+                .saturating_add(entry.completion_tokens);
             items.push(json!({
                 "id": format!("claude_{}", entry.session_id),
                 "session_id": format!("claude_{}", entry.session_id),
@@ -230,20 +242,19 @@ fn local_store_sessions() -> Vec<Value> {
                 "provider": provider,
                 "agent_name": provider,
                 "model": entry.model,
+                "input_tokens": entry.input_tokens,
                 "prompt_tokens": entry.prompt_tokens,
                 "completion_tokens": entry.completion_tokens,
-                "total_tokens": entry.prompt_tokens.saturating_add(entry.completion_tokens),
+                "total_tokens": net_total,
                 "cache_read_tokens": entry.cache_read_tokens,
+                "cache_write_tokens": entry.cache_write_tokens,
                 "context_used_tokens": entry.context_used_tokens,
                 "context_window_tokens": entry.context_window_tokens,
                 "request_count": entry.request_count,
                 "calls": entry.request_count.max(1),
                 "last_activity_at_ms": entry.last_activity_at_ms,
-                // the conversation's subagents, folded into it: the console
-                // lists the conversation once and shows them under it, as
-                // magpie does
-                "subagents": entry.subagents,
-                "status": { "type": "idle" }
+                "resumable": !is_running,
+                "status": { "type": status_type }
             }));
         }
     }
@@ -253,6 +264,8 @@ fn local_store_sessions() -> Vec<Value> {
         let ag_resumable = crate::collectors::is_antigravity_runtime_available(&ag_bin);
         for entry in antigravity_entries {
             let status_type = if entry.is_running { "running" } else { "idle" };
+            let uncached_input = entry.prompt_tokens.saturating_sub(entry.cache_read_tokens);
+            let net_total = uncached_input.saturating_add(entry.completion_tokens);
             items.push(json!({
                 "id": format!("antigravity_{}", entry.session_id),
                 "session_id": format!("antigravity_{}", entry.session_id),
@@ -263,17 +276,17 @@ fn local_store_sessions() -> Vec<Value> {
                 "provider": "antigravity",
                 "agent_name": "antigravity",
                 "model": entry.model,
+                "input_tokens": uncached_input,
                 "prompt_tokens": entry.prompt_tokens,
                 "completion_tokens": entry.completion_tokens,
-                "total_tokens": entry.prompt_tokens.saturating_add(entry.completion_tokens),
+                "total_tokens": net_total,
                 "cache_read_tokens": entry.cache_read_tokens,
                 "context_used_tokens": entry.context_used_tokens,
                 "context_window_tokens": entry.context_window_tokens,
                 "request_count": entry.request_count,
                 "calls": entry.request_count.max(1),
                 "last_activity_at_ms": entry.last_activity_at_ms,
-                "resumable": ag_resumable || !entry.is_running,
-                "subagents": entry.subagents,
+                "resumable": ag_resumable && !entry.is_running,
                 "status": { "type": status_type }
             }));
         }

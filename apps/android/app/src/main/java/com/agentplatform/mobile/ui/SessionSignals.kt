@@ -293,13 +293,39 @@ fun analyzeSessionSignals(
     events: List<RemoteEvent>,
     hubSessionId: String,
     candidate: DiscoveryCandidate? = null,
-): SessionSignals {
-    val approvals = LinkedHashMap<String, PendingApproval>()
-    val questions = LinkedHashMap<String, PendingQuestion>()
-    var failure: TurnFailure? = null
-    var usage: ContextUsage? = null
+): SessionSignals = SessionSignalFold(hubSessionId).update(events, candidate)
 
-    for (envelope in events) {
+internal class SessionSignalFold(private val hubSessionId: String) {
+    private val approvals = LinkedHashMap<String, PendingApproval>()
+    private val questions = LinkedHashMap<String, PendingQuestion>()
+    private var failure: TurnFailure? = null
+    private var usage: ContextUsage? = null
+    private var previous = emptyList<RemoteEvent>()
+
+    @Synchronized
+    fun update(events: List<RemoteEvent>, candidate: DiscoveryCandidate? = null): SessionSignals {
+        val start =
+            if (previous.size <= events.size && previous.indices.all { previous[it] === events[it] }) {
+                previous.size
+            } else {
+                approvals.clear()
+                questions.clear()
+                failure = null
+                usage = null
+                0
+            }
+        for (index in start until events.size) applyEvent(events[index])
+        previous = events
+        val measured = usage
+        val context =
+            measured?.let {
+                val inferred = candidate?.inferredContextWindow?.takeIf { window -> window > 0 }
+                if (it.window == null && inferred != null) it.copy(window = inferred) else it
+            } ?: fallbackCandidateUsage(candidate)
+        return SessionSignals(approvals.values.toList(), questions.values.toList(), failure, context)
+    }
+
+    private fun applyEvent(envelope: RemoteEvent) {
         val payload = envelope.payload
         when (payload.optStringOrEmpty("type")) {
             "ready" -> {
@@ -327,7 +353,7 @@ fun analyzeSessionSignals(
                 questions.clear()
             }
             "receipt" -> {
-                val receipt = payload.optJSONObject("receipt") ?: continue
+                val receipt = payload.optJSONObject("receipt") ?: return
                 if (receipt.optStringOrEmpty("status") == "accepted") {
                     val res = receipt.optJSONObject("result")
                     if (res?.optBoolean("response_sent", false) == true) {
@@ -337,7 +363,7 @@ fun analyzeSessionSignals(
                 }
             }
             "event" -> {
-                val event = payload.optJSONObject("event") ?: continue
+                val event = payload.optJSONObject("event") ?: return
                 val bindingObj = event.optJSONObject("binding")
                 val bindingHubExact = bindingObj?.optStringOrEmpty("hub_session_id")
                 val bindingHubNullable = bindingObj?.optNullableString("hub_session_id")
@@ -375,8 +401,8 @@ fun analyzeSessionSignals(
                     }
                     "error" ->
                         if (matchesHubOrGlobal) {
-                            val params = envelope.paramsOf() ?: continue
-                            val message = extractErrorMessage(params) ?: continue
+                            val params = envelope.paramsOf() ?: return
+                            val message = extractErrorMessage(params) ?: return
                             failure =
                                 TurnFailure(
                                     turnId = params.optNullableString("turnId"),
@@ -386,7 +412,7 @@ fun analyzeSessionSignals(
                         }
                     "thread/tokenUsage/updated" ->
                         if (matchesHubOrGlobal) {
-                            parseReportedTokenUsage(envelope.paramsOf(), candidate)?.let { parsed ->
+                            parseReportedTokenUsage(envelope.paramsOf(), null)?.let { parsed ->
                                 usage = parsed
                             }
                         }
@@ -394,11 +420,4 @@ fun analyzeSessionSignals(
             }
         }
     }
-
-    return SessionSignals(
-        approvals = approvals.values.toList(),
-        questions = questions.values.toList(),
-        turnFailure = failure,
-        usage = usage ?: fallbackCandidateUsage(candidate),
-    )
 }

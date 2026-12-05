@@ -6,7 +6,6 @@ use super::*;
 pub(crate) struct RouteEnvOverrides {
     pub anthropic_base_url: Option<String>,
     pub openai_base_url: Option<String>,
-    pub gemini_base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -46,16 +45,8 @@ impl RouteDiscoveryContext {
             claude_roots: gateway_search_roots(),
             cc_providers: discover_all_cc_switch_active_providers(),
             installed: InstalledAgentFlags {
-                claude_code: crate::device_name::find_executable(
-                    "claude",
-                    &["AppData/Roaming/npm/claude.cmd", ".local/bin/claude"],
-                )
-                .0,
-                codex: crate::device_name::find_executable(
-                    "codex",
-                    &["AppData/Roaming/npm/codex.cmd", ".local/bin/codex"],
-                )
-                .0,
+                claude_code: crate::device_name::find_claude_executable().0,
+                codex: crate::device_name::find_codex_executable().0,
                 antigravity: crate::collectors::antigravity::check_antigravity_installed_at(
                     home.as_deref(),
                 )
@@ -64,9 +55,6 @@ impl RouteDiscoveryContext {
             env: RouteEnvOverrides {
                 anthropic_base_url: env_non_empty("ANTHROPIC_BASE_URL"),
                 openai_base_url: env_non_empty("OPENAI_BASE_URL"),
-                gemini_base_url: env_non_empty("GOOGLE_GEMINI_BASE_URL")
-                    .or_else(|| env_non_empty("GEMINI_BASE_URL"))
-                    .or_else(|| env_non_empty("GOOGLE_BASE_URL")),
             },
             home,
             appdata,

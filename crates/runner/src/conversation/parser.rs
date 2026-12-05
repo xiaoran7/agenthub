@@ -91,6 +91,9 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
     if let Some(items) = super::antigravity::normalize_antigravity_step(value) {
         return items;
     }
+    if let Some(items) = super::codex::normalize_codex_collab_agent_message(value) {
+        return items;
+    }
 
     let event_type = value
         .get("type")
@@ -543,7 +546,13 @@ pub(crate) fn tool_call_label(name: &str, input: Option<&Value>) -> String {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
+                    .map(|value| {
+                        if super::codex::is_opaque_encrypted_or_secret_payload(value) {
+                            super::codex::REDACTED_COLLAB_PLACEHOLDER.to_owned()
+                        } else {
+                            value.to_owned()
+                        }
+                    })
             })
             .or_else(|| {
                 input
@@ -744,7 +753,13 @@ pub(crate) fn extract_local_text(value: &Value) -> String {
             .filter(|item| {
                 !matches!(
                     item.get("type").and_then(Value::as_str),
-                    Some("thinking" | "reasoning" | "tool_call" | "tool_result")
+                    Some(
+                        "thinking"
+                            | "reasoning"
+                            | "tool_call"
+                            | "tool_result"
+                            | "encrypted_content"
+                    )
                 )
             })
             .map(extract_local_text)

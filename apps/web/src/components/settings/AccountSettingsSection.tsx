@@ -226,7 +226,14 @@ export function AccountSettingsSection({
         <div className="account-avatar-controls">
           <span className="account-avatar-preview" aria-hidden="true">
             {avatarPreview && avatarPreview.trim().length > 0 ? (
-              <img src={avatarPreview} alt="" referrerPolicy="no-referrer" />
+              <img
+                src={avatarPreview}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
             ) : (
               (
                 account.user.display_name?.[0] ||

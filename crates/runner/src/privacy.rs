@@ -127,15 +127,20 @@ fn workspace_display_path_with_home(raw_cwd: &str, current_home: Option<&str>) -
             .trim_start_matches("//?/")
             .trim_end_matches('/')
             .to_owned();
-        if !norm_home.is_empty() {
-            let cwd_lower = cleaned.to_lowercase();
-            let home_lower = norm_home.to_lowercase();
-            if cwd_lower == home_lower {
+        let home_segs: Vec<&str> = norm_home.split('/').filter(|s| !s.is_empty()).collect();
+        let cwd_segs: Vec<&str> = cleaned.split('/').filter(|s| !s.is_empty()).collect();
+        if !home_segs.is_empty()
+            && cleaned.starts_with('/') == norm_home.starts_with('/')
+            && cwd_segs.len() >= home_segs.len()
+            && cwd_segs[..home_segs.len()]
+                .iter()
+                .zip(&home_segs)
+                .all(|(cwd_seg, home_seg)| cwd_seg.to_lowercase() == home_seg.to_lowercase())
+        {
+            if cwd_segs.len() == home_segs.len() {
                 "~".to_owned()
-            } else if cwd_lower.starts_with(&format!("{home_lower}/")) {
-                format!("~/{}", &cleaned[norm_home.len() + 1..])
             } else {
-                format_non_home_display_path(cleaned)
+                format!("~/{}", cwd_segs[home_segs.len()..].join("/"))
             }
         } else {
             format_non_home_display_path(cleaned)

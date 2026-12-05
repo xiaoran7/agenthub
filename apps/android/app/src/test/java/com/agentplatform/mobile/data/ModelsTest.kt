@@ -283,11 +283,11 @@ class ModelsTest {
 
         val transcriptOnly =
             SessionDetail.parse(JSONObject().put("resume", JSONObject().put("transcript", 88)))
-        assertEquals(88L, transcriptOnly.resumeAfter)
+        assertNull(transcriptOnly.resumeAfter)
 
         val approvalsOnly =
             SessionDetail.parse(JSONObject().put("resume", JSONObject().put("approvals", 7)))
-        assertEquals(7L, approvalsOnly.resumeAfter)
+        assertNull(approvalsOnly.resumeAfter)
 
         val fresh = SessionDetail.parse(JSONObject())
         // No history at all: read from the beginning.

@@ -179,7 +179,11 @@ export function buildLaunchModelOptions(
   const keys: readonly string[] =
     agentType === "claude_code" && hostModels?.agents?.claude_code === undefined
       ? ["claude"]
-      : (engine?.catalog ?? []);
+      : engine?.catalog && engine.catalog.length > 0
+        ? engine.catalog
+        : agentType
+          ? [agentType]
+          : [];
   for (const k of keys) {
     const list = hostModels?.agents?.[k];
     if (list !== undefined && list.length > 0) {
@@ -225,6 +229,29 @@ export function buildSessionModelOptions(
   ).type;
   const rawProvider = (effectiveProvider ?? "").toLowerCase();
   const sid = session.binding.provider_session_id;
+  const matchedPlugin = plugins?.find(
+    (p) =>
+      p.id.toLowerCase() === providerType ||
+      p.id.toLowerCase() === rawProvider ||
+      (p.aliases ?? []).some(
+        (a) =>
+          a.toLowerCase() === rawProvider || a.toLowerCase() === providerType,
+      ),
+  );
+  const pluginAliasKeys = matchedPlugin
+    ? Array.from(
+        new Set(
+          [
+            matchedPlugin.id,
+            ...(matchedPlugin.aliases ?? []),
+            rawProvider,
+            providerType,
+          ]
+            .map((k) => k.trim().toLowerCase())
+            .filter(Boolean),
+        ),
+      )
+    : [];
   const catalogKeys =
     rawProvider === "claude_desktop" || providerType === "claude_desktop"
       ? ["claude_desktop"]
@@ -240,11 +267,29 @@ export function buildSessionModelOptions(
           : rawProvider === "deepseek_harness" ||
               providerType === "deepseek_harness"
             ? ["deepseek_harness"]
-            : rawProvider && rawProvider !== "codex"
-              ? [rawProvider]
-              : providerType !== "codex"
-                ? [providerType]
-                : ["codex"];
+            : rawProvider === "acp" ||
+                providerType === "acp" ||
+                sid.startsWith("acp_")
+              ? ["acp"]
+              : pluginAliasKeys.length > 0
+                ? pluginAliasKeys
+                : providerType === "gemini_cli" ||
+                    rawProvider === "gemini" ||
+                    rawProvider === "gemini_cli"
+                  ? ["gemini_cli", "gemini"]
+                  : providerType === "grok_build" ||
+                      rawProvider === "grok" ||
+                      rawProvider === "grok_build"
+                    ? ["grok_build", "grok"]
+                    : providerType === "zcode" ||
+                        rawProvider === "zcode" ||
+                        rawProvider === "opencode"
+                      ? ["zcode", "opencode"]
+                      : rawProvider && rawProvider !== "codex"
+                        ? [rawProvider]
+                        : providerType !== "codex"
+                          ? [providerType]
+                          : ["codex"];
   const seen = new Set<string>();
   const models: Array<{ id: string; display_name?: string }> = [];
   const pushModel = (id?: string | null, displayName?: string | null) => {
@@ -310,14 +355,20 @@ export function filterDeviceGroups(
           const matchesAgent = agent.label.toLowerCase().includes(q);
           const filteredWorkspaces = agent.workspaces
             .map((ws) => {
-              const matchesWs = ws.label.toLowerCase().includes(q);
+              const matchesWs =
+                ws.label.toLowerCase().includes(q) ||
+                ws.id.toLowerCase().includes(q);
               const filteredItems = ws.items.filter((item) => {
                 if (matchesDev || matchesAgent || matchesWs) return true;
                 const itemKey =
                   item.kind === "active" ? item.sessionKey : item.key;
                 return (
                   item.title.toLowerCase().includes(q) ||
-                  itemKey.toLowerCase().includes(q)
+                  itemKey.toLowerCase().includes(q) ||
+                  (item.model ?? "").toLowerCase().includes(q) ||
+                  item.workspaceId.toLowerCase().includes(q) ||
+                  item.provider.name.toLowerCase().includes(q) ||
+                  item.provider.type.toLowerCase().includes(q)
                 );
               });
               if (filteredItems.length === 0 && !matchesWs) return null;

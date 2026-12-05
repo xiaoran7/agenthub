@@ -26,6 +26,9 @@ pub use types::*;
 pub mod server;
 pub use server::*;
 
+pub(crate) mod local_auth;
+pub(crate) use local_auth::*;
+
 pub(crate) mod api_router;
 #[allow(unused_imports)]
 pub(crate) use api_router::*;
@@ -44,6 +47,9 @@ pub(crate) use device_info::*;
 
 pub(crate) mod stream;
 pub(crate) use stream::*;
+
+pub(crate) mod accept_wait;
+pub(crate) use accept_wait::*;
 
 pub(crate) mod http_io;
 pub(crate) use http_io::*;

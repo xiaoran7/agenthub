@@ -1,4 +1,5 @@
-import type { RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
+import { Confirm } from "../Confirm";
 import type {
   RemotePendingApproval,
   RemotePendingQuestion,
@@ -7,7 +8,6 @@ import {
   cleanBannerText,
   remoteError,
   type ConversationGroup,
-  type ConversationItem,
   type DiscoveryCandidate,
   type OptimisticPrompt,
   type RemoteCommandRecord,
@@ -25,7 +25,7 @@ import { RemoteMessageCard } from "../RemoteMessageCard";
 import { RemoteToolCard } from "../RemoteToolCard";
 import { RemoteApprovalCard } from "./RemoteApprovalCard";
 import { RemoteQuestionCard } from "./RemoteQuestionCard";
-import { RemoteToolGroup } from "./RemoteToolGroup";
+import { RemoteActivityGroup } from "./RemoteActivityGroup";
 
 export interface RemoteTimelineProps {
   timelineRef: RefObject<HTMLDivElement | null>;
@@ -34,11 +34,12 @@ export interface RemoteTimelineProps {
   allKnownPlugins?: ReadonlyArray<PluginTreeHint> | undefined;
   connected: boolean;
   codexSession: boolean;
+  canReleaseControl?: boolean;
+  canDetachSession?: boolean;
   releasingControl: boolean;
   busy: boolean;
   sessionLoading: boolean;
   itemsCount: number;
-  effectiveItems: ConversationItem[];
   itemGroups: ConversationGroup[];
   isTurnExecuting: boolean;
   isWaitingFirstAssistant: boolean;
@@ -57,6 +58,7 @@ export interface RemoteTimelineProps {
   onDismissFailure: (text: string) => void;
   onReconnect: (session: RemoteSession) => void;
   onReleaseControl: () => void;
+  onDetachSession?: () => void;
   onResolveApproval: (approvalId: string, approved: boolean) => void;
   onAnswerQuestion: (
     questionId: string,
@@ -71,11 +73,12 @@ export function RemoteTimeline({
   allKnownPlugins,
   connected,
   codexSession,
+  canReleaseControl = false,
+  canDetachSession = false,
   releasingControl,
   busy,
   sessionLoading,
   itemsCount,
-  effectiveItems,
   itemGroups,
   isTurnExecuting,
   isWaitingFirstAssistant,
@@ -94,9 +97,22 @@ export function RemoteTimeline({
   onDismissFailure,
   onReconnect,
   onReleaseControl,
+  onDetachSession,
   onResolveApproval,
   onAnswerQuestion,
 }: RemoteTimelineProps) {
+  const [confirmDetachOpen, setConfirmDetachOpen] = useState(false);
+  const INITIAL_VISIBLE_GROUPS = 80;
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_GROUPS);
+  const sessionKey = session
+    ? `${session.runner_id}/${session.binding.provider_session_id}`
+    : "";
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_GROUPS);
+  }, [sessionKey]);
+  const hiddenGroupCount = Math.max(0, itemGroups.length - visibleCount);
+  const visibleGroups =
+    hiddenGroupCount > 0 ? itemGroups.slice(hiddenGroupCount) : itemGroups;
   const sessionProviderName = session
     ? getProviderInfo(
         session.binding.provider_session_id,
@@ -107,8 +123,13 @@ export function RemoteTimeline({
       ).name
     : getProviderInfo("", undefined, allKnownPlugins).name;
 
+  const retryingText =
+    isTurnExecuting && turnFailure?.retrying
+      ? cleanBannerText(turnFailure.message)
+      : "";
   const failText =
     !isTurnExecuting &&
+    !sessionLoading &&
     (turnFailure && !turnFailure.retrying
       ? cleanBannerText(turnFailure.message)
       : latestFailure
@@ -117,7 +138,15 @@ export function RemoteTimeline({
           ? "上一轮执行异常中断，请检查当前客户端模型或网关配置后重试。"
           : "");
 
-  const lastEffectiveItem = effectiveItems[effectiveItems.length - 1];
+  const lastGroup = itemGroups.at(-1);
+  const lastActivity =
+    lastGroup?.type === "activity_group" ? lastGroup.entries.at(-1) : undefined;
+  const lastVisibleItem =
+    lastGroup?.type === "single"
+      ? lastGroup.item
+      : lastActivity?.type === "tool"
+        ? lastActivity.item
+        : undefined;
 
   return (
     <>
@@ -131,22 +160,46 @@ export function RemoteTimeline({
                 : "电脑离线，可查看已同步的历史"}
           </span>
           {session.online && !releasingControl && (
-            <button disabled={busy} onClick={() => onReconnect(session)}>
-              接管会话
-            </button>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <button disabled={busy} onClick={() => onReconnect(session)}>
+                {codexSession ? "接管会话" : "继续续接"}
+              </button>
+              {canDetachSession && onDetachSession && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmDetachOpen(true)}
+                >
+                  退出托管
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
-      {codexSession &&
+      {(codexSession || canReleaseControl) &&
         connected &&
         !isTurnExecuting &&
         approvals.length === 0 &&
         questions.length === 0 && (
           <div className="remote-notice session-control">
-            <span>AgentHub 已接管会话</span>
-            <button disabled={busy} onClick={onReleaseControl}>
-              归还控制
-            </button>
+            <span>
+              {codexSession ? "AgentHub 已接管会话" : "会话已连接托管"}
+            </span>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <button disabled={busy} onClick={onReleaseControl}>
+                {codexSession ? "归还控制" : "释放控制"}
+              </button>
+              {canDetachSession && onDetachSession && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmDetachOpen(true)}
+                >
+                  退出托管
+                </button>
+              )}
+            </div>
           </div>
         )}
       <div
@@ -155,12 +208,51 @@ export function RemoteTimeline({
         onScroll={onScroll}
         aria-label="会话内容"
       >
-        {itemGroups.map((group) => {
-          if (group.type === "tool_group") {
-            const groupKey = group.items[0]?.id;
+        {hiddenGroupCount > 0 && (
+          <div
+            className="remote-notice session-control"
+            style={{ marginBottom: 14 }}
+          >
+            <span>
+              已折叠较早的 {hiddenGroupCount} 条历史记录，优先展示最新{" "}
+              {visibleGroups.length} 条以保证流畅度
+            </span>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleCount((prev) => prev + INITIAL_VISIBLE_GROUPS)
+                }
+              >
+                加载更早 {Math.min(INITIAL_VISIBLE_GROUPS, hiddenGroupCount)} 条
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleCount(itemGroups.length)}
+              >
+                展开全部
+              </button>
+            </div>
+          </div>
+        )}
+        {visibleGroups.map((group) => {
+          if (group.type === "activity_group") {
+            const first = group.entries[0]!;
+            const groupKey = `activity-${first.type === "tool" ? first.item.id : first.id}`;
+            const last = group.entries.at(-1);
+            const activeThinkingId =
+              session?.binding.current_turn_id &&
+              last?.type === "thinking" &&
+              last.unclosed &&
+              group === lastGroup
+                ? last.id
+                : undefined;
             return (
               <ErrorBoundary key={groupKey} scope="item" resetKey={groupKey}>
-                <RemoteToolGroup items={group.items} />
+                <RemoteActivityGroup
+                  entries={group.entries}
+                  activeThinkingId={activeThinkingId}
+                />
               </ErrorBoundary>
             );
           }
@@ -176,7 +268,7 @@ export function RemoteTimeline({
           const isStreamingThis = Boolean(
             item.kind === "assistant" &&
             session?.binding.current_turn_id &&
-            item === lastEffectiveItem,
+            item === lastVisibleItem,
           );
           const providerName =
             item.kind !== "user" ? sessionProviderName : undefined;
@@ -185,6 +277,7 @@ export function RemoteTimeline({
             <ErrorBoundary key={item.id} scope="item" resetKey={item.id}>
               <RemoteMessageCard
                 item={item}
+                answerText={group.answerText}
                 isStreamingThis={isStreamingThis}
                 providerName={providerName}
               />
@@ -196,8 +289,8 @@ export function RemoteTimeline({
           approvals.length === 0 &&
           questions.length === 0 &&
           (isWaitingFirstAssistant ||
-            (lastEffectiveItem?.kind === "tool" &&
-              lastEffectiveItem?.status === "running")) && (
+            (lastVisibleItem?.kind === "tool" &&
+              lastVisibleItem?.status === "running")) && (
             <div className="remote-turn-live" role="status" aria-live="polite">
               <div className="remote-turn-live-main">
                 <span className="remote-turn-live-dots" aria-hidden="true">
@@ -206,13 +299,15 @@ export function RemoteTimeline({
                   <i />
                 </span>
                 <span className="remote-turn-live-label">
-                  {optimisticPrompts.length > 0 ||
-                  (hasInFlightPrompt && !session?.binding.current_turn_id)
-                    ? "已发送，正在等待响应…"
-                    : lastEffectiveItem?.kind === "tool" &&
-                        lastEffectiveItem?.status === "running"
-                      ? `正在执行 · ${lastEffectiveItem?.title || "工具调用"}`
-                      : "正在思考并生成回复…"}
+                  {retryingText
+                    ? `连接重试中 · ${retryingText}`
+                    : optimisticPrompts.length > 0 ||
+                        (hasInFlightPrompt && !session?.binding.current_turn_id)
+                      ? "已发送，正在等待响应…"
+                      : lastVisibleItem?.kind === "tool" &&
+                          lastVisibleItem?.status === "running"
+                        ? `正在执行 · ${lastVisibleItem?.title || "工具调用"}`
+                        : "正在思考并生成回复…"}
                 </span>
                 {session && (
                   <span className="remote-turn-live-provider">
@@ -222,6 +317,22 @@ export function RemoteTimeline({
               </div>
             </div>
           )}
+
+        {retryingText && retryingText !== dismissedFailure && (
+          <div className="remote-notice session-control" role="status">
+            <span>
+              <strong>连接重试中：</strong>
+              {retryingText}
+            </span>
+            <button
+              type="button"
+              aria-label="关闭重试提示"
+              onClick={() => onDismissFailure(retryingText)}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {failText && failText !== dismissedFailure && (
           <div className="remote-timeline-error" role="alert">
@@ -328,6 +439,23 @@ export function RemoteTimeline({
           <span>回到最新</span>
         </button>
       )}
+      <Confirm
+        open={
+          confirmDetachOpen &&
+          Boolean(session && canDetachSession && onDetachSession)
+        }
+        title="退出远程托管？"
+        description="退出远程托管后，本机 CLI 会话历史仍会保留，可随时从历史候选重新接入。"
+        confirmLabel="退出托管"
+        cancelLabel="取消"
+        danger
+        busy={busy}
+        onCancel={() => setConfirmDetachOpen(false)}
+        onConfirm={() => {
+          setConfirmDetachOpen(false);
+          onDetachSession?.();
+        }}
+      />
     </>
   );
 }

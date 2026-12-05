@@ -192,7 +192,11 @@ pub fn open_desktop_window(url: &str) {
     let pending_hash = crate::tray::take_pending_window_hash();
     let effective_url: std::borrow::Cow<'_, str> = match pending_hash {
         Some(h) if !url.contains('#') && !h.trim().is_empty() => {
-            let clean = url.trim_end_matches('/');
+            let clean = if url.contains('?') {
+                url
+            } else {
+                url.trim_end_matches('/')
+            };
             let trimmed = h.trim();
             let normalized = if trimmed.starts_with('#') {
                 trimmed.to_string()

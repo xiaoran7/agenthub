@@ -16,6 +16,7 @@ import { AccountError } from "../accounts.js";
 import { AuthenticationError } from "../auth.js";
 import {
   assertFreshDeviceTimestamp,
+  assertNotFutureDeviceTimestamp,
   isOneOf,
   mutationIdentity,
   requireVerifiedEmail,
@@ -127,6 +128,30 @@ export function registerDevicePushRoutes(ctx: GatewayRouteContext): void {
         registration.device_id,
       );
       try {
+        if (claimResult.isFresh && options.accounts !== undefined) {
+          const account = await options.accounts.accountView(
+            claimResult.ownerId,
+          );
+          if (account !== undefined) {
+            const existing = await store.getRegisteredDevice(
+              registration.device_id,
+            );
+            const needsSlot =
+              existing === undefined || existing.revoked_at !== undefined;
+            if (needsSlot) {
+              const activeCount = await store.countActiveDevices(
+                claimResult.ownerId,
+              );
+              if (activeCount >= account.entitlements.max_devices) {
+                throw new AccountError(
+                  "device_limit_reached",
+                  "subscription device limit reached",
+                  403,
+                );
+              }
+            }
+          }
+        }
         result = await store.registerDevice(
           claimResult.ownerId,
           registration.device_id,
@@ -161,6 +186,11 @@ export function registerDevicePushRoutes(ctx: GatewayRouteContext): void {
   app.post("/v1/sync/batches", async (request, reply) => {
     const batch = parseSyncBatch(request.body);
     verifySyncBatch(batch);
+    const receivedAt = now();
+    assertNotFutureDeviceTimestamp(batch.created_at, receivedAt);
+    for (const event of batch.events) {
+      assertNotFutureDeviceTimestamp(event.observed_at, receivedAt);
+    }
     const result = await store.ingestBatch(batch);
     if (result.accepted > 0) {
       broker.publish(result.owner_id, {
@@ -186,6 +216,11 @@ export function registerDevicePushRoutes(ctx: GatewayRouteContext): void {
 
   app.post("/v1/device-auth", async (request, reply) => {
     const batch = parseAuthSyncBatch(request.body);
+    const receivedAt = now();
+    assertNotFutureDeviceTimestamp(batch.checked_at, receivedAt);
+    for (const snapshot of batch.snapshots) {
+      assertNotFutureDeviceTimestamp(snapshot.checked_at, receivedAt);
+    }
     const result = await store.ingestAuthBatch(batch);
     if (result.accepted > 0) {
       broker.publish(result.owner_id, {

@@ -1,5 +1,29 @@
 /** Native Remote v3; separate from the incomplete legacy v2 envelopes. */
 import { ContractError } from "./contract-error.js";
+import { isValidAgentType } from "./plugins.js";
+import {
+  MAX_REMOTE_DISCOVERY_BYTES,
+  MAX_REMOTE_DISCOVERY_CANDIDATES,
+  MAX_REMOTE_MODELS_BYTES,
+  MAX_REMOTE_MODELS_PER_ENGINE,
+  MAX_REMOTE_MODEL_STRING_LENGTH,
+  MAX_REMOTE_PLUGINS,
+  validateRemoteDiscoveryPayload,
+  validateRemoteModelsPayload,
+  validateRemotePluginsPayload,
+} from "./remote-bounds.js";
+
+export {
+  MAX_REMOTE_DISCOVERY_BYTES,
+  MAX_REMOTE_DISCOVERY_CANDIDATES,
+  MAX_REMOTE_MODELS_BYTES,
+  MAX_REMOTE_MODELS_PER_ENGINE,
+  MAX_REMOTE_MODEL_STRING_LENGTH,
+  MAX_REMOTE_PLUGINS,
+  validateRemoteDiscoveryPayload,
+  validateRemoteModelsPayload,
+  validateRemotePluginsPayload,
+};
 
 export interface RemoteAttachment {
   name: string;
@@ -43,6 +67,7 @@ export interface RemoteCommand {
         answer: string | string[];
       }
     | { action: "release_control" }
+    | { action: "detach_session" }
     | { action: "interrupt" };
 }
 
@@ -88,6 +113,15 @@ export interface RemoteBinding {
   current_turn_id: string | null;
 }
 
+export interface RemoteAvailableAgent {
+  id: string;
+  label: string;
+  kind: "native" | "plugin";
+  available: boolean;
+  launchable: boolean;
+  reason?: string;
+}
+
 export interface RemoteReady {
   type: "ready";
   provider?: string;
@@ -100,6 +134,7 @@ export interface RemoteReady {
   models?: unknown;
   discovery?: unknown;
   plugins?: unknown;
+  available_agents?: RemoteAvailableAgent[] | null;
   pending_approvals?: RemotePendingApproval[];
   pending_questions?: RemotePendingQuestion[];
   attach_running?: boolean;
@@ -132,6 +167,7 @@ export function parseRemoteReady(value: unknown): RemoteReady {
     "models",
     "discovery",
     "plugins",
+    "available_agents",
     "pending_approvals",
     "pending_questions",
     "attach_running",
@@ -196,6 +232,34 @@ export function parseRemoteReady(value: unknown): RemoteReady {
     for (const question of questions)
       if (question.host_generation !== ready.host_generation) invalid();
   }
+  if (ready.available_agents !== undefined && ready.available_agents !== null) {
+    if (
+      !Array.isArray(ready.available_agents) ||
+      ready.available_agents.length > 64
+    )
+      invalid();
+    const seenAgentIds = new Set<string>();
+    for (const item of ready.available_agents) {
+      const agent = object(item);
+      only(agent, ["id", "label", "kind", "available", "launchable", "reason"]);
+      text(agent.id, 64);
+      if (!isValidAgentType(agent.id as string)) invalid();
+      if (seenAgentIds.has(agent.id as string)) invalid();
+      seenAgentIds.add(agent.id as string);
+      text(agent.label, 128);
+      member(agent.kind, ["native", "plugin"]);
+      if (
+        typeof agent.available !== "boolean" ||
+        typeof agent.launchable !== "boolean"
+      )
+        invalid();
+      if (!agent.available && agent.launchable) invalid();
+      if (agent.reason !== undefined) text(agent.reason, 256);
+    }
+  }
+  validateRemoteModelsPayload(ready.models);
+  validateRemoteDiscoveryPayload(ready.discovery);
+  validateRemotePluginsPayload(ready.plugins);
   if (
     ready.attach_running !== undefined &&
     typeof ready.attach_running !== "boolean"
@@ -333,6 +397,7 @@ export function parseRemoteCommand(value: unknown): RemoteCommand {
       }
       break;
     case "release_control":
+    case "detach_session":
     case "interrupt":
       only(command, ["action"]);
       break;

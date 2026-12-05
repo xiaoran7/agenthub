@@ -13,9 +13,9 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetSystemMetrics, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MSG,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON,
-    SM_CYSMICON, SetTimer, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
+    SM_CYICON, SM_CYSMICON, SetTimer, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
 };
 
 pub use super::desktop_window::{
@@ -229,11 +229,7 @@ unsafe fn show_tray_popup() {
         .and_then(|s| s.web_url.lock().ok())
         .map(|u| u.clone())
         .unwrap_or_else(|| "127.0.0.1:4200".to_string());
-    let display_host = current_url
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/')
-        .to_string();
+    let display_host = super::display_host_from_web_url(&current_url);
     unsafe {
         crate::tray_menu::show(
             GetModuleHandleW(null()),
@@ -333,6 +329,18 @@ unsafe extern "system" fn tray_wnd_proc(
     }
 }
 
+pub fn stop_tray() {
+    cleanup_desktop_window();
+    let raw = TRAY_HWND.swap(0, Ordering::SeqCst);
+    if raw != 0 {
+        let hwnd = raw as HWND;
+        unsafe {
+            remove_tray_icon(hwnd);
+            let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
 /// Runs the action selected from the tray popup card.
 fn tray_choice(id: usize) {
     let open_hash = |suffix: &str| {
@@ -342,7 +350,11 @@ fn tray_choice(id: usize) {
         if let Some(state) = TRAY_STATE.get()
             && let Ok(url) = state.web_url.lock()
         {
-            let base = url.trim_end_matches('/');
+            let base = if url.contains('?') {
+                url.as_str()
+            } else {
+                url.trim_end_matches('/')
+            };
             let target = if suffix.is_empty() {
                 base.to_string()
             } else {
@@ -357,12 +369,12 @@ fn tray_choice(id: usize) {
         crate::tray_menu::ACTION_OPEN_AGENTS => open_hash("#agents"),
         crate::tray_menu::ACTION_OPEN_USAGE => open_hash("#usage"),
         crate::tray_menu::ACTION_EXIT => {
-            cleanup_desktop_window();
+            stop_tray();
             if let Some(state) = TRAY_STATE.get() {
                 state.stopped.store(true, Ordering::SeqCst);
             }
             thread::spawn(|| {
-                thread::sleep(std::time::Duration::from_secs(3));
+                thread::sleep(std::time::Duration::from_secs(5));
                 std::process::exit(0);
             });
         }

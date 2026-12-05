@@ -43,6 +43,40 @@ pub struct Cli {
     )]
     pub auth_cache: Option<PathBuf>,
 
+    #[arg(
+        long,
+        global = true,
+        env = "AGENTHUB_CODEX_REMOTE",
+        help = "Attach to a shared local Codex app-server endpoint (ws://127.0.0.1:PORT, unix:///path, or 'managed')"
+    )]
+    pub codex_remote: Option<String>,
+
+    #[arg(
+        long,
+        global = true,
+        env = "AGENTHUB_CODEX_SHARED",
+        help = "Reuse or spawn a shared local loopback Codex app-server hub (~/.agenthub/codex-shared.json)"
+    )]
+    pub codex_shared: bool,
+
+    #[arg(
+        long,
+        global = true,
+        env = "AGENTHUB_REMOTE_PREFERRED",
+        value_delimiter = ',',
+        help = "Preferred private/Tailnet/LAN Gateway URL(s) tried before the primary relay"
+    )]
+    pub preferred_server: Vec<String>,
+
+    #[arg(
+        long,
+        global = true,
+        env = "AGENTHUB_REMOTE_FALLBACKS",
+        value_delimiter = ',',
+        help = "Fallback Gateway URL(s) tried if the primary endpoint is unreachable"
+    )]
+    pub fallback_server: Vec<String>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -108,7 +142,15 @@ pub enum Command {
         server: String,
         #[arg(long, help = "Override the per-device named pipe or Unix socket")]
         ipc_endpoint: Option<String>,
-        #[arg(long, default_value_t = true, help = "Enable embedded CDS web console")]
+        #[arg(
+            long,
+            default_value_t = false,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            require_equals = true,
+            action = clap::ArgAction::Set,
+            help = "Enable embedded CDS web console"
+        )]
         web: bool,
         #[arg(long, default_value_t = 4200, help = "Embedded web console port")]
         web_port: u16,
@@ -473,4 +515,69 @@ pub enum SyncCommand {
         )]
         gateway_ca_cert: Option<PathBuf>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_run_disables_web_by_default_and_accepts_explicit_web_flag() {
+        let cli_default = Cli::try_parse_from([
+            "agenthub-runner",
+            "remote-run",
+            "--codex-binary",
+            "codex",
+            "--workspace",
+            ".",
+            "--db",
+            "runner.db",
+            "--server",
+            "https://example.com",
+        ])
+        .expect("parse remote-run without --web");
+        match cli_default.command {
+            Some(Command::RemoteRun { web, .. }) => {
+                assert!(!web, "remote-run --web must default to false")
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_enabled = Cli::try_parse_from([
+            "agenthub-runner",
+            "remote-run",
+            "--codex-binary",
+            "codex",
+            "--workspace",
+            ".",
+            "--db",
+            "runner.db",
+            "--server",
+            "https://example.com",
+            "--web",
+        ])
+        .expect("parse remote-run with --web");
+        match cli_enabled.command {
+            Some(Command::RemoteRun { web, .. }) => {
+                assert!(web, "remote-run --web must enable web console")
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_daemon = Cli::try_parse_from([
+            "agenthub-runner",
+            "daemon",
+            "--codex-binary",
+            "codex",
+            "--workspace",
+            ".",
+        ])
+        .expect("parse daemon");
+        match cli_daemon.command {
+            Some(Command::Daemon { web, .. }) => {
+                assert!(web, "daemon --web remains true by default")
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
 }

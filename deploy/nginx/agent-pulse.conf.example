@@ -58,8 +58,11 @@ server {
         add_header X-Accel-Buffering no always;
     }
 
-    # 远程会话 WebSocket：保留长连接与协议升级
-    location ^~ /v3/remote/ws {
+    # 远程会话 WebSocket：Runner 采用 Ed25519 挑战签名握手（不依赖浏览器 Cookie）。
+    # 单端口 Web 前门模式下转发至 127.0.0.1:3000；若宿主机双服务部署（如 1Panel/systemd）
+    # 也可与 deploy/1panel/platform.example.com.conf.example 一致直通 API 网关端口（如 127.0.0.1:3001）。
+    # 子 location 内不重复写 proxy_set_header，完整继承 server 层的 Upgrade / X-Forwarded-* 头。
+    location = /v3/remote/ws {
         proxy_pass http://127.0.0.1:3000;
         proxy_buffering off;
         proxy_cache off;

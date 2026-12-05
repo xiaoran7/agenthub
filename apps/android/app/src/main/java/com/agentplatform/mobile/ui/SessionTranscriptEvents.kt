@@ -110,7 +110,15 @@ internal fun foldEventsRange(
                 ?: envelope.event?.optJSONObject("binding")?.optNullableString("current_turn_id")
                 ?: fold.liveTurnId
         val eventId =
-            if (scopeTurnId != null && (rawEventId == "claude_msg" || rawEventId == "claude_thinking")) {
+            if (
+                scopeTurnId != null &&
+                (
+                    rawEventId == "claude_msg" ||
+                        rawEventId == "claude_thinking" ||
+                        rawEventId == "antigravity_msg" ||
+                        rawEventId == "antigravity_reason"
+                    )
+            ) {
                 "$scopeTurnId:$rawEventId"
             } else {
                 rawEventId
@@ -252,17 +260,21 @@ internal fun foldEventsRange(
                         if (fold.positions[eventId] != null) continue
                         val text = textOf(item)
                         if (text.isBlank()) continue
+                        val trimmed = text.trim()
                         val effectiveTurnId = eventTurnId ?: fold.liveTurnId
+                        val lastUserIdx = fold.items.indexOfLast { it.kind == TranscriptKind.USER }
+                        val lastUser = lastUserIdx.takeIf { it >= 0 }?.let(fold.items::get)
+                        val hasAssistantAfterLastUser =
+                            lastUserIdx >= 0 &&
+                                fold.items.drop(lastUserIdx + 1).any { it.kind == TranscriptKind.ASSISTANT }
+                        val matchesRecentCommandUser =
+                            lastUser != null &&
+                                !hasAssistantAfterLastUser &&
+                                (lastUser.id.startsWith("user:") || lastUser.id.startsWith("pending:")) &&
+                                lastUser.text.trim() == trimmed
                         val alreadyRenderedFromCommand =
                             (effectiveTurnId != null && effectiveTurnId in fold.promptedTurnIds) ||
-                                (
-                                    effectiveTurnId == null &&
-                                        fold.items.lastOrNull()?.let { prev ->
-                                            prev.kind == TranscriptKind.USER &&
-                                                prev.id.startsWith("user:") &&
-                                                prev.text.trim() == text.trim()
-                                        } == true
-                                    )
+                                matchesRecentCommandUser
                         if (alreadyRenderedFromCommand) continue
                         fold.put(TranscriptItem(id = eventId, kind = TranscriptKind.USER, text = text))
                     }
@@ -395,12 +407,14 @@ internal fun foldEventsRange(
                                         item.optStringOrEmpty("server").ifBlank { null },
                                         item.optStringOrEmpty("tool")
                                             .ifBlank { item.optStringOrEmpty("name") }
+                                            .ifBlank { item.optStringOrEmpty("toolName") }
                                             .ifBlank { null },
                                     ),
                                 command = cmd,
                                 output = out,
                                 state = itemState(item, completed),
                                 turnId = eventTurnId,
+                                text = if (completed) "工具执行已完成" else "工具执行中…",
                             ),
                         )
                     }

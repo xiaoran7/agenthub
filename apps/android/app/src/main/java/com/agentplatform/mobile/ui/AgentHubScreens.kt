@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -66,9 +65,14 @@ fun SessionsScreen(
     onOpenHost: () -> Unit,
     onRefresh: () -> Unit,
     onOpenNavigation: (() -> Unit)? = null,
+    onOpenActive: (() -> Unit)? = null,
     plugins: List<AgentPlugin> = emptyList(),
 ) {
     val tree = remember(snapshot, providerFilter, plugins) { buildSessionTree(snapshot, providerFilter, plugins) }
+    val activeOverview =
+        remember(snapshot, attention, plugins) {
+            buildActiveSessionsOverview(snapshot, attention, plugins)
+        }
     val hosts = remember(snapshot.hosts) { snapshot.hosts.filterNot { it.revoked }.distinctBy { it.runnerId } }
     val filterEngines = remember(enabledPluginIds, hosts, providerFilter) {
         EngineKind.entries.filter { engine ->
@@ -97,7 +101,6 @@ fun SessionsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)),
@@ -196,6 +199,16 @@ fun SessionsScreen(
                     }
                 }
                 return@LazyColumn
+            }
+
+            if (onOpenActive != null && activeOverview.totalCount > 0) {
+                item(key = "active_quick_bar", contentType = "active_bar") {
+                    ActiveSessionsQuickBar(
+                        overview = activeOverview,
+                        onClick = onOpenActive,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
             }
 
             if (attention.isNotEmpty()) {

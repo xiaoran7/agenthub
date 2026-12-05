@@ -18,8 +18,8 @@ fn decodes_file_uris_across_platforms() {
         Some("/Users/dev/workspace".to_owned())
     );
     assert_eq!(
-        decode_file_uri_to_path("file://localhost/home/tanner/app"),
-        Some("/home/tanner/app".to_owned())
+        decode_file_uri_to_path("file://localhost/home/alice/app"),
+        Some("/home/alice/app".to_owned())
     );
 }
 
@@ -144,12 +144,14 @@ fn detailed_collection_combines_sqlite_projects_and_subagents() {
     assert_eq!(root.title.as_deref(), Some("Refactor API"));
     assert_eq!(root.cwd, "/Users/dev/demo-repo");
     assert!(root.is_running);
-    assert_eq!(root.prompt_tokens, 3000);
-    assert_eq!(root.cache_read_tokens, 2000);
-    assert_eq!(root.completion_tokens, 300);
+    // Subagent tokens & requests are folded into the parent session while
+    // context_used_tokens remains the parent's own latest context window.
+    assert_eq!(root.prompt_tokens, 3600);
+    assert_eq!(root.cache_read_tokens, 2100);
+    assert_eq!(root.completion_tokens, 450);
     assert_eq!(root.context_used_tokens, 3000);
     assert_eq!(root.context_window_tokens, 1_000_000);
-    assert_eq!(root.request_count, 1);
+    assert_eq!(root.request_count, 2);
     assert_eq!(root.subagents.len(), 1);
     assert_eq!(root.subagents[0].id, "sess-child");
     assert_eq!(root.subagents[0].kind, "research");
@@ -177,7 +179,7 @@ fn build_stream_args_maps_permissions_and_filters_model_placeholders() {
             Some("bypassPermissions"),
         ),
         vec![
-            "-p",
+            "-p=",
             "--input-format",
             "stream-json",
             "--output-format",
@@ -190,7 +192,7 @@ fn build_stream_args_maps_permissions_and_filters_model_placeholders() {
     assert_eq!(
         process::build_antigravity_stream_args(None, Some("gemini-3.8-flash"), Some("acceptEdits")),
         vec![
-            "-p",
+            "-p=",
             "--input-format",
             "stream-json",
             "--output-format",
@@ -407,9 +409,10 @@ fn rejects_unsafe_session_ids_in_detail_and_transcript_lookup() {
 #[test]
 fn daemon_turn_distinguishes_not_found_from_rpc_errors_and_handles_canceled_steps() {
     use std::{
-        io::{Read, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
         thread,
+        time::Duration,
     };
 
     assert!(daemon_turn::is_terminal_step_status(
@@ -453,11 +456,59 @@ fn daemon_turn_distinguishes_not_found_from_rpc_errors_and_handles_canceled_step
                 "application/json",
                 r#"{"numTotalSteps":3,"status":"RUNNING"}"#,
             ),
+            (
+                "404 Not Found",
+                "application/json",
+                r#"{"code":"not_found"}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"numTotalSteps":3,"status":"WAITING_FOR_USER"}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"numTotalSteps":3,"status":"CASCADE_RUN_STATUS_IDLE"}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"numTotalSteps":4,"status":"CASCADE_RUN_STATUS_RUNNING"}"#,
+            ),
         ];
         for (status, ctype, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("/GetCascadeTrajectory "));
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                let read = reader.read_line(&mut line).unwrap();
+                if read == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse::<u64>().unwrap();
+                }
+            }
+            let mut request = String::new();
+            reader
+                .take(content_length)
+                .read_to_string(&mut request)
+                .unwrap();
+            assert_eq!(request.len() as u64, content_length);
+            if body.contains("CASCADE_RUN_STATUS_") {
+                let query: Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(query["disableRehydration"], true);
+            }
             let resp = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -483,6 +534,40 @@ fn daemon_turn_distinguishes_not_found_from_rpc_errors_and_handles_canceled_step
         daemon_turn::query_step_count_and_status(&ep, "cid-200").unwrap(),
         Some((3, "RUNNING".to_owned()))
     );
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let events = std::sync::Arc::default();
+    for (id, expected) in [
+        ("cid-404", "antigravity_session_not_found"),
+        ("cid-waiting", "external_session_not_resumable"),
+    ] {
+        let outcome = run_antigravity_daemon_turn(
+            &ep,
+            DaemonTurnSpec {
+                session_id: id,
+                raw_id: id,
+                turn_id: "qa-turn",
+                cwd: None,
+                text: "QA resume",
+                image_blocks: &[],
+                model: None,
+                session_exists: None,
+                cancel: &cancel,
+                events_queue: &events,
+            },
+        );
+        assert!(matches!(
+            outcome,
+            Err(CollectorError::Protocol { code, .. }) if code == expected
+        ));
+    }
+    assert_eq!(
+        daemon_turn::query_live_session_busy(&ep, "cid-external").unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        daemon_turn::query_live_session_busy(&ep, "cid-external").unwrap(),
+        Some(true)
+    );
     server.join().unwrap();
 }
 
@@ -500,5 +585,282 @@ fn antigravity_process_start_fails_fast_on_invalid_resume_session_id() {
     assert!(
         matches!(err, CollectorError::Protocol { ref code, .. } if code == "invalid_session_id"),
         "expected invalid_session_id protocol error, got: {err:?}"
+    );
+}
+
+#[test]
+fn start_daemon_cascade_sends_interactive_trajectory_source_and_workspace_uri() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel::<String>();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut req_buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            req_buf.extend_from_slice(&chunk[..n]);
+            if header_end.is_none()
+                && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                header_end = Some(pos + 4);
+                let headers = String::from_utf8_lossy(&req_buf[..pos]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && req_buf.len() >= end + content_len
+            {
+                break;
+            }
+        }
+        let body_str = header_end
+            .map(|end| String::from_utf8_lossy(&req_buf[end..]).into_owned())
+            .unwrap_or_default();
+        let _ = tx.send(body_str);
+        let resp_body = r#"{"cascadeId":"cascade-test-42"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+            resp_body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+    });
+
+    let ep = AntigravityDaemonEndpoint {
+        http_port: port,
+        csrf_token: "csrf-unit".to_owned(),
+    };
+    let cid = start_daemon_cascade(&ep, Some(Path::new("/tmp/demo-app")), None).unwrap();
+    assert_eq!(cid, "cascade-test-42");
+    let raw_body = rx.recv().unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw_body).unwrap();
+    assert_eq!(
+        parsed["source"],
+        "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE"
+    );
+    assert_eq!(parsed["workspaceUris"][0], "file:///tmp/demo-app");
+    server.join().unwrap();
+}
+
+#[test]
+fn extracts_antigravity_error_message_step_details() {
+    let err_step = serde_json::json!({
+        "type": "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "errorMessage": {
+            "error": {
+                "userErrorMessage": "Agent execution terminated due to error.",
+                "shortError": "plan model not specified"
+            }
+        }
+    });
+    assert_eq!(
+        daemon_turn::extract_daemon_error_step_message(&err_step).as_deref(),
+        Some("plan model not specified")
+    );
+    let ok_step = serde_json::json!({
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE"
+    });
+    assert_eq!(
+        daemon_turn::extract_daemon_error_step_message(&ok_step),
+        None
+    );
+}
+
+#[test]
+fn flushes_pending_antigravity_tool_calls_and_recognizes_tool_result_steps() {
+    assert!(daemon_turn::is_daemon_tool_result_step(
+        "CORTEX_STEP_TYPE_GENERIC"
+    ));
+    assert!(daemon_turn::is_daemon_tool_result_step(
+        "CORTEX_STEP_TYPE_VIEW_FILE"
+    ));
+    assert!(daemon_turn::is_daemon_tool_result_step(
+        "CORTEX_STEP_TYPE_RUN_COMMAND"
+    ));
+    assert!(!daemon_turn::is_daemon_tool_result_step(
+        "CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+    ));
+    assert!(!daemon_turn::is_daemon_tool_result_step(
+        "CORTEX_STEP_TYPE_USER_INPUT"
+    ));
+    assert!(!daemon_turn::is_daemon_tool_result_step(
+        "CORTEX_STEP_TYPE_ERROR_MESSAGE"
+    ));
+
+    let mut pending = std::collections::VecDeque::new();
+    pending.push_back(daemon_turn::PendingDaemonTool {
+        id: "agy_tool_1_0".to_owned(),
+        item_type: "toolCall".to_owned(),
+        name: "view_file".to_owned(),
+        input: Some("index.html".to_owned()),
+    });
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    daemon_turn::flush_pending_tool_calls("sess-1", "turn-1", &mut pending, false, &queue);
+    assert!(pending.is_empty());
+    let events = queue.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["method"], "item/completed");
+    assert_eq!(events[0]["params"]["item"]["id"], "agy_tool_1_0");
+    assert_eq!(events[0]["params"]["item"]["type"], "toolCall");
+    assert_eq!(events[0]["params"]["item"]["name"], "view_file");
+    assert_eq!(events[0]["params"]["item"]["status"], "completed");
+}
+#[test]
+fn daemon_turn_streams_incremental_deltas_before_step_completion() {
+    use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let mut state = daemon_turn_stream::StepStreamState::default();
+
+    let poll1 = json!({
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_RUNNING",
+        "plannerResponse": {
+            "thinking": "先检查",
+            "response": "你好"
+        }
+    });
+    daemon_turn_stream::emit_step_events(
+        "sess-1", "cas-1", "turn-1", 3, &poll1, &mut state, &queue,
+    );
+
+    let poll2 = json!({
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_RUNNING",
+        "plannerResponse": {
+            "thinking": "先检查日志",
+            "response": "你好，世界"
+        }
+    });
+    daemon_turn_stream::emit_step_events(
+        "sess-1", "cas-1", "turn-1", 3, &poll2, &mut state, &queue,
+    );
+
+    let poll3 = json!({
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "plannerResponse": {
+            "thinking": "先检查日志",
+            "response": "你好，世界！"
+        }
+    });
+    daemon_turn_stream::emit_step_events(
+        "sess-1", "cas-1", "turn-1", 3, &poll3, &mut state, &queue,
+    );
+    // Repeated terminal poll must not emit duplicate events
+    daemon_turn_stream::emit_step_events(
+        "sess-1", "cas-1", "turn-1", 3, &poll3, &mut state, &queue,
+    );
+
+    let events: Vec<_> = queue.lock().unwrap().drain(..).collect();
+    let reasoning_deltas: String = events
+        .iter()
+        .filter(|e| e["method"] == "item/reasoning/delta")
+        .map(|e| e["params"]["delta"].as_str().unwrap())
+        .collect();
+    let msg_deltas: String = events
+        .iter()
+        .filter(|e| e["method"] == "item/agentMessage/delta")
+        .map(|e| e["params"]["delta"].as_str().unwrap())
+        .collect();
+    let completed_count = events
+        .iter()
+        .filter(|e| e["method"] == "item/completed")
+        .count();
+
+    assert_eq!(reasoning_deltas, "先检查日志");
+    assert_eq!(msg_deltas, "你好，世界！");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["method"] == "item/agentMessage/delta")
+            .count(),
+        3
+    );
+    assert_eq!(completed_count, 2);
+}
+#[test]
+fn daemon_turn_falls_back_to_modified_response_when_response_empty() {
+    use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let mut state = daemon_turn_stream::StepStreamState::default();
+    let step = json!({
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "plannerResponse": {
+            "response": "   ",
+            "modifiedResponse": "修正后的真实回答"
+        }
+    });
+    daemon_turn_stream::emit_step_events("sess-2", "cas-2", "turn-2", 5, &step, &mut state, &queue);
+    let events: Vec<_> = queue.lock().unwrap().drain(..).collect();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["method"], "item/agentMessage/delta");
+    assert_eq!(events[0]["params"]["delta"], "修正后的真实回答");
+    assert_eq!(events[1]["method"], "item/completed");
+    assert_eq!(events[1]["params"]["item"]["text"], "修正后的真实回答");
+}
+
+#[test]
+fn antigravity_cwd_ignores_internal_paths_and_uses_parent_for_read_file_path() {
+    let internal_media = serde_json::json!({
+        "tool_calls": [{
+            "name": "read_file",
+            "args": {
+                "Path": "C:\\Users\\alice\\.gemini\\antigravity\\brain\\sess-1\\.user_uploaded\\media_179602.png"
+            }
+        }]
+    });
+    assert_eq!(transcript::extract_antigravity_cwd(&internal_media), None);
+
+    let internal_transcript = serde_json::json!({
+        "tool_calls": [{
+            "name": "read_file",
+            "args": {
+                "Path": "C:\\Users\\alice\\.gemini\\antigravity\\brain\\sess-1\\.system_generated\\logs\\transcript.jsonl"
+            }
+        }]
+    });
+    assert_eq!(
+        transcript::extract_antigravity_cwd(&internal_transcript),
+        None
+    );
+
+    let read_md = serde_json::json!({
+        "tool_calls": [{
+            "name": "read_file",
+            "args": {
+                "Path": "D:\\Work\\Project\\WORKSPACE_INDEX.md"
+            }
+        }]
+    });
+    assert_eq!(
+        transcript::extract_antigravity_cwd(&read_md).as_deref(),
+        Some("D:\\Work\\Project")
     );
 }

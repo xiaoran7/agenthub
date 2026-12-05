@@ -49,18 +49,26 @@ export const DUMMY_PASSWORD_HASH = [
 export class SessionAuthenticator implements OwnerAuthenticator {
   readonly #accounts: AccountStore;
   readonly #secureCookies: boolean;
+  readonly #explicitNow: (() => Date) | undefined;
+  #fallbackNow: () => Date = () => new Date();
 
-  constructor(accounts: AccountStore, secureCookies = false) {
+  constructor(accounts: AccountStore, secureCookies = false, now?: () => Date) {
     this.#accounts = accounts;
     this.#secureCookies = secureCookies;
+    this.#explicitNow = now;
+  }
+
+  bindDefaultClock(now: () => Date): void {
+    this.#fallbackNow = now;
   }
 
   async authenticate(request: FastifyRequest): Promise<string> {
     const token = sessionToken(request, this.#secureCookies);
     if (token === undefined) throw new AuthenticationError();
+    const currentNow = (this.#explicitNow ?? this.#fallbackNow)();
     const identity = await this.#accounts.findWebSession(
       tokenDigest(token),
-      new Date().toISOString(),
+      currentNow.toISOString(),
     );
     if (identity === undefined) throw new AuthenticationError();
     return identity.workspace_owner_id;

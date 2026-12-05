@@ -48,7 +48,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             if is_codex && *mode == ConnectMode::Resume {
                 return Err(NativeError::rejected("explicit_control_required"));
             }
-            if !is_codex && matches!(mode, ConnectMode::Preview | ConnectMode::TakeControl) {
+            if !is_codex && *mode == ConnectMode::TakeControl {
                 return Err(NativeError::rejected("session_control_unsupported"));
             }
             if *mode == ConnectMode::Attach {
@@ -117,12 +117,26 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                             })
                             .filter(|p| p.is_dir())
                             .cloned()
+                    } else if ws_str.starts_with("ws-") {
+                        // Workspaces advertised in `ready.workspaces` via `discovered_workspaces`
+                        // are valid opaque IDs for `ConnectMode::Create`; raw paths stay rejected
+                        // and forbidden/system/root paths are still blocked below.
+                        self.discovered_workspaces
+                            .get(ws_str.as_ref())
+                            .filter(|p| p.is_dir())
+                            .cloned()
                     } else {
                         None
                     }
                 })
                 .filter(|cwd| cwd.is_dir())
                 .ok_or_else(|| NativeError::rejected("workspace_not_authorized"))?;
+            let canonical_cwd = dunce::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
+            if crate::remote_network::is_forbidden_workspace_dir(&canonical_cwd)
+                || crate::remote_network::is_forbidden_workspace_dir(&cwd)
+            {
+                return Err(NativeError::rejected("workspace_path_forbidden"));
+            }
             if model.as_ref().is_some_and(|model| model.trim().is_empty()) {
                 return Err(NativeError::rejected("invalid_model"));
             }
@@ -239,16 +253,35 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 return Err(NativeError::uncertain("provider_identity_conflict"));
             }
             let existing = self.sessions.get(hub_id).cloned();
+            let preview_of_active_owned_turn = *mode == ConnectMode::Preview
+                && existing
+                    .as_ref()
+                    .is_some_and(|e| e.control_connected && e.current_turn_id.is_some());
+            let refreshed_preview_state = if is_codex {
+                ExecutionState::Unknown
+            } else {
+                execution_state(&response["thread"]["status"])
+            };
             let binding = if *mode == ConnectMode::Preview {
-                existing.unwrap_or_else(|| SessionBinding {
-                    hub_session_id: hub_id.clone(),
-                    provider_session_id: id.clone(),
-                    workspace_path: cwd.clone(),
-                    host_generation: self.generation.clone(),
-                    control_connected: false,
-                    execution_state: ExecutionState::Unknown,
-                    current_turn_id: None,
-                })
+                match existing {
+                    Some(mut prev) => {
+                        if !prev.control_connected
+                            && prev.execution_state != ExecutionState::ReleasingControl
+                        {
+                            prev.execution_state = refreshed_preview_state;
+                        }
+                        prev
+                    }
+                    None => SessionBinding {
+                        hub_session_id: hub_id.clone(),
+                        provider_session_id: id.clone(),
+                        workspace_path: cwd.clone(),
+                        host_generation: self.generation.clone(),
+                        control_connected: false,
+                        execution_state: refreshed_preview_state,
+                        current_turn_id: None,
+                    },
+                }
             } else {
                 SessionBinding {
                     hub_session_id: hub_id.clone(),
@@ -266,6 +299,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 self.control_idle_since
                     .insert(hub_id.clone(), Instant::now());
                 self.enqueue_control_change(&binding);
+            } else if !is_codex && matches!(mode, ConnectMode::Create | ConnectMode::Resume) {
+                self.control_idle_since
+                    .insert(hub_id.clone(), Instant::now());
             }
             if *mode == ConnectMode::Create {
                 self.newly_created.insert(hub_id.clone());
@@ -275,7 +311,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 .as_array()
                 .filter(|turns| !turns.is_empty())
                 .or_else(|| resume_turns.as_ref().and_then(Value::as_array));
-            if *mode != ConnectMode::Create || turns_source.is_some() {
+            if !preview_of_active_owned_turn
+                && (*mode != ConnectMode::Create || turns_source.is_some())
+            {
                 self.enqueue_session_history_and_usage(&binding, turns_source);
             }
 
@@ -298,8 +336,11 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             .ok_or_else(|| NativeError::rejected("session_not_bound"))?;
         if matches!(command.command, RemoteAction::ReleaseControl) {
             return self
-                .release_codex_control(&session)
+                .release_session_control(&session)
                 .map(|binding| json!({ "binding": binding }));
+        }
+        if matches!(command.command, RemoteAction::DetachSession) {
+            return self.detach_session(&session);
         }
         if !session.control_connected
             && !matches!(
@@ -362,7 +403,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 if let Some(binding) = self.sessions.get_mut(hub_id) {
                     binding.current_turn_id = None;
                 }
-                let is_newly_created = self.newly_created.remove(hub_id);
+                let is_newly_created = self.newly_created.contains(hub_id);
                 let mut effective_text = text.clone();
                 let mut image_blocks: Vec<Value> = Vec::new();
                 let mut codex_extra_inputs: Vec<Value> = Vec::new();
@@ -538,16 +579,21 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     .transport
                     .request("turn/start", turn_params)
                     .inspect_err(|error| {
-                        if error.outcome_unknown
-                            && let Some(binding) = self.sessions.get_mut(hub_id)
-                        {
-                            binding.execution_state = ExecutionState::Unknown;
+                        if error.outcome_unknown {
+                            self.newly_created.remove(hub_id);
+                            if let Some(binding) = self.sessions.get_mut(hub_id) {
+                                binding.execution_state = ExecutionState::Unknown;
+                            }
                         }
                     })?;
+                self.newly_created.remove(hub_id);
                 let turn_id = result["turn"]["id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| NativeError::uncertain("provider_missing_turn_id"))?;
+                if let Some(since) = self.control_idle_since.get_mut(hub_id) {
+                    *since = Instant::now();
+                }
                 let binding = self.sessions.get_mut(hub_id).expect("binding checked");
                 binding.current_turn_id = Some(turn_id.to_string());
                 binding.execution_state = turn_state(&result["turn"]["status"]);
@@ -649,10 +695,28 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             }
             RemoteAction::Interrupt => {
                 if let Some(ref turn_id) = session.current_turn_id {
-                    self.transport.request(
+                    match self.transport.request(
                         "turn/interrupt",
                         json!({"threadId": session.provider_session_id, "turnId": turn_id}),
-                    )
+                    ) {
+                        Ok(value) => Ok(value),
+                        Err(err)
+                            if !err.outcome_unknown
+                                && is_already_finished_interrupt_error(&err.code) =>
+                        {
+                            if let Some(binding) = self.sessions.get_mut(hub_id)
+                                && binding.current_turn_id.as_deref() == Some(turn_id.as_str())
+                            {
+                                binding.current_turn_id = None;
+                                binding.execution_state = ExecutionState::Idle;
+                            }
+                            self.approvals
+                                .retain(|_, approval| approval.hub_session_id != *hub_id);
+                            self.questions.retain(|_, q| q.hub_session_id != *hub_id);
+                            Ok(json!({"ok": true, "already_completed": true}))
+                        }
+                        Err(err) => Err(err),
+                    }
                 } else {
                     let _ = self.transport.request(
                         "turn/interrupt",
@@ -668,7 +732,23 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     Ok(json!({"ok": true, "interrupted": true}))
                 }
             }
-            RemoteAction::Connect { .. } | RemoteAction::ReleaseControl => unreachable!(),
+            RemoteAction::Connect { .. }
+            | RemoteAction::ReleaseControl
+            | RemoteAction::DetachSession => unreachable!(),
         }
     }
+}
+
+fn is_already_finished_interrupt_error(code: &str) -> bool {
+    let lower = code.to_ascii_lowercase();
+    lower.contains("no active turn")
+        || lower.contains("turn not found")
+        || lower.contains("turn_not_found")
+        || lower.contains("already completed")
+        || lower.contains("already finished")
+        || lower.contains("not running")
+        || lower.contains("not in progress")
+        || lower.contains("no turn")
+        || lower.contains("turn_not_active")
+        || lower.contains("invalid turn")
 }

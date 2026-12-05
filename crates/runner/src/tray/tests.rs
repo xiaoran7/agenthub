@@ -61,6 +61,22 @@ fn idle_tracker_counts_inactive_ticks_and_resets_on_activity() {
     assert_eq!(disabled.inactive_ticks(), 0);
 }
 
+#[test]
+fn display_host_strips_bootstrap_path_query_and_fragment() {
+    assert_eq!(
+        display_host_from_web_url("http://127.0.0.1:4200/auth/bootstrap?token=abcdef123456"),
+        "127.0.0.1:4200"
+    );
+    assert_eq!(
+        display_host_from_web_url("http://127.0.0.1:4200/auth/bootstrap?token=abc#usage"),
+        "127.0.0.1:4200"
+    );
+    assert_eq!(
+        display_host_from_web_url("http://localhost:14200/"),
+        "localhost:14200"
+    );
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn hash_navigation_script_normalizes_hash_and_dispatches_change() {

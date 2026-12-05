@@ -35,15 +35,40 @@ enum class AppearanceTheme(val wire: String, val label: String, val blurb: Strin
                 MIDNIGHT -> MidnightPalette
             }
 
-    /** True for light palettes, which need light status/navigation bars. */
+    /**
+     * True for light palettes, which need light status/navigation bars.
+     * Callers inspecting the active mode should call `resolve(systemDark).light`.
+     */
     val light: Boolean
         get() = this == MINT_LIGHT || this == PAPER || this == SYSTEM
+
+    fun resolvedPalette(systemDark: Boolean, pureBlack: Boolean = false): OrcaPalette {
+        val effective = resolve(systemDark)
+        return if (!effective.light && pureBlack) effective.palette.toPureBlack() else effective.palette
+    }
 
     companion object {
         fun fromWire(value: String): AppearanceTheme =
             entries.firstOrNull { it.wire == value } ?: SYSTEM
     }
 }
+
+/**
+ * Pure-black OLED variant of any dark [OrcaPalette]: true `#000000` canvas,
+ * low-luminance `#111114` panels, and translucent white hairlines while keeping
+ * every accent and text contrast ratio >= 4.5:1.
+ */
+fun OrcaPalette.toPureBlack(): OrcaPalette =
+    copy(
+        bgBase = Color(0xFF000000),
+        bgInset = Color(0xFF0A0A0C),
+        bgPanel = Color(0xFF111114),
+        bgRaised = Color(0xFF17171C),
+        bgOverlay = Color(0xFF1E1E24),
+        borderSubtle = Color(0x14FFFFFF),
+        borderStrong = Color(0x21FFFFFF),
+        skeletonBase = Color(0x12FFFFFF),
+    )
 
 /**
  * One palette. Every field is a token the composables already read, so adding
@@ -124,7 +149,7 @@ private val MintLightPalette =
         borderStrong = Color(0xFFBFC9C0),
         accentBlue = Color(0xFF486858),
         accentGreen = Color(0xFF2D7553),
-        accentAmber = Color(0xFFA66316),
+        accentAmber = Color(0xFF965710),
         accentRed = Color(0xFFC43B44),
         accentPurple = Color(0xFF6D4CA5),
         surfaceBright = Color(0xFF486858),
@@ -210,8 +235,8 @@ private val PaperPalette =
         borderSubtle = Color(0xFFE2E0D8),
         borderStrong = Color(0xFFC9C6BC),
         accentBlue = Color(0xFF2563EB),
-        accentGreen = Color(0xFF16A34A),
-        accentAmber = Color(0xFFD97706),
+        accentGreen = Color(0xFF157A3E),
+        accentAmber = Color(0xFF9A5005),
         accentRed = Color(0xFFDC2626),
         accentPurple = Color(0xFF7C3AED),
         surfaceBright = Color(0xFF0F172A),

@@ -485,3 +485,102 @@ fn event_pages_are_bounded_and_advance_the_returned_cursor() {
     assert_eq!(events.len(), 2);
     assert_eq!(cursor, 2);
 }
+
+#[test]
+fn enqueue_remote_coalesces_unsent_trailing_ready_snapshots_without_seq_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = RemoteJournal::open(dir.path().join("remote.db")).unwrap();
+
+    let seq1 = journal
+        .enqueue_remote(&json!({"type": "ready", "ver": 1}))
+        .unwrap();
+    let seq2 = journal
+        .enqueue_remote(&json!({"type": "ready", "ver": 2}))
+        .unwrap();
+    let seq3 = journal
+        .enqueue_remote(&json!({"type": "ready", "ver": 3}))
+        .unwrap();
+    assert_eq!(seq1, 1);
+    assert_eq!(seq2, 1);
+    assert_eq!(seq3, 1);
+    assert_eq!(
+        journal.pending(0, 10).unwrap(),
+        vec![(1, json!({"type": "ready", "ver": 3}))]
+    );
+
+    // Once sent, a new ready frame gets the next contiguous sequence instead of mutating in-flight seq 1.
+    journal.mark_sent(1).unwrap();
+    let seq4 = journal
+        .enqueue_remote(&json!({"type": "ready", "ver": 4}))
+        .unwrap();
+    assert_eq!(seq4, 2);
+    // An unsent non-ready event stops coalescing across it.
+    let seq5 = journal
+        .enqueue_remote(&json!({"type": "event", "n": 1}))
+        .unwrap();
+    assert_eq!(seq5, 3);
+    let seq6 = journal
+        .enqueue_remote(&json!({"type": "ready", "ver": 5}))
+        .unwrap();
+    let seq7 = journal
+        .enqueue_remote(&json!({"type": "ready", "ver": 6}))
+        .unwrap();
+    assert_eq!(seq6, 4);
+    assert_eq!(seq7, 4);
+    assert_eq!(
+        journal.pending(0, 10).unwrap(),
+        vec![
+            (1, json!({"type": "ready", "ver": 3})),
+            (2, json!({"type": "ready", "ver": 4})),
+            (3, json!({"type": "event", "n": 1})),
+            (4, json!({"type": "ready", "ver": 6})),
+        ]
+    );
+}
+
+#[test]
+fn compact_unacked_ready_outbox_collapses_backlog_and_preserves_contiguous_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = RemoteJournal::open(dir.path().join("remote.db")).unwrap();
+
+    // Simulate 1 acked event + 1 un-acked event + 5 sent-but-unacked ready frames.
+    assert_eq!(
+        journal
+            .enqueue_remote(&json!({"type": "event", "n": 1}))
+            .unwrap(),
+        1
+    );
+    journal.mark_sent(1).unwrap();
+    journal.acknowledge(1).unwrap();
+
+    assert_eq!(
+        journal
+            .enqueue_remote(&json!({"type": "event", "n": 2}))
+            .unwrap(),
+        2
+    );
+    journal.mark_sent(2).unwrap();
+    for ver in 1..=5 {
+        let seq = journal
+            .enqueue_remote(&json!({"type": "ready", "ver": ver}))
+            .unwrap();
+        journal.mark_sent(seq).unwrap();
+    }
+    assert_eq!(journal.pending(1, 20).unwrap().len(), 6);
+
+    let removed = journal.compact_unacked_ready_outbox(1).unwrap();
+    assert_eq!(removed, 4);
+    assert_eq!(journal.watermarks().unwrap(), (2, 1));
+    assert_eq!(
+        journal.pending(1, 20).unwrap(),
+        vec![
+            (2, json!({"type": "event", "n": 2})),
+            (3, json!({"type": "ready", "ver": 5})),
+        ]
+    );
+    // Next enqueue continues cleanly at seq 4 with zero gap.
+    let next = journal
+        .enqueue_remote(&json!({"type": "event", "n": 3}))
+        .unwrap();
+    assert_eq!(next, 4);
+}

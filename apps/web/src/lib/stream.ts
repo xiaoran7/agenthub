@@ -26,10 +26,22 @@ export function backoffMs(attempt: number): number {
   return Math.min(1_000 * 2 ** Math.max(0, attempt - 1), MAX_BACKOFF_MS);
 }
 
+/**
+ * Parses a Gateway `: cursor <n>` SSE comment line.
+ */
+export function parseCursorComment(line: string): number | null {
+  if (!line.startsWith(":")) return null;
+  const match = /^:\s*cursor\s+(\d+)\s*$/u.exec(line);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 export class SseDecoder {
   #buffer = "";
   /** A chunk may end mid-CRLF; hold the CR back instead of splitting a line. */
   #pendingCarriageReturn = false;
+  #cursorComments: number[] = [];
 
   push(chunk: string): StreamFrame[] {
     let text = this.#pendingCarriageReturn ? `\r${chunk}` : chunk;
@@ -44,12 +56,26 @@ export class SseDecoder {
       if (boundary < 0) {
         return frames;
       }
-      const frame = parseFrame(this.#buffer.slice(0, boundary));
+      const rawBlock = this.#buffer.slice(0, boundary);
       this.#buffer = this.#buffer.slice(boundary + 2);
+      for (const line of rawBlock.split("\n")) {
+        const commentCursor = parseCursorComment(line);
+        if (commentCursor !== null) {
+          this.#cursorComments.push(commentCursor);
+        }
+      }
+      const frame = parseFrame(rawBlock);
       if (frame !== undefined) {
         frames.push(frame);
       }
     }
+  }
+
+  takeCursorComments(): number[] {
+    if (this.#cursorComments.length === 0) return [];
+    const next = this.#cursorComments;
+    this.#cursorComments = [];
+    return next;
   }
 }
 
@@ -118,6 +144,7 @@ export function openChangeStream(
           const frames = decoder.push(
             bytes.decode(chunk.value, { stream: true }),
           );
+          decoder.takeCursorComments();
           for (const frame of frames) {
             if (frame.event === "sessions") {
               handlers.onChange();
@@ -149,15 +176,9 @@ export function openChangeStream(
  * Follows the Gateway's content stream (`/v3/remote/stream`) instead of a
  * timer.
  *
- * Each `remote` frame says the owner has newly stored content — the Runner's
- * frame itself — and the only correct answer is to re-read the authenticated
- * query endpoints, which is what the caller's `onChange` does. The frame's
- * cursor is kept and sent back as `after` on a reconnect, so a stream that
- * dropped between two frames resumes without replaying or skipping either.
- *
- * Unlike [`openChangeStream`], this carries no dev identity header: account
- * routes authenticate by the session cookie, and the header would resolve a
- * different owner than the cookie's on a deployment with accounts.
+ * Parses `: cursor <n>` comments to initialize `after` when `after === 0`,
+ * resets `after = 0` + triggers `onChange([])` on cursor rollback (`n < after`)
+ * or HTTP `400`, and triggers a compensating `onChange([])` on reconnect.
  */
 export function openContentStream(options: {
   /** Gateway base; empty means the same-origin proxy. */
@@ -165,17 +186,29 @@ export function openContentStream(options: {
   /** Text of the `event:` line that means "re-read now". */
   readonly event: string;
   readonly onChange: (frames: readonly StreamFrame[]) => void;
-  readonly onConnected?: (connected: boolean) => void;
+  readonly onConnected?: ((connected: boolean) => void) | undefined;
+  readonly initialAfter?: number | undefined;
 }): { close: () => void } {
   const controller = new AbortController();
   let stopped = false;
   let attempt = 0;
-  let after = 0;
+  let after =
+    options.initialAfter !== undefined &&
+    Number.isSafeInteger(options.initialAfter) &&
+    options.initialAfter > 0
+      ? options.initialAfter
+      : 0;
+  let hasConnectedOnce = false;
+  let replayEpoch: string | null = null;
 
   const run = async (): Promise<void> => {
     while (!stopped) {
+      let skipBackoffOnce = false;
       try {
-        const query = after > 0 ? `?after=${after}` : "";
+        const epochQuery = replayEpoch
+          ? `&epoch=${encodeURIComponent(replayEpoch)}`
+          : "";
+        const query = after > 0 ? `?after=${after}${epochQuery}` : "";
         const response = await fetch(
           `${options.gatewayBase}/v3/remote/stream${query}`,
           {
@@ -186,10 +219,27 @@ export function openContentStream(options: {
           },
         );
         if (!response.ok || response.body === null) {
+          if (response.status === 400) {
+            const hadCursor = after > 0;
+            after = 0;
+            replayEpoch = null;
+            attempt = 0;
+            options.onChange([]);
+            if (hadCursor) {
+              skipBackoffOnce = true;
+            }
+          }
           throw new Error(`stream rejected with ${response.status}`);
         }
+        replayEpoch = response.headers.get("x-agenthub-replay-epoch");
         const openedAt = Date.now();
+        const isReconnect = hasConnectedOnce;
+        hasConnectedOnce = true;
+        attempt = 0;
         options.onConnected?.(true);
+        if (isReconnect) {
+          options.onChange([]);
+        }
         const reader = response.body.getReader();
         const bytes = new TextDecoder();
         const decoder = new SseDecoder();
@@ -198,14 +248,32 @@ export function openContentStream(options: {
           if (chunk.done) {
             break;
           }
-          const matchedFrames: StreamFrame[] = [];
-          for (const frame of decoder.push(
-            bytes.decode(chunk.value, { stream: true }),
-          )) {
+          const decoded = bytes.decode(chunk.value, { stream: true });
+          const rawFrames = decoder.push(decoded);
+          const cursorComments = decoder.takeCursorComments();
+          let resyncRequested = false;
+          for (const commentCursor of cursorComments) {
             attempt = 0;
-            const cursor = Number(frame.id);
-            if (Number.isSafeInteger(cursor) && cursor > after) {
-              after = cursor;
+            if (after === 0) {
+              after = commentCursor;
+            } else if (commentCursor < after) {
+              after = 0;
+              resyncRequested = true;
+            }
+          }
+          const matchedFrames: StreamFrame[] = [];
+          for (const frame of rawFrames) {
+            attempt = 0;
+            if (frame.id !== undefined && frame.id.trim() !== "") {
+              const cursor = Number(frame.id);
+              if (Number.isSafeInteger(cursor) && cursor >= 0) {
+                if (after > 0 && cursor < after) {
+                  after = cursor;
+                  resyncRequested = true;
+                } else if (cursor > after) {
+                  after = cursor;
+                }
+              }
             }
             if (options.event === "*" || frame.event === options.event) {
               matchedFrames.push(frame);
@@ -213,6 +281,9 @@ export function openContentStream(options: {
           }
           if (matchedFrames.length > 0) {
             options.onChange(matchedFrames);
+          }
+          if (resyncRequested) {
+            options.onChange([]);
           }
         }
         if (Date.now() - openedAt >= 10_000) {
@@ -226,6 +297,9 @@ export function openContentStream(options: {
         return;
       }
       options.onConnected?.(false);
+      if (skipBackoffOnce) {
+        continue;
+      }
       attempt += 1;
       await sleep(backoffMs(attempt), controller.signal);
     }
@@ -242,12 +316,6 @@ export function openContentStream(options: {
 
 /**
  * One content stream per Gateway origin, shared by every listener in the tab.
- *
- * The Gateway caps how many streams it holds overall, and a console needs the
- * same signal in two places (the session list and the open conversation), so
- * a connection per listener would spend the cap twice on one page. Listeners
- * come and go with the conversation the reader opens; the connection stays up
- * while at least one is attached.
  */
 type ContentFrameListener = {
   event: string;
@@ -276,8 +344,17 @@ export function followContentStream(options: {
       gatewayBase: key,
       event: "*",
       onChange: (frames) => {
+        if (frames.length === 0) {
+          for (const listener of [...listeners]) {
+            listener.onChange([]);
+          }
+          return;
+        }
         for (const listener of [...listeners]) {
-          const filtered = frames.filter((f) => f.event === listener.event);
+          const filtered =
+            listener.event === "*"
+              ? frames
+              : frames.filter((f) => f.event === listener.event);
           if (filtered.length > 0) listener.onChange(filtered);
         }
       },
@@ -313,9 +390,7 @@ const SNAPSHOT_RELEVANT_EVENT_KINDS = new Set([
 
 /**
  * Returns whether a batch of `/v3/remote/stream` frames can change the global
- * `/v3/remote/sessions` list response. Pure intra-turn streaming content deltas
- * (`item/agentMessage/delta`, tool output deltas, etc.) without a `binding`
- * update do not alter any field returned by `/v3/remote/sessions`.
+ * `/v3/remote/sessions` list response.
  */
 export function streamBatchAffectsSnapshot(
   frames?: readonly StreamFrame[],
@@ -350,8 +425,7 @@ export function streamBatchAffectsSnapshot(
 
 /**
  * Returns whether a batch of `/v3/remote/stream` frames can affect a specific
- * open `(runnerId, hubSessionId)` conversation. Frames belonging to another
- * Runner or explicitly scoped to another `hub_session_id` are ignored.
+ * open `(runnerId, hubSessionId)` conversation.
  */
 export function streamBatchAffectsSession(
   frames: readonly StreamFrame[] | undefined,

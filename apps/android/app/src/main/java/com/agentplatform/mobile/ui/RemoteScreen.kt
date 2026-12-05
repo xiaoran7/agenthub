@@ -1,36 +1,20 @@
 package com.agentplatform.mobile.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -38,12 +22,12 @@ import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.data.AgentGateway
 import com.agentplatform.mobile.data.ComposerMode
 import com.agentplatform.mobile.data.ConnectMode
-import com.agentplatform.mobile.data.isCodexThreadId
 import com.agentplatform.mobile.data.EffortLevel
 import com.agentplatform.mobile.data.EventWindow
 import com.agentplatform.mobile.data.ExecutionState
 import com.agentplatform.mobile.data.ModelCatalog
 import com.agentplatform.mobile.data.PermissionMode
+import com.agentplatform.mobile.data.QueuedPromptDraft
 import com.agentplatform.mobile.data.RemoteAttachment
 import com.agentplatform.mobile.data.RemoteBinding
 import com.agentplatform.mobile.data.RemoteCommandRecord
@@ -52,9 +36,13 @@ import com.agentplatform.mobile.data.RemoteSessionRow
 import com.agentplatform.mobile.data.SandboxMode
 import com.agentplatform.mobile.data.SessionPhase
 import com.agentplatform.mobile.data.connectCommand
+import com.agentplatform.mobile.data.detachSessionCommand
+import com.agentplatform.mobile.data.releaseControlCommand
 import com.agentplatform.mobile.data.describeGatewayError
 import com.agentplatform.mobile.data.displayEngineLabel
 import com.agentplatform.mobile.data.engineOfSession
+import com.agentplatform.mobile.data.isCodexThreadId
+import com.agentplatform.mobile.data.isProviderKnown
 import com.agentplatform.mobile.data.matchCatalogModel
 import com.agentplatform.mobile.data.modelsForEngine
 import com.agentplatform.mobile.data.optStringOrEmpty
@@ -62,9 +50,8 @@ import com.agentplatform.mobile.data.sendPromptCommand
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 // =========================================================================
@@ -79,6 +66,7 @@ internal fun RemoteScreen(
     hostGeneration: String,
     onBack: () -> Unit,
     onSwitchSession: (String) -> Unit = {},
+    pendingReadOnly: Boolean = false,
     seedTurn: TurnSeed? = null,
     onSeedConsumed: () -> Unit = {},
 ) {
@@ -87,16 +75,18 @@ internal fun RemoteScreen(
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     val binding = session.binding
     val hubId = binding.hubSessionId
     val runnerId = session.runnerId
+    val sessionKey = "$runnerId/$hubId"
 
     val window = remember(gateway, runnerId, hubId) { EventWindow() }
     val wakeChannel = remember(gateway, runnerId, hubId) { Channel<Unit>(Channel.CONFLATED) }
-    var events by remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<RemoteEvent>()) }
-    var commands by remember(gateway, runnerId, hubId) {
-        mutableStateOf(emptyList<RemoteCommandRecord>())
-    }
+    val eventsFlow = remember(gateway, runnerId, hubId) { MutableStateFlow(emptyList<RemoteEvent>()) }
+    val commandsFlow = remember(gateway, runnerId, hubId) { MutableStateFlow(emptyList<RemoteCommandRecord>()) }
+    var commands by remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<RemoteCommandRecord>()) }
     var seeded by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var seedError by remember(gateway, runnerId, hubId) { mutableStateOf("") }
     var actionError by remember(gateway, runnerId, hubId) { mutableStateOf("") }
@@ -104,13 +94,18 @@ internal fun RemoteScreen(
     var takeoverCommandId by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
     var takeoverGeneration by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
     var reconnecting by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
+    var autoReconnectKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }
     var attaching by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var submittingQuestionIds by remember(gateway, runnerId, hubId) { mutableStateOf(emptySet<String>()) }
-    var draft by rememberSaveable(runnerId, hubId) { mutableStateOf("") }
-    val sessionKey = "$runnerId/$hubId"
-    val queuedPrompt = controller.queuedPromptFor(sessionKey)
-    var pendingSeedPrompt by remember(runnerId, hubId) { mutableStateOf(seedTurn?.firstPrompt) }
+    var draft by rememberSaveable(runnerId, hubId) {
+        mutableStateOf(controller.draftStore?.get(sessionKey).orEmpty())
+    }
+    val matchingSeed = seedTurn?.forSession(sessionKey)
+    val initialPromptKey = controller.initialPromptKey(sessionKey)
+    val promptQueue = rememberRemotePromptQueue(initialPromptKey, controller.draftStore) { actionError = it }
+    val queuedPrompt = promptQueue.current
     var handledRejectedCommandIds by remember(runnerId, hubId) { mutableStateOf(emptySet<String>()) }
+    var failedQueueIds by remember(runnerId, hubId) { mutableStateOf(emptySet<String>()) }
     var manualInterruptPending by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var wasBusy by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var optimisticPrompts by remember(runnerId, hubId) { mutableStateOf(emptyList<OptimisticPrompt>()) }
@@ -118,46 +113,91 @@ internal fun RemoteScreen(
     var showUsage by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showQuickKeys by remember { mutableStateOf(false) }
+    var showFindBar by remember(runnerId, hubId) { mutableStateOf(false) }
+    var findQuery by remember(runnerId, hubId) { mutableStateOf("") }
+    var findMatchIndex by remember(runnerId, hubId) { mutableIntStateOf(0) }
 
-    var effort by rememberSaveable(runnerId, hubId) { mutableStateOf(seedTurn?.effort ?: EffortLevel.DEFAULT) }
-    var model by rememberSaveable(runnerId, hubId) { mutableStateOf(seedTurn?.model.orEmpty()) }
+    var effort by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.effort ?: EffortLevel.DEFAULT) }
+    var model by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.model.orEmpty()) }
     var modelExplicitlyCleared by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
-    var permissionMode by rememberSaveable(runnerId, hubId) { mutableStateOf(seedTurn?.permissionMode ?: PermissionMode.DEFAULT) }
-    var permissionModeTouched by rememberSaveable(runnerId, hubId) { mutableStateOf(seedTurn?.permissionTouched == true) }
+    var permissionMode by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.permissionMode ?: PermissionMode.DEFAULT) }
+    var permissionModeTouched by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.permissionTouched == true) }
     var attachments by remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<RemoteAttachment>()) }
-
-    LaunchedEffect(seedTurn) {
-        if (seedTurn != null) {
-            if (seedTurn.firstPrompt != null && pendingSeedPrompt == null) {
-                pendingSeedPrompt = seedTurn.firstPrompt
-            }
-            onSeedConsumed()
-        }
-    }
     var attachmentNotice by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
     var detailBinding by remember(gateway, runnerId, hubId) { mutableStateOf<RemoteBinding?>(null) }
-    val listState = rememberLazyListState()
+    var detailProvider by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
+    var readOnlyFallback by remember(gateway, runnerId, hubId) { mutableStateOf(pendingReadOnly) }
+    var previewAttemptKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }
+    var persistedDraft by remember(sessionKey) { mutableStateOf(draft) }
+    val transcriptScroll = rememberRemoteTranscriptScroll()
 
-    val current = controller.state.snapshot.session(runnerId, hubId) ?: session
+    fun clearDraftAndAttachments() {
+        draft = ""
+        persistedDraft = ""
+        attachments = emptyList()
+        scope.launch(Dispatchers.IO) { controller.draftStore?.clear(sessionKey) }
+    }
+
+    RemoteDraftPersistEffect(sessionKey, draft, persistedDraft, controller.draftStore) { persistedDraft = it }
+
+    RemoteQueueReceiptEffect(
+        queuedPrompt = queuedPrompt,
+        commands = commands,
+        onAccepted = { cid ->
+            failedQueueIds = failedQueueIds - cid
+            promptQueue.replace(null)
+        },
+        onRejected = { staged, nextId ->
+            failedQueueIds = failedQueueIds - staged.clientCmdId + nextId
+            promptQueue.replace(staged.copy(clientCmdId = nextId, submission = null, sendWhenConnected = false))
+        },
+    )
+    LaunchedEffect(matchingSeed) { if (matchingSeed != null) onSeedConsumed() }
+
+    val prefs = controller.state.appearancePrefs
+    val publishedSession = controller.state.snapshot.session(runnerId, hubId)
+    val current = publishedSession ?: session
     val generation = hostGeneration.ifBlank { current.binding.hostGeneration }
-    val liveBinding = detailBinding?.takeIf { it.hostGeneration == generation } ?: current.binding
+    val queueRecoveryGeneration =
+        generation.takeIf { it.isNotBlank() && queuedPrompt != null && queuedPrompt.hostGeneration != it }
+    val authoritativeDetailBinding = detailBinding?.takeIf { it.hostGeneration == generation }
+    val liveBinding = authoritativeDetailBinding ?: current.binding
+    val commandBinding = publishedCommandBinding(generation, authoritativeDetailBinding, publishedSession?.binding)
     val state = liveBinding.executionState
-    val render = SessionPhase.of(current.online, liveBinding.controlConnected, state)
+    val effectiveControlConnected =
+        commandBinding?.controlConnected == true &&
+            !(readOnlyFallback && authoritativeDetailBinding?.controlConnected != true)
+    val render = SessionPhase.of(current.online, effectiveControlConnected, state)
     val host = controller.state.snapshot.host(runnerId)
     val codexSession = host?.codexSessionControl == true && isCodexThreadId(liveBinding.providerSessionId)
+    val canPreviewSession = current.online && (host?.universalPreview == true || codexSession)
     val releasingControl = current.online && state == ExecutionState.RELEASING_CONTROL
-    val canTakeControl = current.online && codexSession && !render.connected && !releasingControl
-    val mode = if (canTakeControl) ComposerMode.TAKE_CONTROL else render.composer
-    val composerSending = sending || takeoverCommandId != null
-
     val candidate =
         remember(host?.hello?.candidates, liveBinding.providerSessionId) {
-            host?.hello?.candidates?.firstOrNull {
-                it.providerSessionId == liveBinding.providerSessionId
-            }
+            host?.hello?.candidates?.firstOrNull { it.providerSessionId == liveBinding.providerSessionId }
         }
+    val isReadOnlyExternal =
+        !effectiveControlConnected &&
+            (candidate?.resumable == false || readOnlyFallback || state == ExecutionState.RUNNING)
+    LaunchedEffect(authoritativeDetailBinding?.controlConnected, candidate?.resumable, state) {
+        if (readOnlyFallback && (authoritativeDetailBinding?.controlConnected == true || (candidate?.resumable == true && state != ExecutionState.RUNNING))) {
+            readOnlyFallback = false
+        }
+    }
+    val canTakeControl =
+        commandBinding != null && current.online && !render.connected && !releasingControl && !isReadOnlyExternal
+    val mode = if (canTakeControl) ComposerMode.TAKE_CONTROL else render.composer
+    val composerSending = sending || takeoverCommandId != null || promptQueue.updating
+    val latestMode by rememberUpdatedState(mode)
+    val latestState by rememberUpdatedState(state)
+    val latestSeeded by rememberUpdatedState(seeded)
+    val latestCanPreview by rememberUpdatedState(canPreviewSession)
+    val latestLiveBinding by rememberUpdatedState(liveBinding)
+    val latestGeneration by rememberUpdatedState(generation)
+
     val hostPlugins = mergeHostPlugins(host?.hello?.plugins, controller.state.plugins.orEmpty())
-    val reportedProvider = current.provider ?: candidate?.provider
+    val reportedProvider = current.provider ?: detailProvider ?: candidate?.provider
+    val providerKnown = isProviderKnown(liveBinding.providerSessionId, reportedProvider, hostPlugins)
     val engine = engineOfSession(liveBinding.providerSessionId, reportedProvider, hostPlugins)
     val runtimeLabel = displayEngineLabel(engine, liveBinding.providerSessionId, reportedProvider, hostPlugins)
     val modelOptions =
@@ -171,16 +211,10 @@ internal fun RemoteScreen(
         }
     val initialModel = matchCatalogModel(modelOptions, candidate?.model)
     LaunchedEffect(initialModel?.id) {
-        if (model.isEmpty() && !modelExplicitlyCleared) {
-            model = initialModel?.id.orEmpty()
-        }
+        if (model.isEmpty() && !modelExplicitlyCleared) model = initialModel?.id.orEmpty()
     }
+    LaunchedEffect(runnerId, gateway) { controller.loadRunnerHello(runnerId, force = false) }
 
-    LaunchedEffect(runnerId, gateway) {
-        controller.loadRunnerHello(runnerId, force = false)
-    }
-
-    // Cross-device attention alert for other sessions waiting on user approval/input
     val otherAttention =
         remember(controller.state.snapshot, controller.state.plugins, runnerId, hubId) {
             buildAttentionQueue(controller.state.snapshot, controller.state.plugins.orEmpty()).filterNot {
@@ -198,135 +232,114 @@ internal fun RemoteScreen(
                 window = window,
                 wakeChannel = wakeChannel,
                 initiallySeeded = seeded,
-                currentFallbackBusy = { (detailBinding?.executionState ?: state).busy },
+                currentFallbackBusy = { (detailBinding?.executionState ?: latestState).busy },
                 currentCommands = { commands },
                 onCommandsUpdated = { nextCommands ->
                     commands = nextCommands
+                    commandsFlow.value = nextCommands
                     val outcome =
-                        evaluateRejectedCommands(nextCommands, handledRejectedCommandIds, announceErrors = seeded)
+                        evaluateRejectedCommands(nextCommands, handledRejectedCommandIds, announceErrors = latestSeeded)
                     if (outcome.newIds.isNotEmpty()) handledRejectedCommandIds += outcome.newIds
-                    if (outcome.errorMessage != null) actionError = outcome.errorMessage
+                    if (isNonResumableConnectRejection(outcome) && !readOnlyFallback) {
+                        readOnlyFallback = true
+                        actionError = ""
+                        val curBinding = latestLiveBinding
+                        if (latestCanPreview && curBinding.providerSessionId.isNotBlank() && curBinding.workspacePath.isNotBlank()) {
+                            controller.dispatch(
+                                runnerId = runnerId,
+                                hubSessionId = hubId,
+                                hostGeneration = latestGeneration.ifBlank { null },
+                                action = connectCommand(ConnectMode.PREVIEW, curBinding.workspacePath, curBinding.providerSessionId),
+                            ) { wakeChannel.trySend(Unit) }
+                        }
+                    } else if (outcome.errorMessage != null) {
+                        actionError = outcome.errorMessage
+                    }
                     if (outcome.prunedPrompts.isNotEmpty() && optimisticPrompts.isNotEmpty()) {
                         optimisticPrompts = pruneRejectedOptimisticPrompts(optimisticPrompts, outcome)
                     }
                     if (outcome.newIds.isNotEmpty() && submittingQuestionIds.isNotEmpty()) {
-                        val failedQIds =
-                            nextCommands
-                                .filter { it.action == "answer_question" && it.receipt?.optStringOrEmpty("status").let { s -> !s.isNullOrEmpty() && s != "accepted" } }
-                                .mapNotNull { it.command.optJSONObject("command")?.optStringOrEmpty("question_id")?.takeIf(String::isNotBlank) }
-                                .toSet()
+                        val failedQIds = extractFailedQuestionIds(nextCommands)
                         if (failedQIds.isNotEmpty()) submittingQuestionIds = submittingQuestionIds - failedQIds
                     }
                 },
                 onDetailBindingUpdated = { detailBinding = it },
-                onEventsUpdated = { events = it },
+                onDetailProviderUpdated = { detailProvider = it },
+                onEventsUpdated = { eventsFlow.value = it },
                 onSeeded = { seeded = true },
                 onSeedError = { seedError = it },
-                onAuthExpired = { controller.logout() },
+                onAuthExpired = { controller.handleSuspectedAuthExpired() },
             )
         }
     }
 
-    LaunchedEffect(seeded, current.online, generation) {
-        if (seeded && current.online && codexSession && events.isEmpty() &&
-            commands.none { it.command.optJSONObject("command")?.optStringOrEmpty("mode") == "preview" }) {
-            controller.dispatch(
-                runnerId = runnerId,
-                hubSessionId = hubId,
-                hostGeneration = generation,
-                action = connectCommand(ConnectMode.PREVIEW, liveBinding.workspacePath, liveBinding.providerSessionId),
-            ) { wakeChannel.trySend(Unit) }
-        }
-    }
-
-    val live = current.online && (state == ExecutionState.RUNNING || optimisticPrompts.isNotEmpty())
-    val transcriptFold = remember(runnerId, hubId) { IncrementalTranscriptFold() }
-    var parsed by remember(runnerId, hubId) { mutableStateOf(ParsedTranscriptState()) }
-
-    LaunchedEffect(events, commands, hubId, live, candidate) {
-        parsed =
-            withContext(Dispatchers.Default) {
-                val baseItems = transcriptFold.update(events, commands, hubId, live)
-                val baseBlocks = groupTranscript(baseItems)
-                val signals = analyzeSessionSignals(events, hubId, candidate)
-                ParsedTranscriptState(
-                    baseConversation = baseItems,
-                    baseBlocks = baseBlocks,
-                    signals = signals,
-                )
-            }
-    }
-
-    val baseConversation = parsed.baseConversation
-    val userRowCount =
-        remember(baseConversation) {
-            baseConversation.count { it.kind == TranscriptKind.USER }
-        }
+    val live = current.online && (state == ExecutionState.RUNNING || optimisticPrompts.isNotEmpty() || takeoverCommandId != null)
+    val transcriptHolder =
+        rememberIsolatedTranscriptState(
+            gateway = gateway,
+            runnerId = runnerId,
+            hubId = hubId,
+            eventsFlow = eventsFlow,
+            commandsFlow = commandsFlow,
+            live = live,
+            activeTurnId = liveBinding.currentTurnId,
+            hostGeneration = generation,
+            candidate = candidate,
+            showToolActivity = prefs.showToolActivity,
+            hasOptimisticPrompts = optimisticPrompts.isNotEmpty(),
+        )
+    val liveBlocksState = transcriptHolder.liveBlocksState
+    val liveFlattenedState = transcriptHolder.liveFlattenedState
+    val userRowCount = transcriptHolder.userRowCount
+    val signals = transcriptHolder.signals
     val pendingPrompts =
-        remember(optimisticPrompts, userRowCount) {
-            optimisticPrompts.filter { !optimisticPromptLanded(it.neededUserRows, userRowCount) }
-        }
+        rememberPendingOptimisticPrompts(
+            optimisticPrompts = optimisticPrompts,
+            baseConversation = transcriptHolder.baseConvForOptimistic,
+            commands = commands,
+            seeded = seeded,
+            onUpdateOptimisticPrompts = { optimisticPrompts = it },
+        )
 
-    LaunchedEffect(optimisticPrompts) {
-        while (optimisticPrompts.isNotEmpty()) {
-            delay(1_000L)
-            val rows = parsed.baseConversation.count { it.kind == TranscriptKind.USER }
-            val now = System.currentTimeMillis()
-            val kept =
-                optimisticPrompts.filter {
-                    !optimisticPromptLanded(it.neededUserRows, rows) &&
-                        now - it.createdAt <= OPTIMISTIC_PROMPT_TTL_MS
-                }
-            if (kept.size != optimisticPrompts.size) optimisticPrompts = kept
-        }
-    }
-
-    val conversation =
-        remember(baseConversation, pendingPrompts) {
-            if (pendingPrompts.isEmpty()) baseConversation
-            else baseConversation + pendingPrompts.map { it.toTranscriptItem() }
-        }
-    val blocks =
-        remember(parsed.baseBlocks, pendingPrompts) {
-            if (pendingPrompts.isEmpty()) parsed.baseBlocks
-            else parsed.baseBlocks + pendingPrompts.map { ConversationBlock.Single(it.toTranscriptItem()) }
-        }
-    val approvals = parsed.signals.approvals
-    val questions = parsed.signals.questions
-    val turnFailure = parsed.signals.turnFailure
-    val turnLive = state == ExecutionState.RUNNING || pendingPrompts.isNotEmpty()
-    val lastUserIndex = conversation.indexOfLast { it.kind == TranscriptKind.USER }
-    val answeredSincePrompt =
-        lastUserIndex >= 0 &&
-            conversation.drop(lastUserIndex + 1).any { it.kind == TranscriptKind.ASSISTANT }
+    val approvals = signals.approvals
+    val questions = signals.questions
+    val turnFailure = signals.turnFailure
+    val turnLive =
+        state == ExecutionState.RUNNING || pendingPrompts.isNotEmpty() || takeoverCommandId != null || transcriptHolder.hasStreamingUserPrompt
+    val hasAnyUser = transcriptHolder.baseLastUserIdx >= 0 || pendingPrompts.isNotEmpty()
+    val answeredSincePrompt = pendingPrompts.isEmpty() && transcriptHolder.baseAnsweredSincePrompt
     val isWaitingFirstAssistant =
-        turnLive &&
-            lastUserIndex >= 0 &&
-            !answeredSincePrompt &&
-            approvals.isEmpty() &&
-            questions.isEmpty()
-    val usage = parsed.signals.usage
+        turnLive && hasAnyUser && !answeredSincePrompt && approvals.isEmpty() && questions.isEmpty()
+    val usage = signals.usage
 
-    // Follow new streaming output all the way to the bottom of the tail item,
-    // and show a floating "回到最新" pill whenever the user scrolled back up.
-    val canScrollDown by remember { derivedStateOf { listState.canScrollForward } }
-    val lastMessageLength = conversation.lastOrNull()?.text?.length ?: 0
-    LaunchedEffect(blocks.size, lastMessageLength) {
-        if (blocks.isEmpty()) return@LaunchedEffect
-        if (!listState.canScrollForward || listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index == blocks.lastIndex) {
-            listState.scrollToItem(blocks.lastIndex, scrollOffset = 100_000)
-        }
-    }
+    RemoteInterruptResetEffect(
+        turnLive = turnLive,
+        waiting = state.waiting,
+        interruptPending = manualInterruptPending,
+        onClearInterrupt = { manualInterruptPending = false },
+    )
+    KeepScreenOnWhileRunning(active = prefs.keepScreenOnWhileRunning && turnLive)
+
+    val findRowMatches =
+        rememberRemoteFindRowMatches(showFindBar, findQuery, liveBlocksState.value, liveFlattenedState.value, pendingPrompts)
+    RemoteFindEffects(
+        findQuery = findQuery,
+        findMatches = findRowMatches,
+        findMatchIndex = findMatchIndex,
+        onUpdateFindMatchIndex = { findMatchIndex = it },
+        transcriptScroll = transcriptScroll,
+    )
 
     fun send(
         action: JSONObject,
         targetGeneration: String = generation,
-        clearComposerOnSuccess: Boolean = false,
-        onFailure: (() -> Unit)? = null,
+        onClientCmdId: ((String) -> Unit)? = null,
+        onFailure: ((Throwable) -> Unit)? = null,
         onQueued: ((String) -> Unit)? = null,
+        fixedClientCmdId: String? = null,
     ) {
         if (sending) {
-            onFailure?.invoke()
+            onFailure?.invoke(IllegalStateException("busy"))
             return
         }
         sending = true
@@ -336,118 +349,157 @@ internal fun RemoteScreen(
             hubSessionId = hubId,
             hostGeneration = targetGeneration.ifBlank { null },
             action = action,
+            onClientCmdId = onClientCmdId,
+            fixedClientCmdId = fixedClientCmdId,
         ) { result ->
             sending = false
             result
                 .onSuccess {
                     onQueued?.invoke(it.clientCmdId)
-                    if (clearComposerOnSuccess) {
-                        draft = ""
-                        attachments = emptyList()
-                    }
                     wakeChannel.trySend(Unit)
                 }
                 .onFailure {
-                    actionError = describeGatewayError(it)
-                    onFailure?.invoke()
+                    if (onFailure != null) onFailure(it) else actionError = describeGatewayError(it)
                 }
         }
     }
 
-    fun dispatchPromptPayload(
-        text: String,
-        promptAttachments: List<RemoteAttachment>,
-        clearComposer: Boolean,
-        acquireControl: Boolean = false,
-    ) {
-        val trimmed = text.trim()
-        if ((trimmed.isEmpty() && promptAttachments.isEmpty()) ||
-            (mode != ComposerMode.READY && !(acquireControl && canTakeControl)) || composerSending) return
+    fun promptCommand(text: String, picked: List<RemoteAttachment>, acquireControl: Boolean = false) =
+        sendPromptCommand(text, effort, model, permissionMode, picked, permissionModeTouched, acquireControl)
+
+    fun dispatchPromptPayload(queued: QueuedPromptDraft): Boolean {
+        val action = queued.submission ?: return false
+        val acquireControl = action.optBoolean("acquire_control")
+        if (latestMode != ComposerMode.READY && !(acquireControl && latestMode == ComposerMode.TAKE_CONTROL)) return false
+        if (sending || takeoverCommandId != null || queued.hostGeneration != latestGeneration) return false
+        if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         manualInterruptPending = false
-        val promptToSend =
-            trimmed.ifEmpty {
-                "请查看附件：" + promptAttachments.joinToString("、") { it.name }
-            }
-        val optId = "optimistic-${UUID.randomUUID()}"
-        val neededUserRows =
-            nextOptimisticPromptNeeded(
-                pending = pendingPrompts.map { it.neededUserRows },
-                userRowCount = userRowCount,
-            )
-        val savedDraft = if (clearComposer) draft else null
-        val savedAttachments = if (clearComposer) attachments else emptyList()
+        val optId = "optimistic-${queued.clientCmdId}"
+        val neededUserRows = nextOptimisticPromptNeeded(pendingPrompts.map { it.neededUserRows }, userRowCount)
         optimisticPrompts =
-            optimisticPrompts +
-                OptimisticPrompt(id = optId, text = promptToSend, neededUserRows = neededUserRows)
-        if (clearComposer && !acquireControl) {
-            draft = ""
-            attachments = emptyList()
+            optimisticPrompts.filterNot { it.id == optId } +
+                OptimisticPrompt(
+                    id = optId,
+                    text = action.optStringOrEmpty("text"),
+                    neededUserRows = neededUserRows,
+                    createdUnseeded = !seeded,
+                    clientCmdId = queued.clientCmdId,
+                )
+        fun trackTakeover(id: String) {
+            if (acquireControl) {
+                takeoverCommandId = id
+                takeoverGeneration = queued.hostGeneration
+            }
         }
         send(
-            action =
-                sendPromptCommand(
-                    text = promptToSend,
-                    effort = effort,
-                    model = model,
-                    permissionMode = permissionMode,
-                    attachments = promptAttachments,
-                    includePermissionMode = permissionModeTouched,
-                    acquireControl = acquireControl,
-                ),
-            clearComposerOnSuccess = false,
-            onQueued = { id ->
-                optimisticPrompts = optimisticPrompts.map { if (it.id == optId) it.copy(clientCmdId = id) else it }
-                if (acquireControl) {
-                    takeoverCommandId = id
-                    takeoverGeneration = generation
-                }
-            },
-            onFailure = {
-                optimisticPrompts = optimisticPrompts.filterNot { it.id == optId }
-                if (savedDraft != null) {
-                    if (draft.isBlank()) draft = savedDraft
-                    if (attachments.isEmpty() && savedAttachments.isNotEmpty()) {
-                        attachments = savedAttachments
-                    }
+            action = action,
+            targetGeneration = queued.hostGeneration,
+            fixedClientCmdId = queued.clientCmdId,
+            onQueued = ::trackTakeover,
+            onFailure = { failure ->
+                scope.launch {
+                    handlePromptSendFailure(
+                        failure = failure,
+                        gateway = gateway,
+                        controller = controller,
+                        runnerId = runnerId,
+                        hubId = hubId,
+                        mintedClientCmdId = queued.clientCmdId,
+                        wakeChannel = wakeChannel,
+                        onAcceptedOnServer = { cid ->
+                            trackTakeover(cid)
+                            actionError = ""
+                        },
+                        onRollbackAndShowError = { errMsg ->
+                            optimisticPrompts = optimisticPrompts.filterNot { it.id == optId }
+                            val currentQ = promptQueue.current
+                            if (currentQ != null && currentQ.clientCmdId == queued.clientCmdId && currentQ.submission != null) {
+                                val nextId = UUID.randomUUID().toString()
+                                failedQueueIds = failedQueueIds - queued.clientCmdId + nextId
+                                promptQueue.replace(
+                                    currentQ.copy(clientCmdId = nextId, submission = null, sendWhenConnected = false),
+                                )
+                            }
+                            actionError = errMsg
+                        },
+                    )
                 }
             },
         )
+        return true
     }
 
-    LaunchedEffect(commands, takeoverCommandId) {
-        val id = takeoverCommandId ?: return@LaunchedEffect
-        val command = commands.firstOrNull { it.command.optStringOrEmpty("client_cmd_id") == id } ?: return@LaunchedEffect
-        val receipt = command.receipt ?: return@LaunchedEffect
-        takeoverCommandId = null
-        takeoverGeneration = null
-        if (receipt.optStringOrEmpty("status") == "accepted") {
-            draft = ""
-            attachments = emptyList()
+    fun stageComposerPrompt(text: String, picked: List<RemoteAttachment>, clearComposer: Boolean) {
+        if (text.isBlank() && picked.isEmpty()) return
+        if ((latestMode != ComposerMode.READY && !canTakeControl) || composerSending) return
+        if (promptQueue.current != null) {
+            actionError = "请先处理当前待发消息。"
+            return
+        }
+        val epoch = controller.currentSessionEpoch()
+        val staged = QueuedPromptDraft(
+            text = text,
+            attachments = picked,
+            hostGeneration = generation,
+            submission = promptCommand(text, picked, canTakeControl),
+        )
+        promptQueue.replace(staged) {
+            if (epoch != controller.currentSessionEpoch()) return@replace
+            if (clearComposer && draft == text && attachments == picked) clearDraftAndAttachments()
+            if (!dispatchPromptPayload(staged)) {
+                promptQueue.replace(staged.copy(submission = null, sendWhenConnected = false))
+                if (latestMode == ComposerMode.BLOCKED) actionError = "当前会话暂不可发送，消息已保留为待发送。"
+            }
         }
     }
 
-    LaunchedEffect(takeoverCommandId, current.online, generation, render.connected) {
-        val id = takeoverCommandId ?: return@LaunchedEffect
-        val sameGeneration = takeoverGeneration == null || generation == takeoverGeneration
-        if (current.online && render.connected && sameGeneration) {
-            draft = ""
-            attachments = emptyList()
-            takeoverCommandId = null
-            takeoverGeneration = null
-            return@LaunchedEffect
+    fun sendQueuedPrompt(queued: QueuedPromptDraft, confirmedGeneration: String? = null) {
+        if ((mode != ComposerMode.READY && !canTakeControl) || composerSending ||
+            queued.clientCmdId != promptQueue.current?.clientCmdId
+        ) return
+        val generationChanged = queued.hostGeneration != generation
+        if (generationChanged && (confirmedGeneration != generation || commandBinding == null || !seeded)) return
+        val previousSubmission = queued.submission
+        if (!generationChanged && previousSubmission != null && canTakeControl && !previousSubmission.optBoolean("acquire_control")) {
+            actionError = "请先接管会话，再重试此消息。"
+            return
         }
-        if (!current.online || !sameGeneration) {
-            takeoverCommandId = null
-            takeoverGeneration = null
-            return@LaunchedEffect
+        val epoch = controller.currentSessionEpoch()
+        val action = previousSubmission ?: promptCommand(queued.text, queued.attachments, canTakeControl)
+        val prepared = if (generationChanged) {
+            val priorReceipt = commands.firstOrNull { it.command.optStringOrEmpty("client_cmd_id") == queued.clientCmdId }?.receipt
+            if (priorReceipt?.optStringOrEmpty("status") == "accepted") return
+            queued.copy(
+                hostGeneration = generation,
+                clientCmdId = UUID.randomUUID().toString(),
+                submission = JSONObject(action, action.keys().asSequence().toList().toTypedArray())
+                    .put("acquire_control", canTakeControl),
+                sendWhenConnected = false,
+            )
+        } else {
+            queued.copy(submission = action)
         }
-        delay(30_000L)
-        if (takeoverCommandId == id) {
-            takeoverCommandId = null
-            takeoverGeneration = null
-            actionError = "接管会话超时，请重试。"
+        failedQueueIds = failedQueueIds - queued.clientCmdId - prepared.clientCmdId
+        promptQueue.replace(prepared) {
+            if (epoch == controller.currentSessionEpoch() && !dispatchPromptPayload(prepared)) {
+                promptQueue.replace(prepared.copy(submission = null, sendWhenConnected = false))
+            }
         }
     }
+
+    RemoteTakeoverLifecycleEffect(
+        commands = commands,
+        takeoverCommandId = takeoverCommandId,
+        takeoverGeneration = takeoverGeneration,
+        hostOnline = current.online,
+        generation = generation,
+        connected = render.connected,
+        onResetTakeover = {
+            takeoverCommandId = null
+            takeoverGeneration = null
+        },
+        onTimeoutError = { actionError = it },
+    )
 
     LaunchedEffect(questions) {
         if (submittingQuestionIds.isNotEmpty()) {
@@ -456,77 +508,22 @@ internal fun RemoteScreen(
         }
     }
 
-    fun queueCurrentDraft() {
-        val totalBefore = queuedPrompt?.attachments.orEmpty().size + attachments.size
-        val next = mergeQueuedPrompt(queuedPrompt, draft, attachments) ?: return
-        val dropped = totalBefore - next.attachments.size
-        controller.setQueuedPromptFor(sessionKey, next)
-        draft = ""
-        attachments = emptyList()
-        if (dropped > 0) attachmentNotice = "有 $dropped 个附件超出总大小或数量上限，未加入队列"
-    }
-
-    // Dispatch seeded initial prompt only after control channel is connected and composer is ready.
-    LaunchedEffect(pendingSeedPrompt, render.connected, mode, sending) {
-        val promptAction = pendingSeedPrompt ?: return@LaunchedEffect
-        if (render.connected && mode == ComposerMode.READY && !sending) {
-            pendingSeedPrompt = null
-            val text = promptAction.optStringOrEmpty("text").trim()
-            val optId = if (text.isNotEmpty()) "optimistic-${UUID.randomUUID()}" else null
-            if (optId != null) {
-                val needed =
-                    nextOptimisticPromptNeeded(
-                        pending = pendingPrompts.map { it.neededUserRows },
-                        userRowCount = userRowCount,
-                    )
-                optimisticPrompts = optimisticPrompts + OptimisticPrompt(id = optId, text = text, neededUserRows = needed)
-            }
-            send(
-                action = promptAction,
-                onQueued = { id ->
-                    if (optId != null) {
-                        optimisticPrompts = optimisticPrompts.map { if (it.id == optId) it.copy(clientCmdId = id) else it }
-                    }
-                },
-                onFailure = {
-                    if (optId != null) optimisticPrompts = optimisticPrompts.filterNot { it.id == optId }
-                },
-            )
-        }
-    }
-
-    // Auto-dispatch queued prompt once an active turn finishes normally (never after manual interrupt or error)
-    LaunchedEffect(mode, sending, queuedPrompt, turnFailure, manualInterruptPending) {
-        if (mode == ComposerMode.BUSY) {
-            wasBusy = true
-            return@LaunchedEffect
-        }
-        val pendingQueue = queuedPrompt
-        if (
-            pendingQueue != null &&
-            shouldAutoDispatchQueue(
-                wasBusy = wasBusy,
-                mode = mode,
-                sending = sending,
-                manualInterruptPending = manualInterruptPending,
-                hasTurnFailure = turnFailure != null && !turnFailure.retrying,
-            )
-        ) {
-            controller.setQueuedPromptFor(sessionKey, null)
-            wasBusy = false
-            dispatchPromptPayload(pendingQueue.text, pendingQueue.attachments, clearComposer = false)
-        } else if (mode == ComposerMode.READY && !sending) {
-            wasBusy = false
-            if (manualInterruptPending) manualInterruptPending = false
-        }
-    }
+    RemoteQueuedAutoDispatchEffect(
+        mode = mode,
+        sending = composerSending,
+        queuedPrompt = queuedPrompt,
+        generation = generation,
+        turnFailure = turnFailure,
+        manualInterruptPending = manualInterruptPending,
+        wasBusy = wasBusy,
+        onUpdateWasBusy = { wasBusy = it },
+        onClearManualInterrupt = { manualInterruptPending = false },
+        onConsumeAndDispatch = { sendQueuedPrompt(it) },
+    )
 
     val canReconnect =
-        current.online &&
-            !liveBinding.controlConnected &&
-            !releasingControl &&
-            liveBinding.providerSessionId.isNotBlank() &&
-            liveBinding.workspacePath.isNotBlank()
+        current.online && !liveBinding.controlConnected && !releasingControl &&
+            !isReadOnlyExternal && liveBinding.providerSessionId.isNotBlank() && liveBinding.workspacePath.isNotBlank()
 
     val reconnectNow: () -> Unit = {
         if (canReconnect && !reconnecting) {
@@ -536,252 +533,264 @@ internal fun RemoteScreen(
                 runnerId = runnerId,
                 hubSessionId = hubId,
                 hostGeneration = generation.ifBlank { null },
-                action =
-                    connectCommand(
-                        mode = if (codexSession) ConnectMode.TAKE_CONTROL else ConnectMode.RESUME,
-                        workspacePath = liveBinding.workspacePath,
-                        providerSessionId = liveBinding.providerSessionId,
-                        model = model,
-                        permissionMode = permissionMode,
-                        sandbox = if (permissionMode == PermissionMode.PLAN) SandboxMode.READ_ONLY else SandboxMode.WORKSPACE_WRITE,
-                    ),
+                action = connectCommand(
+                    mode = if (codexSession) ConnectMode.TAKE_CONTROL else ConnectMode.RESUME,
+                    workspacePath = liveBinding.workspacePath,
+                    providerSessionId = liveBinding.providerSessionId,
+                    model = model,
+                    permissionMode = permissionMode,
+                    sandbox = if (permissionMode == PermissionMode.PLAN) SandboxMode.READ_ONLY else SandboxMode.WORKSPACE_WRITE,
+                ),
             ) { res ->
                 reconnecting = false
-                res
-                    .onSuccess {
-                        scope.launch { controller.refresh() }
-                        wakeChannel.trySend(Unit)
-                    }
+                res.onSuccess { scope.launch { controller.refresh() }; wakeChannel.trySend(Unit) }
                     .onFailure { actionError = describeGatewayError(it) }
             }
         }
     }
 
-    fun attachPicked(uris: List<android.net.Uri>) {
+    LaunchedEffect(seeded, canReconnect, codexSession, generation, reconnecting) {
+        val key = "$hubId|$generation"
+        if (shouldAutoReconnectSession(seeded, canReconnect, codexSession, reconnecting, autoReconnectKey, key)) {
+            autoReconnectKey = key
+            reconnectNow()
+        }
+    }
+
+    RemoteAutoPreviewEffect(
+        seeded = seeded,
+        hostOnline = current.online,
+        generation = generation,
+        canPreviewSession = canPreviewSession,
+        codexSession = codexSession,
+        isReadOnlyExternal = isReadOnlyExternal,
+        canReconnect = canReconnect,
+        liveBinding = liveBinding,
+        isHistoryEmpty = { eventsFlow.value.isEmpty() },
+        commands = commands,
+        runnerId = runnerId,
+        hubId = hubId,
+        previewAttemptKey = previewAttemptKey,
+        onUpdatePreviewAttemptKey = { previewAttemptKey = it },
+        controller = controller,
+        wakeChannel = wakeChannel,
+    )
+
+    fun attachPicked(uris: List<Uri>) {
         if (uris.isEmpty() || attaching) return
         attaching = true
         scope.launch {
             try {
-                val (ready, notice) =
-                    readPickedAttachments(
-                        context = context,
-                        uris = uris,
-                        existingCount = attachments.size,
-                        existingAttachments = attachments,
-                    )
-                var dropped = 0
-                if (ready.isNotEmpty()) {
-                    val merged = mergeAttachmentsWithinBudget(attachments, ready)
-                    attachments = merged.attachments
-                    dropped = merged.droppedCount
-                }
-                attachmentNotice =
-                    notice ?: if (dropped > 0) "有 $dropped 个附件超出总大小或数量上限，未加入" else null
+                val outcome = mergePickedAttachments(context, uris, attachments)
+                attachments = outcome.attachments
+                attachmentNotice = outcome.notice
             } finally {
                 attaching = false
             }
         }
     }
 
-    val sessionIdDisplay = liveBinding.providerSessionId.ifBlank { hubId }
+    val titleText =
+        sanitizeSessionTitle(liveBinding.title)
+            .ifBlank { sanitizeSessionTitle(candidate?.title) }
+            .ifBlank { workspaceLabel(liveBinding.workspacePath) }
+            .ifBlank { "会话" }
 
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Column(Modifier.widthIn(max = 920.dp).fillMaxSize()) {
-            RemoteSessionTopBar(
-                titleText =
-                    sanitizeSessionTitle(liveBinding.title)
-                        .ifBlank { sanitizeSessionTitle(candidate?.title) }
-                        .ifBlank { workspaceLabel(liveBinding.workspacePath) }
-                        .ifBlank { "会话" },
-                deviceTitle = deviceLabel(runnerId, host?.hello?.deviceName),
-                runtimeLabel = runtimeLabel,
-                engine = engine,
-                hostOnline = current.online,
-                controlConnected = liveBinding.controlConnected,
-                state = state,
-                actionsEnabled = render.connected && !composerSending,
-                sessionIdDisplay = sessionIdDisplay,
-                hasUsage = usage != null,
-                showUsage = showUsage,
-                showQuickKeys = showQuickKeys,
-                onBack = onBack,
-                onToggleUsage = { showUsage = !showUsage },
-                onToggleQuickKeys = { showQuickKeys = !showQuickKeys },
-                onOpenSettings = { showSettingsSheet = true },
+    RemoteSessionLayout(
+        prefs = prefs,
+        turnLive = turnLive,
+        waiting = state.waiting,
+        titleText = titleText,
+        deviceTitle = deviceLabel(runnerId, host?.hello?.deviceName),
+        runtimeLabel = runtimeLabel,
+        engine = engine,
+        reportedProvider = reportedProvider,
+        providerKnown = providerKnown,
+        readOnlyExternal = isReadOnlyExternal,
+        codexSession = codexSession,
+        hostOnline = current.online,
+        controlConnected = effectiveControlConnected,
+        state = state,
+        render = render,
+        mode = mode,
+        composerSending = composerSending,
+        sending = sending,
+        interrupting = manualInterruptPending,
+        reconnecting = reconnecting,
+        takeoverActive = takeoverCommandId != null,
+        releasingControl = releasingControl,
+        canReconnect = canReconnect,
+        canRelease = codexSession && render.connected && !turnLive && !state.waiting && liveBinding.currentTurnId == null,
+        canReleaseInMenu = current.online && render.connected && !releasingControl && !turnLive && !state.waiting && liveBinding.currentTurnId == null && (codexSession || host?.sessionRelease == true),
+        canDetach = current.online && host?.sessionRelease == true && !releasingControl && !turnLive && !state.waiting && liveBinding.currentTurnId == null,
+        sessionIdDisplay = liveBinding.providerSessionId.ifBlank { hubId },
+        usage = usage,
+        showUsage = showUsage,
+        showQuickKeys = showQuickKeys,
+        showFindBar = showFindBar,
+        findQuery = findQuery,
+        findMatchCount = findRowMatches.size,
+        findMatchIndex = findMatchIndex,
+        otherAttention = otherAttention,
+        bannerError = actionError.ifBlank { seedError },
+        turnFailure = turnFailure,
+        dismissedFailure = dismissedFailure,
+        approvals = approvals,
+        questions = questions,
+        submittingQuestionIds = submittingQuestionIds,
+        seeded = seeded,
+        seedError = seedError,
+        transcriptScroll = transcriptScroll,
+        blocksState = liveBlocksState,
+        flattenedState = liveFlattenedState,
+        pendingPrompts = pendingPrompts,
+        isWaitingFirstAssistant = isWaitingFirstAssistant,
+        queuedBubble = buildInlineQueuedBubble(queuedPrompt, queueRecoveryGeneration, failedQueueIds, mode),
+        queueRecoveryGeneration = queueRecoveryGeneration,
+        attachments = attachments,
+        attachmentNotice = attachmentNotice,
+        draft = draft,
+        effort = effort,
+        modelOptions = modelOptions,
+        model = model,
+        modelSwitchable = !isReadOnlyExternal && current.online,
+        permissionMode = permissionMode,
+        showSettingsSheet = showSettingsSheet,
+        onBack = onBack,
+        onSwitchSession = onSwitchSession,
+        onToggleUsage = { showUsage = !showUsage },
+        onToggleQuickKeys = { showQuickKeys = !showQuickKeys },
+        onOpenFind = { showFindBar = true },
+        onFindQueryChange = {
+            findQuery = it
+            findMatchIndex = 0
+        },
+        onFindPrev = {
+            if (findRowMatches.isNotEmpty()) {
+                findMatchIndex = (findMatchIndex - 1 + findRowMatches.size) % findRowMatches.size
+                transcriptScroll.pauseFollowing()
+                scope.launch { transcriptScroll.listState.animateScrollToItem(findRowMatches[findMatchIndex]) }
+            }
+        },
+        onFindNext = {
+            if (findRowMatches.isNotEmpty()) {
+                findMatchIndex = (findMatchIndex + 1) % findRowMatches.size
+                transcriptScroll.pauseFollowing()
+                scope.launch { transcriptScroll.listState.animateScrollToItem(findRowMatches[findMatchIndex]) }
+            }
+        },
+        onCloseFind = {
+            showFindBar = false
+            findQuery = ""
+            findMatchIndex = 0
+        },
+        onOpenSettings = { showSettingsSheet = true },
+        onAcquire = reconnectNow,
+        onRelease = {
+            autoReconnectKey = "$hubId|$generation"
+            send(releaseControlCommand())
+        },
+        onDetach = {
+            autoReconnectKey = "$hubId|$generation"
+            send(
+                action = detachSessionCommand(),
+                onQueued = {
+                    scope.launch { controller.refresh() }
+                    onBack()
+                },
             )
-
-            CrossDeviceAttentionBanner(
-                otherAttention = otherAttention,
-                onSwitchSession = onSwitchSession,
-            )
-
-            SessionControlStrip(
-                releasing = releasingControl,
-                canAcquire = canReconnect,
-                canRelease = codexSession && render.connected && !turnLive && !state.waiting && liveBinding.currentTurnId == null,
-                acquiring = reconnecting,
-                busy = composerSending,
-                onAcquire = reconnectNow,
-                onRelease = { send(JSONObject().put("action", "release_control")) },
-            )
-
-            val banner = actionError.ifBlank { seedError }
-            if (banner.isNotBlank()) {
-                OrcaInlineError(
-                    banner,
-                    Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xs),
+        },
+        onDismissError = {
+            actionError = ""
+            seedError = ""
+        },
+        onDismissFailure = { dismissedFailure = it },
+        onResolveApproval = { approval, approved ->
+            if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            send(resolveApprovalCommand(approval.approvalId, approved), targetGeneration = approval.hostGeneration)
+        },
+        onAnswerQuestion = { question, answer ->
+            if (!sending && question.questionId !in submittingQuestionIds) {
+                submittingQuestionIds = submittingQuestionIds + question.questionId
+                send(
+                    answerQuestionCommand(question.questionId, answer),
+                    targetGeneration = question.hostGeneration,
+                    onFailure = {
+                        submittingQuestionIds = submittingQuestionIds - question.questionId
+                        actionError = describeGatewayError(it)
+                    },
                 )
             }
-
-            if (showUsage && usage != null) {
-                ContextCapacityStrip(
-                    usage = usage,
-                    modifier = Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xxs),
-                )
-            }
-
-            if (turnFailure != null && !turnFailure.retrying && turnFailure.message != dismissedFailure) {
-                TurnFailureCard(
-                    failure = turnFailure,
-                    onDismiss = { dismissedFailure = turnFailure.message },
-                    modifier = Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xs),
-                )
-            }
-
-            RemoteInterventionRail(
-                approvals = approvals,
-                questions = questions,
-                enabled = render.connected && !sending,
-                submittingQuestionIds = submittingQuestionIds,
-                onResolveApproval = { approval, approved ->
-                    send(
-                        resolveApprovalCommand(approval.approvalId, approved),
-                        targetGeneration = approval.hostGeneration,
-                    )
-                },
-                onAnswerQuestion = { question, answer ->
-                    if (!sending && question.questionId !in submittingQuestionIds) {
-                        submittingQuestionIds = submittingQuestionIds + question.questionId
-                        send(
-                            answerQuestionCommand(question.questionId, answer),
-                            targetGeneration = question.hostGeneration,
-                            onFailure = { submittingQuestionIds = submittingQuestionIds - question.questionId },
-                        )
-                    }
-                },
-            )
-
-            // Transcript area + floating scroll-to-bottom button
-            RemoteTranscriptArea(
-                modifier = Modifier.weight(1f),
-                seeded = seeded,
-                seedError = seedError,
-                listState = listState,
-                blocks = blocks,
-                connected = render.connected,
-                canReconnect = canReconnect,
-                onReconnect = reconnectNow,
-                onQuickPrompt = { prompt ->
-                    if (mode == ComposerMode.READY) {
-                        dispatchPromptPayload(prompt, emptyList(), clearComposer = true)
-                    } else {
-                        draft = prompt
-                    }
-                },
-                runtimeLabel = runtimeLabel,
-                isWaitingFirstAssistant = isWaitingFirstAssistant,
-                canScrollDown = canScrollDown,
-            )
-
-            RemoteBottomConsoleDock(
-                render = render,
-                mode = mode,
-                sending = composerSending,
-                canInterrupt = !sending,
-                hostOnline = current.online,
-                showQuickKeys = showQuickKeys,
-                queuedPrompt = queuedPrompt,
-                onEditQueue = { currentQueue ->
+        },
+        onEditQueue = { currentQueue ->
+            if (!composerSending && currentQueue.submission == null) {
+                failedQueueIds = failedQueueIds - currentQueue.clientCmdId
+                promptQueue.replace(null) {
                     draft = if (draft.isBlank()) currentQueue.text else "${currentQueue.text}\n\n$draft"
                     val merged = mergeAttachmentsWithinBudget(currentQueue.attachments, attachments)
                     attachments = merged.attachments
-                    if (merged.droppedCount > 0) {
-                        attachmentNotice = "有 ${merged.droppedCount} 个附件超出总大小或数量上限，未合并"
-                    }
-                    controller.setQueuedPromptFor(sessionKey, null)
-                },
-                onCancelQueue = { controller.setQueuedPromptFor(sessionKey, null) },
-                onSendQueueNow = { currentQueue ->
-                    controller.setQueuedPromptFor(sessionKey, null)
-                    dispatchPromptPayload(
-                        currentQueue.text,
-                        currentQueue.attachments,
-                        clearComposer = false,
-                    )
-                },
-                attachments = attachments,
-                onRemoveAttachment = { attachments = attachments - it },
-                attachmentNotice = attachmentNotice,
-                draft = draft,
-                onDraftChange = { draft = it },
-                effort = effort,
-                onEffortChange = { effort = it },
-                onSend = { dispatchPromptPayload(draft, attachments, clearComposer = true, acquireControl = canTakeControl) },
-                onQueue = { queueCurrentDraft() },
-                onAttach = { attachPicked(it) },
-                onAttachmentError = { attachmentNotice = it },
-                onInterrupt = { manualInterruptPending = true; send(JSONObject().put("action", "interrupt")) },
-                onKey = { key ->
-                    when (key) {
-                        "Esc" -> draft = ""
-                        "Tab" -> draft = "$draft  "
-                        "Ctrl+C" -> {
-                            manualInterruptPending = true
-                            send(JSONObject().put("action", "interrupt"))
-                        }
-                    }
-                },
-                onMacro = { macro ->
-                    if (mode == ComposerMode.READY) {
-                        dispatchPromptPayload(macro, emptyList(), clearComposer = false)
-                    } else {
-                        draft = macro
-                    }
-                },
-            )
-
-            if (showSettingsSheet) {
-                SessionSettingsSheet(
-                    modelOptions = modelOptions,
-                    model = model,
-                    onModelChange = { nextModel ->
-                        model = nextModel
-                        modelExplicitlyCleared = nextModel.isEmpty()
-                    },
-                    effort = effort,
-                    onEffortChange = { effort = it },
-                    permissionMode = permissionMode,
-                    onPermissionModeChange = { nextPerm ->
-                        permissionMode = nextPerm
-                        permissionModeTouched = true
-                    },
-                    sessionIdText = sessionIdDisplay,
-                    enabled = render.connected && !sending,
-                    onRefreshModels = {
-                        scope.launch { controller.loadRunnerHello(runnerId, force = true) }
-                    },
-                    onDismiss = { showSettingsSheet = false },
-                )
+                    if (merged.droppedCount > 0) attachmentNotice = "有 ${merged.droppedCount} 个附件超出总大小或数量上限，未合并"
+                }
             }
-        }
-    }
+        },
+        onCancelQueue = {
+            if (!composerSending) {
+                queuedPrompt?.let { failedQueueIds = failedQueueIds - it.clientCmdId }
+                promptQueue.replace(null)
+            }
+        },
+        onSendQueueNow = { sendQueuedPrompt(it, queueRecoveryGeneration) },
+        onRemoveAttachment = { attachments = attachments - it },
+        onDraftChange = { draft = it },
+        onEffortChange = { effort = it },
+        onSend = { stageComposerPrompt(draft, attachments, clearComposer = true) },
+        onQueue = {
+            val previous = queuedPrompt
+            if (previous?.submission != null || (previous != null && previous.hostGeneration != generation)) {
+                actionError = "请先处理当前待发消息。"
+            } else if (generation.isNotBlank()) {
+                val text = draft
+                val picked = attachments
+                val totalBefore = previous?.attachments.orEmpty().size + picked.size
+                val next = mergeQueuedPrompt(previous, text, picked)
+                if (next != null && next !== previous) {
+                    val dropped = totalBefore - next.attachments.size
+                    promptQueue.replace(next.copy(hostGeneration = generation)) {
+                        if (draft == text && attachments == picked) clearDraftAndAttachments()
+                        if (dropped > 0) attachmentNotice = "有 $dropped 个附件超出总大小或数量上限，未加入队列"
+                    }
+                }
+            }
+        },
+        onAttach = { attachPicked(it) },
+        onAttachmentError = { attachmentNotice = it },
+        onInterrupt = {
+            manualInterruptPending = true
+            send(JSONObject().put("action", "interrupt"), onFailure = { manualInterruptPending = false; actionError = describeGatewayError(it) })
+        },
+        onKey = { key ->
+            when (key) {
+                "Esc" -> draft = ""
+                "Tab" -> draft = "$draft  "
+                "Ctrl+C" -> {
+                    manualInterruptPending = true
+                    send(JSONObject().put("action", "interrupt"), onFailure = { manualInterruptPending = false; actionError = describeGatewayError(it) })
+                }
+            }
+        },
+        onMacro = { macro ->
+            if (mode == ComposerMode.READY) stageComposerPrompt(macro, emptyList(), clearComposer = false)
+            else draft = macro
+        },
+        onModelChange = { nextModel ->
+            model = nextModel
+            modelExplicitlyCleared = nextModel.isEmpty()
+        },
+        onPermissionModeChange = { nextPerm ->
+            permissionMode = nextPerm
+            permissionModeTouched = true
+        },
+        onRefreshModels = { scope.launch { controller.loadRunnerHello(runnerId, force = true) } },
+        onDismissSettings = { showSettingsSheet = false },
+    )
 }

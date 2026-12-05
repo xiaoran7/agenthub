@@ -1,16 +1,19 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { AccountGate } from "../components/AccountGate";
 import {
+  AuthBootstrapErrorScreen,
+  ConsoleErrorBoundary,
+  loadRemoteConsoleModule,
+} from "../components/ConsoleEntryGuard";
+import {
+  accountErrorMessage,
   currentAccount,
   logoutAccount,
   type AccountView,
 } from "../lib/account";
+import { clearUsageSummaryCache } from "../lib/remote-insights-client";
 
-const RemoteConsole = lazy(() =>
-  import("../components/RemoteConsole").then((m) => ({
-    default: m.RemoteConsole,
-  })),
-);
+const RemoteConsole = lazy(loadRemoteConsoleModule);
 
 function LoadingScreen() {
   return (
@@ -29,13 +32,45 @@ export default function RemotePage() {
   const [account, setAccount] = useState<AccountView | null | undefined>(
     undefined,
   );
-  const requireLogin = useCallback(() => setAccount(null), []);
+  const [bootstrapError, setBootstrapError] = useState<string | undefined>(
+    undefined,
+  );
+  const [authNotice, setAuthNotice] = useState<string | undefined>(undefined);
 
-  useEffect(() => {
+  const probeAccount = useCallback(() => {
+    setBootstrapError(undefined);
+    setAccount(undefined);
     void currentAccount()
       .then((next) => setAccount(next ?? null))
-      .catch(() => setAccount(null));
+      .catch((err) => {
+        setBootstrapError(accountErrorMessage(err));
+      });
   }, []);
+
+  useEffect(() => {
+    probeAccount();
+  }, [probeAccount]);
+
+  const requireLogin = useCallback(() => {
+    clearUsageSummaryCache();
+    setAuthNotice(
+      "登录状态未生效或已过期，请检查浏览器 Cookie 设置后重新登录。",
+    );
+    setAccount(null);
+  }, []);
+
+  if (bootstrapError !== undefined) {
+    return (
+      <AuthBootstrapErrorScreen
+        message={bootstrapError}
+        onRetry={probeAccount}
+        onGoToLogin={() => {
+          setBootstrapError(undefined);
+          setAccount(null);
+        }}
+      />
+    );
+  }
 
   if (account === undefined) {
     return <LoadingScreen />;
@@ -44,7 +79,9 @@ export default function RemotePage() {
   if (account === null) {
     return (
       <AccountGate
+        notice={authNotice}
         onAuthenticated={(authenticated) => {
+          setAuthNotice(undefined);
           setAccount(authenticated);
         }}
       />
@@ -52,18 +89,26 @@ export default function RemotePage() {
   }
 
   return (
-    <Suspense fallback={<LoadingScreen />}>
-      <RemoteConsole
-        account={account}
-        onAccountUpdated={setAccount}
-        onAuthenticationRequired={requireLogin}
-        onLoggedOut={() => setAccount(null)}
-        onLogout={() => {
-          void logoutAccount().finally(() => {
+    <ConsoleErrorBoundary onRetryLogin={requireLogin}>
+      <Suspense fallback={<LoadingScreen />}>
+        <RemoteConsole
+          account={account}
+          onAccountUpdated={setAccount}
+          onAuthenticationRequired={requireLogin}
+          onLoggedOut={() => {
+            clearUsageSummaryCache();
+            setAuthNotice(undefined);
             setAccount(null);
-          });
-        }}
-      />
-    </Suspense>
+          }}
+          onLogout={() => {
+            clearUsageSummaryCache();
+            void logoutAccount().finally(() => {
+              setAuthNotice(undefined);
+              setAccount(null);
+            });
+          }}
+        />
+      </Suspense>
+    </ConsoleErrorBoundary>
   );
 }

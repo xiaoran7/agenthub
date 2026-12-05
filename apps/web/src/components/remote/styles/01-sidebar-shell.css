@@ -527,6 +527,27 @@
   background: var(--cds-alpha-1, var(--remote-hover)) !important;
   border-color: transparent !important;
 }
+.remote-popover-item:focus-visible {
+  outline: 2px solid var(--cds-clay, #d97757) !important;
+  outline-offset: -2px !important;
+}
+.remote-agent-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--cds-text-muted, var(--remote-muted));
+}
+.remote-agent-icon-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+[data-theme="dark"] .remote-agent-icon-img.mono,
+:root[data-theme="dark"] .remote-agent-icon-img.mono {
+  filter: invert(1);
+}
 .remote-popover-item.selected {
   background: var(--cds-clay-soft, rgba(217, 119, 87, 0.08)) !important;
   border-color: rgba(217, 119, 87, 0.2) !important;

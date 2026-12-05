@@ -311,16 +311,18 @@ fn desktop_entrypoints_are_their_own_agent() {
     fs::write(
         &file,
         format!(
-            "{}\n{}\n",
-            line("claude-desktop-3p", "m1"),
-            line("sdk-cli", "m2")
+            "{}\n{}\n{}\n",
+            line("claude-desktop", "m1"),
+            line("claude-desktop-3p", "m2"),
+            line("sdk-cli", "m3")
         ),
     )
     .unwrap();
     let calls = read_transcript(&file).unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert_eq!(calls[0].agent, "claude_desktop");
     assert_eq!(calls[1].agent, "claude_code");
+    assert_eq!(calls[2].agent, "claude_code");
     fs::remove_dir_all(dir).ok();
 }
 
@@ -443,7 +445,7 @@ fn a_codex_rollout_is_read_once_and_reread_when_it_grows() {
         .unwrap()
         .codex
         .get(&file)
-        .map(|(_, recs)| recs.iter().map(LedgerRecord::total_tokens).sum())
+        .map(|(_, history)| history.calls.iter().map(LedgerRecord::total_tokens).sum())
         .expect("the walk kept the rollout it read");
     assert_eq!(kept_sum, 410);
 
@@ -463,6 +465,67 @@ fn a_codex_rollout_is_read_once_and_reread_when_it_grows() {
         .map(LedgerRecord::total_tokens)
         .sum();
     assert_eq!(grown_sum, 910);
+    fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn a_growing_codex_rollout_preserves_call_identity_and_reloads_after_rewrite() {
+    use std::io::Write as _;
+
+    let _lock = TEST_MUTEX.lock().unwrap();
+    let home = tempdir();
+    let sessions = home.join(".codex").join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("rollout-2026-12-01T10-00-00-session.jsonl");
+    let header = r#"{"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id":"session","model":"gpt-5.6-sol"}}"#;
+    let usage = |id: &str, input: u64, second: u8| {
+        format!(
+            r#"{{"timestamp":"2026-12-01T10:00:{second:02}Z","type":"token_usage_record","payload":{{"response_id":"{id}","usage":{{"input_tokens":{input},"output_tokens":10}}}}}}"#
+        )
+    };
+    let append = |text: &str| {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap()
+    };
+    let call_totals = || {
+        codex_calls(&home, &HashMap::new())
+            .0
+            .iter()
+            .map(LedgerRecord::total_tokens)
+            .collect::<Vec<_>>()
+    };
+
+    fs::write(&file, format!("{header}\n{}\n", usage("first", 400, 1))).unwrap();
+    assert_eq!(call_totals(), vec![410]);
+    append(&format!(
+        "{}\n{}\n",
+        usage("first", 400, 2),
+        usage("second", 500, 3)
+    ));
+    assert_eq!(call_totals(), vec![510, 410]);
+
+    let third = usage("third", 600, 4);
+    let split = third.len() - 5;
+    append(&third[..split]);
+    assert_eq!(call_totals(), vec![510, 410]);
+    append(&third[split..]);
+    append("\n");
+    assert_eq!(call_totals(), vec![610, 510, 410]);
+
+    fs::write(
+        &file,
+        format!(
+            "{header}\n{}\n{}\n",
+            " ".repeat(2_048),
+            usage("replacement", 150, 5)
+        ),
+    )
+    .unwrap();
+    assert_eq!(call_totals(), vec![160]);
     fs::remove_dir_all(&home).ok();
 }
 
@@ -834,4 +897,96 @@ fn dirty_db_removals_prevent_cold_resurrection_and_retry_on_walk() {
 
     forget_transcripts();
     fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn codex_compacted_drift_does_not_double_count_token_usage_record_and_token_count() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    forget_transcripts();
+    let home = tempdir();
+    let sessions = home
+        .join(".codex")
+        .join("sessions")
+        .join("2026")
+        .join("11")
+        .join("30");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("rollout-2026-11-30T05-10-00-01a22787-drift.jsonl");
+    // Mirrors real post-compaction Codex rollout where thread_token_usage (19,619,189)
+    // drifts ahead of event_msg.token_count.total_token_usage (19,388,560) by 230,629,
+    // while last_token_usage repeats the exact same call 1.3s later.
+    let lines = [
+        r#"{"timestamp":"2026-11-30T05:10:00.000Z","type":"session_meta","payload":{"id":"01a22787-drift","cwd":"/repo"}}"#,
+        r#"{"timestamp":"2026-11-30T05:10:01.000Z","type":"turn_context","payload":{"model":"cloud/workbuddy/deepseek-v4.1-flash"}}"#,
+        r#"{"timestamp":"2026-11-30T05:10:51.837Z","type":"token_usage_record","payload":{"response_id":"resp-1","usage":{"input_tokens":92825,"cached_input_tokens":92544,"cache_write_input_tokens":0,"output_tokens":225},"thread_token_usage":{"input_tokens":19619189,"cached_input_tokens":18760064,"output_tokens":58579}}}"#,
+        r#"{"timestamp":"2026-11-30T05:10:53.205Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":19388560,"cached_input_tokens":18760064,"output_tokens":55348},"last_token_usage":{"input_tokens":92825,"cached_input_tokens":92544,"cache_write_input_tokens":0,"output_tokens":225}}}}"#,
+        r#"{"timestamp":"2026-11-30T05:11:06.428Z","type":"token_usage_record","payload":{"response_id":"resp-2","usage":{"input_tokens":95673,"cached_input_tokens":92928,"cache_write_input_tokens":0,"output_tokens":247},"thread_token_usage":{"input_tokens":19714862,"cached_input_tokens":18852992,"output_tokens":58826}}}"#,
+        r#"{"timestamp":"2026-11-30T05:11:07.642Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":19484233,"cached_input_tokens":18852992,"output_tokens":55595},"last_token_usage":{"input_tokens":95673,"cached_input_tokens":92928,"cache_write_input_tokens":0,"output_tokens":247}}}}"#,
+    ];
+    fs::write(&file, lines.join("\n")).unwrap();
+
+    let (calls, _) = codex_calls(&home, &HashMap::new());
+    assert_eq!(
+        calls.len(),
+        2,
+        "paired token_count mirrors must never double-count"
+    );
+    // `codex_calls` returns newest-first.
+    assert_eq!(calls[0].model.as_ref(), "workbuddy/deepseek-v4.1-flash");
+    assert_eq!(calls[0].input, 2_745);
+    assert_eq!(calls[0].cache_read, 92_928);
+    assert_eq!(calls[0].output, 247);
+    assert_eq!(calls[1].input, 281);
+    assert_eq!(calls[1].cache_read, 92_544);
+    assert_eq!(calls[1].output, 225);
+
+    // Session-list rollout summary must also count exactly 2 turns, not 4.
+    let sum = crate::collectors::codex_rollout::read_codex_rollout_summary_cached(&file)
+        .expect("rollout summary");
+    assert_eq!(sum.request_count, 2);
+    assert_eq!(sum.input_tokens, 281 + 2_745);
+    assert_eq!(sum.completion_tokens, 225 + 247);
+    assert_eq!(sum.cache_read_tokens, 92_544 + 92_928);
+
+    forget_transcripts();
+    fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn rates_align_with_magpie_catalog_and_tiers() {
+    assert_eq!(rates("gemini-4-neon-xhigh"), (3.0, 15.0, 0.15));
+    assert_eq!(rates("gemini-4-argon"), (2.0, 10.0, 0.1));
+    assert_eq!(rates("gemini-4-hydrogen-xhigh"), (1.5, 7.5, 0.075));
+    assert_eq!(rates("gemini-2.5-flash"), (0.25, 1.5, 0.025));
+    assert_eq!(rates("gpt-4o-mini"), (0.15, 0.6, 0.075));
+    assert_eq!(
+        rates("cloud/workbuddy/deepseek-v4.1-flash"),
+        (0.15, 0.6, 0.003)
+    );
+    assert_eq!(rates("deepseek-v4-pro"), (0.66, 1.98, 0.022));
+    assert_eq!(rates("gpt-6.2-astra"), (8.0, 40.0, 0.4));
+    assert_eq!(rates("group/codex-astra-fast"), (8.0, 40.0, 0.4));
+    assert_eq!(rates("gpt-6-astra"), (10.0, 50.0, 1.0));
+    assert_eq!(rates("gpt-6.2-sol"), (2.0, 10.0, 0.1));
+    assert_eq!(rates("group/codex-business-fast"), (2.0, 10.0, 0.1));
+    assert_eq!(rates("codearts/kimi-k3.1-pro"), (2.0, 10.0, 0.2));
+    assert_eq!(rates("claude-opus-4-6"), (5.0, 25.0, 0.5));
+    assert_eq!(rates("claude-opus-5-5"), (4.0, 20.0, 0.2));
+
+    // Verify >272k context tier doubles input/cache and 1.5x output for gpt-6.2-astra.
+    let base_cost = calc_cost_split("gpt-6.2-astra", 100_000, 10_000, 100_000, 0);
+    assert!((base_cost - (0.8 + 0.4 + 0.04)).abs() < 1e-9);
+    let tiered_cost = calc_cost_split("gpt-6.2-astra", 100_000, 10_000, 200_000, 0);
+    assert!((tiered_cost - (1.6 + 0.6 + 0.16)).abs() < 1e-9);
+
+    // Verify cache_write bills at cache_write rate (1.25x for Claude) rather than raw input rate.
+    let cw_cost = calc_cost_split("claude-sonnet-4-6", 0, 0, 0, 1_000_000);
+    assert!((cw_cost - 3.75).abs() < 1e-9);
+
+    // Models with cache_write == 0 in Magpie must NOT fallback to billing cache_write at input rate.
+    assert_eq!(calc_cost_split("deepseek-v4-pro", 0, 0, 0, 1_000_000), 0.0);
+
+    // Provider/proxy prefixes like "neon-proxy/" must never hijack the underlying model family.
+    assert_eq!(rates("neon-proxy/gpt-6.2-astra"), (8.0, 40.0, 0.4));
+    assert_eq!(rates("terra-relay/claude-opus-4-6"), (5.0, 25.0, 0.5));
 }

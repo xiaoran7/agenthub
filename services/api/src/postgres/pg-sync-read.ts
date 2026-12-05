@@ -172,6 +172,7 @@ export class PostgresSyncReadRepo {
         ON devices.device_id = sessions.device_id
       WHERE
         devices.owner_id = ${ownerId}
+        AND devices.revoked_at IS NULL
         ${deviceFilter}
         ${agentFilter}
         ${activityFilter}
@@ -226,6 +227,7 @@ export class PostgresSyncReadRepo {
       INNER JOIN agent_platform_devices AS devices
         ON devices.device_id = snapshots.device_id
       WHERE devices.owner_id = ${ownerId}
+        AND devices.revoked_at IS NULL
         ${deviceFilter}
       ORDER BY snapshots.checked_at DESC, snapshots.agent_type
     `;

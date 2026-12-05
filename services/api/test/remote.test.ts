@@ -96,6 +96,7 @@ async function connectRunner(
   privateKey: KeyObject,
   hostGeneration: string,
   capabilities: string[] = [],
+  receivedCommandSeq = 0,
 ): Promise<{
   ws: WebSocket;
   next: (type: string) => Promise<Record<string, unknown>>;
@@ -115,14 +116,14 @@ async function connectRunner(
   };
   const challenge = await next("challenge");
   const signed = Buffer.from(
-    `agenthub.remote.v3\n${runner}\n${String(challenge.nonce)}\n${hostGeneration}\n0`,
+    `agenthub.remote.v3\n${runner}\n${String(challenge.nonce)}\n${hostGeneration}\n${receivedCommandSeq}`,
   );
   ws.send(
     JSON.stringify({
       type: "hello",
       runner_id: runner,
       host_generation: hostGeneration,
-      received_command_seq: 0,
+      received_command_seq: receivedCommandSeq,
       signature: sign(null, signed, privateKey).toString("hex"),
       capabilities,
     }),
@@ -694,6 +695,96 @@ test("a durably queued command stays 202 through immediate backpressure and idem
     assert.deepEqual((await next("command")).command, command);
   } finally {
     ws.terminate();
+    await app.close();
+  }
+});
+
+test("a missing receipt is recovered without reapplying the command or old binding", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const publicKey = keys.publicKey
+    .export({ format: "der", type: "spki" })
+    .subarray(-32)
+    .toString("hex");
+  const devices = new InMemoryGatewayStore();
+  await devices.registerDevice("owner", runner, publicKey);
+  const content = new RemoteContentStore(":memory:");
+  const current = { ...binding, control_connected: false };
+  content.submit("owner", runner, command);
+  const fresh = { ...command, client_cmd_id: "cmd-fresh" };
+  content.submit("owner", runner, fresh);
+  content.receive("owner", runner, 1, { ...ready([]), sessions: [current] });
+  const app = createGatewayApp({
+    store: devices,
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  const legacy = await connectRunner(
+    address,
+    keys.privateKey,
+    "host-one",
+    [],
+    1,
+  );
+  try {
+    assert.deepEqual(await legacy.next("command"), {
+      type: "command",
+      seq: 2,
+      command: fresh,
+    });
+    const { ws, next } = await connectRunner(
+      address,
+      keys.privateKey,
+      "host-one",
+      ["receipt_replay"],
+      1,
+    );
+    try {
+      assert.deepEqual(await next("command"), {
+        type: "command",
+        seq: 1,
+        command,
+        receipt_replay: true,
+      });
+      assert.deepEqual(await next("command"), {
+        type: "command",
+        seq: 2,
+        command: fresh,
+      });
+      for (const [seq, replay] of [
+        [2, true],
+        [3, false],
+      ] as const) {
+        ws.send(
+          JSON.stringify({
+            type: "data",
+            seq,
+            payload: {
+              type: "receipt",
+              receipt,
+              ...(replay ? { receipt_replay: true } : {}),
+            },
+          }),
+        );
+        assert.equal((await next("ack")).seq, seq);
+        assert.deepEqual(
+          content.commandHistory("owner", runner, "hub-one")[0]?.receipt,
+          receipt,
+        );
+        assert.equal(
+          content.session("owner", runner, "hub-one")?.control_connected,
+          false,
+        );
+        assert.deepEqual(content.events("owner", seq - 1)[0]?.payload, {
+          type: "receipt",
+          receipt,
+        });
+      }
+    } finally {
+      ws.terminate();
+    }
+  } finally {
+    legacy.ws.terminate();
     await app.close();
   }
 });
@@ -1316,6 +1407,95 @@ test("the remote content stream delivers a Runner frame without waiting for its 
   }
 });
 
+test("remote stream recovers after the Gateway restores a lower cursor", async () => {
+  const owner = "owner-restored-cursor";
+  const content = new RemoteContentStore(":memory:");
+  const app = createGatewayApp({
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  const controller = new AbortController();
+  try {
+    content.register(owner, runner);
+    content.receive(owner, runner, 1, ready([]));
+    const restoredCursor = content.cursor(owner);
+    const address = await app.listen({ port: 0, host: "127.0.0.1" });
+    const response = await fetch(
+      `${address}/v3/remote/stream?after=${restoredCursor + 100}`,
+      {
+        headers: { "x-user-id": owner, accept: "text/event-stream" },
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(2_000),
+        ]),
+      },
+    );
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = "";
+    while (!received.includes("\n\n")) {
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      received += decoder.decode(chunk.value, { stream: true });
+    }
+    assert.match(received, new RegExp(`^: cursor ${restoredCursor}$`, "m"));
+
+    content.receive(owner, runner, 2, ready([]));
+    while (!received.includes("event: remote")) {
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      received += decoder.decode(chunk.value, { stream: true });
+    }
+    assert.match(received, new RegExp(`^id: ${content.cursor(owner)}$`, "m"));
+  } finally {
+    controller.abort();
+    await app.close();
+  }
+});
+
+test("remote history reports a trimmed cursor when retained events still follow it", async () => {
+  const owner = "owner-trimmed-cursor";
+  const content = new RemoteContentStore(":memory:", { eventRetention: 2_000 });
+  const app = createGatewayApp({
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  try {
+    content.register(owner, runner);
+    content.receive(owner, runner, 1, ready([]));
+    const beforeTrim = content.cursor(owner);
+    for (let seq = 2; seq <= 2_003; seq += 1) {
+      content.receive(owner, runner, seq, {
+        type: "event",
+        event: hostEvent("item/agentMessage/delta", {
+          event_id: `retained-delta-${seq}`,
+          raw: { params: { itemId: "retained-message", delta: "a" } },
+        }),
+      });
+    }
+    const earliest = content.minCursor(owner, runner);
+    assert.notEqual(earliest, null);
+    const query = (after: number) =>
+      app.inject({
+        method: "GET",
+        url: `/v3/remote/events?runner=${runner}&hub=hub-one&after=${after}&limit=3`,
+        headers: { "x-user-id": owner },
+      });
+    const stale = await query(beforeTrim);
+    assert.equal(stale.statusCode, 200);
+    assert.equal(stale.json().events.length, 3);
+    assert.equal(stale.json().truncated, true);
+    const boundary = await query(earliest! - 1);
+    assert.equal(boundary.json().events.length, 3);
+    assert.equal(boundary.json().truncated, undefined);
+    const rolledBack = await query(content.cursor(owner) + 1);
+    assert.equal(rolledBack.json().truncated, true);
+  } finally {
+    await app.close();
+  }
+});
+
 test("resume point locates the snapshot without dropping an outstanding approval", () => {
   const store = new RemoteContentStore(":memory:");
   const owner = "owner-snapshot-test";
@@ -1399,6 +1579,15 @@ test("resume point locates the snapshot without dropping an outstanding approval
     resumed.some((item) => item.payload.type === "ready"),
     "the approval-bearing ready frame is inside the resumed window",
   );
+
+  store.receive(owner, runner, 5, {
+    type: "event",
+    event: hostEvent("history/snapshot", {
+      hub_session_id: hub,
+      raw: { params: { items: [] } },
+    }),
+  });
+  assert.deepEqual(store.resumePoint(owner, runner, hub), second);
 });
 
 test("offlineGraceMs prevents transient reconnect drops from marking runner offline", async () => {

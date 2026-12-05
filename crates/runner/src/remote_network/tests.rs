@@ -236,9 +236,29 @@ fn server_sequence_rewound_resynchronizes_outbox_stream() {
     let (_, acked) = durable.journal.watermarks().unwrap();
     assert_eq!(acked, 1);
 
+    let command = RemoteCommand {
+        client_cmd_id: "command-before-rewind".into(),
+        hub_session_id: "hub-1".into(),
+        host_generation: Some(durable.host.generation().to_owned()),
+        command: crate::remote_host::RemoteAction::Interrupt,
+    };
+    let receipt = durable.handle_inbound_command(1, command.clone()).unwrap();
+    let receipt_frame = durable.journal.pending(1, 10).unwrap().remove(0).1;
+    let completed_frame = json!({
+        "type": "event",
+        "event": {
+            "event_id": "completed-before-rewind",
+            "host_generation": durable.host.generation(),
+            "hub_session_id": command.hub_session_id,
+            "kind": "turn/completed"
+        }
+    });
+    durable.journal.enqueue_remote(&completed_frame).unwrap();
+    durable.journal.mark_sent_through(3).unwrap();
+
     // Server reconnects with server_seq = 0 (server database was reset / lower than acked)
     handle_network_event(
-        NetworkEvent::Connected(epoch, 0, None),
+        NetworkEvent::Connected(epoch, 0, Some(2)),
         generation,
         &mut durable,
         &control,
@@ -255,15 +275,32 @@ fn server_sequence_rewound_resynchronizes_outbox_stream() {
     assert_eq!(active, Some(epoch));
     assert!(control.connected.load(Ordering::Relaxed));
     assert_eq!(offered, 0);
+    assert_eq!(durable.journal.received_command_seq().unwrap(), 1);
 
-    // Watermarks should be reset and a fresh ready frame queued at seq 1
     let (sent, acked) = durable.journal.watermarks().unwrap();
     assert_eq!(sent, 0);
     assert_eq!(acked, 0);
     let pending = durable.journal.pending(0, 10).unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].0, 1);
-    assert_eq!(pending[0].1["type"], "ready");
+    assert_eq!(pending.len(), 3);
+    assert_eq!(pending[0], (1, receipt_frame));
+    assert_eq!(pending[1], (2, completed_frame));
+    assert_eq!(pending[2].0, 3);
+    assert_eq!(pending[2].1["type"], "ready");
+    durable.journal.mark_sent_through(3).unwrap();
+    durable.journal.acknowledge(3).unwrap();
+
+    let replay = durable.handle_inbound_command(1, command).unwrap();
+    assert_eq!(json!(replay), json!(receipt));
+    assert!(durable.journal.pending(3, 10).unwrap().is_empty());
+
+    let next = RemoteCommand {
+        client_cmd_id: "command-pending-at-rewind".into(),
+        hub_session_id: "hub-1".into(),
+        host_generation: Some(durable.host.generation().to_owned()),
+        command: crate::remote_host::RemoteAction::Interrupt,
+    };
+    durable.handle_inbound_command(2, next).unwrap();
+    assert_eq!(durable.journal.received_command_seq().unwrap(), 2);
 }
 
 #[test]
@@ -452,7 +489,13 @@ fn remote_ready_is_current_sanitized_and_remote_only() {
     })));
 
     let device_name = crate::device_name::DeviceNameSource::new(Some("书房主机".to_owned()), None);
-    let payload = remote_ready_payload(&durable, Some(&models), discovery.as_ref(), &device_name);
+    let payload = remote_ready_payload(
+        &durable,
+        None,
+        Some(&models),
+        discovery.as_ref(),
+        &device_name,
+    );
     let physical_path = workspace.to_string_lossy();
 
     assert_eq!(payload["type"], "ready");
@@ -863,8 +906,8 @@ fn handshake_receive_enforces_deadline_despite_continuous_ping_frames() {
     });
 
     let url = format!("ws://{addr}/v3/remote/ws");
-    let mut client = connect_with_timeout(&url, Duration::from_secs(2)).unwrap();
     let stopped = AtomicBool::new(false);
+    let mut client = connect_with_timeout(&url, Duration::from_secs(2), &stopped).unwrap();
     let err = receive_with_deadline(
         &mut client,
         Instant::now() + Duration::from_millis(250),
@@ -876,6 +919,13 @@ fn handshake_receive_enforces_deadline_despite_continuous_ping_frames() {
         "expected remote_handshake_timeout, got: {err}"
     );
     let _ = server.join();
+
+    let pre_stopped = AtomicBool::new(true);
+    let stopped_err = connect_with_timeout(&url, Duration::from_secs(2), &pre_stopped).unwrap_err();
+    assert!(
+        stopped_err.to_string().contains("remote_stopped"),
+        "expected remote_stopped when stopped flag is set, got: {stopped_err}"
+    );
 }
 
 #[test]
@@ -913,5 +963,216 @@ fn async_codex_boot_returns_immediately_and_catalog_tolerates_missing_codex() {
     assert!(
         snapshot.discovery.is_ok(),
         "discovery should still load without codex"
+    );
+}
+
+#[test]
+fn ready_payload_caps_workspaces_at_512_and_persists_authorized_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_base = dir.path().join("base");
+    let ws_selected = dir.path().join("selected");
+    std::fs::create_dir(&ws_base).unwrap();
+    std::fs::create_dir(&ws_selected).unwrap();
+
+    let db_path = dir.path().join("journal.sqlite");
+    {
+        let mut journal = RemoteJournal::open(&db_path).unwrap();
+        journal.save_authorized_workspace(&ws_selected).unwrap();
+        let loaded = journal.load_authorized_workspaces().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0], dunce::canonicalize(&ws_selected).unwrap());
+    }
+
+    let mut host = NativeSessionHost::new(FakeTransport, vec![ws_base.clone()]).unwrap();
+    for i in 0..600 {
+        let key = format!("ws-disc-{i:016x}");
+        host.discovered_workspaces
+            .insert(key, dir.path().join(format!("d{i}")));
+    }
+    let journal = RemoteJournal::open(&db_path).unwrap();
+    let durable = DurableHost::new(host, journal).unwrap();
+    let device_name = crate::device_name::DeviceNameSource::default();
+    let ready = remote_ready_payload(&durable, None, None, None, &device_name);
+    let workspaces = ready["workspaces"].as_array().unwrap();
+    let labels = ready["workspace_labels"].as_object().unwrap();
+    assert_eq!(workspaces.len(), 512);
+    assert!(labels.len() <= 512);
+    let base_id = crate::privacy::workspace_id_for_path(
+        &dunce::canonicalize(&ws_base).unwrap().to_string_lossy(),
+    );
+    assert_eq!(workspaces[0].as_str(), Some(base_id.as_str()));
+}
+
+#[test]
+fn discovered_workspace_id_is_allowed_for_create_while_raw_path_stays_rejected() {
+    use crate::remote_host::{CodexApprovalPolicy, CodexSandbox, ConnectMode, RemoteAction};
+
+    struct StartTransport;
+    impl NativeTransport for StartTransport {
+        fn request(
+            &mut self,
+            method: &str,
+            _params: Value,
+        ) -> Result<Value, crate::remote_host::NativeError> {
+            assert_eq!(method, "thread/start");
+            Ok(json!({"thread": {"id": "thr-disc"}}))
+        }
+        fn respond(
+            &mut self,
+            _id: Value,
+            _result: Value,
+        ) -> Result<(), crate::remote_host::NativeError> {
+            Ok(())
+        }
+        fn drain(&mut self) -> Result<Vec<Value>, crate::remote_host::NativeError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws_base = dir.path().join("base");
+    let ws_disc = dir.path().join("discovered");
+    std::fs::create_dir(&ws_base).unwrap();
+    std::fs::create_dir(&ws_disc).unwrap();
+    let canonical_disc = dunce::canonicalize(&ws_disc).unwrap();
+    let ws_id = crate::privacy::workspace_id_for_path(&canonical_disc.to_string_lossy());
+
+    let mut host = NativeSessionHost::new(StartTransport, vec![ws_base]).unwrap();
+    host.discovered_workspaces
+        .insert(ws_id.clone(), canonical_disc.clone());
+    let generation = host.generation().to_owned();
+
+    // Raw filesystem path must still be rejected for Create
+    let raw_cmd = RemoteCommand {
+        client_cmd_id: "cmd-raw".to_owned(),
+        hub_session_id: "hub-raw".to_owned(),
+        host_generation: Some(generation.clone()),
+        command: RemoteAction::Connect {
+            mode: ConnectMode::Create,
+            workspace_path: canonical_disc,
+            provider_session_id: None,
+            agent_type: None,
+            sandbox: CodexSandbox::WorkspaceWrite,
+            approval_policy: CodexApprovalPolicy::Untrusted,
+            model: None,
+            permission_mode: None,
+        },
+    };
+    assert_eq!(
+        host.handle_command(raw_cmd).code.as_deref(),
+        Some("workspace_not_authorized")
+    );
+
+    // Exact opaque `ws-*` ID advertised in `ready.workspaces` must succeed for Create
+    let id_cmd = RemoteCommand {
+        client_cmd_id: "cmd-disc".to_owned(),
+        hub_session_id: "hub-disc".to_owned(),
+        host_generation: Some(generation),
+        command: RemoteAction::Connect {
+            mode: ConnectMode::Create,
+            workspace_path: PathBuf::from(&ws_id),
+            provider_session_id: None,
+            agent_type: None,
+            sandbox: CodexSandbox::WorkspaceWrite,
+            approval_policy: CodexApprovalPolicy::Untrusted,
+            model: None,
+            permission_mode: None,
+        },
+    };
+    let receipt = host.handle_command(id_cmd);
+    assert_eq!(receipt.status, "accepted");
+}
+
+#[test]
+fn repeated_policy_rejection_quarantines_poison_frame_even_after_error_fenced_epoch() {
+    let generation = 9_u64;
+    let epoch = generation << 32 | 1;
+    let device_name = crate::device_name::DeviceNameSource::default();
+    let (_dir, mut durable, control, send_tx, _send_rx, command_seq) = remote_test_host();
+    durable
+        .journal
+        .enqueue_remote(&json!({
+            "type": "event",
+            "event": {
+                "event_id": "ev-bad",
+                "host_generation": "gen-1",
+                "kind": "item/completed",
+                "raw": {"params": {"bad": 1}}
+            }
+        }))
+        .unwrap();
+    let mut active = None;
+    let mut offered = 1;
+    connect_remote(
+        &mut durable,
+        &control,
+        &mut active,
+        &mut offered,
+        &send_tx,
+        &command_seq,
+        epoch,
+    );
+    offered = 1;
+    // Simulate error frame clearing `active` before teardown emits `PolicyRejected`.
+    handle_network_event(
+        NetworkEvent::Frame(
+            epoch,
+            json!({"type":"error","code":"unsafe_provider_event"}),
+        ),
+        generation,
+        &mut durable,
+        &control,
+        &mut active,
+        &mut offered,
+        &send_tx,
+        &command_seq,
+        None,
+        None,
+        &device_name,
+    )
+    .unwrap();
+    assert_eq!(active, None);
+
+    // Strike 1 does not quarantine yet.
+    handle_network_event(
+        NetworkEvent::PolicyRejected(epoch, 1, "unsafe_provider_event".into()),
+        generation,
+        &mut durable,
+        &control,
+        &mut active,
+        &mut offered,
+        &send_tx,
+        &command_seq,
+        None,
+        None,
+        &device_name,
+    )
+    .unwrap();
+    assert!(
+        durable.journal.pending(0, 5).unwrap()[0].1["event"]
+            .get("raw")
+            .is_some()
+    );
+
+    // Strike 2 strips `raw` and rewinds `offered` so the next reconnect sends it cleanly.
+    handle_network_event(
+        NetworkEvent::PolicyRejected(epoch + 1, 1, "unsafe_provider_event".into()),
+        generation,
+        &mut durable,
+        &control,
+        &mut active,
+        &mut offered,
+        &send_tx,
+        &command_seq,
+        None,
+        None,
+        &device_name,
+    )
+    .unwrap();
+    assert_eq!(offered, 0);
+    assert!(
+        durable.journal.pending(0, 5).unwrap()[0].1["event"]
+            .get("raw")
+            .is_none()
     );
 }

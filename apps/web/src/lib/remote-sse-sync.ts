@@ -48,11 +48,11 @@ function extractFrameCursor(
 export function computeResumeStartCursor(
   resume: RemoteSessionDetail["resume"] | undefined,
 ): number {
-  if (!resume) return 0;
-  const marks = [resume.transcript, resume.approvals]
-    .filter((mark): mark is number => typeof mark === "number" && mark > 0)
-    .sort((a, b) => a - b);
-  return marks.length > 0 ? Math.max(0, marks[0]! - 1) : 0;
+  const transcript = resume?.transcript ?? 0;
+  const approvals = resume?.approvals ?? 0;
+  return transcript > 0 && approvals > 0
+    ? Math.min(transcript, approvals) - 1
+    : 0;
 }
 
 /**

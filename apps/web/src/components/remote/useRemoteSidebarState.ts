@@ -13,12 +13,11 @@ import {
 import {
   attentionEntries,
   buildSessionTree,
+  flattenDeviceSessions,
   getDeviceLabel,
   getProviderInfo,
-  getWorkspaceActivityMs,
   groupPendingApprovals,
   type ProviderKind,
-  type TreeSessionItem,
 } from "../../lib/session-tree";
 import { filterDeviceGroups, sessionKey } from "./remote-model-options";
 
@@ -93,7 +92,20 @@ export function useRemoteSidebarState({
   const mobileDrawerRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [providerFilter, setProviderFilter] = useState<ProviderKind>("claude");
+  const [providerFilter, setProviderFilter] = useState<ProviderKind | "all">(
+    () => {
+      if (typeof window !== "undefined") {
+        try {
+          const saved = localStorage.getItem("agenthub_remote_agent_filter");
+          if (saved && saved.trim())
+            return saved.trim() as ProviderKind | "all";
+        } catch {
+          // ignore storage errors in restricted contexts
+        }
+      }
+      return "all";
+    },
+  );
   const userSelectedProviderRef = useRef(false);
   const [selectedRunnerId, setSelectedRunnerId] = useState<string>("");
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
@@ -101,12 +113,7 @@ export function useRemoteSidebarState({
   const [searchOpen, setSearchOpen] = useState(false);
   const [sessionSearchQuery, setSessionSearchQuery] = useState("");
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
-  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<
-    Record<string, boolean>
-  >({});
-  const [workspaceVisibleCounts, setWorkspaceVisibleCounts] = useState<
-    Record<string, number>
-  >({});
+  const [visibleSessionCount, setVisibleSessionCount] = useState(30);
 
   const deviceMenuRef = useRef<HTMLDivElement>(null);
   const deviceMenuButtonRef = useRef<HTMLButtonElement>(null);
@@ -265,22 +272,17 @@ export function useRemoteSidebarState({
     });
   };
 
-  const toggleWorkspaceCollapsed = (workspaceKey: string) => {
-    setCollapsedWorkspaces((prev) => ({
-      ...prev,
-      [workspaceKey]: !prev[workspaceKey],
-    }));
+  const setProviderFilterPersisted = (next: ProviderKind | "all") => {
+    setProviderFilter(next);
+    try {
+      localStorage.setItem("agenthub_remote_agent_filter", next);
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
   };
 
-  const showMoreInWorkspace = (
-    workspaceKey: string,
-    initialVisibleCount: number,
-    stepCount: number,
-  ) => {
-    setWorkspaceVisibleCounts((prev) => ({
-      ...prev,
-      [workspaceKey]: (prev[workspaceKey] ?? initialVisibleCount) + stepCount,
-    }));
+  const showMoreSessions = (stepCount = 40) => {
+    setVisibleSessionCount((prev) => prev + stepCount);
   };
 
   const allDeviceGroups = useMemo(
@@ -318,6 +320,10 @@ export function useRemoteSidebarState({
               provider: candidate.provider,
               resumable: candidate.resumable,
               model: candidate.model,
+              input_tokens: candidate.input_tokens,
+              completion_tokens: candidate.completion_tokens,
+              cache_read_tokens: candidate.cache_read_tokens,
+              cache_write_tokens: candidate.cache_write_tokens,
               total_tokens: candidate.total_tokens,
               last_activity_at_ms: candidate.last_activity_at_ms,
             })),
@@ -460,21 +466,76 @@ export function useRemoteSidebarState({
     });
   }, [activeRunnerId, runners, snapshot.sessions, discovered, allKnownPlugins]);
 
+  const totalSessionsForCurrentDevice = useMemo(
+    () =>
+      availableAgentsForCurrentDevice.reduce(
+        (sum, agent) => sum + agent.count,
+        0,
+      ),
+    [availableAgentsForCurrentDevice],
+  );
+
   const currentAgentInfo = useMemo(() => {
     if (!activeRunnerId) {
-      return { type: "" as ProviderKind, name: "请先选择电脑", count: 0 };
+      return {
+        type: "" as ProviderKind | "all",
+        name: "请先选择电脑",
+        count: 0,
+      };
     }
     if (isActiveRunnerHelloPending) {
-      return { type: "" as ProviderKind, name: "正在同步 Agent…", count: 0 };
+      return {
+        type: "" as ProviderKind | "all",
+        name: "正在同步 Agent…",
+        count: 0,
+      };
+    }
+    if (availableAgentsForCurrentDevice.length === 0) {
+      return {
+        type: "" as ProviderKind | "all",
+        name: "暂无可用 Agent",
+        count: 0,
+      };
+    }
+    if (providerFilter === "all") {
+      return {
+        type: "all" as const,
+        name: "全部 Agent",
+        count: totalSessionsForCurrentDevice,
+      };
     }
     const found = availableAgentsForCurrentDevice.find(
       (a) => a.type === providerFilter,
     );
     if (found) return found;
-    if (availableAgentsForCurrentDevice.length > 0) {
-      return availableAgentsForCurrentDevice[0]!;
+    return {
+      type: "all" as const,
+      name: "全部 Agent",
+      count: totalSessionsForCurrentDevice,
+    };
+  }, [
+    activeRunnerId,
+    isActiveRunnerHelloPending,
+    availableAgentsForCurrentDevice,
+    totalSessionsForCurrentDevice,
+    providerFilter,
+  ]);
+
+  useEffect(() => {
+    if (
+      !activeRunnerId ||
+      isActiveRunnerHelloPending ||
+      availableAgentsForCurrentDevice.length === 0 ||
+      providerFilter === "all"
+    ) {
+      return;
     }
-    return { type: "" as ProviderKind, name: "暂无可用 Agent", count: 0 };
+    const exists = availableAgentsForCurrentDevice.some(
+      (a) => a.type === providerFilter,
+    );
+    if (!exists) {
+      setProviderFilterPersisted("all");
+    }
   }, [
     activeRunnerId,
     isActiveRunnerHelloPending,
@@ -483,59 +544,18 @@ export function useRemoteSidebarState({
   ]);
 
   useEffect(() => {
-    if (
-      !activeRunnerId ||
-      isActiveRunnerHelloPending ||
-      availableAgentsForCurrentDevice.length === 0
-    ) {
-      return;
-    }
-    const exists = availableAgentsForCurrentDevice.some(
-      (a) => a.type === providerFilter,
-    );
-    if (!exists || (!userSelectedProviderRef.current && !selected)) {
-      const first = availableAgentsForCurrentDevice[0];
-      if (first && first.type !== providerFilter) {
-        setProviderFilter(first.type);
-      }
-    }
-  }, [
-    activeRunnerId,
-    isActiveRunnerHelloPending,
-    availableAgentsForCurrentDevice,
-    providerFilter,
-    selected,
-  ]);
+    setVisibleSessionCount(30);
+  }, [activeRunnerId, providerFilter, sessionSearchQuery]);
 
   const currentDeviceGroup = useMemo(
     () => filteredDeviceGroups.find((d) => d.runnerId === activeRunnerId),
     [filteredDeviceGroups, activeRunnerId],
   );
 
-  const currentAgentWorkspaces = useMemo(() => {
-    const agent = currentDeviceGroup?.workspaces.find(
-      (a) => a.provider === providerFilter,
-    );
-    return agent?.workspaces ?? [];
-  }, [currentDeviceGroup, providerFilter]);
-
-  const allWorkspacesForDevice = useMemo(() => {
-    const map = new Map<
-      string,
-      { id: string; label: string; items: TreeSessionItem[] }
-    >();
-    for (const ws of currentAgentWorkspaces) {
-      if (ws.items.length > 0) {
-        map.set(ws.id, { id: ws.id, label: ws.label, items: [...ws.items] });
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => {
-      const timeA = getWorkspaceActivityMs(a);
-      const timeB = getWorkspaceActivityMs(b);
-      if (timeA !== timeB) return timeB - timeA;
-      return a.label.localeCompare(b.label, "zh-Hans-CN");
-    });
-  }, [currentAgentWorkspaces]);
+  const flatSessionsForDevice = useMemo(
+    () => flattenDeviceSessions(currentDeviceGroup),
+    [currentDeviceGroup],
+  );
 
   useEffect(() => {
     if (!deviceMenuOpen && !agentMenuOpen) return;
@@ -599,8 +619,12 @@ export function useRemoteSidebarState({
         disc?.provider ?? s.provider,
         allKnownPlugins,
       );
-      if (info.type) {
-        setProviderFilter(info.type);
+      if (
+        info.type &&
+        providerFilter !== "all" &&
+        info.type !== providerFilter
+      ) {
+        setProviderFilterPersisted(info.type);
       }
     }
   }, [
@@ -609,6 +633,7 @@ export function useRemoteSidebarState({
     selectedRunnerId,
     discovered,
     allKnownPlugins,
+    providerFilter,
   ]);
 
   const pendingApprovalsBySessionKey = useMemo(
@@ -673,7 +698,7 @@ export function useRemoteSidebarState({
     mobileDrawerRef,
     searchInputRef,
     providerFilter,
-    setProviderFilter,
+    setProviderFilter: setProviderFilterPersisted,
     userSelectedProviderRef,
     setSelectedRunnerId,
     deviceMenuOpen,
@@ -690,17 +715,16 @@ export function useRemoteSidebarState({
     setSessionSearchQuery,
     copiedSessionId,
     handleCopySessionId,
-    collapsedWorkspaces,
-    toggleWorkspaceCollapsed,
-    workspaceVisibleCounts,
-    showMoreInWorkspace,
+    visibleSessionCount,
+    showMoreSessions,
     deviceList,
     activeRunnerId,
     activeDevice,
     isActiveRunnerHelloPending,
     availableAgentsForCurrentDevice,
+    totalSessionsForCurrentDevice,
     currentAgentInfo,
-    allWorkspacesForDevice,
+    flatSessionsForDevice,
     pendingApprovalsBySessionKey,
     pendingApprovalCounts,
     attention,

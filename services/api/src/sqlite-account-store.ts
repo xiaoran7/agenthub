@@ -33,6 +33,14 @@ import {
   runSqliteTransaction,
   type SqliteUserRow,
 } from "./sqlite-account-helpers.js";
+import {
+  applySqliteSubscriptionEvent,
+  listSqliteAuditEvents,
+  readSqliteBillingReference,
+  readSqliteSubscription,
+  recordSqliteAuditEvent,
+  upsertSqliteSubscription,
+} from "./sqlite-billing-audit.js";
 import { SQLITE_ACCOUNT_SCHEMA } from "./store-schemas.js";
 
 const SESSION_ACTIVITY_REFRESH_MS = 60_000;
@@ -62,7 +70,11 @@ export class SqliteAccountStore implements AccountStore {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#db.close();
+    try {
+      this.#db.close();
+    } catch {
+      // Shared DatabaseSync may already have been closed by SqliteGatewayStore.
+    }
   }
 
   #initTables(): void {
@@ -143,6 +155,26 @@ export class SqliteAccountStore implements AccountStore {
             createdAt,
             createdAt,
           );
+        upsertSqliteSubscription(
+          this.#db,
+          input.userId,
+          { plan: "free", status: "active" },
+          createdAt,
+        );
+        recordSqliteAuditEvent(
+          this.#db,
+          {
+            scope: "account",
+            accountUserId: input.userId,
+            actorUserId: input.userId,
+            action: "account.created",
+            targetType: "account",
+            targetId: input.userId,
+            metadata: { plan: "free" },
+            createdAt,
+          },
+          createdAt,
+        );
       });
     } catch (error) {
       if (error instanceof AccountError) throw error;
@@ -172,11 +204,17 @@ export class SqliteAccountStore implements AccountStore {
     return row ? mapSqliteAccountUser(row) : undefined;
   }
 
-  async accountView(userId: string): Promise<AccountView | undefined> {
+  #accountViewSync(userId: string): AccountView | undefined {
     const row = this.#db
       .prepare("SELECT * FROM agent_pulse_users WHERE user_id = ?")
       .get(userId) as SqliteUserRow | undefined;
-    return mapSqliteAccountView(row);
+    if (!row) return undefined;
+    const sub = readSqliteSubscription(this.#db, userId);
+    return mapSqliteAccountView(row, sub, this.#now());
+  }
+
+  async accountView(userId: string): Promise<AccountView | undefined> {
+    return this.#accountViewSync(userId);
   }
 
   async setAvatar(
@@ -229,6 +267,20 @@ export class SqliteAccountStore implements AccountStore {
         input.createdAt,
         input.expiresAt,
       );
+    recordSqliteAuditEvent(
+      this.#db,
+      {
+        scope: "account",
+        accountUserId: input.userId,
+        actorUserId: input.userId,
+        action: "auth.session_created",
+        targetType: "web_session",
+        targetId: input.sessionId,
+        metadata: { reason: input.reason ?? "login" },
+        createdAt: input.createdAt,
+      },
+      input.createdAt,
+    );
   }
 
   async findWebSession(
@@ -276,9 +328,28 @@ export class SqliteAccountStore implements AccountStore {
   }
 
   async deleteWebSession(digest: string): Promise<void> {
+    const existing = this.#db
+      .prepare(
+        "SELECT session_id, user_id FROM agent_pulse_web_sessions WHERE digest = ?",
+      )
+      .get(digest) as { session_id: string; user_id: string } | undefined;
+    if (!existing) return;
     this.#db
       .prepare("DELETE FROM agent_pulse_web_sessions WHERE digest = ?")
       .run(digest);
+    recordSqliteAuditEvent(
+      this.#db,
+      {
+        scope: "account",
+        accountUserId: existing.user_id,
+        actorUserId: existing.user_id,
+        action: "auth.session_revoked",
+        targetType: "web_session",
+        targetId: existing.session_id,
+        metadata: { reason: "logout" },
+      },
+      this.#now().toISOString(),
+    );
   }
 
   async listWebSessions(
@@ -316,7 +387,23 @@ export class SqliteAccountStore implements AccountStore {
         "DELETE FROM agent_pulse_web_sessions WHERE user_id = ? AND session_id = ?",
       )
       .run(userId, sessionId);
-    return Number(info.changes ?? 0) > 0;
+    const revoked = Number(info.changes ?? 0) > 0;
+    if (revoked) {
+      recordSqliteAuditEvent(
+        this.#db,
+        {
+          scope: "account",
+          accountUserId: userId,
+          actorUserId: userId,
+          action: "auth.session_revoked",
+          targetType: "web_session",
+          targetId: sessionId,
+          metadata: { reason: "manual" },
+        },
+        this.#now().toISOString(),
+      );
+    }
+    return revoked;
   }
 
   async revokeOtherWebSessions(
@@ -328,7 +415,21 @@ export class SqliteAccountStore implements AccountStore {
         "DELETE FROM agent_pulse_web_sessions WHERE user_id = ? AND digest != ?",
       )
       .run(userId, currentDigest);
-    return Number(info.changes ?? 0);
+    const count = Number(info.changes ?? 0);
+    if (count > 0) {
+      recordSqliteAuditEvent(
+        this.#db,
+        {
+          scope: "account",
+          accountUserId: userId,
+          actorUserId: userId,
+          action: "auth.other_sessions_revoked",
+          metadata: { revoked_sessions: count },
+        },
+        this.#now().toISOString(),
+      );
+    }
+    return count;
   }
 
   async changePassword(input: {
@@ -338,10 +439,28 @@ export class SqliteAccountStore implements AccountStore {
     currentSessionDigest: string;
     changedAt?: string;
   }): Promise<PasswordChangeResult> {
-    return changeSqlitePassword(this.#db, {
+    const changedAt = input.changedAt ?? this.#now().toISOString();
+    const res = changeSqlitePassword(this.#db, {
       ...input,
-      changedAt: input.changedAt ?? this.#now().toISOString(),
+      changedAt,
     });
+    if (res.updated) {
+      recordSqliteAuditEvent(
+        this.#db,
+        {
+          scope: "account",
+          accountUserId: input.userId,
+          actorUserId: input.userId,
+          action: "auth.password_changed",
+          targetType: "account",
+          targetId: input.userId,
+          metadata: { revoked_sessions: res.revoked_sessions },
+          createdAt: changedAt,
+        },
+        changedAt,
+      );
+    }
+    return res;
   }
 
   async consumeLoginAttempt(input: {
@@ -438,7 +557,22 @@ export class SqliteAccountStore implements AccountStore {
     expiresAt: string;
     minimumIntervalSeconds: number;
   }): Promise<LoginAttemptResult> {
-    return issueSqlitePasswordReset(this.#db, input);
+    const res = issueSqlitePasswordReset(this.#db, input);
+    if (res.allowed) {
+      recordSqliteAuditEvent(
+        this.#db,
+        {
+          scope: "account",
+          accountUserId: input.userId,
+          actorUserId: input.userId,
+          action: "auth.password_reset_requested",
+          metadata: {},
+          createdAt: input.createdAt,
+        },
+        input.createdAt,
+      );
+    }
+    return res;
   }
 
   async consumePasswordReset(input: {
@@ -446,7 +580,29 @@ export class SqliteAccountStore implements AccountStore {
     passwordHash: string;
     now: string;
   }): Promise<PasswordChangeResult> {
-    return consumeSqlitePasswordReset(this.#db, input);
+    const targetRow = this.#db
+      .prepare(
+        "SELECT user_id FROM agent_pulse_password_resets WHERE digest = ?",
+      )
+      .get(input.digest) as { user_id: string } | undefined;
+    const res = consumeSqlitePasswordReset(this.#db, input);
+    if (res.updated && targetRow) {
+      recordSqliteAuditEvent(
+        this.#db,
+        {
+          scope: "account",
+          accountUserId: targetRow.user_id,
+          actorUserId: targetRow.user_id,
+          action: "auth.password_reset_completed",
+          targetType: "account",
+          targetId: targetRow.user_id,
+          metadata: { revoked_sessions: res.revoked_sessions },
+          createdAt: input.now,
+        },
+        input.now,
+      );
+    }
+    return res;
   }
 
   async deletePendingPasswordReset(digest: string): Promise<void> {
@@ -552,6 +708,9 @@ export class SqliteAccountStore implements AccountStore {
     this.#db
       .prepare("DELETE FROM agent_pulse_password_resets WHERE expires_at <= ?")
       .run(nowIso);
+    const auditCutoff = new Date(
+      Date.parse(nowIso) - 365 * 86_400_000,
+    ).toISOString();
     this.#db
       .prepare(
         `DELETE FROM agent_pulse_login_attempts
@@ -559,37 +718,49 @@ export class SqliteAccountStore implements AccountStore {
             OR (blocked_until IS NULL AND window_started_at <= ?)`,
       )
       .run(nowIso, windowCutoff);
+    this.#db
+      .prepare("DELETE FROM agent_pulse_audit_events WHERE created_at < ?")
+      .run(auditCutoff);
   }
 
   async applySubscriptionEvent(
     event: SubscriptionEvent,
   ): Promise<SubscriptionEventResult> {
-    const view = await this.accountView(event.user_id);
-    if (!view) {
-      throw new AccountError("account_not_found", "account not found", 404);
-    }
-    return { applied: true, duplicate: false, account: view };
+    return applySqliteSubscriptionEvent(
+      this.#db,
+      event,
+      this.#now().toISOString(),
+      (userId) => this.#accountViewSync(userId),
+    );
   }
 
   async billingReference(
-    _userId: string,
+    userId: string,
   ): Promise<BillingReference | undefined> {
-    return undefined;
+    return readSqliteBillingReference(this.#db, userId);
   }
 
-  async recordAuditEvent(_input: AuditRecordInput): Promise<boolean> {
-    return true;
+  async recordAuditEvent(input: AuditRecordInput): Promise<boolean> {
+    return recordSqliteAuditEvent(this.#db, input, this.#now().toISOString());
   }
 
-  async listAuditEvents(_input: AuditQuery): Promise<AuditEvent[]> {
-    return [];
+  async listAuditEvents(input: AuditQuery): Promise<AuditEvent[]> {
+    return listSqliteAuditEvents(this.#db, input);
   }
 
   async setSubscription(
     userId: string,
-    _subscription: Partial<SubscriptionRecord>,
+    subscription: Partial<SubscriptionRecord>,
   ): Promise<AccountView | undefined> {
-    return this.accountView(userId);
+    const view = this.#accountViewSync(userId);
+    if (!view) return undefined;
+    upsertSqliteSubscription(
+      this.#db,
+      userId,
+      subscription,
+      this.#now().toISOString(),
+    );
+    return this.#accountViewSync(userId);
   }
 
   async deleteAccount(userId: string): Promise<boolean> {

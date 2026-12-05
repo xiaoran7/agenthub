@@ -1,6 +1,7 @@
 package com.agentplatform.mobile.ui
 
 import androidx.compose.runtime.Composable
+import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.data.EffortLevel
 import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.PermissionMode
@@ -16,6 +17,7 @@ internal enum class ActiveLaunchSheet {
 
 @Composable
 internal fun LaunchActiveSheets(
+    controller: AppController,
     activeSheet: ActiveLaunchSheet?,
     allHosts: List<HostDevice>,
     host: HostDevice,
@@ -56,19 +58,15 @@ internal fun LaunchActiveSheets(
                 onDismiss = onDismiss,
             )
         ActiveLaunchSheet.WORKSPACE ->
-            LaunchOptionSheet(
-                title = "选择工作区目录",
-                headerSubtitle = "电脑：$hostDisplayName · ${if (host.online) "在线" else "离线"}",
-                headerActionLabel = if (!isResumeIntent && onlineHostCount > 1) "切换电脑" else null,
-                onHeaderAction =
-                    if (!isResumeIntent && onlineHostCount > 1) {
-                        onSwitchToHostSheet
-                    } else {
-                        null
-                    },
-                choices = workspaceChoices,
-                selectedId = workspace,
-                onSelect = onSelectWorkspace,
+            WorkspacePickerSheet(
+                controller = controller,
+                host = host,
+                hostDisplayName = hostDisplayName,
+                workspaceChoices = workspaceChoices,
+                selectedWorkspaceId = workspace,
+                canSwitchHost = !isResumeIntent && onlineHostCount > 1,
+                onSwitchHost = onSwitchToHostSheet,
+                onSelectWorkspace = onSelectWorkspace,
                 onDismiss = onDismiss,
             )
         ActiveLaunchSheet.MODEL ->

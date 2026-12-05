@@ -437,7 +437,7 @@ export const AUDIT_ACTION_LABELS: Record<AuditEvent["action"], string> = {
   "team.invitation_accepted": "团队邀请已接受",
   "team.member_role_updated": "成员角色已更新",
   "team.member_removed": "成员已移出工作区",
-  "subscription.updated": "订阅权益已更新",
+  "subscription.updated": "工作区配置已更新",
   "device.binding_created": "设备绑定码已创建",
   "device.registered": "设备已登记",
   "device.revoked": "设备已撤销",
@@ -459,8 +459,7 @@ export function auditDetail(event: AuditEvent): string {
   if (role === "owner" || role === "admin" || role === "member") {
     details.push(`角色 ${roleLabel(role)}`);
   }
-  const plan = event.metadata.plan;
-  if (typeof plan === "string") details.push(`方案 ${plan.toUpperCase()}`);
+  // Open-source self-hosted builds do not expose legacy billing plan tiers in audit chips.
   const status = event.metadata.status;
   if (typeof status === "string") details.push(`状态 ${status}`);
   const revoked = event.metadata.revoked_sessions;

@@ -17,11 +17,20 @@ import {
   listSqliteAuth,
   listSqliteDevices,
   listSqlitePushSubscriptions,
+  listSqliteSessionEvents,
+  listSqliteSessions,
   pruneSqliteExpiredData,
+  recordSqliteHeartbeat,
   runSqliteGatewayTransaction,
   saveSqlitePushSubscription,
 } from "./sqlite-store-helpers.js";
-import { sessionStatusChange, shouldReplaceSnapshot } from "./store-schemas.js";
+import type { AuditRecordInput } from "./accounts.js";
+import { claimSqliteBindingCode } from "./sqlite-billing-audit.js";
+import {
+  isBatchTimestampFresh,
+  sessionStatusChange,
+  shouldReplaceSnapshot,
+} from "./store-schemas.js";
 import {
   GatewayStoreError,
   type AuthFilters,
@@ -45,21 +54,40 @@ export class SqliteGatewayStore implements GatewayStore {
   private db: DatabaseSync;
   private now: () => Date;
   private closed = false;
+  private auditRecorder:
+    | (Pick<AccountStore, "recordAuditEvent"> &
+        Partial<Pick<AccountStore, "accountView">>)
+    | undefined;
 
-  constructor(path: string, options: { now?: () => Date } = {}) {
-    const dir = dirname(path);
-    if (dir && dir !== "." && dir !== "") {
-      mkdirSync(dir, { recursive: true });
+  constructor(
+    pathOrDb: string | DatabaseSync,
+    options: { now?: () => Date } = {},
+  ) {
+    if (typeof pathOrDb === "string") {
+      const dir = dirname(pathOrDb);
+      if (dir && dir !== "." && dir !== "") {
+        mkdirSync(dir, { recursive: true });
+      }
+      this.db = new DatabaseSync(pathOrDb);
+    } else {
+      this.db = pathOrDb;
     }
-    this.db = new DatabaseSync(path);
     this.now = options.now ?? (() => new Date());
     this.initTables();
+  }
+
+  database(): DatabaseSync {
+    return this.db;
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.db.close();
+    try {
+      this.db.close();
+    } catch {
+      // Shared DatabaseSync may already have been closed.
+    }
   }
 
   private transaction<T>(work: () => T): T {
@@ -70,7 +98,21 @@ export class SqliteGatewayStore implements GatewayStore {
     initSqliteGatewayTables(this.db);
   }
 
-  setAuditRecorder?(_recorder: Pick<AccountStore, "recordAuditEvent">): void {}
+  setAuditRecorder(
+    recorder: Pick<AccountStore, "recordAuditEvent"> &
+      Partial<Pick<AccountStore, "accountView">>,
+  ): void {
+    this.auditRecorder = recorder;
+  }
+
+  private async recordWorkspaceAudit(
+    input: Omit<AuditRecordInput, "scope">,
+  ): Promise<void> {
+    await this.auditRecorder?.recordAuditEvent({
+      ...input,
+      scope: "workspace",
+    });
+  }
 
   private getRegisteredDeviceSync(
     deviceId: string,
@@ -163,6 +205,13 @@ export class SqliteGatewayStore implements GatewayStore {
         "INSERT INTO binding_codes (code_digest, owner_id, expires_at, issued_by) VALUES (?, ?, ?, ?)",
       )
       .run(codeDigest, ownerId, expiresAt, actorUserId ?? null);
+    await this.recordWorkspaceAudit({
+      workspaceOwnerId: ownerId,
+      actorUserId,
+      action: "device.binding_created",
+      metadata: {},
+      createdAt: nowIso,
+    });
   }
 
   async registerDeviceWithBindingCode(
@@ -170,65 +219,56 @@ export class SqliteGatewayStore implements GatewayStore {
     deviceId: string,
     publicKey: string,
   ): Promise<DeviceRegistrationResult> {
-    return this.transaction(() => {
-      const binding = this.db
-        .prepare("SELECT * FROM binding_codes WHERE code_digest = ?")
-        .get(codeDigest) as
-        | {
-            code_digest: string;
-            owner_id: string;
-            expires_at: string;
-            claimed_device_id: string | null;
-            issued_by: string | null;
-          }
-        | undefined;
-
-      if (!binding) {
-        throw new GatewayStoreError(
-          "invalid_binding_code",
-          "binding code is invalid or expired",
-        );
+    const preBinding = this.db
+      .prepare(
+        "SELECT owner_id, claimed_device_id FROM binding_codes WHERE code_digest = ?",
+      )
+      .get(codeDigest) as
+      { owner_id: string; claimed_device_id: string | null } | undefined;
+    let externalMaxDevices: number | undefined;
+    if (
+      preBinding &&
+      preBinding.claimed_device_id === null &&
+      this.auditRecorder?.accountView !== undefined
+    ) {
+      const account = await this.auditRecorder.accountView(preBinding.owner_id);
+      if (account !== undefined) {
+        externalMaxDevices = account.entitlements.max_devices;
       }
-      if (binding.claimed_device_id !== null) {
-        if (binding.claimed_device_id !== deviceId) {
-          throw new GatewayStoreError(
-            "binding_code_used",
-            "binding code has already been used",
-          );
-        }
-        return this.registerDeviceSync(
-          binding.owner_id,
-          deviceId,
-          publicKey,
-          false,
-        );
-      }
-      if (Date.parse(binding.expires_at) <= this.now().getTime()) {
-        throw new GatewayStoreError(
-          "invalid_binding_code",
-          "binding code is invalid or expired",
-        );
-      }
+    }
 
-      this.db
-        .prepare(
-          "UPDATE binding_codes SET claimed_device_id = ? WHERE code_digest = ?",
-        )
-        .run(deviceId, codeDigest);
-
-      return this.registerDeviceSync(
-        binding.owner_id,
+    const { result, audit } = this.transaction(() =>
+      claimSqliteBindingCode(
+        this.db,
+        codeDigest,
         deviceId,
         publicKey,
-        true,
-      );
-    });
+        this.now(),
+        externalMaxDevices,
+        (id) => this.getRegisteredDeviceSync(id),
+        (owner, devId, pub, reactivate) =>
+          this.registerDeviceSync(owner, devId, pub, reactivate),
+      ),
+    );
+
+    if (audit !== undefined) {
+      await this.recordWorkspaceAudit({
+        workspaceOwnerId: audit.ownerId,
+        actorUserId: audit.issuedBy,
+        action: audit.action,
+        targetType: "device",
+        targetId: deviceId,
+        metadata: {},
+        createdAt: audit.createdAt,
+      });
+    }
+    return result;
   }
 
   async revokeDevice(
     ownerId: string,
     deviceId: string,
-    _actorUserId?: string,
+    actorUserId?: string,
   ): Promise<boolean> {
     const device = await this.getRegisteredDevice(deviceId);
     if (
@@ -244,6 +284,15 @@ export class SqliteGatewayStore implements GatewayStore {
         "UPDATE registered_devices SET revoked_at = ? WHERE device_id = ?",
       )
       .run(nowIso, deviceId);
+    await this.recordWorkspaceAudit({
+      workspaceOwnerId: ownerId,
+      actorUserId,
+      action: "device.revoked",
+      targetType: "device",
+      targetId: deviceId,
+      metadata: {},
+      createdAt: nowIso,
+    });
     return true;
   }
 
@@ -358,12 +407,26 @@ export class SqliteGatewayStore implements GatewayStore {
     ownerId: string,
     deviceId: string,
     publicKey: string,
-    _actorUserId?: string,
+    actorUserId?: string,
     allowReactivate = false,
   ): Promise<DeviceRegistrationResult> {
-    return this.transaction(() =>
+    const existing = this.getRegisteredDeviceSync(deviceId);
+    const wasRevoked = existing?.revoked_at !== undefined;
+    const res = this.transaction(() =>
       this.registerDeviceSync(ownerId, deviceId, publicKey, allowReactivate),
     );
+    if (res.created || (allowReactivate && wasRevoked)) {
+      await this.recordWorkspaceAudit({
+        workspaceOwnerId: ownerId,
+        actorUserId,
+        action: res.created ? "device.registered" : "device.reactivated",
+        targetType: "device",
+        targetId: deviceId,
+        metadata: {},
+        createdAt: this.now().toISOString(),
+      });
+    }
+    return res;
   }
 
   async ingestBatch(batch: SyncBatch): Promise<IngestResult> {
@@ -443,7 +506,8 @@ export class SqliteGatewayStore implements GatewayStore {
           { activity_status: ActivityStatus } | undefined;
         if (row) before.set(key, row.activity_status);
       }
-      const receivedAt = this.now().toISOString();
+      const receivedAtDate = this.now();
+      const receivedAt = receivedAtDate.toISOString();
       const touched = new Map<string, StoredSession>();
       const insertEvent = this.db.prepare(
         "INSERT INTO sync_events (event_id, device_id, sequence, observed_at, received_at, event_data) VALUES (?, ?, ?, ?, ?, ?)",
@@ -507,11 +571,16 @@ export class SqliteGatewayStore implements GatewayStore {
           touched.set(key, updated);
         }
       }
-      this.db
-        .prepare(
-          "UPDATE registered_devices SET last_seen_at = ?, last_sequence = ? WHERE device_id = ?",
-        )
-        .run(receivedAt, nextSeq, batch.device_id);
+      if (
+        newEvents.length > 0 ||
+        isBatchTimestampFresh(batch.created_at, receivedAtDate.getTime())
+      ) {
+        this.db
+          .prepare(
+            "UPDATE registered_devices SET last_seen_at = ?, last_sequence = ? WHERE device_id = ?",
+          )
+          .run(receivedAt, nextSeq, batch.device_id);
+      }
       const changes: SessionStatusChange[] = [];
       for (const [key, snapshot] of touched) {
         const previous = before.get(key);
@@ -546,7 +615,8 @@ export class SqliteGatewayStore implements GatewayStore {
           "auth batch public key does not match registered device",
         );
       }
-      const receivedAt = this.now().toISOString();
+      const receivedAtDate = this.now();
+      const receivedAt = receivedAtDate.toISOString();
       const accepted: StoredAuthSnapshot[] = [];
       let acceptedCount = 0;
       const getSnap = this.db.prepare(
@@ -598,11 +668,16 @@ export class SqliteGatewayStore implements GatewayStore {
         });
         acceptedCount += 1;
       }
-      this.db
-        .prepare(
-          "UPDATE registered_devices SET last_seen_at = ? WHERE device_id = ?",
-        )
-        .run(receivedAt, batch.device_id);
+      if (
+        acceptedCount > 0 ||
+        isBatchTimestampFresh(batch.checked_at, receivedAtDate.getTime())
+      ) {
+        this.db
+          .prepare(
+            "UPDATE registered_devices SET last_seen_at = ? WHERE device_id = ?",
+          )
+          .run(receivedAt, batch.device_id);
+      }
       return {
         accepted: acceptedCount,
         owner_id: device.owner_id,
@@ -615,48 +690,7 @@ export class SqliteGatewayStore implements GatewayStore {
     heartbeat: DeviceHeartbeat,
     receivedAt: string,
   ): Promise<HeartbeatResult> {
-    const device = this.db
-      .prepare(
-        "SELECT owner_id, public_key, revoked_at, last_seen_at, last_heartbeat_at FROM registered_devices WHERE device_id = ?",
-      )
-      .get(heartbeat.device_id) as
-      | {
-          owner_id: string;
-          public_key: string;
-          revoked_at: string | null;
-          last_seen_at: string;
-          last_heartbeat_at: string | null;
-        }
-      | undefined;
-    if (!device) {
-      throw new GatewayStoreError(
-        "device_not_registered",
-        "device is not registered",
-      );
-    }
-    if (device.revoked_at !== null) {
-      throw new GatewayStoreError("device_revoked", "device is revoked");
-    }
-    if (device.public_key !== heartbeat.public_key) {
-      throw new GatewayStoreError(
-        "device_key_mismatch",
-        "heartbeat public key does not match registered device",
-      );
-    }
-    const sentAtMs = Date.parse(heartbeat.sent_at);
-    const normalizedSentAt = new Date(sentAtMs).toISOString();
-    const accepted =
-      device.last_heartbeat_at === null ||
-      sentAtMs > Date.parse(device.last_heartbeat_at);
-    const seenAt = accepted ? receivedAt : device.last_seen_at;
-    if (accepted) {
-      this.db
-        .prepare(
-          "UPDATE registered_devices SET last_seen_at = ?, last_heartbeat_at = ? WHERE device_id = ?",
-        )
-        .run(receivedAt, normalizedSentAt, heartbeat.device_id);
-    }
-    return { accepted, owner_id: device.owner_id, last_seen_at: seenAt };
+    return recordSqliteHeartbeat(this.db, heartbeat, receivedAt);
   }
 
   async listDevices(ownerId: string): Promise<DeviceView[]> {
@@ -667,33 +701,7 @@ export class SqliteGatewayStore implements GatewayStore {
     ownerId: string,
     filters: SessionFilters,
   ): Promise<StoredSession[]> {
-    const rows = this.db
-      .prepare(
-        `SELECT s.received_at, s.event_data
-         FROM sync_sessions s
-         JOIN registered_devices d ON d.device_id = s.device_id
-         WHERE d.owner_id = ?
-           AND (? IS NULL OR s.device_id = ?)
-           AND (? IS NULL OR s.agent_type = ?)
-           AND (? IS NULL OR s.activity_status = ?)
-           AND (? IS NULL OR s.presence = ?)
-         ORDER BY s.observed_at DESC, s.sequence DESC`,
-      )
-      .all(
-        ownerId,
-        filters.device_id ?? null,
-        filters.device_id ?? null,
-        filters.agent_type ?? null,
-        filters.agent_type ?? null,
-        filters.activity_status ?? null,
-        filters.activity_status ?? null,
-        filters.presence ?? null,
-        filters.presence ?? null,
-      ) as Array<{ received_at: string; event_data: string }>;
-    return rows.map((r) => ({
-      ...(JSON.parse(r.event_data) as SyncEvent),
-      received_at: r.received_at,
-    }));
+    return listSqliteSessions(this.db, ownerId, filters);
   }
 
   async listSessionEvents(
@@ -701,28 +709,7 @@ export class SqliteGatewayStore implements GatewayStore {
     filters: SessionEventFilters,
   ): Promise<StoredSession[]> {
     const device = await this.getRegisteredDevice(filters.device_id);
-    if (!device || device.owner_id !== ownerId) return [];
-    const rows = this.db
-      .prepare(
-        `SELECT received_at, event_data FROM sync_events
-         WHERE device_id = ?
-           AND json_extract(event_data, '$.agent_type') = ?
-           AND json_extract(event_data, '$.agent_session_id') = ?
-         ORDER BY sequence DESC LIMIT ?`,
-      )
-      .all(
-        filters.device_id,
-        filters.agent_type,
-        filters.agent_session_id,
-        filters.limit,
-      ) as Array<{
-      received_at: string;
-      event_data: string;
-    }>;
-    return rows.map((r) => ({
-      ...(JSON.parse(r.event_data) as SyncEvent),
-      received_at: r.received_at,
-    }));
+    return listSqliteSessionEvents(this.db, ownerId, device, filters);
   }
 
   async listAuth(

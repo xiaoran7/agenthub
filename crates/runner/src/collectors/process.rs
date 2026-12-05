@@ -439,6 +439,57 @@ pub(crate) fn has_cmd_metacharacters(arg: &str) -> bool {
     })
 }
 
+/// Validates all dynamic CLI arguments across every Agent branch whenever the
+/// resolved target executable is still a Windows `.cmd` / `.bat` shim.
+pub(crate) fn validate_cmd_shim_command(
+    command: &Command,
+    program: &str,
+    raw_options: &super::TurnOptions<'_>,
+    effective_options: &super::TurnOptions<'_>,
+) -> Result<(), super::CollectorError> {
+    if !is_cmd_shim_path(command.get_program().as_ref()) {
+        return Ok(());
+    }
+    for opt in [
+        raw_options.model,
+        raw_options.permission_mode,
+        raw_options.reasoning_effort,
+        effective_options.model,
+        effective_options.permission_mode,
+        effective_options.reasoning_effort,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if has_cmd_metacharacters(opt) {
+            return Err(super::CollectorError::Protocol {
+                program: program.to_owned(),
+                code: "unsafe_cmd_shim_argument".to_owned(),
+                message: "turn option contains characters unsafe for Windows .cmd wrapper"
+                    .to_owned(),
+            });
+        }
+    }
+    for arg in command.get_args() {
+        let Some(text) = arg.to_str() else {
+            return Err(super::CollectorError::Protocol {
+                program: program.to_owned(),
+                code: "unsafe_cmd_shim_argument".to_owned(),
+                message: "non-UTF8 argument unsafe for Windows .cmd wrapper".to_owned(),
+            });
+        };
+        if has_cmd_metacharacters(text) {
+            return Err(super::CollectorError::Protocol {
+                program: program.to_owned(),
+                code: "unsafe_cmd_shim_argument".to_owned(),
+                message: "CLI argument contains characters unsafe for Windows .cmd wrapper"
+                    .to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn resolve_npm_cmd_node_entrypoint(
     shim_path: &std::path::Path,

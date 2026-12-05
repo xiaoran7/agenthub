@@ -8,6 +8,10 @@ import { useDialogFocus } from "../lib/dialog-focus";
 import type { DeviceRecord } from "../lib/types";
 import { PluginSettingsSection } from "./PluginSettingsSection";
 import {
+  GatewayStatusSheet,
+  LogoutConfirmBottomSheet,
+} from "./SettingsActionSheets";
+import {
   ArrowLeftIcon,
   SETTINGS_SECTIONS,
   type SettingsSectionKey,
@@ -33,6 +37,27 @@ interface SettingsPageProps {
   onClose: () => void;
 }
 
+function ChevronRightGlyph() {
+  return (
+    <svg
+      className="settings-nav-chevron"
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M6 3.5L10.5 8L6 12.5"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function SettingsPage({
   account,
   config,
@@ -44,6 +69,9 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [activeSection, setActiveSection] =
     useState<SettingsSectionKey>("appearance");
+  const [mobileView, setMobileView] = useState<"index" | "detail">("index");
+  const [showGatewaySheet, setShowGatewaySheet] = useState(false);
+  const [showLogoutSheet, setShowLogoutSheet] = useState(false);
   const [gatewayBase, setGatewayBase] = useState(config.gatewayBase);
   const [userId, setUserId] = useState(config.userId);
   const identity = useMemo<GatewayIdentity>(
@@ -60,6 +88,11 @@ export function SettingsPage({
   const activeEntry =
     sections.find((section) => section.key === activeSection) ??
     sections.find((section) => section.key === "connection")!;
+
+  function selectSection(key: SettingsSectionKey) {
+    setActiveSection(key);
+    setMobileView("detail");
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -95,47 +128,108 @@ export function SettingsPage({
     <div
       ref={settingsDialogRef}
       className="settings-page"
+      data-mobile-view={mobileView}
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-dialog-title"
     >
       <header className="settings-page-header">
         <div>
-          <h1 id="settings-dialog-title">设置</h1>
-          <p>管理账户安全、连接、设备与等待提醒。</p>
+          <h1 id="settings-dialog-title">
+            {mobileView === "detail" ? (
+              <>
+                <span className="settings-title-desktop">设置</span>
+                <span className="settings-title-mobile">
+                  {activeEntry.label}
+                </span>
+              </>
+            ) : (
+              "设置"
+            )}
+          </h1>
+          <p className="settings-header-subtitle">
+            管理外观主题、插件扩展、账户安全、连接、设备与等待提醒。
+          </p>
         </div>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="返回控制台"
-          onClick={onClose}
-        >
-          <ArrowLeftIcon size={14} />
-          <span>返回控制台</span>
-        </button>
+        {mobileView === "detail" ? (
+          <>
+            <button
+              type="button"
+              className="icon-button settings-back-mobile"
+              aria-label="返回设置列表"
+              onClick={() => setMobileView("index")}
+            >
+              <ArrowLeftIcon size={14} />
+              <span>设置</span>
+            </button>
+            <button
+              type="button"
+              className="icon-button settings-back-desktop"
+              aria-label="返回控制台"
+              onClick={onClose}
+            >
+              <ArrowLeftIcon size={14} />
+              <span>返回控制台</span>
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="返回控制台"
+            onClick={onClose}
+          >
+            <ArrowLeftIcon size={14} />
+            <span>返回控制台</span>
+          </button>
+        )}
       </header>
 
       <div className="settings-page-body">
         <nav className="settings-page-nav" aria-label="设置分区">
-          {sections.map((section) => {
-            const SectionIcon = section.icon;
-            return (
+          <div className="settings-nav-group">
+            {sections.map((section) => {
+              const SectionIcon = section.icon;
+              return (
+                <button
+                  key={section.key}
+                  type="button"
+                  data-active={section.key === activeEntry.key}
+                  aria-current={
+                    section.key === activeEntry.key ? "page" : undefined
+                  }
+                  onClick={() => selectSection(section.key)}
+                >
+                  <span className="settings-section-icon" aria-hidden="true">
+                    <SectionIcon size={16} />
+                  </span>
+                  <span className="settings-nav-label">{section.label}</span>
+                  <ChevronRightGlyph />
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="settings-nav-actions" aria-label="快捷操作">
+            <button
+              type="button"
+              className="settings-direct-action"
+              data-tone="primary"
+              onClick={() => setShowGatewaySheet(true)}
+            >
+              <span>检查网关与连接状态</span>
+            </button>
+            {account !== undefined && (
               <button
-                key={section.key}
                 type="button"
-                data-active={section.key === activeEntry.key}
-                aria-current={
-                  section.key === activeEntry.key ? "page" : undefined
-                }
-                onClick={() => setActiveSection(section.key)}
+                className="settings-direct-action"
+                data-tone="danger"
+                onClick={() => setShowLogoutSheet(true)}
               >
-                <span className="settings-section-icon" aria-hidden="true">
-                  <SectionIcon size={16} />
-                </span>
-                <span>{section.label}</span>
+                <span>退出登录</span>
               </button>
-            );
-          })}
+            )}
+          </div>
         </nav>
 
         <div
@@ -204,6 +298,22 @@ export function SettingsPage({
           {activeEntry.key === "install" && <InstallSettingsSection />}
         </div>
       </div>
+
+      {showGatewaySheet && (
+        <GatewayStatusSheet
+          config={config}
+          onEditConnection={() => selectSection("connection")}
+          onClose={() => setShowGatewaySheet(false)}
+        />
+      )}
+
+      {showLogoutSheet && (
+        <LogoutConfirmBottomSheet
+          email={account?.user.email}
+          onLoggedOut={onLoggedOut}
+          onClose={() => setShowLogoutSheet(false)}
+        />
+      )}
     </div>
   );
 

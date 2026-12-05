@@ -137,7 +137,7 @@
         /* the page's column starts where the rail ends, so it follows the rail
            itself; no window breakpoint has to guess the same width twice */
         body { position: relative; }
-        .sidebar { position: fixed; left: 0; top: 0; bottom: 0; height: 100vh; z-index: 30; }
+        .sidebar { position: fixed; left: 0; top: 0; bottom: 0; height: 100dvh; z-index: 30; }
         .top, .view-slot { margin-left: var(--side-w); }
         :root.no-side .top, :root.no-side .view-slot { margin-left: 0; }
         .sidebar { width: var(--side-w); background: var(--card); }
@@ -269,18 +269,137 @@
         .row { min-height: 56px; padding: 9px var(--inset); gap: 13px; }
         .row .name { font-weight: 550; font-size: var(--fs-body); }
         .row .sub { font-size: var(--fs-note); margin-top: 2px; }
-        .group-head { min-height: 42px; padding: 0 var(--inset); background: var(--card); border-bottom: var(--rule-2); transition: background .14s; }
-        .group-head:hover { background: var(--card-2); }
-        .group-head .gname { font-weight: 650; font-size: var(--fs-body); letter-spacing: -.005em; }
-        .group-head > .ic { color: var(--muted); }
-        .group-head .gpath { color: var(--faint); font-size: var(--fs-note); }
-        .group-head.closed { border-bottom-color: transparent; }
-        .group-head .chev { color: var(--muted); }
-        .group-head .gcount { font-size: var(--fs-note); }
+
+        /* ---- session Agent category tabs --------------------------------------- */
+        .session-agent-bar {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 7px;
+          margin: 0 0 12px;
+        }
+        .session-agent-bar[hidden] { display: none; }
+        .agent-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          height: 34px;
+          padding: 0 12px 0 10px;
+          border-radius: 999px;
+          border: 1px solid var(--line);
+          background: var(--card);
+          color: var(--fg-2);
+          font-size: var(--fs-note);
+          font-weight: 500;
+          cursor: pointer;
+          transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+        }
+        .agent-pill:hover {
+          background: var(--card-2);
+          border-color: var(--muted);
+          color: var(--fg);
+        }
+        .agent-pill:active { transform: scale(.97); }
+        .agent-pill:focus-visible {
+          outline: 2px solid var(--accent);
+          outline-offset: 2px;
+        }
+        .agent-pill.on {
+          background: var(--accent-soft);
+          border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+          color: var(--accent);
+          font-weight: 600;
+        }
+        .agent-pill-ic {
+          flex: none;
+          width: 18px;
+          height: 18px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .agent-pill-ic img.mark { width: 16px; height: 16px; display: block; object-fit: contain; }
+        .agent-pill-ic.all { color: var(--muted); }
+        .agent-pill.on .agent-pill-ic.all { color: var(--accent); }
+        .agent-pill-name { white-space: nowrap; line-height: 1; }
+        .agent-pill-cnt {
+          font-variant-numeric: tabular-nums;
+          font-size: calc(var(--fs-note) - 1.5px);
+          color: var(--muted);
+          background: var(--pill);
+          padding: 1px 7px;
+          border-radius: 999px;
+          line-height: 1.4;
+        }
+        .agent-pill.on .agent-pill-cnt {
+          background: color-mix(in srgb, var(--accent) 16%, var(--card));
+          color: var(--accent);
+          font-weight: 600;
+        }
 
         /* a session is a title and one line of facts; the provider is a leading
-           glyph, the time a quiet column, so the titles carry the whole width */
+           brand mark, the time a quiet column, so the titles carry the whole width */
         #sessionsContainer .row { gap: 12px; padding-top: 10px; padding-bottom: 10px; }
+        #sessionsContainer .row.sess.sess-deferred {
+          content-visibility: auto;
+          contain-intrinsic-size: auto none auto 58px;
+        }
+        #sessionsContainer .row.sess .sess-agent-ic {
+          flex: none;
+          width: 28px;
+          height: 28px;
+          border-radius: 8px;
+          background: var(--card-2);
+          border: var(--rule-2);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        #sessionsContainer .row.sess .sess-agent-ic img.mark {
+          width: 18px;
+          height: 18px;
+          display: block;
+          object-fit: contain;
+        }
+        #sessionsContainer .row.sess .sess-meta {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          min-width: 0;
+          overflow: hidden;
+          white-space: nowrap;
+        }
+        #sessionsContainer .row.sess .sess-agent-name {
+          color: var(--fg-2);
+          font-weight: 500;
+          flex: none;
+        }
+        #sessionsContainer .row.sess .sess-ws {
+          color: var(--muted);
+          max-width: 180px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          flex: 0 1 auto;
+        }
+        #sessionsContainer .row.sess .sess-tok {
+          color: var(--fg-2);
+          font-variant-numeric: tabular-nums;
+          flex: none;
+        }
+        #sessionsContainer .row.sess .sess-cache {
+          color: var(--faint);
+          font-variant-numeric: tabular-nums;
+          flex: none;
+        }
+        #sessionsContainer .row.sess .sess-sep {
+          color: var(--faint);
+          flex: none;
+          user-select: none;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .agent-pill { transition: none; }
+        }
         #sessionsContainer .row .who { min-width: 0; }
         #sessionsContainer .row .name { font-weight: 480; font-size: var(--fs-body); }
         #sessionsContainer .row .when,
@@ -336,63 +455,6 @@
         #sessionsContainer .row.sess:hover .sm-del,
         #sessionsContainer .row.sess .sm-del:focus-visible { opacity: 1; }
         #sessionsContainer .row.sess .sm-del:hover { color: var(--red); background: var(--red-soft); }
-        #sessionsContainer .subs {
-          display: flex; flex-direction: column; gap: 0;
-          border-top: var(--rule-2); background: color-mix(in srgb, var(--fg) 1.6%, transparent);
-        }
-        #sessionsContainer .sub-row {
-          display: flex; align-items: baseline; gap: 8px; min-width: 0;
-          padding: 5px 14px 5px calc(14px + 14px + var(--d, 0) * 16px);
-          font-size: var(--fs-note); color: var(--muted);
-        }
-        #sessionsContainer .sub-row + .sub-row { border-top: var(--rule-2); }
-        #sessionsContainer .sub-kind {
-          flex: none; font-family: var(--code); font-size: calc(var(--fs-note) - 1.5px);
-          color: var(--fg-2); background: var(--pill); border-radius: 5px; padding: 1px 6px;
-        }
-        #sessionsContainer .sub-desc {
-          flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-          color: var(--fg-2);
-        }
-        #sessionsContainer .sub-facts {
-          flex: none; font-variant-numeric: tabular-nums; color: var(--faint);
-          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%;
-        }
-        #sessionsContainer .row.sess.has-subs {
-          cursor: pointer;
-        }
-        #sessionsContainer .row.sess .sub .sub-count {
-          margin-left: 7px;
-          height: 18px;
-          padding: 0 6px;
-          font-size: calc(var(--fs-note) - 1.5px);
-        }
-        #sessionsContainer .row.sess .sub .sub-count.sm-toggle-subs {
-          cursor: pointer;
-          display: inline-flex;
-          align-items: center;
-          gap: 4px;
-          transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
-          border: none;
-          font-family: inherit;
-          vertical-align: middle;
-        }
-        #sessionsContainer .row.sess .sub .sub-count.sm-toggle-subs:hover {
-          background: color-mix(in srgb, var(--accent) 15%, transparent);
-          color: var(--accent);
-        }
-        #sessionsContainer .row.sess .sub-chev {
-          width: 10px;
-          height: 10px;
-          flex: none;
-          transition: transform var(--dur-2) var(--ease-spring);
-        }
-        #sessionsContainer .row.sess.subs-closed .sub-chev {
-          transform: rotate(-90deg);
-        }
-        #sessionsContainer .subs.folded {
-          display: none !important;
-        }
         /* the pick bar's own controls, in the tools row */
         .pick-all { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-note); color: var(--muted); cursor: pointer; }
         /* One checkbox drawn from the console's own tokens.

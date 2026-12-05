@@ -3,25 +3,49 @@ use super::*;
 pub struct RemoteJournal {
     pub(crate) connection: Connection,
     pub(crate) max_local_events: i64,
+    pub(crate) max_local_event_bytes: i64,
+    pub(crate) reclaim_ops: u32,
+    pub(crate) cached_sent: Option<i64>,
+    pub(crate) cached_acked: Option<i64>,
+    pub(crate) cached_max_outbox: Option<i64>,
 }
 
 impl RemoteJournal {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_event_retention(path, DEFAULT_MAX_LOCAL_EVENTS as usize)
+        Self::open_with_retention_limits(
+            path,
+            DEFAULT_MAX_LOCAL_EVENTS as usize,
+            DEFAULT_MAX_LOCAL_EVENT_BYTES as usize,
+        )
     }
 
     pub fn open_with_event_retention(
         path: impl AsRef<Path>,
         max_local_events: usize,
     ) -> Result<Self> {
-        let connection = Connection::open(path)?;
+        Self::open_with_retention_limits(
+            path,
+            max_local_events,
+            DEFAULT_MAX_LOCAL_EVENT_BYTES as usize,
+        )
+    }
+
+    pub fn open_with_retention_limits(
+        path: impl AsRef<Path>,
+        max_local_events: usize,
+        max_local_event_bytes: usize,
+    ) -> Result<Self> {
+        let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         // One daemon per journal. Holding SQLite's exclusive lock prevents two
         // independent Hosts from dispatching the same persisted command.
         connection.execute_batch(
             "PRAGMA locking_mode=EXCLUSIVE;
              PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=FULL;",
+             PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-8192;
+             PRAGMA mmap_size=67108864;",
         )?;
         // Enable incremental auto-vacuum so trimmed events and acknowledged outbox
         // rows return freed SQLite pages without full-file `VACUUM` stalls.
@@ -39,6 +63,10 @@ impl RemoteJournal {
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, payload_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS local_events (
                 cursor INTEGER PRIMARY KEY AUTOINCREMENT, payload_json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS local_event_stats (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), total_bytes INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS local_snapshot_cursors (
+                hub_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS remote_watermarks (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), sent INTEGER NOT NULL, acked INTEGER NOT NULL);
             INSERT OR IGNORE INTO remote_watermarks VALUES (1,0,0);
@@ -47,15 +75,31 @@ impl RemoteJournal {
             CREATE TABLE IF NOT EXISTS remote_inbound_commands (
                 seq INTEGER PRIMARY KEY, cmd_id TEXT NOT NULL, command_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS remote_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), device_id TEXT NOT NULL, server TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS session_mirror_state (
+                hub_id TEXT PRIMARY KEY, items_hash BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS remote_authorized_workspaces (
+                path TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
             COMMIT;",
         )?;
-        reclaim_freelist_if_needed(&connection, 1, AUTO_VACUUM_PAGE_BATCH);
-        let _ = connection.execute_batch("PRAGMA shrink_memory;");
+        let max_local_events = i64::try_from(max_local_events)
+            .unwrap_or(MAX_CONFIGURED_LOCAL_EVENTS)
+            .clamp(1, MAX_CONFIGURED_LOCAL_EVENTS);
+        let max_local_event_bytes = i64::try_from(max_local_event_bytes)
+            .unwrap_or(MAX_CONFIGURED_LOCAL_EVENT_BYTES)
+            .clamp(1_024, MAX_CONFIGURED_LOCAL_EVENT_BYTES);
+        retention::initialize_and_compact_local_events(
+            &mut connection,
+            max_local_events,
+            max_local_event_bytes,
+        )?;
         Ok(Self {
             connection,
-            max_local_events: i64::try_from(max_local_events)
-                .unwrap_or(MAX_CONFIGURED_LOCAL_EVENTS)
-                .clamp(1, MAX_CONFIGURED_LOCAL_EVENTS),
+            max_local_events,
+            max_local_event_bytes,
+            reclaim_ops: 0,
+            cached_sent: None,
+            cached_acked: None,
+            cached_max_outbox: None,
         })
     }
 
@@ -156,12 +200,19 @@ impl RemoteJournal {
         transaction.execute("UPDATE remote_inbound SET received=0 WHERE singleton=1", [])?;
         transaction.execute("DELETE FROM remote_inbound_commands", [])?;
         transaction.commit()?;
+        self.invalidate_watermark_cache();
         reclaim_freelist_if_needed(
             &self.connection,
             AUTO_VACUUM_FREELIST_THRESHOLD,
             AUTO_VACUUM_PAGE_BATCH,
         );
         Ok(())
+    }
+
+    pub(crate) fn invalidate_watermark_cache(&mut self) {
+        self.cached_sent = None;
+        self.cached_acked = None;
+        self.cached_max_outbox = None;
     }
 
     pub fn bindings(&self) -> Result<Vec<SessionBinding>> {
@@ -253,6 +304,9 @@ impl RemoteJournal {
     }
 
     pub fn watermarks(&self) -> Result<(i64, i64)> {
+        if let (Some(sent), Some(acked)) = (self.cached_sent, self.cached_acked) {
+            return Ok((sent, acked));
+        }
         Ok(self
             .connection
             .prepare_cached("SELECT sent,acked FROM remote_watermarks WHERE singleton=1")?
@@ -283,37 +337,48 @@ impl RemoteJournal {
         if seq < 0 {
             return Err(JournalError::InvalidAck);
         }
+        if let Some(cached_sent) = self.cached_sent {
+            if seq <= cached_sent {
+                return Ok(());
+            }
+            if seq == cached_sent + 1
+                && self.cached_max_outbox.is_some_and(|max_seq| seq <= max_seq)
+            {
+                self.connection
+                    .prepare_cached("UPDATE remote_watermarks SET sent=?1 WHERE singleton=1")?
+                    .execute([seq])?;
+                self.cached_sent = Some(seq);
+                return Ok(());
+            }
+        }
         let transaction = self.connection.transaction()?;
-        let sent: i64 = transaction.query_row(
-            "SELECT sent FROM remote_watermarks WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )?;
+        let (sent, acked, max_outbox_seq, present): (i64, i64, i64, i64) = {
+            let mut stmt = transaction.prepare_cached(
+                "SELECT w.sent, w.acked,
+                        (SELECT COALESCE(MAX(seq), 0) FROM remote_outbox),
+                        (SELECT COUNT(*) FROM remote_outbox WHERE seq>w.sent AND seq<=?1)
+                 FROM remote_watermarks w WHERE w.singleton=1",
+            )?;
+            stmt.query_row([seq], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+        };
+        self.cached_sent = Some(sent);
+        self.cached_acked = Some(acked);
+        self.cached_max_outbox = Some(max_outbox_seq);
         if seq <= sent {
             return Ok(());
         }
-        let max_outbox_seq: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM remote_outbox",
-            [],
-            |row| row.get(0),
-        )?;
-        if seq > max_outbox_seq {
+        if seq > max_outbox_seq || present != (seq - sent) {
             return Err(JournalError::InvalidAck);
         }
-        let expected = seq - sent;
-        let present: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM remote_outbox WHERE seq>?1 AND seq<=?2",
-            params![sent, seq],
-            |row| row.get(0),
-        )?;
-        if present != expected {
-            return Err(JournalError::InvalidAck);
+        {
+            let mut upd = transaction
+                .prepare_cached("UPDATE remote_watermarks SET sent=?1 WHERE singleton=1")?;
+            upd.execute([seq])?;
         }
-        transaction.execute(
-            "UPDATE remote_watermarks SET sent=?1 WHERE singleton=1",
-            [seq],
-        )?;
         transaction.commit()?;
+        self.cached_sent = Some(seq);
         Ok(())
     }
 
@@ -332,43 +397,132 @@ impl RemoteJournal {
             return Ok(());
         }
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "UPDATE remote_watermarks SET acked=?1 WHERE singleton=1",
-            [seq],
-        )?;
-        transaction.execute("DELETE FROM remote_outbox WHERE seq<=?1", [seq])?;
+        {
+            let mut upd = transaction
+                .prepare_cached("UPDATE remote_watermarks SET acked=?1 WHERE singleton=1")?;
+            upd.execute([seq])?;
+            let mut del = transaction.prepare_cached("DELETE FROM remote_outbox WHERE seq<=?1")?;
+            del.execute([seq])?;
+        }
         transaction.commit()?;
-        reclaim_freelist_if_needed(
-            &self.connection,
-            AUTO_VACUUM_FREELIST_THRESHOLD,
-            AUTO_VACUUM_PAGE_BATCH,
-        );
+        self.cached_sent = Some(sent);
+        self.cached_acked = Some(seq);
+        self.maybe_reclaim_freelist();
         Ok(())
     }
 
-    pub fn reset_watermarks_and_outbox(&mut self, server_seq: i64) -> Result<()> {
-        if server_seq < 0 {
+    pub(crate) fn maybe_reclaim_freelist(&mut self) {
+        self.reclaim_ops = self.reclaim_ops.wrapping_add(1);
+        if self.reclaim_ops.is_multiple_of(256) {
+            reclaim_freelist_if_needed(
+                &self.connection,
+                AUTO_VACUUM_FREELIST_THRESHOLD,
+                AUTO_VACUUM_PAGE_BATCH,
+            );
+        }
+    }
+
+    /// Quarantines a single unacknowledged outbox frame at `seq` that was repeatedly
+    /// rejected by the Gateway with WebSocket Close(1008) policy violation, preserving
+    /// contiguous sequence numbering so subsequent events are never permanently blocked.
+    ///
+    /// An orphaned receipt can be replaced if its outcome remains in the local
+    /// command journal for an idempotent retry.
+    /// Event frames first have their `raw` payload stripped; if an already raw-less
+    /// event or non-event frame still fails, it is replaced with a minimal schema-valid
+    /// diagnostic marker event.
+    pub fn quarantine_poison_outbox_frame(&mut self, seq: i64, reason: &str) -> Result<bool> {
+        let (_, acked) = self.watermarks()?;
+        if seq <= acked {
+            return Ok(false);
+        }
+        let payload_json: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload_json FROM remote_outbox WHERE seq=?1",
+                [seq],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(raw_json) = payload_json else {
+            return Ok(false);
+        };
+        let mut payload: Value = serde_json::from_str(&raw_json).unwrap_or(Value::Null);
+        if payload.get("type").and_then(Value::as_str) == Some("receipt") {
+            if reason != "unknown_command_receipt" {
+                return Ok(false);
+            }
+            let Some(command_id) = payload["receipt"]["client_cmd_id"].as_str() else {
+                return Ok(false);
+            };
+            let stored: bool = self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM remote_commands WHERE cmd_id=?1 AND receipt_json IS NOT NULL)",
+                [command_id],
+                |row| row.get(0),
+            )?;
+            if !stored {
+                return Ok(false);
+            }
+        }
+        let replacement = if payload.get("type").and_then(Value::as_str) == Some("event")
+            && payload
+                .get_mut("event")
+                .and_then(Value::as_object_mut)
+                .is_some_and(|ev| ev.remove("raw").is_some())
+        {
+            payload
+        } else {
+            json!({
+                "type": "event",
+                "event": {
+                    "event_id": format!("quarantined-seq-{seq}"),
+                    "host_generation": "quarantine",
+                    "kind": "outbox/quarantined"
+                }
+            })
+        };
+        let encoded = serde_json::to_string(&replacement)?;
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "UPDATE remote_outbox SET payload_json=?1 WHERE seq=?2",
+            params![encoded, seq],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn rebase_outbox_after_gateway_rewind(
+        &mut self,
+        server_seq: i64,
+        ready: &Value,
+    ) -> Result<()> {
+        let (_, acked) = self.watermarks()?;
+        if !(0..acked).contains(&server_seq) {
             return Err(JournalError::InvalidAck);
         }
+        let ready_json = serde_json::to_string(ready)?;
         let transaction = self.connection.transaction()?;
-        transaction.execute("DELETE FROM remote_outbox", [])?;
+        transaction.execute("UPDATE remote_outbox SET seq=-seq", [])?;
+        transaction.execute(
+            "UPDATE remote_outbox SET seq=?1+(-seq-?2)",
+            params![server_seq, acked],
+        )?;
         transaction.execute("DELETE FROM sqlite_sequence WHERE name='remote_outbox'", [])?;
-        if server_seq > 0 {
-            transaction.execute(
-                "INSERT INTO sqlite_sequence (name, seq) VALUES ('remote_outbox', ?1)",
-                [server_seq],
-            )?;
-        }
+        transaction.execute(
+            "INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'remote_outbox', COALESCE(MAX(seq), ?1) FROM remote_outbox",
+            [server_seq],
+        )?;
         transaction.execute(
             "UPDATE remote_watermarks SET sent=?1, acked=?1 WHERE singleton=1",
             [server_seq],
         )?;
+        transaction.execute(
+            "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
+            [ready_json],
+        )?;
         transaction.commit()?;
-        reclaim_freelist_if_needed(
-            &self.connection,
-            AUTO_VACUUM_FREELIST_THRESHOLD,
-            AUTO_VACUUM_PAGE_BATCH,
-        );
+        self.invalidate_watermark_cache();
         Ok(())
     }
 
@@ -398,26 +552,212 @@ impl RemoteJournal {
         Ok(())
     }
 
+    /// Loads the last persisted `history/snapshot` content hash for each
+    /// active session binding so `LiveTranscriptMirror` detects transcript
+    /// progress that occurred while Runner was restarting or offline.
+    ///
+    /// Sessions missing from `session_mirror_state` (e.g. upgrading an older
+    /// journal DB) are backfilled once from `local_events`.
+    pub fn load_mirror_snapshot_hashes(
+        &mut self,
+    ) -> Result<std::collections::HashMap<String, [u8; 32]>> {
+        use std::collections::{HashMap, HashSet};
+
+        let active_ids: HashSet<String> = {
+            let mut stmt = self
+                .connection
+                .prepare("SELECT hub_id FROM remote_sessions")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<HashSet<_>, _>>()?
+        };
+        self.connection.execute(
+            "DELETE FROM session_mirror_state WHERE hub_id NOT IN (SELECT hub_id FROM remote_sessions)",
+            [],
+        )?;
+        let mut hashes = HashMap::<String, [u8; 32]>::new();
+        {
+            let mut stmt = self
+                .connection
+                .prepare("SELECT hub_id, items_hash FROM session_mirror_state")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?;
+            for row in rows {
+                let (hub_id, bytes) = row?;
+                if active_ids.contains(&hub_id)
+                    && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
+                {
+                    hashes.insert(hub_id, arr);
+                }
+            }
+        }
+        let mut missing: HashSet<String> = active_ids
+            .into_iter()
+            .filter(|id| !hashes.contains_key(id))
+            .collect();
+        if !missing.is_empty() {
+            let mut backfilled = Vec::<(String, [u8; 32])>::new();
+            {
+                let mut stmt = self.connection.prepare(
+                    r#"SELECT payload_json FROM local_events WHERE payload_json LIKE '%"history/snapshot"%' ORDER BY cursor DESC"#,
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let payload_json: String = row.get(0)?;
+                    let Ok(payload) = serde_json::from_str::<Value>(&payload_json) else {
+                        continue;
+                    };
+                    if let Some((hub_id, hash)) = extract_snapshot_mirror_hash(&payload)
+                        && missing.remove(hub_id)
+                    {
+                        hashes.insert(hub_id.to_owned(), hash);
+                        backfilled.push((hub_id.to_owned(), hash));
+                        if missing.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+            if !backfilled.is_empty() {
+                let tx = self.connection.transaction()?;
+                for (hub_id, hash) in &backfilled {
+                    tx.execute(
+                        "INSERT INTO session_mirror_state(hub_id,items_hash) VALUES (?1,?2) ON CONFLICT(hub_id) DO UPDATE SET items_hash=excluded.items_hash",
+                        params![hub_id, hash.as_slice()],
+                    )?;
+                }
+                tx.commit()?;
+            }
+        }
+        Ok(hashes)
+    }
+
     /// Reclaims up to `max_pages` freed pages and releases SQLite page-cache memory.
     pub fn reclaim_space(&mut self, max_pages: usize) -> Result<()> {
         reclaim_incremental_pages(&self.connection, max_pages)
     }
+
+    /// Persists a dynamically authorized workspace path (capped at 256 newest entries)
+    /// so directories chosen from the remote folder browser survive Runner restarts.
+    pub fn save_authorized_workspace(&mut self, path: &Path) -> Result<()> {
+        let canon = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if crate::remote_network::is_forbidden_workspace_dir(&canon)
+            || crate::remote_network::is_forbidden_workspace_dir(path)
+        {
+            return Ok(());
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let path_str = path.to_string_lossy().to_string();
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO remote_authorized_workspaces(path, added_at) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET added_at=excluded.added_at",
+            params![path_str, now_ms],
+        )?;
+        tx.execute(
+            "DELETE FROM remote_authorized_workspaces
+             WHERE path NOT IN (
+                SELECT path FROM remote_authorized_workspaces ORDER BY added_at DESC LIMIT 256
+             )",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Loads persisted authorized workspace directories, pruning entries that no longer exist
+    /// or fall inside forbidden/sensitive system directories.
+    pub fn load_authorized_workspaces(&mut self) -> Result<Vec<std::path::PathBuf>> {
+        let rows: Vec<String> = {
+            let mut stmt = self.connection.prepare(
+                "SELECT path FROM remote_authorized_workspaces ORDER BY added_at DESC LIMIT 256",
+            )?;
+            let iter = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            iter.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut valid = Vec::new();
+        let mut stale = Vec::new();
+        for raw in rows {
+            let pb = std::path::PathBuf::from(&raw);
+            if let Ok(canon) = dunce::canonicalize(&pb)
+                && canon.is_dir()
+                && !crate::remote_network::is_forbidden_workspace_dir(&canon)
+            {
+                if !valid.contains(&canon) {
+                    valid.push(canon);
+                }
+            } else {
+                stale.push(raw);
+            }
+        }
+        if !stale.is_empty() {
+            let tx = self.connection.transaction()?;
+            for raw in stale {
+                let _ = tx.execute(
+                    "DELETE FROM remote_authorized_workspaces WHERE path=?1",
+                    params![raw],
+                );
+            }
+            tx.commit()?;
+        }
+        Ok(valid)
+    }
+}
+
+pub(crate) fn delete_binding(connection: &Connection, hub_id: &str) -> Result<()> {
+    connection.execute("DELETE FROM remote_sessions WHERE hub_id=?1", [hub_id])?;
+    connection.execute("DELETE FROM session_mirror_state WHERE hub_id=?1", [hub_id])?;
+    connection.execute(
+        "DELETE FROM local_snapshot_cursors WHERE hub_id=?1",
+        [hub_id],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn persist_binding(connection: &Connection, binding: &SessionBinding) -> Result<()> {
-    connection.execute(
-        "DELETE FROM remote_sessions WHERE native_id=?1 AND hub_id!=?2",
-        params![binding.provider_session_id, binding.hub_session_id],
-    )?;
-    connection.execute(
-        "INSERT INTO remote_sessions(hub_id,native_id,binding_json) VALUES (?1,?2,?3)
+    connection
+        .prepare_cached("DELETE FROM remote_sessions WHERE native_id=?1 AND hub_id!=?2")?
+        .execute(params![binding.provider_session_id, binding.hub_session_id])?;
+    connection
+        .prepare_cached(
+            "INSERT INTO remote_sessions(hub_id,native_id,binding_json) VALUES (?1,?2,?3)
         ON CONFLICT(hub_id) DO UPDATE SET native_id=excluded.native_id,binding_json=excluded.binding_json",
-        params![
+        )?
+        .execute(params![
             binding.hub_session_id,
             binding.provider_session_id,
             serde_json::to_string(binding)?
-        ],
-    )?;
+        ])?;
+    Ok(())
+}
+
+pub(crate) fn extract_snapshot_mirror_hash(local_payload: &Value) -> Option<(&str, [u8; 32])> {
+    if local_payload.get("type").and_then(Value::as_str) != Some("event") {
+        return None;
+    }
+    let event = local_payload.get("event")?;
+    if event.get("kind").and_then(Value::as_str) != Some("history/snapshot") {
+        return None;
+    }
+    let hub_id = event.get("hub_session_id").and_then(Value::as_str)?;
+    let items_val = event.pointer("/raw/params/items")?;
+    if items_val.as_array().is_none_or(|items| items.is_empty()) {
+        return None;
+    }
+    Some((hub_id, crate::collectors::json_sha256(items_val)))
+}
+
+pub(crate) fn persist_snapshot_mirror_hash(
+    connection: &Connection,
+    local_payload: &Value,
+) -> Result<()> {
+    if let Some((hub_id, hash)) = extract_snapshot_mirror_hash(local_payload) {
+        connection
+            .prepare_cached(
+                "INSERT INTO session_mirror_state(hub_id,items_hash) VALUES (?1,?2) ON CONFLICT(hub_id) DO UPDATE SET items_hash=excluded.items_hash",
+            )?
+            .execute(params![hub_id, hash.as_slice()])?;
+    }
     Ok(())
 }
 
@@ -425,51 +765,14 @@ pub(crate) fn append_local_event(
     connection: &Connection,
     payload: &Value,
     max_local_events: i64,
+    max_local_event_bytes: i64,
 ) -> Result<i64> {
-    connection.execute(
-        "INSERT INTO local_events(payload_json) VALUES (?1)",
-        [serde_json::to_string(payload)?],
+    let cursor = retention::insert_local_event_row(connection, payload)?;
+    retention::trim_local_events_retained(
+        connection,
+        cursor,
+        max_local_events,
+        max_local_event_bytes,
     )?;
-    let cursor = connection.last_insert_rowid();
-    trim_local_events(connection, cursor, max_local_events)?;
     Ok(cursor)
-}
-
-pub(crate) const AUTO_VACUUM_FREELIST_THRESHOLD: i64 = 64;
-pub(crate) const AUTO_VACUUM_PAGE_BATCH: usize = 64;
-
-/// Drains `PRAGMA incremental_vacuum(pages)` row-by-row so all freed pages are reclaimed,
-/// then passively checkpoints WAL and shrinks SQLite's page cache.
-pub(crate) fn reclaim_incremental_pages(connection: &Connection, pages: usize) -> Result<()> {
-    {
-        let mut stmt = connection.prepare(&format!("PRAGMA incremental_vacuum({pages});"))?;
-        let mut rows = stmt.query([])?;
-        while rows.next()?.is_some() {}
-    }
-    connection.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;")?;
-    Ok(())
-}
-
-/// Runs incremental vacuum and shrinks SQLite heap cache once `freelist_count` reaches `min_pages`.
-/// Must be called outside an active SQLite transaction.
-pub(crate) fn reclaim_freelist_if_needed(connection: &Connection, min_pages: i64, pages: usize) {
-    let freelist: i64 = connection
-        .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
-        .unwrap_or(0);
-    if freelist >= min_pages {
-        let _ = reclaim_incremental_pages(connection, pages);
-    }
-}
-
-/// Drops events beyond the retention window, keeping the newest `max` rows.
-pub(crate) fn trim_local_events(
-    connection: &Connection,
-    cursor: i64,
-    max_local_events: i64,
-) -> Result<()> {
-    connection.execute(
-        "DELETE FROM local_events WHERE cursor<=?1",
-        [cursor.saturating_sub(max_local_events)],
-    )?;
-    Ok(())
 }

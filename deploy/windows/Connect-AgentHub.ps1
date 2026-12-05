@@ -128,6 +128,7 @@ Invoke-Runner @(
     "--workspace", $Workspace,
     "--db", $databasePath,
     "--server", $ServerUrl,
+    "--web",
     "--web-port", "$WebPort",
     "--open-browser", "false"
 )

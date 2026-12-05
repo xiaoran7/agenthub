@@ -30,6 +30,8 @@ interface RemoteLaunchModalProps {
   onNativeIdChange: (nativeId: string) => void;
   onAgentTypeChange: (agentType: LaunchAgentType) => void;
   onModelChange: (model: string) => void;
+  canBrowseRemoteFs?: boolean | undefined;
+  onOpenFolderBrowser?: (() => void) | undefined;
   onSandboxChange: (sandbox: "read-only" | "workspace-write") => void;
   onPermissionModeChange: (mode: RemotePermissionMode) => void;
 }
@@ -94,6 +96,58 @@ function AgentOptionGlyph({ id }: { id: string }) {
       </svg>
     );
   }
+  if (id === "grok_build" || id === "grok") {
+    return (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M5 19L19 5M7 5h12v12" />
+      </svg>
+    );
+  }
+  if (id === "zcode" || id === "opencode") {
+    return (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M5 6h14L5 18h14" />
+      </svg>
+    );
+  }
+  if (id === "acp") {
+    return (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="4" y="4" width="16" height="16" rx="3" />
+        <path d="M9 12h6M12 9v6" />
+      </svg>
+    );
+  }
   return (
     <svg
       width="16"
@@ -135,6 +189,8 @@ export function RemoteLaunchModal({
   onNativeIdChange,
   onAgentTypeChange,
   onModelChange,
+  canBrowseRemoteFs = false,
+  onOpenFolderBrowser,
   onSandboxChange,
   onPermissionModeChange,
 }: RemoteLaunchModalProps) {
@@ -200,157 +256,192 @@ export function RemoteLaunchModal({
             </button>
           </header>
 
-          {!nativeId && launchAgentOptions.length > 0 && (
-            <div className="remote-launch-field">
-              <span className="remote-launch-label">选择执行 Agent</span>
-              <div
-                className="remote-launch-agent-grid"
-                role="radiogroup"
-                aria-label="选择执行 Agent"
-              >
-                {launchAgentOptions.map((opt) => {
-                  const active = opt.value === agentType;
-                  return (
+          <div className="remote-launch-body">
+            {!nativeId && launchAgentOptions.length > 0 && (
+              <div className="remote-launch-field">
+                <span className="remote-launch-label">选择执行 Agent</span>
+                <div
+                  className="remote-launch-agent-grid"
+                  role="radiogroup"
+                  aria-label="选择执行 Agent"
+                >
+                  {launchAgentOptions.map((opt) => {
+                    const active = opt.value === agentType;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`remote-launch-agent-card ${active ? "active" : ""}`}
+                        onClick={() =>
+                          onAgentTypeChange(opt.value as LaunchAgentType)
+                        }
+                      >
+                        <span className="remote-launch-agent-icon">
+                          <AgentOptionGlyph id={opt.value} />
+                        </span>
+                        <span className="remote-launch-agent-name">
+                          {opt.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="remote-launch-row-2">
+              <div className="remote-launch-field">
+                <span className="remote-launch-label">电脑</span>
+                <Select
+                  label="电脑"
+                  value={runner}
+                  placeholder="选择在线电脑"
+                  options={onlineDeviceOptions}
+                  onChange={onRunnerChange}
+                />
+              </div>
+              <div className="remote-launch-field">
+                <div className="remote-launch-label-row">
+                  <span className="remote-launch-label">工作区</span>
+                  {canBrowseRemoteFs && onOpenFolderBrowser && (
                     <button
-                      key={opt.value}
                       type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`remote-launch-agent-card ${active ? "active" : ""}`}
-                      onClick={() =>
-                        onAgentTypeChange(opt.value as LaunchAgentType)
-                      }
+                      className="remote-launch-browse-link"
+                      disabled={busy}
+                      onClick={onOpenFolderBrowser}
                     >
-                      <span className="remote-launch-agent-icon">
-                        <AgentOptionGlyph id={opt.value} />
-                      </span>
-                      <span className="remote-launch-agent-name">
-                        {opt.label}
-                      </span>
+                      浏览主机目录...
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="remote-launch-row-2">
-            <div className="remote-launch-field">
-              <span className="remote-launch-label">电脑</span>
-              <Select
-                label="电脑"
-                value={runner}
-                placeholder="选择在线电脑"
-                options={onlineDeviceOptions}
-                onChange={onRunnerChange}
-              />
-            </div>
-            <div className="remote-launch-field">
-              <span className="remote-launch-label">工作区</span>
-              <Select
-                label="工作区"
-                value={workspace}
-                placeholder="选择已授权目录"
-                options={launchWorkspaceOptions}
-                onChange={onWorkspaceChange}
-              />
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="remote-launch-advanced-toggle"
-            aria-expanded={showAdvanced}
-            onClick={() => setAdvancedOpen((prev) => !prev)}
-          >
-            <span>
-              {showAdvanced
-                ? "收起更多选项"
-                : "更多选项（模型 · 权限 · 恢复已有会话）"}
-            </span>
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{
-                transform: showAdvanced ? "rotate(180deg)" : "none",
-                transition: "transform 0.16s ease",
-              }}
-              aria-hidden="true"
-            >
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </button>
-
-          {showAdvanced && (
-            <div className="remote-launch-advanced-panel">
-              <div className="remote-launch-field">
-                <span className="remote-launch-label">会话</span>
+                  )}
+                </div>
                 <Select
-                  label="会话"
-                  value={nativeId}
-                  options={launchSessionOptions}
-                  onChange={onNativeIdChange}
+                  label="工作区"
+                  value={workspace}
+                  placeholder="选择已授权目录"
+                  options={launchWorkspaceOptions}
+                  onChange={onWorkspaceChange}
                 />
-              </div>
-              <div className="remote-launch-field">
-                <span className="remote-launch-label">模型</span>
-                <Select
-                  label="模型"
-                  value={model}
-                  options={launchModelOptions}
-                  onChange={onModelChange}
-                />
-                {launchModelOptions.length <= 1 && (
-                  <span className="remote-launch-hint">
-                    所选电脑尚未上报该引擎的模型列表，将使用引擎默认配置。
-                  </span>
+                {runner && launchWorkspaceOptions.length === 0 && (
+                  <div className="remote-launch-empty-ws">
+                    <span>
+                      {canBrowseRemoteFs
+                        ? "当前电脑尚未添加工作区目录，可直接浏览并授权主机文件夹。"
+                        : "请在所选电脑的 AgentHub 面板中添加授权工作区目录。"}
+                    </span>
+                    {canBrowseRemoteFs && onOpenFolderBrowser && (
+                      <button
+                        type="button"
+                        className="remote-fs-btn"
+                        disabled={busy}
+                        onClick={onOpenFolderBrowser}
+                      >
+                        浏览主机目录...
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
-              {showCodexSandbox && (
+            </div>
+
+            <button
+              type="button"
+              className="remote-launch-advanced-toggle"
+              aria-expanded={showAdvanced}
+              onClick={() => setAdvancedOpen((prev) => !prev)}
+            >
+              <span>
+                {showAdvanced
+                  ? "收起更多选项"
+                  : "更多选项（模型 · 权限 · 恢复已有会话）"}
+              </span>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  transform: showAdvanced ? "rotate(180deg)" : "none",
+                  transition: "transform 0.16s ease",
+                }}
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+
+            {showAdvanced && (
+              <div className="remote-launch-advanced-panel">
                 <div className="remote-launch-field">
-                  <span className="remote-launch-label">文件沙箱（Codex）</span>
+                  <span className="remote-launch-label">会话</span>
                   <Select
-                    label="文件沙箱（Codex）"
-                    value={sandbox}
-                    options={sandboxOptions}
-                    onChange={(next) =>
-                      onSandboxChange(next as "read-only" | "workspace-write")
-                    }
+                    label="会话"
+                    value={nativeId}
+                    options={launchSessionOptions}
+                    onChange={onNativeIdChange}
                   />
                 </div>
-              )}
-              <div className="remote-launch-field">
-                <span className="remote-launch-label">执行权限模式</span>
-                <Select
-                  label="执行权限模式"
-                  value={launchPermissionMode}
-                  options={permissionModeOptions}
-                  onChange={(next) => {
-                    const mode = next as RemotePermissionMode;
-                    onPermissionModeChange(mode);
-                    if (
-                      mode === "acceptEdits" ||
-                      mode === "bypassPermissions"
-                    ) {
-                      onSandboxChange("workspace-write");
-                    } else if (mode === "plan") {
-                      onSandboxChange("read-only");
-                    }
-                  }}
-                />
+                <div className="remote-launch-field">
+                  <span className="remote-launch-label">模型</span>
+                  <Select
+                    label="模型"
+                    value={model}
+                    options={launchModelOptions}
+                    onChange={onModelChange}
+                  />
+                  {launchModelOptions.length <= 1 && (
+                    <span className="remote-launch-hint">
+                      所选电脑尚未上报该引擎的模型列表，将使用引擎默认配置。
+                    </span>
+                  )}
+                </div>
+                {showCodexSandbox && (
+                  <div className="remote-launch-field">
+                    <span className="remote-launch-label">
+                      文件沙箱（Codex）
+                    </span>
+                    <Select
+                      label="文件沙箱（Codex）"
+                      value={sandbox}
+                      options={sandboxOptions}
+                      onChange={(next) =>
+                        onSandboxChange(next as "read-only" | "workspace-write")
+                      }
+                    />
+                  </div>
+                )}
+                <div className="remote-launch-field">
+                  <span className="remote-launch-label">执行权限模式</span>
+                  <Select
+                    label="执行权限模式"
+                    value={launchPermissionMode}
+                    options={permissionModeOptions}
+                    onChange={(next) => {
+                      const mode = next as RemotePermissionMode;
+                      onPermissionModeChange(mode);
+                      if (
+                        mode === "acceptEdits" ||
+                        mode === "bypassPermissions"
+                      ) {
+                        onSandboxChange("workspace-write");
+                      } else if (mode === "plan") {
+                        onSandboxChange("read-only");
+                      }
+                    }}
+                  />
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          <p className="remote-launch-note">
-            执行发生在所选电脑，消息、工具与审批会实时同步到当前端。
-          </p>
+            <p className="remote-launch-note">
+              执行发生在所选电脑，消息、工具与审批会实时同步到当前端。
+            </p>
+          </div>
           <div className="remote-modal-actions">
             <button
               type="button"

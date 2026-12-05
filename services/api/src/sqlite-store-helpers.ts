@@ -1,11 +1,34 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+
+const STMT_CACHE = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+
+export function cachedSqliteStmt(db: DatabaseSync, sql: string): StatementSync {
+  let map = STMT_CACHE.get(db);
+  if (map === undefined) {
+    map = new Map();
+    STMT_CACHE.set(db, map);
+  }
+  let stmt = map.get(sql);
+  if (stmt === undefined) {
+    stmt = db.prepare(sql);
+    map.set(sql, stmt);
+  }
+  return stmt;
+}
+import type { DeviceHeartbeat, SyncEvent } from "@agent-pulse/contracts";
 import type { PushSubscription } from "./push.js";
 import { SQLITE_GATEWAY_SCHEMA } from "./store-schemas.js";
-import type {
-  AuthFilters,
-  DeviceView,
-  StoredAuthSnapshot,
-  StoredPushSubscription,
+import {
+  GatewayStoreError,
+  type AuthFilters,
+  type DeviceView,
+  type HeartbeatResult,
+  type RegisteredDevice,
+  type SessionEventFilters,
+  type SessionFilters,
+  type StoredAuthSnapshot,
+  type StoredPushSubscription,
+  type StoredSession,
 } from "./store-types.js";
 
 export function runSqliteGatewayTransaction<T>(
@@ -49,7 +72,7 @@ export function initSqliteGatewayTables(db: DatabaseSync): void {
     );
   }
   db.exec(
-    "CREATE INDEX IF NOT EXISTS idx_push_owner_subscriber ON push_subscriptions(owner_id, subscriber_user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_push_owner_subscriber ON push_subscriptions(owner_id, subscriber_user_id); CREATE INDEX IF NOT EXISTS idx_sync_events_session ON sync_events(device_id, json_extract(event_data, '$.agent_type'), json_extract(event_data, '$.agent_session_id'), sequence DESC);",
   );
 }
 
@@ -152,11 +175,10 @@ export function listSqliteDevices(
   ownerId: string,
   nowMs: number,
 ): DeviceView[] {
-  const rows = db
-    .prepare(
-      "SELECT device_id, created_at, last_seen_at, revoked_at FROM registered_devices WHERE owner_id = ? ORDER BY device_id ASC",
-    )
-    .all(ownerId) as Array<{
+  const rows = cachedSqliteStmt(
+    db,
+    "SELECT device_id, created_at, last_seen_at, revoked_at FROM registered_devices WHERE owner_id = ? ORDER BY device_id ASC",
+  ).all(ownerId) as Array<{
     device_id: string;
     created_at: string;
     last_seen_at: string;
@@ -184,6 +206,7 @@ export function listSqliteAuth(
        FROM auth_snapshots a
        JOIN registered_devices d ON d.device_id = a.device_id
        WHERE d.owner_id = ?
+         AND d.revoked_at IS NULL
          AND (? IS NULL OR a.device_id = ?)
        ORDER BY a.checked_at DESC, a.provider ASC`,
     )
@@ -199,6 +222,117 @@ export function listSqliteAuth(
   return rows.map((r) => ({
     ...JSON.parse(r.snapshot_data),
     device_id: r.device_id,
+    received_at: r.received_at,
+  }));
+}
+
+export function recordSqliteHeartbeat(
+  db: DatabaseSync,
+  heartbeat: DeviceHeartbeat,
+  receivedAt: string,
+): HeartbeatResult {
+  const device = db
+    .prepare(
+      "SELECT owner_id, public_key, revoked_at, last_seen_at, last_heartbeat_at FROM registered_devices WHERE device_id = ?",
+    )
+    .get(heartbeat.device_id) as
+    | {
+        owner_id: string;
+        public_key: string;
+        revoked_at: string | null;
+        last_seen_at: string;
+        last_heartbeat_at: string | null;
+      }
+    | undefined;
+  if (!device) {
+    throw new GatewayStoreError(
+      "device_not_registered",
+      "device is not registered",
+    );
+  }
+  if (device.revoked_at !== null) {
+    throw new GatewayStoreError("device_revoked", "device is revoked");
+  }
+  if (device.public_key !== heartbeat.public_key) {
+    throw new GatewayStoreError(
+      "device_key_mismatch",
+      "heartbeat public key does not match registered device",
+    );
+  }
+  const sentAtMs = Date.parse(heartbeat.sent_at);
+  const normalizedSentAt = new Date(sentAtMs).toISOString();
+  const accepted =
+    device.last_heartbeat_at === null ||
+    sentAtMs > Date.parse(device.last_heartbeat_at);
+  const seenAt = accepted ? receivedAt : device.last_seen_at;
+  if (accepted) {
+    db.prepare(
+      "UPDATE registered_devices SET last_seen_at = ?, last_heartbeat_at = ? WHERE device_id = ?",
+    ).run(receivedAt, normalizedSentAt, heartbeat.device_id);
+  }
+  return { accepted, owner_id: device.owner_id, last_seen_at: seenAt };
+}
+
+export function listSqliteSessions(
+  db: DatabaseSync,
+  ownerId: string,
+  filters: SessionFilters,
+): StoredSession[] {
+  const rows = db
+    .prepare(
+      `SELECT s.received_at, s.event_data
+       FROM sync_sessions s
+       JOIN registered_devices d ON d.device_id = s.device_id
+       WHERE d.owner_id = ?
+         AND d.revoked_at IS NULL
+         AND (? IS NULL OR s.device_id = ?)
+         AND (? IS NULL OR s.agent_type = ?)
+         AND (? IS NULL OR s.activity_status = ?)
+         AND (? IS NULL OR s.presence = ?)
+       ORDER BY s.observed_at DESC, s.sequence DESC`,
+    )
+    .all(
+      ownerId,
+      filters.device_id ?? null,
+      filters.device_id ?? null,
+      filters.agent_type ?? null,
+      filters.agent_type ?? null,
+      filters.activity_status ?? null,
+      filters.activity_status ?? null,
+      filters.presence ?? null,
+      filters.presence ?? null,
+    ) as Array<{ received_at: string; event_data: string }>;
+  return rows.map((r) => ({
+    ...(JSON.parse(r.event_data) as SyncEvent),
+    received_at: r.received_at,
+  }));
+}
+
+export function listSqliteSessionEvents(
+  db: DatabaseSync,
+  ownerId: string,
+  device: RegisteredDevice | undefined,
+  filters: SessionEventFilters,
+): StoredSession[] {
+  if (!device || device.owner_id !== ownerId) return [];
+  const rows = cachedSqliteStmt(
+    db,
+    `SELECT received_at, event_data FROM sync_events
+       WHERE device_id = ?
+         AND json_extract(event_data, '$.agent_type') = ?
+         AND json_extract(event_data, '$.agent_session_id') = ?
+       ORDER BY sequence DESC LIMIT ?`,
+  ).all(
+    filters.device_id,
+    filters.agent_type,
+    filters.agent_session_id,
+    filters.limit,
+  ) as Array<{
+    received_at: string;
+    event_data: string;
+  }>;
+  return rows.map((r) => ({
+    ...(JSON.parse(r.event_data) as SyncEvent),
     received_at: r.received_at,
   }));
 }

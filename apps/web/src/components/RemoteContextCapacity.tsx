@@ -8,9 +8,11 @@ import {
 export const RemoteContextCapacity = memo(function RemoteContextCapacity({
   events,
   candidate,
+  readOnly = false,
 }: {
   events: RemoteEvent[];
   candidate?: DiscoveryCandidate | undefined;
+  readOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
@@ -41,6 +43,10 @@ export const RemoteContextCapacity = memo(function RemoteContextCapacity({
     };
   }, [open]);
 
+  if (readOnly && !usage) {
+    return null;
+  }
+
   return (
     <div className="remote-context" ref={container}>
       <button
@@ -48,7 +54,10 @@ export const RemoteContextCapacity = memo(function RemoteContextCapacity({
         className="remote-context-button"
         aria-label="查看上下文容量"
         aria-expanded={open}
-        title="上下文容量"
+        title={
+          usage?.window ? `上下文容量 ${percentage.toFixed(0)}%` : "上下文容量"
+        }
+        style={readOnly ? { opacity: 0.6 } : undefined}
         onClick={() => setOpen((previous) => !previous)}
       >
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
@@ -67,11 +76,13 @@ export const RemoteContextCapacity = memo(function RemoteContextCapacity({
             r={radius}
             fill="none"
             stroke={
-              percentage >= 90
-                ? "var(--remote-red, #D9534F)"
-                : percentage >= 70
-                  ? "var(--remote-terracotta, #D97757)"
-                  : "var(--remote-terracotta, #D97757)"
+              readOnly
+                ? "var(--remote-muted)"
+                : percentage >= 90
+                  ? "var(--remote-red, #D9534F)"
+                  : percentage >= 70
+                    ? "var(--remote-amber, #BA7B37)"
+                    : "var(--remote-terracotta, #267861)"
             }
             strokeWidth="2.2"
             strokeLinecap="round"

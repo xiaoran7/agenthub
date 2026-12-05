@@ -428,21 +428,22 @@ export function registerAuthRoutes(ctx: GatewayRouteContext): void {
         minimumIntervalSeconds: PASSWORD_RESET_MIN_INTERVAL_SECONDS,
       });
       if (issued.allowed && delivery.sender.sendPasswordReset !== undefined) {
-        const sendReset = delivery.sender.sendPasswordReset;
-        void sendReset({
-          user_id: user.user_id,
-          email: user.email,
-          display_name: user.display_name,
-          reset_url: passwordResetUrl(delivery.baseUrl, token),
-          expires_at: expiresAt.toISOString(),
-        }).catch(async (error: unknown) => {
-          try {
-            await accounts.deletePendingPasswordReset(digest);
-          } catch (cleanupErr) {
-            app.log.error(cleanupErr, "password reset rollback failed");
-          }
-          app.log.error(error, "password reset delivery failed");
-        });
+        void delivery.sender
+          .sendPasswordReset({
+            user_id: user.user_id,
+            email: user.email,
+            display_name: user.display_name,
+            reset_url: passwordResetUrl(delivery.baseUrl, token),
+            expires_at: expiresAt.toISOString(),
+          })
+          .catch(async (error: unknown) => {
+            try {
+              await accounts.deletePendingPasswordReset(digest);
+            } catch (cleanupErr) {
+              app.log.error(cleanupErr, "password reset rollback failed");
+            }
+            app.log.error(error, "password reset delivery failed");
+          });
       }
     }
     return reply.status(202).send({ accepted: true });

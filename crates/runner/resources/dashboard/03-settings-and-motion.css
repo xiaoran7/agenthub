@@ -210,7 +210,7 @@
 
         /* ---- toast: one line of feedback where the action happened -------------- */
         .toast {
-          position: fixed; left: 50%; bottom: 40px; z-index: 40;
+          position: fixed; left: 50%; bottom: 40px; z-index: 120;
           transform: translate(-50%, 10px) scale(.97); opacity: 0; pointer-events: none;
           display: flex; align-items: center; gap: 9px; max-width: min(560px, calc(100vw - 40px));
           padding: 11px 15px; border-radius: var(--r-s);

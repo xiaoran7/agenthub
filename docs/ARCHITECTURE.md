@@ -26,9 +26,10 @@
 ### 2.1 `agenthubd` (`crates/runner`)
 - **控制核心与断网自治**：独占本机 `RemoteJournal`、Session Registry、单写者锁与 `host_generation`；断网期间继续执行并按连续水位补发，单点有界转录解析收敛于 `crates/runner/src/conversation/`。
 - **内存与进程隔离**：Linux x86_64 稳态常驻 RSS 约 `13.47 MB`；重度历史用量经 `Arc<str>` 驻留池与 `UsageIndexDb`（`>35` 天或超出单源 `256` 热文件自动溢出 SQLite）将稳态 WorkingSet 压至数 MB。Windows 桌面通过 `agenthub-runner ui` 按需拉起独立 WebView2 子进程（关闭或最小化空闲即彻底释放，由 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 兜底回收），托盘右键采用零 WebView2 的纯 Win32 GDI 分层卡片（`tray_menu/`）。
-- **代码健康门禁**：全仓 190+ 个 Rust 文件零超限（单文件 `<=800` 行），与 `packages/contracts`、`services/api`、`apps/web` 的 TypeScript/TSX 棘轮上限统一由 `scripts/check-line-limits.py` 守护。
+- **代码健康门禁**：全仓 460+ 个生产源码文件（`.rs`/`.ts`/`.tsx`/`.kt`/`.js`/`.css`/`.html`）统一由 `scripts/check-line-limits.py` 强制守护单文件 `<=800` 行硬上限。
 
 ### 2.2 内嵌本机控制台 (`127.0.0.1:4200`)
+- **本机身份鉴权与模式隔离**：启动时生成实例级 256-bit 随机令牌并以 `0600` / Windows SDDL 写入 `local-web.token`；托盘与 `open-browser` 经 `/auth/bootstrap?token=...` 自动种下 `HttpOnly; SameSite=Strict` 会话 Cookie，所有 `/api/*` 强制验权，无头 `remote-run` 默认关闭 `--web` 且禁止端口冲突静默顺延。
 - **零外部依赖资源**：`crates/runner/resources/`（HTML/CSS/JS 与 20 枚厂商图标）编译期嵌入二进制（Debug 构建支持磁盘 mtime 热重载）；导航固定为 **会话、智能体、用量、工作区** 四主视图与独立五分区 **设置** 视图（上游模型路由拓扑由外部网关只读承载）。
 - **用量与能力生态**：`usage_ledger/` 按 `message.id + requestId` 去重、配对 10 分钟内失败重试并统一在 `calc_cost` 计价；`collectors/capabilities/` 跨 Claude、Codex、Antigravity 与工作区扫描去重 Skill、MCP Server 及 Hook。视觉原语与厂商图标源自 [yetone/magpie](https://github.com/yetone/magpie)（MIT）。
 

@@ -34,8 +34,20 @@ impl Drop for ComApartment {
     }
 }
 
-pub(crate) fn url_base(url: &str) -> &str {
-    url.split('#').next().unwrap_or(url)
+pub(crate) fn url_base(url: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(url)
+        && let Some(host) = parsed.host_str()
+    {
+        return match parsed.port() {
+            Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+            None => format!("{}://{host}", parsed.scheme()),
+        };
+    }
+    url.split(['#', '?'])
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_string()
 }
 
 pub(crate) fn bg_color_for_theme(dark: bool) -> COREWEBVIEW2_COLOR {
@@ -183,7 +195,7 @@ pub(crate) fn configure_and_navigate(
             &mut close_token,
         );
 
-        let base_origin = url_base(url).to_string();
+        let base_origin = url_base(url);
         let mut new_win_token = 0i64;
         let _ = webview.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {

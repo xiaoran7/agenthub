@@ -1,3 +1,17 @@
+import {
+  formatFallbackTitle,
+  getProviderInfo,
+  sanitizeSessionTitle,
+  stripPathPrefix,
+  workspaceLabel,
+} from "./session-tree-helpers";
+export {
+  formatFallbackTitle,
+  getProviderInfo,
+  sanitizeSessionTitle,
+  workspaceLabel,
+};
+
 /**
  * Session tree grouping for the Remote Console sidebar.
  *
@@ -31,6 +45,7 @@ export interface PluginTreeHint {
   displayName?: string | undefined;
   sessionPrefix?: string | undefined;
   sessionPrefixes?: ReadonlyArray<string> | undefined;
+  aliases?: ReadonlyArray<string> | undefined;
 }
 
 /** Ordering used for agent folders: 5 native core engines first, then plugins alphabetically. */
@@ -56,163 +71,76 @@ const collator = new Intl.Collator("zh-Hans-CN", {
   sensitivity: "base",
 });
 
-const byLabel = (a: { label: string }, b: { label: string }): number =>
-  collator.compare(a.label, b.label);
-
-const NATIVE_PROVIDER_BY_NAME: Record<string, ProviderDescriptor> = {
-  codex: { type: "codex", name: "Codex", badgeClass: "codex" },
-  claude_code: { type: "claude", name: "Claude Code", badgeClass: "claude" },
-  claude: { type: "claude", name: "Claude Code", badgeClass: "claude" },
-  // Desktop and the CLI share one transcript tree, so the Runner tags each
-  // entry with the entry point that wrote it. Without this entry every
-  // Desktop conversation fell through to the id prefix and was filed as a
-  // Coding Assistant session.
-  claude_desktop: {
-    type: "claude_desktop",
-    name: "Claude Desktop",
-    badgeClass: "claude-desktop",
-  },
-  antigravity: {
-    type: "antigravity",
-    name: "Antigravity",
-    badgeClass: "antigravity",
-  },
-  deepseek_harness: {
-    type: "deepseek_harness",
-    name: "DeepSeek Harness",
-    badgeClass: "deepseek",
-  },
-  deepseek: {
-    type: "deepseek_harness",
-    name: "DeepSeek Harness",
-    badgeClass: "deepseek",
-  },
-};
+function isPrintableAscii(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
 
 /**
- * Classify a Provider from its session id, authoritative Host provider string,
- * and optional Runner-installed ACP plugin list.
+ * Natural case-insensitive ASCII comparator matching `Intl.Collator("zh-Hans-CN",
+ * { numeric: true, sensitivity: "base" })` for pure ASCII labels while avoiding
+ * ICU collation overhead on hot sidebar tree rebuilds. Falls back to `collator`
+ * whenever either string contains non-ASCII characters or punctuation edge cases.
  */
-export function getProviderInfo(
-  providerSessionId: string,
-  provider?: string,
-  plugins?: ReadonlyArray<PluginTreeHint>,
-): ProviderDescriptor {
-  const norm = provider?.trim().toLowerCase() ?? "";
-  if (norm !== "") {
-    const native = NATIVE_PROVIDER_BY_NAME[norm];
-    if (native !== undefined) return native;
-    const matchedPlugin = plugins?.find((p) => p.id.toLowerCase() === norm);
-    return {
-      type: norm,
-      name:
-        matchedPlugin?.displayName || matchedPlugin?.name || provider!.trim(),
-      badgeClass: "plugin",
-    };
+function compareNatural(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!isPrintableAscii(a) || !isPrintableAscii(b)) {
+    return collator.compare(a, b);
   }
-  if (plugins) {
-    for (const plugin of plugins) {
-      const prefixes = [
-        ...(plugin.sessionPrefixes ?? []),
-        plugin.sessionPrefix || `${plugin.id}_`,
-      ];
-      if (prefixes.some((p) => p && providerSessionId.startsWith(p))) {
-        const id = plugin.id.toLowerCase();
-        return {
-          type: id,
-          name: plugin.displayName || plugin.name || plugin.id,
-          badgeClass: "plugin",
-        };
+  let ia = 0;
+  let ib = 0;
+  const la = a.length;
+  const lb = b.length;
+  while (ia < la && ib < lb) {
+    let ca = a.charCodeAt(ia);
+    let cb = b.charCodeAt(ib);
+    const da = ca >= 48 && ca <= 57;
+    const db = cb >= 48 && cb <= 57;
+    if (da && db) {
+      let na = 0;
+      let startA = ia;
+      while (ia < la) {
+        const d = a.charCodeAt(ia) - 48;
+        if (d < 0 || d > 9) break;
+        na = na * 10 + d;
+        ia++;
       }
+      let nb = 0;
+      let startB = ib;
+      while (ib < lb) {
+        const d = b.charCodeAt(ib) - 48;
+        if (d < 0 || d > 9) break;
+        nb = nb * 10 + d;
+        ib++;
+      }
+      if (ia - startA > 15 || ib - startB > 15) {
+        return collator.compare(a, b);
+      }
+      if (na !== nb) return na - nb;
+      continue;
     }
-  }
-  if (providerSessionId.startsWith("claude_")) {
-    return { type: "claude", name: "Claude Code", badgeClass: "claude" };
-  }
-  if (providerSessionId.startsWith("antigravity_")) {
-    return {
-      type: "antigravity",
-      name: "Antigravity",
-      badgeClass: "antigravity",
-    };
-  }
-  if (providerSessionId.startsWith("deepseek_")) {
-    return {
-      type: "deepseek_harness",
-      name: "DeepSeek Harness",
-      badgeClass: "deepseek",
-    };
-  }
-  return { type: "codex", name: "Codex", badgeClass: "codex" };
-}
-
-/** Drop the Windows extended-length prefix and any trailing separator. */
-function stripPathPrefix(path: string): string {
-  return path.replace(/^\\\\\?\\/u, "");
-}
-
-function basename(path: string): string {
-  return (
-    stripPathPrefix(path)
-      .replace(/[\\/]+$/u, "")
-      .split(/[\\/]/u)
-      .pop() ?? path
-  );
-}
-
-/**
- * A `ws-` workspace id has no filesystem path, so fall back to a readable
- * slug rather than showing the raw token. Also decodes triple-underscore
- * encoded path slugs (e.g. `C___Projects` -> `Projects`).
- */
-export function workspaceLabel(workspaceId: string): string {
-  let raw = workspaceId.startsWith("ws-")
-    ? workspaceId.slice(3).replace(/-[0-9a-f]{16}$/u, "") || workspaceId
-    : basename(workspaceId);
-  if (raw.includes("___")) {
-    const parts = raw
-      .split(/___+/u)
-      .flatMap((part) => part.split(/_+/u))
-      .filter((part) => part.length > 0 && !/^[A-Za-z]:?$/u.test(part));
-    if (parts.length > 0) {
-      raw = parts[parts.length - 1]!;
+    if (ca >= 65 && ca <= 90) ca += 32;
+    if (cb >= 65 && cb <= 90) cb += 32;
+    if (ca !== cb) {
+      // Only handle safe ASCII alphanumeric / space directly; delegate punctuation ordering to ICU.
+      const safeA =
+        ca === 32 || (ca >= 48 && ca <= 57) || (ca >= 97 && ca <= 122);
+      const safeB =
+        cb === 32 || (cb >= 48 && cb <= 57) || (cb >= 97 && cb <= 122);
+      if (!safeA || !safeB) return collator.compare(a, b);
+      return ca - cb;
     }
+    ia++;
+    ib++;
   }
-  if (!/[\p{L}\p{N}]/u.test(raw)) {
-    const hashMatch = /-([0-9a-f]{4})[0-9a-f]{12}$/iu.exec(workspaceId);
-    return hashMatch ? `本地目录 · ${hashMatch[1]!.toLowerCase()}` : "本地目录";
-  }
-  return raw;
+  return la - lb;
 }
 
-/**
- * Cleans raw transcript prompt titles (XML slash-command tags, system wrappers,
- * Markdown links, and inline code backticks) so sidebar session rows read as
- * natural human titles.
- */
-export function sanitizeSessionTitle(raw?: string | null): string {
-  if (!raw || !raw.trim()) return formatFallbackTitle();
-  const cmdMatch = /<command-name>\s*([^<]+?)\s*<\/command-name>/iu.exec(raw);
-  let cleaned = raw
-    .replace(/<command-message>[\s\S]*?<\/command-message>/giu, " ")
-    .replace(/<user_settings_change>[\s\S]*?<\/user_settings_change>/giu, " ")
-    .replace(/<environment_context>[\s\S]*?<\/environment_context>/giu, " ")
-    .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/giu, " ")
-    .replace(/<context_summary>[\s\S]*?<\/context_summary>/giu, " ")
-    .replace(/<command-args>([\s\S]*?)<\/command-args>/giu, " $1 ")
-    .replace(/<command-name>\s*([^<]+?)\s*<\/command-name>/giu, " $1 ")
-    .replace(/<\/?[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^>]*)?>/gu, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
-    .replace(/`([^`\n]+)`/gu, "$1")
-    .replace(/^\s*#{1,6}\s+/u, "")
-    .replace(/[\r\n\t]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-  if (!cleaned && cmdMatch?.[1]) {
-    cleaned = cmdMatch[1].trim();
-  }
-  return cleaned || formatFallbackTitle();
-}
+const byLabel = (a: { label: string }, b: { label: string }): number =>
+  compareNatural(a.label, b.label);
 
 /**
  * The tree shows the workspace name (the folder), not the full path, because
@@ -259,6 +187,10 @@ export interface TreeSessionBase {
   workspaceId: string;
   title: string;
   model?: string | null | undefined;
+  inputTokens?: number | null | undefined;
+  completionTokens?: number | null | undefined;
+  cacheReadTokens?: number | null | undefined;
+  cacheWriteTokens?: number | null | undefined;
   totalTokens?: number | null | undefined;
   lastActivityAtMs?: number | null | undefined;
 }
@@ -316,6 +248,10 @@ export interface TreeInput {
     {
       provider?: string | undefined;
       model?: string | null | undefined;
+      input_tokens?: number | null | undefined;
+      completion_tokens?: number | null | undefined;
+      cache_read_tokens?: number | null | undefined;
+      cache_write_tokens?: number | null | undefined;
       total_tokens?: number | null | undefined;
       last_activity_at_ms?: number | null | undefined;
     }
@@ -347,6 +283,10 @@ export interface TreeInput {
     provider?: string | undefined;
     resumable?: boolean | undefined;
     model?: string | null | undefined;
+    input_tokens?: number | null | undefined;
+    completion_tokens?: number | null | undefined;
+    cache_read_tokens?: number | null | undefined;
+    cache_write_tokens?: number | null | undefined;
     total_tokens?: number | null | undefined;
     last_activity_at_ms?: number | null | undefined;
   }>;
@@ -404,9 +344,6 @@ export function getWorkspaceActivityMs(workspace: {
  * person reading the sidebar. Two untitled sessions in the same workspace now
  * share a title, which is honest — neither of them has a name yet.
  */
-export function formatFallbackTitle(): string {
-  return "新会话";
-}
 
 /**
  * Build the device -> agent -> workspace -> session tree.
@@ -439,6 +376,10 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
       workspaceId: session.workspace_path,
       title: sanitizeSessionTitle(session.title),
       model: disc?.model,
+      inputTokens: disc?.input_tokens,
+      completionTokens: disc?.completion_tokens,
+      cacheReadTokens: disc?.cache_read_tokens,
+      cacheWriteTokens: disc?.cache_write_tokens,
       totalTokens: disc?.total_tokens,
       lastActivityAtMs: disc?.last_activity_at_ms,
       provider,
@@ -469,6 +410,11 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
       workspaceId: candidate.workspace_path,
       title: sanitizeSessionTitle(candidate.title),
       model: candidate.model ?? disc?.model,
+      inputTokens: candidate.input_tokens ?? disc?.input_tokens,
+      completionTokens: candidate.completion_tokens ?? disc?.completion_tokens,
+      cacheReadTokens: candidate.cache_read_tokens ?? disc?.cache_read_tokens,
+      cacheWriteTokens:
+        candidate.cache_write_tokens ?? disc?.cache_write_tokens,
       totalTokens: candidate.total_tokens ?? disc?.total_tokens,
       lastActivityAtMs:
         candidate.last_activity_at_ms ?? disc?.last_activity_at_ms,
@@ -488,6 +434,11 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
     });
   }
 
+  const agentsByDevice = new Map<DeviceGroup, Map<string, AgentGroup>>();
+  const wsByAgent = new Map<AgentGroup, Map<string, WorkspaceGroup>>();
+  const wsMaxActivity = new Map<WorkspaceGroup, number>();
+  const itemActivity = new Map<TreeSessionItem, number>();
+
   for (const item of items) {
     let device = devices.get(item.runnerId);
     if (device === undefined) {
@@ -502,8 +453,13 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
     }
     device.totalCount += 1;
 
+    let agentMap = agentsByDevice.get(device);
+    if (agentMap === undefined) {
+      agentMap = new Map();
+      agentsByDevice.set(device, agentMap);
+    }
     const provider = item.provider;
-    let agent = device.workspaces.find((a) => a.provider === provider.type);
+    let agent = agentMap.get(provider.type);
     if (agent === undefined) {
       agent = {
         provider: provider.type,
@@ -512,44 +468,53 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
         workspaces: [],
         totalCount: 0,
       };
+      agentMap.set(provider.type, agent);
       device.workspaces.push(agent);
     }
     agent.totalCount += 1;
 
-    let workspace = agent.workspaces.find((w) => w.id === item.workspaceId);
+    let wsMap = wsByAgent.get(agent);
+    if (wsMap === undefined) {
+      wsMap = new Map();
+      wsByAgent.set(agent, wsMap);
+    }
+    let workspace = wsMap.get(item.workspaceId);
     if (workspace === undefined) {
       workspace = {
         id: item.workspaceId,
         label: workspaceLabel(item.workspaceId),
         items: [],
       };
+      wsMap.set(item.workspaceId, workspace);
       agent.workspaces.push(workspace);
     }
     workspace.items.push(item);
+    const act = getItemActivityMs(item);
+    itemActivity.set(item, act);
+    const prevMax = wsMaxActivity.get(workspace) ?? 0;
+    if (act > prevMax) wsMaxActivity.set(workspace, act);
   }
 
   for (const device of devices.values()) {
-    // Managed engines first, then alphabetical so the order never jitters
-    // between polls as sessions stream in.
     device.workspaces.sort(
       (a, b) =>
         providerSortRank(a.provider) - providerSortRank(b.provider) ||
-        collator.compare(a.label, b.label),
+        compareNatural(a.label, b.label),
     );
     for (const agent of device.workspaces) {
       for (const workspace of agent.workspaces) {
         workspace.items.sort((a, b) => {
-          const timeA = getItemActivityMs(a);
-          const timeB = getItemActivityMs(b);
+          const timeA = itemActivity.get(a) ?? 0;
+          const timeB = itemActivity.get(b) ?? 0;
           if (timeA !== timeB) return timeB - timeA;
-          return collator.compare(a.title, b.title);
+          return compareNatural(a.title, b.title);
         });
       }
       agent.workspaces.sort((a, b) => {
-        const timeA = getWorkspaceActivityMs(a);
-        const timeB = getWorkspaceActivityMs(b);
+        const timeA = wsMaxActivity.get(a) ?? 0;
+        const timeB = wsMaxActivity.get(b) ?? 0;
         if (timeA !== timeB) return timeB - timeA;
-        return byLabel(a, b);
+        return a.label === b.label ? 0 : byLabel(a, b);
       });
     }
   }
@@ -559,6 +524,30 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
     if (a.online !== b.online) return a.online ? -1 : 1;
     return collator.compare(a.label, b.label);
   });
+}
+
+/**
+ * Flattens all sessions under a device (across every included agent and
+ * workspace) into a single chronologically sorted list (active sessions first,
+ * then newest `lastActivityAtMs` descending).
+ */
+export function flattenDeviceSessions(device?: DeviceGroup): TreeSessionItem[] {
+  if (!device) return [];
+  const flat: TreeSessionItem[] = [];
+  for (const agent of device.workspaces) {
+    for (const workspace of agent.workspaces) {
+      for (const item of workspace.items) {
+        flat.push(item);
+      }
+    }
+  }
+  flat.sort((a, b) => {
+    const timeA = getItemActivityMs(a);
+    const timeB = getItemActivityMs(b);
+    if (timeA !== timeB) return timeB - timeA;
+    return collator.compare(a.title, b.title);
+  });
+  return flat;
 }
 
 /**

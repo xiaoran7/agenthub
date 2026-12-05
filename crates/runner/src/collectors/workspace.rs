@@ -533,7 +533,7 @@ mod tests {
             derive_workspace_name(r"D:\Claudespace\Project\agenthub"),
             "agenthub"
         );
-        assert_eq!(derive_workspace_name(r"C:\Users\tanner"), "tanner");
+        assert_eq!(derive_workspace_name(r"C:\Users\alice"), "alice");
     }
 
     #[test]

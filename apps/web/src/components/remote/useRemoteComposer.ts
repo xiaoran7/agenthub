@@ -5,6 +5,7 @@ import {
   nextOptimisticPromptNeeded,
   pendingOptimisticPrompts,
   pruneOptimisticPrompts,
+  rebaseOptimisticPromptsAfterSeed,
   type ConversationItem,
   type OptimisticPrompt,
   type RemoteAttachment,
@@ -18,6 +19,7 @@ import {
   updateBoundedSessionState,
   type BoundedSessionState,
 } from "../../lib/remote-session-state";
+import { buildSendPromptPayload } from "../../lib/remote-command-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";
 import { readSelectedAttachments, sessionKey } from "./remote-model-options";
 
@@ -49,6 +51,7 @@ export interface UseRemoteComposerParams {
   runners: RemoteRunner[];
   commands: RemoteCommandRecord[];
   settledItems: ConversationItem[];
+  sessionSeeded: boolean;
   connected: boolean;
   canTakeControl: boolean;
   busy: boolean;
@@ -71,9 +74,10 @@ export interface UseRemoteComposerParams {
 export function useRemoteComposer({
   selected,
   session,
-  runners,
+  runners: _runners,
   commands,
   settledItems,
+  sessionSeeded,
   connected,
   canTakeControl,
   busy,
@@ -266,6 +270,15 @@ export function useRemoteComposer({
   }, [attachMenuOpen]);
 
   useEffect(() => {
+    if (!sessionSeeded || !selected || optimisticPrompts.length === 0) return;
+    if (!optimisticPrompts.some((opt) => opt.createdUnseeded)) return;
+    const seededRows = settledItems.filter((i) => i.kind === "user").length;
+    updateOptimisticForSession(selected, (prev) =>
+      rebaseOptimisticPromptsAfterSeed(prev, seededRows),
+    );
+  }, [sessionSeeded, selected, settledItems, optimisticPrompts]);
+
+  useEffect(() => {
     if (optimisticPrompts.length === 0) return;
     const rejectedIds = new Set(
       commands
@@ -277,7 +290,10 @@ export function useRemoteComposer({
     const tick = () => {
       const now = Date.now();
       updateOptimisticForSession(pruneKey, (prev) => {
-        const { kept } = pruneOptimisticPrompts(prev, settledItems, now);
+        const { kept } = pruneOptimisticPrompts(prev, settledItems, now, {
+          seeded: sessionSeeded,
+          commands,
+        });
         const filtered = kept.filter((opt) => !rejectedIds.has(opt.id));
         return filtered.length === prev.length ? prev : filtered;
       });
@@ -285,7 +301,7 @@ export function useRemoteComposer({
     tick();
     const timer = setInterval(tick, 1_000);
     return () => clearInterval(timer);
-  }, [selected, settledItems, commands, optimisticPrompts]);
+  }, [selected, settledItems, commands, optimisticPrompts, sessionSeeded]);
 
   useEffect(() => {
     const draft = takeoverDrafts[selected];
@@ -406,37 +422,25 @@ export function useRemoteComposer({
     if (!session || (!rawText.trim() && rawAttachments.length === 0)) return;
     const targetKey = sessionKey(session);
     wasInterruptedBySessionRef.current[targetKey] = false;
-    const sessionRunner = runners.find(
-      (item) => item.runner_id === session.runner_id,
-    );
-    const supportsModernCommandFields = Boolean(
-      sessionRunner?.hello?.models?.agents?.claude_desktop !== undefined ||
-      sessionRunner?.hello?.models?.agents?.antigravity !== undefined ||
-      sessionRunner?.hello?.discovery?.candidates?.some(
-        (c) => c.context_window_tokens !== undefined,
-      ),
-    );
-    let promptText =
-      rawText.trim() ||
-      `请查看附件：${rawAttachments.map((a) => a.name).join("、")}`;
-    if (!supportsModernCommandFields && rawAttachments.length > 0) {
-      const inlineParts = rawAttachments.map((att) =>
-        att.encoding === "utf8"
-          ? `[附件 ${att.name}]:\n\`\`\`\n${att.data.slice(0, 64 * 1024)}\n\`\`\``
-          : `[附件 ${att.name} (${att.media_type})]`,
-      );
-      promptText = `${inlineParts.join("\n\n")}\n\n${promptText}`;
-    }
-
+    void _runners;
+    const { promptText, sentAttachments, command } = buildSendPromptPayload({
+      rawText,
+      rawAttachments,
+      acquireControl,
+      effort,
+      sessionModel,
+      permissionMode,
+      permissionModeTouched,
+    });
     const clientCmdId = safeRandomUUID();
-    const sentAttachments = [...rawAttachments];
     const userRowCount = settledItems.filter(
       (item) => item.kind === "user",
     ).length;
     const neededUserRows = nextOptimisticPromptNeeded(
-      pendingOptimisticPrompts(optimisticPrompts, settledItems).map(
-        (opt) => opt.neededUserRows,
-      ),
+      pendingOptimisticPrompts(optimisticPrompts, settledItems, {
+        seeded: sessionSeeded,
+        commands,
+      }).map((opt) => opt.neededUserRows),
       userRowCount,
     );
     updateOptimisticForSession(targetKey, (prev) => [
@@ -446,31 +450,16 @@ export function useRemoteComposer({
         text: promptText,
         createdAt: Date.now(),
         neededUserRows,
+        createdUnseeded: !sessionSeeded,
       },
     ]);
     setFollowBottom(true);
     setDismissedFailure(null);
 
-    const shouldSendPermissionMode =
-      permissionMode !== "default" || permissionModeTouched;
-    void submitRef.current(
-      {
-        action: "send_prompt",
-        text: promptText,
-        ...(acquireControl ? { acquire_control: true } : {}),
-        ...(effort !== "default" ? { effort } : {}),
-        ...(sessionModel ? { model: sessionModel } : {}),
-        ...(shouldSendPermissionMode
-          ? { permission_mode: permissionMode }
-          : {}),
-        ...(supportsModernCommandFields && sentAttachments.length > 0
-          ? { attachments: sentAttachments }
-          : {}),
-      },
-      session,
-      clientCmdId,
-      { text: rawText, attachments: sentAttachments },
-    );
+    void submitRef.current(command, session, clientCmdId, {
+      text: rawText,
+      attachments: sentAttachments,
+    });
   };
 
   const dispatchPromptPayloadRef = useRef(dispatchPromptPayload);

@@ -105,6 +105,7 @@ data class LaunchAgentOption(
     val label: String,
     val engine: EngineKind,
     val isPlugin: Boolean = false,
+    val available: Boolean = true,
 )
 
 enum class EngineKind(
@@ -185,6 +186,126 @@ enum class EngineKind(
                     }
             return nativeOptions + pluginOptions
         }
+
+        /**
+         * Dynamic launchable agents resolved from the target Runner's live probe
+         * (`host.hello.availableAgents`) and installed/enabled plugins, avoiding
+         * hardcoded engine lists.
+         */
+        fun resolveAvailableAgents(
+            host: HostDevice?,
+            plugins: List<AgentPlugin> = emptyList(),
+        ): List<LaunchAgentOption> {
+            val probed = host?.hello?.availableAgents.orEmpty()
+            if (probed.isNotEmpty()) {
+                val out = LinkedHashMap<String, LaunchAgentOption>()
+                for (agent in probed) {
+                    if (!agent.available || !agent.launchable) continue
+                    val isPlugin = agent.kind == "plugin"
+                    val engine =
+                        if (isPlugin) PLUGIN
+                        else fromWire(agent.id) ?: PLUGIN
+                    val cleanLabel =
+                        when {
+                            agent.id == CLAUDE_CODE.wire -> "Claude Code"
+                            agent.label.isNotBlank() -> agent.label
+                            else -> engine.label
+                        }
+                    out[agent.id] =
+                        LaunchAgentOption(
+                            wire = agent.id,
+                            label = cleanLabel,
+                            engine = engine,
+                            isPlugin = isPlugin,
+                            available = true,
+                        )
+                }
+                // Only supplement with this exact host's reported plugins (never cross-host union).
+                for (plugin in host?.hello?.plugins.orEmpty()) {
+                    if (
+                        plugin.enabled &&
+                        plugin.installed &&
+                        (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
+                        (plugin.capabilities.launch || !plugin.capabilities.discover)
+                    ) {
+                        out.putIfAbsent(
+                            plugin.id,
+                            LaunchAgentOption(
+                                wire = plugin.id,
+                                label = plugin.label,
+                                engine = PLUGIN,
+                                isPlugin = true,
+                                available = true,
+                            ),
+                        )
+                    }
+                }
+                return out.values.toList()
+            }
+
+            // Fallback for older Runners without `available_agents`: infer from live signals
+            // (model catalog keys, discovered sessions, and enabled launchable plugins).
+            val hello = host?.hello
+            val modelKeys = hello?.models?.agents?.keys?.map { it.lowercase(Locale.US) }.orEmpty().toSet()
+            val discoveredEngines =
+                hello?.candidates.orEmpty().map { it.engine }.toSet()
+            val inferred = LinkedHashMap<String, LaunchAgentOption>()
+            val hasCatalogOrCandidates =
+                modelKeys.isNotEmpty() ||
+                    !(hello?.models?.flat.isNullOrEmpty()) ||
+                    discoveredEngines.isNotEmpty()
+            if (!hasCatalogOrCandidates) {
+                return launchableAgents(plugins)
+            }
+            if ("codex" in modelKeys || !hello?.models?.flat.isNullOrEmpty() || CODEX in discoveredEngines) {
+                inferred[CODEX.wire] = LaunchAgentOption(CODEX.wire, CODEX.label, CODEX)
+            }
+            if ("claude_code" in modelKeys || "claude" in modelKeys || CLAUDE_CODE in discoveredEngines) {
+                inferred[CLAUDE_CODE.wire] = LaunchAgentOption(CLAUDE_CODE.wire, "Claude Code", CLAUDE_CODE)
+            }
+            if ("antigravity" in modelKeys || ANTIGRAVITY in discoveredEngines) {
+                inferred[ANTIGRAVITY.wire] = LaunchAgentOption(ANTIGRAVITY.wire, ANTIGRAVITY.label, ANTIGRAVITY)
+            }
+            if ("acp" in modelKeys) {
+                inferred["acp"] = LaunchAgentOption("acp", "ACP", PLUGIN, isPlugin = false)
+            }
+            for (plugin in plugins) {
+                if (
+                    plugin.enabled &&
+                    plugin.installed &&
+                    (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
+                    (plugin.capabilities.launch || !plugin.capabilities.discover)
+                ) {
+                    inferred[plugin.id] =
+                        LaunchAgentOption(
+                            wire = plugin.id,
+                            label = plugin.label,
+                            engine = PLUGIN,
+                            isPlugin = true,
+                        )
+                }
+            }
+            return if (inferred.isNotEmpty()) inferred.values.toList() else launchableAgents(plugins)
+        }
+    }
+}
+
+private val KNOWN_SESSION_ID_PREFIXES =
+    listOf("claude_", "antigravity_", "acp_", "zcode_", "sess_", "gemini_", "grok_", "cursor_", "opencode_", "qoder_")
+
+/** True when we have a real reported provider or recognizable session id (not an opaque placeholder). */
+fun isProviderKnown(
+    providerSessionId: String,
+    reportedProvider: String?,
+    plugins: List<AgentPlugin> = emptyList(),
+): Boolean {
+    if (!reportedProvider.isNullOrBlank()) return true
+    val trimmed = providerSessionId.trim()
+    if (trimmed.isEmpty()) return false
+    if (isCodexThreadId(trimmed)) return true
+    if (KNOWN_SESSION_ID_PREFIXES.any { trimmed.startsWith(it, ignoreCase = true) }) return true
+    return plugins.any { plugin ->
+        plugin.allSessionPrefixes.any { prefix -> trimmed.startsWith(prefix, ignoreCase = true) }
     }
 }
 
@@ -207,7 +328,7 @@ fun displayEngineLabel(
         norm.startsWith("acp") || providerSessionId.startsWith("acp_") -> "ACP"
         norm == "gemini" || norm == "gemini_cli" || providerSessionId.startsWith("gemini_") ->
             "Gemini CLI"
-        norm == "zcode" || providerSessionId.startsWith("sess_") -> "ZCode"
+        norm == "zcode" || norm == "z_code" || norm == "opencode" || providerSessionId.startsWith("zcode_") || providerSessionId.startsWith("sess_") -> "ZCode"
         norm == "grok" || norm == "grok_build" || providerSessionId.startsWith("grok_") -> "Grok"
         engine == EngineKind.PLUGIN && norm.isNotEmpty() -> reported!!.trim()
         else -> engine.label
@@ -237,7 +358,9 @@ fun engineOfSession(
                 providerSessionId.startsWith("claude_") -> EngineKind.CLAUDE_CODE
                 providerSessionId.startsWith("antigravity_") -> EngineKind.ANTIGRAVITY
                 providerSessionId.startsWith("deepseek_") -> EngineKind.DEEPSEEK_HARNESS
-                providerSessionId.startsWith("sess_") ||
+                providerSessionId.startsWith("acp_") ||
+                    providerSessionId.startsWith("zcode_") ||
+                    providerSessionId.startsWith("sess_") ||
                     providerSessionId.startsWith("gemini_") ||
                     providerSessionId.startsWith("grok_") ||
                     plugins.any { p ->
@@ -290,9 +413,13 @@ fun modelsForEngine(
                 when {
                     norm.isNotEmpty() && !catalog.agents[norm].isNullOrEmpty() -> listOf(norm)
                     norm == "gemini" || norm == "gemini_cli" || providerSessionId.startsWith("gemini_") ->
-                        listOf("gemini_cli", "zcode")
-                    norm == "zcode" || providerSessionId.startsWith("sess_") ->
-                        listOf("zcode", "gemini_cli")
+                        listOf("gemini_cli", "gemini")
+                    norm == "zcode" ||
+                        norm == "z_code" ||
+                        norm == "opencode" ||
+                        providerSessionId.startsWith("zcode_") ||
+                        providerSessionId.startsWith("sess_") ->
+                        listOf("zcode", "opencode", "gemini_cli")
                     norm == "grok" || norm == "grok_build" || providerSessionId.startsWith("grok_") ->
                         listOf("grok_build", "grok")
                     norm.isNotEmpty() -> listOf(norm)

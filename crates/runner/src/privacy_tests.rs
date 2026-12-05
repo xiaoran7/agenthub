@@ -296,12 +296,45 @@ fn workspace_display_path_hides_username_and_stays_safe() {
     assert!(!contains_absolute_filesystem_path(&win_drive));
 
     let unix_server =
-        workspace_display_path_with_home("/www/workspace/Project/agenthub", Some("/home/alice"));
-    assert_eq!(unix_server, "www/workspace/Project/agenthub");
+        workspace_display_path_with_home("/srv/workspace/Project/agenthub", Some("/home/alice"));
+    assert_eq!(unix_server, "srv/workspace/Project/agenthub");
     assert!(!is_absolute_filesystem_path(&unix_server));
     assert!(!contains_absolute_filesystem_path(&unix_server));
 
     let unix_home = workspace_display_path_with_home("/home/bob/work/app", None);
     assert_eq!(unix_home, "~/work/app");
     assert!(!unix_home.contains("bob"));
+}
+
+#[test]
+fn workspace_display_path_never_panics_on_unicode_case_expansion_or_shrinkage() {
+    // 'İ' (U+0130, 2 UTF-8 bytes) lowercases to "i\u{307}" (3 UTF-8 bytes);
+    // 'K' (U+212A, 3 bytes) lowercases to "k" (1 byte);
+    // 'ẞ' (U+1E9E, 3 bytes) lowercases to "ß" (2 bytes).
+    let cases = [
+        (
+            r"C:\Users\İsmail\中文项目\🚀app",
+            r"c:\users\i̇smail",
+            "~/中文项目/🚀app",
+        ),
+        (
+            "/Users/Kelvin_ẞ/工作区/🤖agent",
+            "/users/kelvin_ß",
+            "~/工作区/🤖agent",
+        ),
+        ("/home/İ_K_ẞ/子目录/🔥", "/home/İ_K_ẞ", "~/子目录/🔥"),
+        ("/home/İ_K_ẞ", "/home/i\u{307}_k_ß", "~"),
+        (
+            "/Users/İsmail_other/中文/🚀",
+            "/Users/i\u{307}smail",
+            "~/中文/🚀",
+        ),
+    ];
+
+    for (cwd, home, expected) in cases {
+        let out = workspace_display_path_with_home(cwd, Some(home));
+        assert_eq!(out, expected, "mismatch for cwd={cwd}, home={home}");
+        assert!(!is_absolute_filesystem_path(&out));
+        assert!(!contains_absolute_filesystem_path(&out));
+    }
 }

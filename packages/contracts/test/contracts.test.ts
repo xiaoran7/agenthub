@@ -579,6 +579,19 @@ test("Codex preview and control handoff preserve explicit command intent", () =>
     parseRemoteCommand({ ...envelope, command: release }).command,
     release,
   );
+  const detach = { action: "detach_session" };
+  assert.deepEqual(
+    parseRemoteCommand({ ...envelope, command: detach }).command,
+    detach,
+  );
+  assert.throws(
+    () =>
+      parseRemoteCommand({
+        ...envelope,
+        command: { ...detach, extra: true },
+      }),
+    ContractError,
+  );
   assert.equal(
     parseRemoteBinding({
       hub_session_id: "session",
@@ -712,5 +725,175 @@ test("parseRemoteReady accepts valid workspace_labels and rejects malformed keys
       }),
     (error: unknown) =>
       error instanceof ContractError && error.code === "invalid_field",
+  );
+});
+
+test("parseRemoteReady bounds models, discovery, and plugins payloads", () => {
+  const ws = "ws-alpha-0123456789abcdef";
+  const base = {
+    type: "ready" as const,
+    host_generation: "gen-bounds",
+    workspaces: [ws],
+    sessions: [],
+  };
+
+  assert.equal(
+    parseRemoteReady({
+      ...base,
+      models: {
+        data: [{ id: "gpt-5.4", displayName: "GPT-5.4" }],
+        agents: { codex: [{ id: "gpt-5.4" }] },
+      },
+      discovery: {
+        candidates: [
+          {
+            provider_session_id: "sess-1",
+            workspace_path: ws,
+            title: "Demo",
+            subagents: [{ id: "sub-1", description: "helper" }],
+          },
+        ],
+      },
+      plugins: [{ id: "zcode", name: "ZCode", description: "ok" }],
+    }).host_generation,
+    "gen-bounds",
+  );
+
+  // Null bootstrap placeholders remain valid.
+  assert.equal(
+    parseRemoteReady({
+      ...base,
+      models: null,
+      discovery: null,
+      plugins: null,
+    }).host_generation,
+    "gen-bounds",
+  );
+
+  // Too many models (> 512)
+  assert.throws(
+    () =>
+      parseRemoteReady({
+        ...base,
+        models: {
+          data: Array.from({ length: 513 }, (_, i) => ({ id: `m-${i}` })),
+        },
+      }),
+    ContractError,
+  );
+
+  // Model ID > 512 chars
+  assert.throws(
+    () =>
+      parseRemoteReady({
+        ...base,
+        models: { data: [{ id: "m".repeat(513) }] },
+      }),
+    ContractError,
+  );
+
+  // Discovery > 1024 candidates
+  assert.throws(
+    () =>
+      parseRemoteReady({
+        ...base,
+        discovery: {
+          candidates: Array.from({ length: 1025 }, (_, i) => ({
+            provider_session_id: `s-${i}`,
+            workspace_path: ws,
+            title: "t",
+          })),
+        },
+      }),
+    ContractError,
+  );
+
+  // Plugins > 128 items or description > 2048 chars
+  assert.throws(
+    () =>
+      parseRemoteReady({
+        ...base,
+        plugins: Array.from({ length: 129 }, (_, i) => ({ id: `plg_${i}` })),
+      }),
+    ContractError,
+  );
+  assert.throws(
+    () =>
+      parseRemoteReady({
+        ...base,
+        plugins: [{ id: "zcode", description: "d".repeat(2049) }],
+      }),
+    ContractError,
+  );
+
+  // Real Codex app-server model/list metadata includes bounded nested arrays
+  // of objects and nested maps (`supportedReasoningEfforts`, `serviceTiers`,
+  // `availableAccessPrograms`).
+  assert.equal(
+    parseRemoteReady({
+      ...base,
+      models: {
+        data: [
+          {
+            id: "gpt-5.4-codex",
+            displayName: "GPT-5.4 Codex",
+            supportedReasoningEfforts: [
+              { reasoningEffort: "low", description: "Fast responses" },
+              { reasoningEffort: "high", description: "Deeper reasoning" },
+            ],
+            serviceTiers: [
+              { id: "priority", name: "Fast", description: "2x speed" },
+            ],
+            availableAccessPrograms: { cyber: ["standard"] },
+          },
+        ],
+        agents: {
+          codex: [
+            {
+              id: "gpt-5.4-codex",
+              supportedReasoningEfforts: [
+                { reasoningEffort: "medium", description: "" },
+              ],
+            },
+          ],
+        },
+      },
+    }).host_generation,
+    "gen-bounds",
+  );
+
+  // Excessive nesting depth (> 4) or NUL bytes inside nested model metadata
+  // must still be rejected.
+  assert.throws(
+    () =>
+      parseRemoteReady({
+        ...base,
+        models: {
+          data: [
+            {
+              id: "deep-model",
+              nested: { l2: { l3: { l4: { l5: "too-deep" } } } },
+            },
+          ],
+        },
+      }),
+    ContractError,
+  );
+  assert.throws(
+    () =>
+      parseRemoteReady({
+        ...base,
+        models: {
+          data: [
+            {
+              id: "nul-model",
+              supportedReasoningEfforts: [
+                { reasoningEffort: "low", description: "bad\0desc" },
+              ],
+            },
+          ],
+        },
+      }),
+    ContractError,
   );
 });

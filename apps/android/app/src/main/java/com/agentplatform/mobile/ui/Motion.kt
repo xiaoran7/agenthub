@@ -46,10 +46,12 @@ internal enum class RouteTransitionDirection {
 internal fun routeLayerRank(route: String): Int =
     when (route) {
         DEST_SESSIONS -> 0
-        DEST_SETTINGS -> 1
-        DEST_HOSTS -> 2
-        "launch" -> 3
-        "session" -> 4
+        DEST_ACTIVE -> 1
+        DEST_SETTINGS -> 2
+        DEST_HOSTS -> 3
+        DEST_USAGE -> 3
+        "launch" -> 4
+        "session" -> 5
         else -> -1
     }
 
@@ -60,7 +62,7 @@ internal fun routeTransitionDirection(
 ): RouteTransitionDirection {
     if (from == to) return RouteTransitionDirection.CROSSFADE
     if (from == "gate" || to == "gate") return RouteTransitionDirection.CROSSFADE
-    val topLevel = setOf(DEST_SESSIONS, DEST_HOSTS, DEST_SETTINGS)
+    val topLevel = setOf(DEST_SESSIONS, DEST_ACTIVE, DEST_HOSTS, DEST_USAGE, DEST_SETTINGS)
     if (useSideRail && from in topLevel && to in topLevel) {
         return RouteTransitionDirection.CROSSFADE
     }

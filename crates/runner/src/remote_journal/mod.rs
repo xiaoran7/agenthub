@@ -21,6 +21,12 @@ pub(crate) use projection::*;
 pub mod journal;
 pub use journal::*;
 
+pub(crate) mod retention;
+pub(crate) use retention::{
+    AUTO_VACUUM_FREELIST_THRESHOLD, AUTO_VACUUM_PAGE_BATCH, reclaim_freelist_if_needed,
+    reclaim_incremental_pages,
+};
+
 pub mod commands;
 
 pub mod durable_host;

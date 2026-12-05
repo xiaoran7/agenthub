@@ -38,6 +38,14 @@ use self::{
 
 const REGISTRY_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
 
+/// Process-wide mutation lock protecting plugin installation, uninstallation,
+/// enable/disable toggles, and `state.json` updates across all `PluginManager`
+/// instances so concurrent mutations never suffer Lost Updates.
+fn plugin_mutation_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 pub struct PluginManager {
     store: PluginStore,
     lock: Mutex<()>,
@@ -70,6 +78,9 @@ impl PluginManager {
         url: Option<&str>,
         enforce_remote_policy: bool,
     ) -> Result<String, String> {
+        let _mutation_guard = plugin_mutation_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.store.load_state_for_write()?;
         let mut cleaned = url
@@ -357,6 +368,9 @@ impl PluginManager {
         enable_after: bool,
         enforce_remote_policy: bool,
     ) -> Result<InstalledPluginRecord, String> {
+        let _mutation_guard = plugin_mutation_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(src) = source_url.map(str::trim).filter(|s| !s.is_empty()) {
             if enforce_remote_policy {
                 return Err("remote_source_url_unsupported".into());
@@ -370,12 +384,13 @@ impl PluginManager {
                 state.installed.insert(record.id.clone(), record.clone());
                 self.store.save_state(&state)?;
                 invalidate_runtime_cache(Some(&record.id));
-                bump_state_generation();
                 record
             };
+            drop(_mutation_guard);
             if enable_after {
                 let _ = query_plugin_metadata(&record);
             }
+            bump_state_generation();
             return Ok(record);
         }
 
@@ -411,12 +426,13 @@ impl PluginManager {
             state.installed.insert(record.id.clone(), record.clone());
             self.store.save_state(&state)?;
             invalidate_runtime_cache(Some(&record.id));
-            bump_state_generation();
             record
         };
+        drop(_mutation_guard);
         if enable_after {
             let _ = query_plugin_metadata(&record);
         }
+        bump_state_generation();
         Ok(record)
     }
 
@@ -427,6 +443,9 @@ impl PluginManager {
     ) -> Result<InstalledPluginRecord, String> {
         validate_plugin_id(plugin_id)?;
         let out = {
+            let _mutation_guard = plugin_mutation_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut state = self.store.load_state_for_write()?;
             let rec = state
@@ -444,17 +463,20 @@ impl PluginManager {
             let out = rec.clone();
             self.store.save_state(&state)?;
             invalidate_runtime_cache(Some(plugin_id));
-            bump_state_generation();
             out
         };
         if out.enabled {
             let _ = query_plugin_metadata(&out);
         }
+        bump_state_generation();
         Ok(out)
     }
 
     pub fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
         validate_plugin_id(plugin_id)?;
+        let _mutation_guard = plugin_mutation_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.store.load_state_for_write()?;
         state.installed.remove(plugin_id);

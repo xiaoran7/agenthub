@@ -47,17 +47,54 @@ function iconMark(name, size, alt) {
   }
   const file = name.endsWith(".png") ? name : `${name}.svg`;
   const mono = MONO_MARKS.has(name.replace(/\.svg$/, "")) ? " mono" : "";
-  return `<img class="mark${mono}" src="/icons/${file}" width="${size}" height="${size}" alt="${escapeHtml(alt || "")}" loading="lazy">`;
+  return `<img class="mark${mono}" src="/icons/${file}" width="${size}" height="${size}" alt="${escapeHtml(alt || "")}" onerror="this.style.display='none'">`;
+}
+
+function resolveSafePluginIconUrl(key, rawUrl, preferLocalProxy = false) {
+  const safeId = /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(key) ? key : "";
+  const candidate = String(rawUrl || "").trim();
+  if (safeId && (preferLocalProxy || candidate.startsWith("/api/plugins/icon/"))) {
+    return `/api/plugins/icon/${encodeURIComponent(safeId)}`;
+  }
+  if (!candidate) return "";
+  if (/^\/icons\/[a-z0-9._-]+\.(?:svg|png)$/i.test(candidate)) {
+    return candidate;
+  }
+  try {
+    const parsed = new URL(candidate, window.location.origin);
+    if (
+      parsed.origin === window.location.origin &&
+      parsed.pathname.startsWith("/api/plugins/icon/")
+    ) {
+      return parsed.pathname;
+    }
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password
+    ) {
+      return parsed.href;
+    }
+  } catch (e) {}
+  return "";
 }
 
 function getAgentIcon(id, size = 18, iconUrl = "") {
   const key = String(id || "").toLowerCase().trim();
-  const dyn = dynamicPluginMeta.get(key);
-  const resolvedUrl = iconUrl || (dyn && dyn.iconUrl) || "";
-  if (resolvedUrl) {
-    return `<img class="mark" src="${escapeHtml(resolvedUrl)}" width="${size}" height="${size}" alt="${escapeHtml(providerLabel(key))}" loading="lazy" onerror="this.style.display='none'">`;
+  if (Object.hasOwn(AGENT_ICONS, key)) {
+    return iconMark(AGENT_ICONS[key], size, providerLabel(key));
   }
-  return iconMark(AGENT_ICONS[key] || "", size, providerLabel(key));
+  const dyn = dynamicPluginMeta.get(key);
+  const rawUrl = iconUrl || (dyn && dyn.iconUrl) || "";
+  const safeUrl = resolveSafePluginIconUrl(
+    key,
+    rawUrl,
+    Boolean(dyn && dyn.installed && rawUrl),
+  );
+  if (safeUrl) {
+    return `<img class="mark" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="${escapeHtml(providerLabel(key))}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.display='none'">`;
+  }
+  return iconMark("", size, providerLabel(key));
 }
 
 function getModelIcon(name, size = 18) {
@@ -79,7 +116,7 @@ function renderAgents(agents, mode = "data") {
   if (!container) return;
 
   if (!agents || agents.length === 0) {
-    container.innerHTML = `<div class="empty-state"><b>没有发现可用的智能体</b><span class="why">安装 Coding Assistant、Codex 或前往设置 › 插件启用外部扩展，刷新后即可在这里看到。</span></div>`;
+    container.innerHTML = `<div class="empty-state"><b>没有发现可用的智能体</b><span class="why">安装 Claude Code、Codex、Antigravity 或前往设置 › 插件启用外部扩展，刷新后即可在这里看到。</span></div>`;
     return;
   }
 
@@ -196,26 +233,191 @@ function renderSkeletonCard(bars = 5) {
   `;
 }
 
-// The sessions tree, grouped by workspace.
-//   mode 'data'    a snapshot with sessions;
-//   mode 'pending' a zero snapshot that has not held long enough to trust;
-//   mode 'empty'   no sessions, and the daemon keeps saying so.
-// The badge and the filter live here too, so every render resets them
-// instead of leaving a filtered count behind.
+const SESSION_LIST_INITIAL_LIMIT = 60;
+const SESSION_LIST_STEP = 80;
+const SESSION_DEFER_AFTER_INDEX = 24;
+const NATIVE_SESSION_AGENT_ORDER = ["claude_code", "codex", "antigravity", "claude_desktop"];
+
+let activeSessionAgent = (() => {
+  try {
+    return localStorage.getItem(STORE.sessionAgentFilter || "agenthub_session_agent") || "all";
+  } catch (e) {
+    return "all";
+  }
+})();
+let sessionVisibleLimit = SESSION_LIST_INITIAL_LIMIT;
+
+function normalizeSessionProvider(item) {
+  const rawId = item.provider_session_id || item.session_id || item.id || "";
+  const raw = String(item.provider || item.agent_name || "").toLowerCase().trim();
+  if (raw === "claude" || raw === "claude_code" || raw === "coding_assistant") return "claude_code";
+  if (raw === "claude_desktop") return "claude_desktop";
+  if (raw === "codex" || raw === "codex_app_server") return "codex";
+  if (raw === "antigravity") return "antigravity";
+  if (raw) return raw;
+  if (rawId.startsWith("antigravity_")) return "antigravity";
+  if (rawId.startsWith("claude_")) return "claude_code";
+  return "codex";
+}
+
+function selectSessionAgent(agentId) {
+  const next = agentId || "all";
+  if (activeSessionAgent === next) return;
+  activeSessionAgent = next;
+  sessionVisibleLimit = SESSION_LIST_INITIAL_LIMIT;
+  pickedSessions.clear();
+  try {
+    localStorage.setItem(STORE.sessionAgentFilter || "agenthub_session_agent", next);
+  } catch (e) {}
+  filterSessionsList();
+}
+
+function clearSessionFilters() {
+  const inp = document.getElementById("sessionSearchInput");
+  if (inp) inp.value = "";
+  activeSessionAgent = "all";
+  sessionVisibleLimit = SESSION_LIST_INITIAL_LIMIT;
+  pickedSessions.clear();
+  try {
+    localStorage.setItem(STORE.sessionAgentFilter || "agenthub_session_agent", "all");
+  } catch (e) {}
+  filterSessionsList();
+}
+
+function buildSessionAgentBuckets(baseSessions) {
+  const counts = new Map();
+  for (const s of baseSessions) {
+    const p = normalizeSessionProvider(s);
+    counts.set(p, (counts.get(p) || 0) + 1);
+  }
+  const coreAgents = ["claude_code", "codex", "antigravity"];
+  const ordered = [];
+  for (const id of coreAgents) {
+    ordered.push({ id, count: counts.get(id) || 0 });
+  }
+  if ((counts.get("claude_desktop") || 0) > 0) {
+    ordered.push({ id: "claude_desktop", count: counts.get("claude_desktop") || 0 });
+  }
+  const extraIds = [...counts.keys()]
+    .filter((id) => !NATIVE_SESSION_AGENT_ORDER.includes(id) && (counts.get(id) || 0) > 0)
+    .sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b));
+  for (const id of extraIds) {
+    ordered.push({ id, count: counts.get(id) || 0 });
+  }
+  return ordered;
+}
+
+function reconcileActiveSessionAgent(baseSessions) {
+  if (!Array.isArray(baseSessions) || baseSessions.length === 0) {
+    return [];
+  }
+  const ordered = buildSessionAgentBuckets(baseSessions);
+  if (activeSessionAgent !== "all" && !ordered.some((a) => a.id === activeSessionAgent)) {
+    activeSessionAgent = "all";
+    try {
+      localStorage.setItem(STORE.sessionAgentFilter || "agenthub_session_agent", "all");
+    } catch (e) {}
+  }
+  return ordered;
+}
+
+function renderSessionAgentTabs(baseSessions) {
+  const bar = document.getElementById("sessionAgentTabs");
+  if (!bar) return;
+  if (!Array.isArray(baseSessions) || baseSessions.length === 0) {
+    bar.innerHTML = "";
+    bar.hidden = true;
+    return;
+  }
+
+  const ordered = reconcileActiveSessionAgent(baseSessions);
+  const allSelected = activeSessionAgent === "all";
+  const allIcon = `<span class="agent-pill-ic all" aria-hidden="true"><svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg></span>`;
+  const pills = [
+    `<button type="button" class="agent-pill${allSelected ? " on" : ""}" aria-pressed="${allSelected}" data-agent="all" onclick="selectSessionAgent(this.dataset.agent)">
+      ${allIcon}
+      <span class="agent-pill-name">全部</span>
+      <span class="agent-pill-cnt">${baseSessions.length.toLocaleString()}</span>
+    </button>`,
+    ...ordered.map((a) => {
+      const on = activeSessionAgent === a.id;
+      const safeId = escapeHtml(a.id);
+      const label = escapeHtml(providerLabel(a.id));
+      return `<button type="button" class="agent-pill${on ? " on" : ""}" aria-pressed="${on}" data-agent="${safeId}" onclick="selectSessionAgent(this.dataset.agent)">
+        <span class="agent-pill-ic" aria-hidden="true">${getAgentIcon(a.id, 16)}</span>
+        <span class="agent-pill-name">${label}</span>
+        <span class="agent-pill-cnt">${a.count.toLocaleString()}</span>
+      </button>`;
+    }),
+  ];
+
+  bar.hidden = false;
+  bar.innerHTML = pills.join("");
+}
+
+function formatSessionRelativeTime(item) {
+  if (item.relative_time) return item.relative_time;
+  const ts = sessionRecencyValue(item);
+  if (ts) {
+    const ms = ts < 10000000000 ? ts * 1000 : ts;
+    const date = new Date(ms);
+    const diffMin = Math.round((Date.now() - ms) / 60000);
+    if (diffMin < 1) return "刚刚";
+    if (diffMin < 60) return `${diffMin} 分钟前`;
+    if (diffMin < 1440) return `${Math.floor(diffMin / 60)} 小时前`;
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+  return item.created_at || "最近";
+}
+
+// Flat chronological session list classified by Agent with brand icons.
+// Workspace grouping and subagent rows are intentionally omitted.
 function renderSessions(sessions, mode = "data") {
   const container = document.getElementById("sessionsContainer");
   const badge = document.getElementById("sessionCountBadge");
   if (!container) return;
 
+  const allBase = dedupeSessions(
+    lastGoodSessions.length ? lastGoodSessions : allSessionsData,
+  );
   const dedupedSessions = dedupeSessions(sessions || []);
+  const q = (document.getElementById("sessionSearchInput")?.value || "").trim();
+  const isFiltered = Boolean(q) || activeSessionAgent !== "all";
+
+  if (mode === "pending" || mode === "loading") {
+    const bar = document.getElementById("sessionAgentTabs");
+    if (bar) bar.hidden = true;
+    container.innerHTML = renderSkeletonCard(5);
+    if (badge) badge.textContent = "正在加载…";
+    syncSessionPickUi();
+    return;
+  }
+
+  renderSessionAgentTabs(allBase.length ? allBase : dedupedSessions);
 
   if (dedupedSessions.length === 0) {
-    if (mode === "pending" || mode === "loading") {
-      container.innerHTML = renderSkeletonCard(5);
-      if (badge) badge.textContent = "正在加载…";
+    if (isFiltered && allBase.length > 0) {
+      const activeName =
+        activeSessionAgent === "all" ? "" : providerLabel(activeSessionAgent);
+      const emptyMsg = q
+        ? `未找到与 "${escapeHtml(q)}" 匹配的${activeName ? ` ${escapeHtml(activeName)}` : ""}会话`
+        : `暂无 ${escapeHtml(activeName)} 的历史会话`;
+      container.innerHTML = `
+        <div class="empty-state">
+          <b>${emptyMsg}</b>
+          <span class="why">可切换上方 Agent 分类或清除搜索条件查看全部历史会话。</span>
+          <button type="button" class="text action retry" onclick="clearSessionFilters()">
+            <span>查看全部会话</span>
+          </button>
+        </div>
+      `;
+      if (badge) {
+        badge.textContent = `0 / ${allBase.length.toLocaleString()} 个历史会话`;
+      }
       syncSessionPickUi();
       return;
     }
+
     container.innerHTML = `
       <div class="empty-state">
         <b>还没有可读取的会话</b>
@@ -227,223 +429,129 @@ function renderSessions(sessions, mode = "data") {
       </div>
     `;
     if (badge) badge.textContent = "0 个历史会话";
-    // with no rows there is nothing left to select: a pick kept from the
-    // page before would otherwise show a count and a live delete button over
-    // an empty page, aimed at sessions that are already in the trash
     pickedSessions.clear();
     syncSessionPickUi();
     return;
   }
 
-  const isSearching = Boolean(
-    document.getElementById("sessionSearchInput")?.value?.trim(),
-  );
-  const allBase = isSearching
-    ? dedupeSessions(lastGoodSessions.length ? lastGoodSessions : allSessionsData)
-    : [];
-
   if (badge) {
-    if (isSearching && allBase.length > 0) {
+    if (isFiltered && allBase.length > 0) {
       badge.textContent = `${dedupedSessions.length.toLocaleString()} / ${allBase.length.toLocaleString()} 个历史会话`;
     } else {
       badge.textContent = `${dedupedSessions.length.toLocaleString()} 个历史会话`;
     }
   }
 
-  // Sort sessions chronologically descending (newest activity first)
+  // Strictly sorted newest-first across all workspaces
   const sortedSessions = [...dedupedSessions].sort(sessionRecency);
+  const limit = q ? Math.max(200, sessionVisibleLimit) : sessionVisibleLimit;
+  const visibleItems = sortedSessions.slice(0, limit);
+  const hiddenCount = Math.max(0, sortedSessions.length - visibleItems.length);
 
-  // Group sessions by workspace while preserving recency order
-  const groups = {};
-  sortedSessions.forEach((s) => {
-    const key = s.workspace_path || s.cwd || "默认工作区";
-    if (!groups[key]) {
-      groups[key] = {
-        path: key,
-        name:
-          s.workspace_name || key.split(/[/\\]/).filter(Boolean).pop() || key,
-        items: [],
-      };
-    }
-    groups[key].items.push(s);
-  });
+  const itemsHtml = visibleItems
+    .map((item, index) => {
+      const rawId = item.provider_session_id || item.session_id || item.id || "";
+      const hasId = !!rawId && rawId !== "unknown";
+      const prompt = escapeHtml(
+        cleanSessionTitleText(
+          item.prompt || item.title || item.first_prompt || item.name || "",
+        ) || "无标题会话",
+      );
+      const rawProvider = normalizeSessionProvider(item);
+      const agentName = providerLabel(rawProvider);
+      const timeStr = formatSessionRelativeTime(item);
 
-  const origWorkspaceCounts = {};
-  if (isSearching && allBase.length > 0) {
-    allBase.forEach((s) => {
-      const key = s.workspace_path || s.cwd || "默认工作区";
-      origWorkspaceCounts[key] = (origWorkspaceCounts[key] || 0) + 1;
-    });
-  }
+      const inputTok = Number(item.input_tokens) || 0;
+      const cacheWriteTok = Number(item.cache_write_tokens) || 0;
+      const completionTok = Number(item.completion_tokens) || 0;
+      const cacheReadTok = Number(item.cache_read_tokens) || 0;
+      const netTokens =
+        Number(item.total_tokens) ||
+        (inputTok > 0 || cacheWriteTok > 0 || completionTok > 0
+          ? inputTok + cacheWriteTok + completionTok
+          : (Number(item.prompt_tokens) || 0) + completionTok);
 
-  // Sort workspace groups by their latest session's activity timestamp descending
-  const groupKeys = Object.keys(groups).sort((k1, k2) => {
-    const max1 = Math.max(
-      0,
-      ...groups[k1].items.slice(0, 1).map(sessionRecencyValue),
-    );
-    const max2 = Math.max(
-      0,
-      ...groups[k2].items.slice(0, 1).map(sessionRecencyValue),
-    );
-    return max2 - max1;
-  });
+      const modelName = escapeHtml(item.model || item.model_name || "");
+      const wsPath = item.workspace_path || item.cwd || "";
+      const wsLeaf = wsPath ? pathLeaf(wsPath) : item.workspace_name || "";
+      const fullId = hasId ? escapeHtml(rawId) : "";
+      const deletable =
+        rawProvider === "claude_code" ||
+        rawProvider === "claude_desktop" ||
+        rawProvider === "codex" ||
+        rawProvider === "antigravity";
+      const picked = pickedSessions.has(rawId);
 
-  container.innerHTML = groupKeys
-    .map((k) => {
-      const grp = groups[k];
-      const safePath = escapeHtml(grp.path);
-      const safeName = escapeHtml(grp.name);
-      const count = grp.items.length;
-      const closed = collapsedGroups.has(k);
-      const origCount = origWorkspaceCounts[k] || count;
-      let countLabel = `${count} 个会话`;
-      let countTitle = `${count} 个会话`;
-      if (isSearching && origCount > count) {
-        countLabel = `${count} / ${origCount} 个会话`;
-        countTitle = `筛选出 ${count} 个会话，该工作区共 ${origCount} 个`;
+      const tokenTooltipParts = [];
+      if (netTokens > 0) tokenTooltipParts.push(`净消耗 ${fmtN(netTokens)}`);
+      if (inputTok > 0) tokenTooltipParts.push(`输入 ${fmtN(inputTok)}`);
+      if (cacheWriteTok > 0) tokenTooltipParts.push(`缓存写 ${fmtN(cacheWriteTok)}`);
+      if (completionTok > 0) tokenTooltipParts.push(`输出 ${fmtN(completionTok)}`);
+      if (cacheReadTok > 0) tokenTooltipParts.push(`${cacheWriteTok > 0 ? "缓存读" : "缓存"} ${fmtN(cacheReadTok)}`);
+      const rowTitle = [
+        agentName,
+        wsPath,
+        modelName,
+        tokenTooltipParts.join(" · "),
+        fullId,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      const metaParts = [];
+      metaParts.push(`<span class="sess-agent-name">${escapeHtml(agentName)}</span>`);
+      if (wsLeaf && wsLeaf !== "默认工作区") {
+        metaParts.push(
+          `<span class="sess-ws" title="${escapeHtml(wsPath || wsLeaf)}">${escapeHtml(wsLeaf)}</span>`,
+        );
+      }
+      if (netTokens > 0) {
+        metaParts.push(`<span class="sess-tok">${fmtN(netTokens)} Tokens</span>`);
+      }
+      if (cacheReadTok > 0) {
+        metaParts.push(`<span class="sess-cache">缓存 ${fmtN(cacheReadTok)}</span>`);
       }
 
-      const limit = isSearching
-        ? 120
-        : sessionGroupLimits.get(k) || SESSION_GROUP_INITIAL_LIMIT;
-      const visibleItems = grp.items.slice(0, limit);
-      const hiddenCount = Math.max(0, grp.items.length - visibleItems.length);
+      const deleteBtn = deletable
+        ? `<button type="button" class="text icon sm-del" title="删除这个会话" aria-label="删除这个会话" onclick="event.stopPropagation();askDeleteSessions(this.closest('.row.sess').dataset.id)">
+             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
+           </button>`
+        : `<span class="sm-del-space" aria-hidden="true"></span>`;
+      const check = deletable
+        ? `<input type="checkbox" class="sm-check" ${picked ? "checked" : ""} aria-label="选择这个会话" onclick="event.stopPropagation()" onchange="pickSession(this.closest('.row.sess').dataset.id, this.checked)">`
+        : `<span class="sm-check-space"></span>`;
+      const deferredClass = index >= SESSION_DEFER_AFTER_INDEX ? " sess-deferred" : "";
 
-      const itemsHtml = visibleItems
-        .map((item, index) => {
-          const rawId =
-            item.provider_session_id || item.session_id || item.id || "";
-          const hasId = !!rawId && rawId !== "unknown";
-          const prompt = escapeHtml(
-            cleanSessionTitleText(
-              item.prompt ||
-                item.title ||
-                item.first_prompt ||
-                item.name ||
-                "",
-            ) || "无标题会话",
-          );
-          const rawProvider =
-            item.provider ||
-            item.agent_name ||
-            (rawId.startsWith("antigravity_")
-              ? "antigravity"
-              : rawId.startsWith("claude_")
-                ? "claude_code"
-                : "codex");
-
-          let timeStr = item.relative_time;
-          if (!timeStr) {
-            const ts = sessionRecencyValue(item);
-            if (ts) {
-              const ms = ts < 10000000000 ? ts * 1000 : ts;
-              const date = new Date(ms);
-              const now = Date.now();
-              const diffMin = Math.round((now - ms) / 60000);
-              if (diffMin < 1) timeStr = "刚刚";
-              else if (diffMin < 60) timeStr = `${diffMin} 分钟前`;
-              else if (diffMin < 1440)
-                timeStr = `${Math.floor(diffMin / 60)} 小时前`;
-              else {
-                timeStr = `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-              }
-            } else {
-              timeStr = item.created_at || "最近";
-            }
-          }
-
-          const rawTokens =
-            Number(item.total_tokens) ||
-            (Number(item.prompt_tokens) || 0) +
-              (Number(item.completion_tokens) || 0);
-          const modelName = escapeHtml(item.model || item.model_name || "");
-          const fullId = hasId ? escapeHtml(rawId) : "";
-          // a Coding Assistant session's subagents are listed under the
-          // conversation that spawned them, never as conversations of their
-          // own: their lines carry the parent's session id
-          const subs = Array.isArray(item.subagents) ? item.subagents : [];
-          const deletable =
-            rawProvider === "claude_code" ||
-            rawProvider === "claude_desktop" ||
-            rawProvider === "claude" ||
-            rawProvider === "codex" ||
-            rawProvider === "antigravity";
-          const picked = pickedSessions.has(rawId);
-          const subsClosed = !hasId || !expandedSubagents.has(rawId);
-          const subHtml = subs.length && !subsClosed ? renderSubagents(subs, false) : "";
-          const subCount = subs.length
-            ? `<button type="button" class="tag sub-count sm-toggle-subs" onclick="event.stopPropagation();toggleSubagents(this)" title="${subsClosed ? "展开子代理" : "收起子代理"}" aria-expanded="${!subsClosed}">
-                 <span>${subs.length} 个子代理</span>
-                 <svg class="sub-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-               </button>`
-            : "";
-          const deleteBtn = deletable
-            ? `<button type="button" class="text icon sm-del" title="删除这个会话" aria-label="删除这个会话" onclick="event.stopPropagation();askDeleteSessions(this.closest('.row.sess').dataset.id)">
-                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
-               </button>`
-            : `<span class="sm-del-space" aria-hidden="true"></span>`;
-          const check = deletable
-            ? `<input type="checkbox" class="sm-check" ${picked ? "checked" : ""} aria-label="选择这个会话" onclick="event.stopPropagation()" onchange="pickSession(this.closest('.row.sess').dataset.id, this.checked)">`
-            : `<span class="sm-check-space"></span>`;
-          const animIdx = Math.min(index, 10);
-          const animTotal = Math.min(visibleItems.length, 10);
-
-          return `
-        <div class="row sess${subs.length ? " has-subs" : ""}${subsClosed ? " subs-closed" : ""}" data-id="${fullId}" style="--i:${animIdx};--n:${animTotal}" title="${escapeHtml(providerLabel(rawProvider))}${fullId ? " · " + fullId : ""}${modelName ? " · " + modelName : ""}${rawTokens > 0 ? " · " + fmtN(rawTokens) + " Tokens" : ""}"${subs.length ? ` onclick="if(!event.target.closest('.sm-del, .sm-check, button, input, a')) toggleSubagents(this)"` : ""}>
+      return `
+        <div class="row sess${deferredClass}" data-id="${fullId}" data-agent="${escapeHtml(rawProvider)}" title="${escapeHtml(rowTitle)}">
           ${check}
+          <span class="sess-agent-ic" aria-hidden="true">${getAgentIcon(rawProvider, 18)}</span>
           <div class="who">
             <div class="name" title="${prompt}">${prompt}</div>
-            <div class="sub">${escapeHtml(providerLabel(rawProvider))}${subCount}${rawTokens > 0 ? ` · ${fmtN(rawTokens)} Tokens` : ""}</div>
+            <div class="sub sess-meta">${metaParts.join('<span class="sess-sep" aria-hidden="true">·</span>')}</div>
           </div>
           ${modelName ? `<span class="model" title="${modelName}">${modelName}</span>` : ""}
           <time class="when">${escapeHtml(timeStr)}</time>
           ${deleteBtn}
         </div>
-        ${subHtml}
       `;
-        })
-        .join("");
-
-      const moreHtml =
-        hiddenCount > 0
-          ? `<button type="button" class="row sess-more" data-group-key="${escapeHtml(k)}" onclick="expandSessionGroup(this.dataset.groupKey)">
-               <span>展开更多会话（剩余 ${hiddenCount} 个）</span>
-             </button>`
-          : "";
-
-      return `
-      <div class="list" data-group="${escapeHtml(k)}">
-        <div class="group-head${closed ? " closed" : ""}" role="button" tabindex="0" aria-expanded="${!closed}" onclick="toggleSessionGroup(this)">
-          <span class="ic accent sm">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          </span>
-          <span class="gname" title="${safeName}">${safeName}</span>
-          <span class="gpath" title="${safePath}">${safePath}</span>
-          <span class="gcount" title="${escapeHtml(countTitle)}">${escapeHtml(countLabel)}</span>
-          <span class="chev">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-          </span>
-        </div>
-        <div class="group-body${closed ? " folded" : ""}" data-group-body>
-          <div class="group-rows">${itemsHtml}${moreHtml}</div>
-        </div>
-      </div>
-    `;
     })
     .join("");
+
+  const moreHtml =
+    hiddenCount > 0
+      ? `<button type="button" class="row sess-more" onclick="expandSessionList()">
+           <span>展开更多会话（剩余 ${hiddenCount.toLocaleString()} 个）</span>
+         </button>`
+      : "";
+
+  container.innerHTML = `<div class="list sessions-flat">${itemsHtml}${moreHtml}</div>`;
   sessionsRenderedAt = Date.now();
   syncSessionPickUi();
 }
 
-const SESSION_GROUP_INITIAL_LIMIT = 40;
-const SESSION_GROUP_STEP = 60;
-const sessionGroupLimits = new Map();
-
-function expandSessionGroup(groupKey) {
-  if (!groupKey) return;
-  const current = sessionGroupLimits.get(groupKey) || SESSION_GROUP_INITIAL_LIMIT;
-  sessionGroupLimits.set(groupKey, current + SESSION_GROUP_STEP);
+function expandSessionList() {
+  sessionVisibleLimit += SESSION_LIST_STEP;
   filterSessionsList();
 }
 

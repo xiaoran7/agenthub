@@ -42,6 +42,7 @@ services:
       GATEWAY_ACCESS_TOKEN: ${GATEWAY_ACCESS_TOKEN:-}
       GATEWAY_ORIGIN: http://127.0.0.1:3001
       WEB_PORT: 3000
+      # 局域网直连时默认拒绝客户端伪造 X-Forwarded-Proto / X-Forwarded-Host；若前置了 TLS 反代可设为 true。
     depends_on:
       api:
         condition: service_healthy

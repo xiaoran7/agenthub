@@ -34,11 +34,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -52,7 +53,11 @@ import kotlinx.coroutines.delay
 // =========================================================================
 
 @Composable
-internal fun AgentThinkingSkeleton(agentLabel: String) {
+internal fun AgentThinkingSkeleton(
+    agentLabel: String,
+    statusHint: String? = null,
+    interrupting: Boolean = false,
+) {
     val transition = rememberInfiniteTransition(label = "shimmer")
     val shimmerTranslate by
         transition.animateFloat(
@@ -123,6 +128,19 @@ internal fun AgentThinkingSkeleton(agentLabel: String) {
                         .padding(OrcaSpace.sm),
                 verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
             ) {
+                val hintAccent =
+                    when {
+                        interrupting -> OrcaColors.accentRed
+                        !statusHint.isNullOrBlank() -> OrcaColors.accentAmber
+                        else -> OrcaColors.accentGreen
+                    }
+                val hintLabel =
+                    when {
+                        interrupting -> "正在停止当前执行…"
+                        !statusHint.isNullOrBlank() ->
+                            "连接重试中 · ${formatTurnFailureMessage(statusHint, true)}"
+                        else -> "正在思考与处理…"
+                    }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
@@ -132,12 +150,16 @@ internal fun AgentThinkingSkeleton(agentLabel: String) {
                             Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(OrcaColors.accentAmber),
+                                .background(hintAccent),
                     )
                     Text(
-                        text = "正在接入思考与工作流…",
-                        style = OrcaType.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                        color = OrcaColors.accentAmber,
+                        text = hintLabel,
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        color = hintAccent,
                     )
                 }
                 Box(
@@ -162,11 +184,37 @@ internal fun AgentThinkingSkeleton(agentLabel: String) {
 }
 
 @Composable
-internal fun UserBubble(text: String, sending: Boolean = false) {
+internal fun UserBubble(
+    text: String,
+    sending: Boolean = false,
+    status: UserMessageStatus = if (sending) UserMessageStatus.SENDING else UserMessageStatus.SENT,
+    statusDetail: String? = null,
+    canSendQueuedNow: Boolean = false,
+    canEditQueued: Boolean = false,
+    needsResendConfirm: Boolean = false,
+    previouslySubmitted: Boolean = false,
+    onSendQueuedNow: (() -> Unit)? = null,
+    onEditQueued: (() -> Unit)? = null,
+    onCancelQueued: (() -> Unit)? = null,
+) {
     if (isRedactedPathOnly(text)) return
     val clipboard = LocalClipboardManager.current
     val isLight = LocalAppearance.current.light
+    val hasWallpaper = LocalHasWallpaper.current
+    val colors = MaterialTheme.colorScheme
     var copied by remember { mutableStateOf(false) }
+    var confirmResend by remember(text, status, needsResendConfirm) { mutableStateOf(false) }
+
+    if (confirmResend && canSendQueuedNow && onSendQueuedNow != null) {
+        QueuedPromptResendDialog(
+            previouslySubmitted = previouslySubmitted,
+            onDismissRequest = { confirmResend = false },
+            onConfirm = {
+                confirmResend = false
+                onSendQueuedNow()
+            },
+        )
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -175,20 +223,33 @@ internal fun UserBubble(text: String, sending: Boolean = false) {
         }
     }
 
+    val acrylic = LocalAcrylicGlass.current
     val bubbleBg =
-        if (isLight) OrcaColors.bgRaised
-        else OrcaColors.accentBlue.copy(alpha = 0.14f)
+        when {
+            acrylic && isLight -> acrylicSurfaceColor(OrcaColors.bgPanel, lightAlpha = 0.68f, darkAlpha = 0.44f)
+            acrylic -> acrylicSurfaceColor(OrcaColors.accentBlue, lightAlpha = 0.68f, darkAlpha = 0.28f)
+            hasWallpaper && isLight -> OrcaColors.bgPanel.copy(alpha = 0.92f)
+            hasWallpaper -> OrcaColors.bgPanel.copy(alpha = 0.90f)
+            isLight -> OrcaColors.bgRaised
+            else -> OrcaColors.accentBlue.copy(alpha = 0.14f)
+        }
     val bubbleText = OrcaColors.textPrimary
     val bubbleBorder =
-        when {
-            sending -> OrcaColors.accentAmber
-            isLight -> OrcaColors.accentBlue.copy(alpha = 0.16f)
-            else -> OrcaColors.accentBlue.copy(alpha = 0.28f)
+        when (status) {
+            UserMessageStatus.SENDING -> OrcaColors.accentAmber.copy(alpha = 0.45f)
+            UserMessageStatus.QUEUED -> OrcaColors.accentBlue.copy(alpha = 0.35f)
+            UserMessageStatus.FAILED -> OrcaColors.accentRed.copy(alpha = 0.45f)
+            UserMessageStatus.SENT ->
+                when {
+                    acrylic -> acrylicBorderColor()
+                    isLight -> OrcaColors.accentBlue.copy(alpha = 0.16f)
+                    else -> OrcaColors.accentBlue.copy(alpha = 0.28f)
+                }
         }
 
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = OrcaSpace.xxs),
-        horizontalArrangement = Arrangement.End,
+        horizontalAlignment = Alignment.End,
     ) {
         Surface(
             modifier =
@@ -208,50 +269,113 @@ internal fun UserBubble(text: String, sending: Boolean = false) {
             color = bubbleBg,
             border = BorderStroke(1.dp, bubbleBorder),
         ) {
-            Column(
+            Text(
+                text = readableText(text),
+                style =
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                    ),
+                color = bubbleText,
                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.End,
+            )
+        }
+
+        val showFooter = status != UserMessageStatus.SENT || copied
+        if (showFooter) {
+            val statusColor =
+                when (status) {
+                    UserMessageStatus.SENDING -> OrcaColors.accentAmber
+                    UserMessageStatus.QUEUED -> OrcaColors.accentBlue
+                    UserMessageStatus.FAILED -> OrcaColors.accentRed
+                    UserMessageStatus.SENT -> colors.onSurfaceVariant
+                }
+            val statusLabel =
+                when (status) {
+                    UserMessageStatus.SENDING -> statusDetail ?: "发送中…"
+                    UserMessageStatus.QUEUED -> statusDetail ?: "排队待发"
+                    UserMessageStatus.FAILED -> statusDetail ?: "未发送"
+                    UserMessageStatus.SENT -> "已复制"
+                }
+            Row(
+                modifier = Modifier.padding(top = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = readableText(text),
-                    style =
-                        MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                        ),
-                    color = bubbleText,
-                )
-                if (sending || copied) {
-                    Row(
-                        modifier = Modifier.padding(top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (sending) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(OrcaColors.accentAmber),
-                            )
-                            Text(
-                                text = "发送中…",
-                                style = OrcaType.mono.copy(fontSize = 10.sp),
-                                color = OrcaColors.accentAmber,
-                            )
-                        } else {
-                            Text(
-                                text = "已复制",
-                                style = OrcaType.mono.copy(fontSize = 10.sp),
-                                color = bubbleText.copy(alpha = 0.8f),
-                            )
-                        }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (status != UserMessageStatus.SENT) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor),
+                        )
+                    }
+                    Text(
+                        text = statusLabel,
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        color = statusColor,
+                    )
+                }
+                if (status == UserMessageStatus.QUEUED || status == UserMessageStatus.FAILED) {
+                    if (canSendQueuedNow && onSendQueuedNow != null) {
+                        val sendLabel = if (status == UserMessageStatus.FAILED) "重试" else "立即发送"
+                        InlineBubbleAction(
+                            label = sendLabel,
+                            color = OrcaColors.accentBlue,
+                            onClick = {
+                                if (needsResendConfirm) confirmResend = true else onSendQueuedNow()
+                            },
+                        )
+                    }
+                    if (canEditQueued && onEditQueued != null) {
+                        InlineBubbleAction(
+                            label = "编辑",
+                            color = colors.onSurfaceVariant,
+                            onClick = onEditQueued,
+                        )
+                    }
+                    if (onCancelQueued != null) {
+                        InlineBubbleAction(
+                            label = if (status == UserMessageStatus.FAILED) "删除" else "撤回",
+                            color = colors.onSurfaceVariant,
+                            onClick = onCancelQueued,
+                        )
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun InlineBubbleAction(
+    label: String,
+    color: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        style =
+            MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+        color = color,
+        modifier =
+            Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 5.dp, vertical = 2.dp),
+    )
 }
 
 private val THINK_BLOCK =
@@ -278,9 +402,10 @@ internal fun splitThinking(text: String, streaming: Boolean): Triple<String?, St
 }
 
 @Composable
-internal fun AssistantMessage(item: TranscriptItem) {
+internal fun AssistantMessage(item: TranscriptItem, onExpandThought: () -> Unit) {
     if (isRedactedPathOnly(item.text)) return
     val clipboard = LocalClipboardManager.current
+    val hasWallpaper = LocalHasWallpaper.current
     var copied by remember(item.id) { mutableStateOf(false) }
     val (thinking, body, thinkingLive) =
         remember(item.text, item.streaming) { splitThinking(item.text, item.streaming) }
@@ -292,40 +417,121 @@ internal fun AssistantMessage(item: TranscriptItem) {
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-    ) {
-        if (thinking != null) {
-            ThinkingAccordion(thought = thinking, isGenerating = thinkingLive)
-        }
-        if (body.isNotBlank()) {
-            SelectionContainer {
-                RenderMarkdownContent(content = readableText(body))
+    val contentBlock: @Composable () -> Unit = {
+        Column(
+            modifier =
+                if (hasWallpaper) Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)
+                else Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
+        ) {
+            if (thinking != null) {
+                ThinkingAccordion(thought = thinking, isGenerating = thinkingLive, onExpand = onExpandThought)
             }
-            if (!item.streaming) {
-                IconButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(body))
-                        copied = true
-                    },
-                    modifier = Modifier.semantics {
-                        contentDescription = if (copied) "已复制回复" else "复制回复"
-                    },
-                ) {
-                    if (copied) OrcaCheckIcon(OrcaColors.accentGreen, 16.dp)
-                    else OrcaCopyIcon(MaterialTheme.colorScheme.onSurfaceVariant, 16.dp)
+            if (body.isNotBlank()) {
+                SelectionContainer {
+                    RenderMarkdownContent(content = readableText(body))
+                }
+                if (!item.streaming) {
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(body))
+                            copied = true
+                        },
+                        modifier = Modifier.semantics {
+                            contentDescription = if (copied) "已复制回复" else "复制回复"
+                        },
+                    ) {
+                        if (copied) OrcaCheckIcon(OrcaColors.accentGreen, 16.dp)
+                        else OrcaCopyIcon(MaterialTheme.colorScheme.onSurfaceVariant, 16.dp)
+                    }
                 }
             }
+            if (item.streaming && body.isEmpty() && !thinkingLive) StreamingCaret()
         }
-        if (item.streaming && body.isEmpty() && !thinkingLive) StreamingCaret()
+    }
+    val acrylic = LocalAcrylicGlass.current
+    if (hasWallpaper || acrylic) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = if (acrylic) acrylicSurfaceColor(lightAlpha = 0.66f, darkAlpha = 0.54f) else OrcaColors.bgPanel.copy(alpha = 0.88f),
+            border = BorderStroke(1.dp, if (acrylic) acrylicBorderColor() else OrcaColors.borderSubtle),
+        ) {
+            contentBlock()
+        }
+    } else {
+        contentBlock()
     }
 }
 
 @Composable
-private fun StreamingCaret() {
+internal fun AssistantCopyActionButton(
+    itemId: String,
+    copyText: String,
+) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(itemId) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+    IconButton(
+        onClick = {
+            clipboard.setText(AnnotatedString(copyText))
+            copied = true
+        },
+        modifier = Modifier.semantics {
+            contentDescription = if (copied) "已复制回复" else "复制回复"
+        },
+    ) {
+        if (copied) OrcaCheckIcon(OrcaColors.accentGreen, 16.dp)
+        else OrcaCopyIcon(MaterialTheme.colorScheme.onSurfaceVariant, 16.dp)
+    }
+}
+
+@Composable
+internal fun AssistantFlattenedSlot(
+    isFirstInMessage: Boolean,
+    isLastInMessage: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val acrylic = LocalAcrylicGlass.current
+    if (!LocalHasWallpaper.current && !acrylic) {
+        content()
+        return
+    }
+    val topRadius = if (isFirstInMessage) 16.dp else 0.dp
+    val bottomRadius = if (isLastInMessage) 16.dp else 0.dp
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(
+                    RoundedCornerShape(
+                        topStart = topRadius,
+                        topEnd = topRadius,
+                        bottomStart = bottomRadius,
+                        bottomEnd = bottomRadius,
+                    ),
+                )
+                .background(if (acrylic) acrylicSurfaceColor(lightAlpha = 0.66f, darkAlpha = 0.54f) else OrcaColors.bgPanel.copy(alpha = 0.88f))
+                .padding(
+                    start = 13.dp,
+                    end = 13.dp,
+                    top = if (isFirstInMessage) 10.dp else 2.dp,
+                    bottom = if (isLastInMessage) 10.dp else 2.dp,
+                ),
+    ) {
+        content()
+    }
+}
+
+@Composable
+internal fun StreamingCaret() {
     val transition = rememberInfiniteTransition(label = "streaming-caret")
-    val alpha by
+    val alphaState =
         transition.animateFloat(
             initialValue = 0.25f,
             targetValue = 1f,
@@ -339,7 +545,7 @@ private fun StreamingCaret() {
     ) {
         Box(
             Modifier
-                .alpha(alpha)
+                .graphicsLayer { alpha = alphaState.value }
                 .size(width = 7.dp, height = 14.dp)
                 .background(OrcaColors.accentBlue, RoundedCornerShape(1.dp)),
         )
@@ -353,8 +559,21 @@ private fun StreamingCaret() {
 
 @Composable
 internal fun SystemLine(item: TranscriptItem) {
+    val hasWallpaper = LocalHasWallpaper.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .then(
+                    if (hasWallpaper) {
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OrcaColors.bgPanel.copy(alpha = 0.80f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    } else {
+                        Modifier
+                    },
+                ),
         horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {

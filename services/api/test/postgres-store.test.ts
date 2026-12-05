@@ -602,8 +602,20 @@ test(
       );
       assert.equal(
         (await secondStore.listSessions("postgres-user", {})).length,
+        0,
+        "revoked devices must be hidden from active session list",
+      );
+      assert.equal(
+        (
+          await secondStore.listSessionEvents("postgres-user", {
+            device_id: fixture.device_id,
+            agent_type: fixture.events[0]!.agent_type,
+            agent_session_id: fixture.events[0]!.agent_session_id,
+            limit: 10,
+          })
+        ).length,
         1,
-        "revocation must preserve existing session history",
+        "soft revocation must preserve stored session event history",
       );
 
       const raceDigest = bindingCodeDigest("postgres-race-code");

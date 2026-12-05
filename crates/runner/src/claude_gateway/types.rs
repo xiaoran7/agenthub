@@ -403,6 +403,7 @@ pub(crate) fn is_usable_gateway_token(token: &str) -> bool {
 pub(crate) fn is_token_compatible_with_endpoint(base_url: &str, token: &str) -> bool {
     let trimmed = token.trim();
     is_usable_gateway_token(trimmed)
+        && is_secure_or_private_gateway_url(base_url)
         && (!trimmed.starts_with("ccs-") || is_cc_switch_endpoint(base_url))
 }
 
@@ -447,8 +448,12 @@ pub fn invalidate_claude_gateway_cache() {
 
 pub fn default_upstream_model_for_claude_code() -> Option<String> {
     let home = crate::device_name::home_dir()?;
-    let settings = fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
-    let value: Value = serde_json::from_str(&settings).ok()?;
+    let value: Value = crate::collectors::read_bounded_json_de(
+        &home.join(".claude").join("settings.json"),
+        4 * 1024 * 1024,
+        "claude-settings",
+    )
+    .ok()??;
     let env = value.get("env")?;
     for key in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"] {
         if let Some(model) = env.get(key).and_then(Value::as_str).map(str::trim)

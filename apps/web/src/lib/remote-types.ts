@@ -1,5 +1,6 @@
 import type {
   RemoteAttachment,
+  RemoteAvailableAgent,
   RemoteBinding,
   RemoteCommand,
   RemotePendingApproval,
@@ -15,6 +16,7 @@ export type RemoteRequest = <T>(
   timeoutMs?: number,
   userId?: string,
   signal?: AbortSignal,
+  priority?: "high" | "low" | "auto",
 ) => Promise<T>;
 
 export interface DiscoverySubagent {
@@ -33,10 +35,13 @@ export interface DiscoveryCandidate {
   provider?: string;
   resumable?: boolean;
   model?: string | null;
+  input_tokens?: number | null;
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
   cache_read_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  archived?: boolean | null;
   context_used_tokens?: number | null;
   context_window_tokens?: number | null;
   calls?: number | null;
@@ -64,6 +69,7 @@ export type RemoteRunnerHello = null | {
   workspaces: string[];
   workspace_labels?: Record<string, string>;
   models?: RemoteRunnerModels;
+  available_agents?: RemoteAvailableAgent[] | null;
   discovery?: {
     candidates: DiscoveryCandidate[];
   };
@@ -75,6 +81,9 @@ export interface RemoteRunnerHelloResponse {
   revoked: boolean;
   hello: RemoteRunnerHello;
   codex_session_control?: boolean;
+  universal_preview?: boolean;
+  remote_fs?: boolean;
+  session_release?: boolean;
 }
 
 export interface RemoteRunner {
@@ -83,6 +92,9 @@ export interface RemoteRunner {
   revoked: boolean;
   hello: RemoteRunnerHello;
   codex_session_control?: boolean;
+  universal_preview?: boolean;
+  remote_fs?: boolean;
+  session_release?: boolean;
 }
 
 export interface RemoteSession {
@@ -138,8 +150,10 @@ export interface RemoteCommandRecord {
 }
 
 export interface RemoteSessionDetail {
+  provider?: string;
   binding: RemoteBinding | null;
   cursor: number;
+  replay_epoch?: string;
   resume?: { transcript: number | null; approvals: number | null } | null;
   commands: RemoteCommandRecord[];
 }
@@ -162,6 +176,10 @@ export interface TurnFailure {
   retrying: boolean;
 }
 
+export type ConversationActivityEntry =
+  | { type: "tool"; item: ConversationItem }
+  | { type: "thinking"; id: string; text: string; unclosed: boolean };
+
 export type ConversationGroup =
-  | { type: "single"; item: ConversationItem }
-  | { type: "tool_group"; items: ConversationItem[] };
+  | { type: "single"; item: ConversationItem; answerText?: string }
+  | { type: "activity_group"; entries: ConversationActivityEntry[] };

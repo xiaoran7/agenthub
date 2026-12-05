@@ -1,7 +1,64 @@
 use super::*;
+use std::{collections::VecDeque, io::Read, time::SystemTime};
 
 const CODEX_ROLLOUT_LIMIT: usize = 4_000;
 const CODEX_ROLLOUT_MAX_DEPTH: usize = 8;
+const CODEX_MAX_ZST_BYTES: u64 = 128 * 1024 * 1024;
+const CODEX_CHECKPOINT_BYTES: usize = 64;
+
+type CodexUsage = (u64, u64, u64, u64);
+
+#[derive(Debug, Default)]
+pub(crate) struct CodexCallHistory {
+    pub(crate) calls: Vec<LedgerRecord>,
+    checkpoint: Option<RolloutCheckpoint>,
+    parser: CodexCallParser,
+}
+
+#[derive(Debug, Default)]
+struct CodexCallParser {
+    model: String,
+    session: String,
+    cwd: String,
+    last_in_ms: i64,
+    last_call_ms: i64,
+    turn_models: HashMap<String, String>,
+    current_turn: String,
+    high_total: Option<CodexUsage>,
+    seen_responses: HashSet<String>,
+    recorded_totals: HashSet<(u64, u64)>,
+    pending_tur_usages: VecDeque<CodexUsage>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RolloutCheckpoint {
+    offset: u64,
+    created: Option<SystemTime>,
+    boundary: [u8; CODEX_CHECKPOINT_BYTES],
+}
+
+impl RolloutCheckpoint {
+    pub(crate) fn read(file: &mut fs::File, offset: u64) -> Option<Self> {
+        let mut boundary = [0; CODEX_CHECKPOINT_BYTES];
+        let width = offset.min(CODEX_CHECKPOINT_BYTES as u64) as usize;
+        file.seek(SeekFrom::Start(offset - width as u64)).ok()?;
+        file.read_exact(&mut boundary[..width]).ok()?;
+        Some(Self {
+            offset,
+            created: file.metadata().ok()?.created().ok(),
+            boundary,
+        })
+    }
+
+    pub(crate) fn append_offset(&self, file: &mut fs::File, len: u64) -> Option<u64> {
+        if len <= self.offset {
+            return None;
+        }
+        let current = Self::read(file, self.offset)?;
+        (self.created == current.created && self.boundary == current.boundary)
+            .then_some(self.offset)
+    }
+}
 
 /// Discovers every Codex home folder on this machine (port of Magpie's
 /// `appdir.CodexHomesIn`): `$CODEX_HOME`, `~/.codex`, and any `~/.codex*`
@@ -108,14 +165,22 @@ pub(crate) fn update_codex_calls(home: &Path, routed: &HashMap<String, String>) 
                 m.source == "codex" && m.file_len == mark.len && m.modified_ms == mark.modified_ms
             })
         {
-            guard.codex.insert(path, (mark, Vec::new()));
+            guard
+                .codex
+                .insert(path, (mark, CodexCallHistory::default()));
             any_changed = true;
             continue;
         }
-        guard.mark_cold_path_dirty(&path);
-        let records = read_codex_rollout_calls(&path, routed);
-        guard.codex.insert(path, (mark, records));
-        any_changed = true;
+        let (mut previous_mark, mut history) = guard
+            .codex
+            .remove(&path)
+            .unwrap_or_else(|| (mark.clone(), CodexCallHistory::default()));
+        if read_codex_rollout_calls(&path, mark.len, routed, &mut history) {
+            previous_mark = mark;
+            guard.mark_cold_path_dirty(&path);
+            any_changed = true;
+        }
+        guard.codex.insert(path, (previous_mark, history));
     }
     any_changed
 }
@@ -128,8 +193,8 @@ pub(crate) fn codex_calls(
     let changed = update_codex_calls(home, routed);
     let mut out = Vec::new();
     if let Ok(guard) = ledger_cache().read() {
-        for (_, recs) in guard.codex.values() {
-            out.extend(recs.iter().cloned());
+        for (_, history) in guard.codex.values() {
+            out.extend(history.calls.iter().cloned());
         }
     }
     out.sort_by_key(|r| std::cmp::Reverse(r.t));
@@ -298,36 +363,83 @@ struct CodexRolloutLine<'a> {
     payload: crate::collectors::JsonOptMap<CodexPayload<'a>>,
 }
 
-fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Vec<LedgerRecord> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
+fn read_codex_rollout_calls(
+    path: &Path,
+    len: u64,
+    routed: &HashMap<String, String>,
+    history: &mut CodexCallHistory,
+) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
     };
     let is_zst = path
         .file_name()
         .and_then(|v| v.to_str())
         .is_some_and(|n| n.ends_with(".zst"));
-    let mut reader: BufReader<Box<dyn std::io::Read>> = if is_zst {
+    if is_zst {
         let Ok(decoder) = zstd::stream::Decoder::new(BufReader::new(file)) else {
-            return Vec::new();
+            return false;
         };
-        BufReader::new(Box::new(decoder))
-    } else {
-        BufReader::new(Box::new(file))
-    };
+        history.reset(path);
+        read_codex_call_lines(
+            &mut BufReader::new(decoder.take(CODEX_MAX_ZST_BYTES)),
+            routed,
+            history,
+        );
+        return true;
+    }
 
-    let mut model = String::new();
-    let mut session = extract_rollout_thread_id(path);
-    let mut cwd = String::new();
-    let mut last_in_ms: i64 = 0;
-    let mut last_call_ms: i64 = 0;
-    let mut turn_models: HashMap<String, String> = HashMap::new();
-    let mut current_turn = String::new();
+    let offset = history
+        .checkpoint
+        .take()
+        .and_then(|checkpoint| checkpoint.append_offset(&mut file, len))
+        .unwrap_or(0);
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return false;
+    }
+    if offset == 0 {
+        history.reset(path);
+    }
+    let mut reader = BufReader::new((&mut file).take(len.saturating_sub(offset)));
+    let (consumed, terminated) = read_codex_call_lines(&mut reader, routed, history);
+    if terminated && offset.saturating_add(consumed) == len {
+        history.checkpoint = RolloutCheckpoint::read(&mut file, len);
+    }
+    true
+}
 
-    // (input, output, cached, cache_write)
-    let mut high_total: Option<(u64, u64, u64, u64)> = None;
-    let mut seen_responses: HashSet<String> = HashSet::new();
-    let mut recorded_totals: HashSet<(u64, u64)> = HashSet::new();
-    let mut calls: Vec<LedgerRecord> = Vec::new();
+impl CodexCallHistory {
+    fn reset(&mut self, path: &Path) {
+        self.calls.clear();
+        self.checkpoint = None;
+        self.parser = CodexCallParser {
+            session: extract_rollout_thread_id(path),
+            ..CodexCallParser::default()
+        };
+    }
+}
+
+fn read_codex_call_lines(
+    reader: &mut impl BufRead,
+    routed: &HashMap<String, String>,
+    history: &mut CodexCallHistory,
+) -> (u64, bool) {
+    let calls = &mut history.calls;
+    let CodexCallParser {
+        model,
+        session,
+        cwd,
+        last_in_ms,
+        last_call_ms,
+        turn_models,
+        current_turn,
+        high_total,
+        seen_responses,
+        recorded_totals,
+        pending_tur_usages,
+    } = &mut history.parser;
+    let mut consumed = 0_u64;
+    let mut terminated = false;
 
     let push_codex_call = |calls: &mut Vec<LedgerRecord>,
                            t: i64,
@@ -342,7 +454,12 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
         }
         // Magpie's `spent()`: Codex `input_tokens` includes cached and cache_write tokens.
         let uncached_in = raw_in.saturating_sub(cached.saturating_add(cw));
-        let eff_model = if mdl.is_empty() { "gpt-5-codex" } else { mdl };
+        let clean_model = normalize_usage_model_name(mdl);
+        let eff_model = if clean_model.is_empty() {
+            "gpt-5-codex"
+        } else {
+            clean_model
+        };
         let provider = resolve_provider_label("codex", eff_model, routed);
         calls.push(LedgerRecord {
             t,
@@ -358,7 +475,7 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
             cache_write: cw,
             duration_ms: turn_duration_ms(asked_ms, t),
             error: None,
-            cost: calc_cost(eff_model, raw_in, raw_out, cached),
+            cost: calc_cost_split(eff_model, uncached_in, raw_out, cached, cw),
             retried: false,
             recovered: false,
         });
@@ -370,10 +487,15 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
         if line_buf.capacity() > 512 * 1024 {
             line_buf = Vec::new();
         }
-        match read_bounded_ledger_line(&mut reader, &mut line_buf, LEDGER_LINE_LIMIT) {
+        match read_bounded_ledger_line(reader, &mut line_buf, LEDGER_LINE_LIMIT) {
             Ok((0, _, _)) => break,
-            Ok((_, _, true)) => continue,
-            Ok(_) => {}
+            Ok((bytes, ended, oversized)) => {
+                consumed = consumed.saturating_add(bytes as u64);
+                terminated = ended;
+                if oversized {
+                    continue;
+                }
+            }
             Err(_) => break,
         }
         let line = line_buf.as_slice();
@@ -387,7 +509,7 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
             || contains(line, b"\"role\":\"user\""))
             && let Some(ms) = line_timestamp_ms(line)
         {
-            last_in_ms = last_in_ms.max(ms);
+            *last_in_ms = (*last_in_ms).max(ms);
         }
         let relevant = contains(line, b"\"session_meta\"")
             || contains(line, b"\"turn_context\"")
@@ -419,10 +541,10 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                         .or(payload.id.as_deref())
                         .filter(|s| !s.is_empty())
                     {
-                        session = id.to_owned();
+                        *session = id.to_owned();
                     }
                     if let Some(c) = payload.cwd.as_deref().filter(|s| !s.is_empty()) {
-                        cwd = c.to_owned();
+                        *cwd = c.to_owned();
                     }
                     if let Some(name) = payload
                         .base_instructions
@@ -433,20 +555,20 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                         .as_deref()
                         .filter(|s| !s.is_empty())
                     {
-                        model = name.to_owned();
+                        *model = name.to_owned();
                     }
                 }
             }
             Some("turn_context") => {
                 if let Some(payload) = value.payload.0 {
                     if let Some(tid) = payload.turn_id.as_deref().filter(|s| !s.is_empty()) {
-                        current_turn = tid.to_owned();
+                        *current_turn = tid.to_owned();
                     }
                     if let Some(c) = payload.cwd.as_deref().filter(|s| !s.is_empty()) {
-                        cwd = c.to_owned();
+                        *cwd = c.to_owned();
                     }
                     if let Some(name) = payload.model.as_deref().filter(|s| !s.is_empty()) {
-                        model = name.to_owned();
+                        *model = name.to_owned();
                         if !current_turn.is_empty() {
                             turn_models.insert(current_turn.clone(), model.clone());
                         }
@@ -467,20 +589,25 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                 if !resp_id.is_empty() && !seen_responses.insert(resp_id.to_owned()) {
                     continue;
                 }
-                let turn_id = payload.turn_id.as_deref().unwrap_or(&current_turn);
+                let turn_id = payload.turn_id.as_deref().unwrap_or(current_turn);
                 let call_model = turn_models
                     .get(turn_id)
                     .cloned()
                     .unwrap_or_else(|| model.clone());
                 let raw = usage.into_tuple();
                 if let Some(tot) = payload.thread_token_usage.0 {
-                    let (t_in, t_out, t_c, t_cw) = tot.into_tuple();
+                    let (t_in, t_out, _, _) = tot.into_tuple();
                     recorded_totals.insert((t_in, t_out));
-                    high_total = Some((t_in, t_out, t_c, t_cw));
                 }
-                let asked = last_in_ms.max(last_call_ms).min(line_ts);
-                push_codex_call(&mut calls, line_ts, asked, &session, &cwd, &call_model, raw);
-                last_call_ms = last_call_ms.max(line_ts);
+                if raw.0 > 0 || raw.1 > 0 {
+                    if pending_tur_usages.len() >= 64 {
+                        pending_tur_usages.pop_front();
+                    }
+                    pending_tur_usages.push_back(raw);
+                }
+                let asked = (*last_in_ms).max(*last_call_ms).min(line_ts);
+                push_codex_call(calls, line_ts, asked, session, cwd, &call_model, raw);
+                *last_call_ms = (*last_call_ms).max(line_ts);
             }
             Some("compacted") => {
                 let Some(rec) = value.payload.0.and_then(|p| p.latest_token_usage_record.0) else {
@@ -498,13 +625,18 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                 }
                 let raw = usage.into_tuple();
                 if let Some(tot) = rec.thread_token_usage.0 {
-                    let (t_in, t_out, t_c, t_cw) = tot.into_tuple();
+                    let (t_in, t_out, _, _) = tot.into_tuple();
                     recorded_totals.insert((t_in, t_out));
-                    high_total = Some((t_in, t_out, t_c, t_cw));
                 }
-                let asked = last_in_ms.max(last_call_ms).min(line_ts);
-                push_codex_call(&mut calls, line_ts, asked, &session, &cwd, &model, raw);
-                last_call_ms = last_call_ms.max(line_ts);
+                if raw.0 > 0 || raw.1 > 0 {
+                    if pending_tur_usages.len() >= 64 {
+                        pending_tur_usages.pop_front();
+                    }
+                    pending_tur_usages.push_back(raw);
+                }
+                let asked = (*last_in_ms).max(*last_call_ms).min(line_ts);
+                push_codex_call(calls, line_ts, asked, session, cwd, model, raw);
+                *last_call_ms = (*last_call_ms).max(line_ts);
             }
             Some("event_msg") => {
                 let Some(payload) = value.payload.0 else {
@@ -513,10 +645,10 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                 match payload.kind.as_deref() {
                     Some("task_started") => {
                         if let Some(tid) = payload.turn_id.as_deref().filter(|s| !s.is_empty()) {
-                            current_turn = tid.to_owned();
+                            *current_turn = tid.to_owned();
                         }
                         if line_ts > 0 {
-                            last_in_ms = last_in_ms.max(line_ts);
+                            *last_in_ms = (*last_in_ms).max(line_ts);
                         }
                     }
                     Some("thread_settings_applied") => {
@@ -527,7 +659,7 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                             .as_deref()
                             .filter(|s| !s.is_empty())
                         {
-                            model = m.to_owned();
+                            *model = m.to_owned();
                             if !current_turn.is_empty() {
                                 turn_models.insert(current_turn.clone(), model.clone());
                             }
@@ -548,26 +680,26 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                             continue;
                         }
                         if recorded_totals.contains(&(t_in, t_out))
-                            || high_total == Some((t_in, t_out, t_c, t_cw))
+                            || *high_total == Some((t_in, t_out, t_c, t_cw))
                         {
-                            high_total = Some((t_in, t_out, t_c, t_cw));
+                            *high_total = Some((t_in, t_out, t_c, t_cw));
                             continue;
                         }
                         let last_tuple = info.last_token_usage.0.map(CodexUsageFields::into_tuple);
                         // Counter reset check (`codex_usage.go:559`)
-                        if let Some((p_in, p_out, _, _)) = high_total
+                        if let Some((p_in, p_out, _, _)) = *high_total
                             && (t_in < p_in || t_out < p_out)
                         {
-                            high_total = None;
+                            *high_total = None;
                         }
                         let call_raw = if let Some((l_in, l_out, l_c, l_cw)) = last_tuple {
                             if l_in == 0 && l_out == 0 {
                                 // `codex_usage.go:625`: last=0 on a fork checkpoint books nothing
-                                high_total = Some((t_in, t_out, t_c, t_cw));
+                                *high_total = Some((t_in, t_out, t_c, t_cw));
                                 continue;
                             }
                             (l_in, l_out, l_c, l_cw)
-                        } else if let Some((p_in, p_out, p_c, p_cw)) = high_total {
+                        } else if let Some((p_in, p_out, p_c, p_cw)) = *high_total {
                             (
                                 t_in.saturating_sub(p_in),
                                 t_out.saturating_sub(p_out),
@@ -577,22 +709,21 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
                         } else {
                             (t_in, t_out, t_c, t_cw)
                         };
-                        high_total = Some((t_in, t_out, t_c, t_cw));
+                        *high_total = Some((t_in, t_out, t_c, t_cw));
+                        if let Some(pos) = pending_tur_usages
+                            .iter()
+                            .position(|&u| u == call_raw || last_tuple == Some(u))
+                        {
+                            pending_tur_usages.remove(pos);
+                            continue;
+                        }
                         let call_model = turn_models
-                            .get(&current_turn)
+                            .get(current_turn)
                             .cloned()
                             .unwrap_or_else(|| model.clone());
-                        let asked = last_in_ms.max(last_call_ms).min(line_ts);
-                        push_codex_call(
-                            &mut calls,
-                            line_ts,
-                            asked,
-                            &session,
-                            &cwd,
-                            &call_model,
-                            call_raw,
-                        );
-                        last_call_ms = last_call_ms.max(line_ts);
+                        let asked = (*last_in_ms).max(*last_call_ms).min(line_ts);
+                        push_codex_call(calls, line_ts, asked, session, cwd, &call_model, call_raw);
+                        *last_call_ms = (*last_call_ms).max(line_ts);
                     }
                     _ => {}
                 }
@@ -600,5 +731,5 @@ fn read_codex_rollout_calls(path: &Path, routed: &HashMap<String, String>) -> Ve
             _ => {}
         }
     }
-    calls
+    (consumed, terminated)
 }

@@ -1,4 +1,7 @@
 use super::*;
+use std::sync::Mutex;
+
+static LEDGER_WALK: Mutex<()> = Mutex::new(());
 
 /// One file's calls, kept across walks: a store this size should not be
 /// re-read because one unrelated transcript grew.
@@ -19,7 +22,7 @@ pub(crate) struct LedgerCache {
     /// Each Claude / Claude Desktop transcript file's incremental byte-offset state.
     pub(crate) files: HashMap<PathBuf, TranscriptState>,
     /// Each Codex rollout's fingerprint and the per-call records it held.
-    pub(crate) codex: HashMap<PathBuf, (FileMark, Vec<LedgerRecord>)>,
+    pub(crate) codex: HashMap<PathBuf, (FileMark, CodexCallHistory)>,
     /// Antigravity transcript caches keyed by file path.
     pub(crate) other_files: HashMap<PathBuf, (FileMark, Vec<LedgerRecord>)>,
     /// Magpie gateway `usage.jsonl` caches keyed by file path.
@@ -85,6 +88,7 @@ const LEDGER_TTL: Duration = Duration::from_millis(1200);
 /// path that no longer exists never matches, so the calls of a deleted
 /// conversation would otherwise stay in the ledger for its TTL.
 pub fn forget_transcripts() {
+    let _walk = LEDGER_WALK.lock().unwrap_or_else(|err| err.into_inner());
     if let Ok(mut guard) = ledger_cache().write() {
         *guard = LedgerCache::default();
     }
@@ -225,6 +229,7 @@ pub(crate) fn live_file_mark(path: &Path) -> Option<(u64, i64)> {
 /// Walks incremental stores if stale or `force`, bumps `generation`, clears stale
 /// digests, spills eligible cold files to SQLite, and returns `true` if data changed.
 pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
+    let _walk = LEDGER_WALK.lock().unwrap_or_else(|err| err.into_inner());
     if !force
         && let Ok(guard) = ledger_cache().read()
         && let Some(at) = guard.walked_at
@@ -299,7 +304,8 @@ pub(crate) fn collect_windowed_records(min_since_ms: i64) -> (Vec<LedgerRecord>,
             }
             records.extend(state.calls.iter().filter(|r| r.t >= min_since_ms).cloned());
         }
-        for (path, (_, recs)) in &guard.codex {
+        for (path, (_, history)) in &guard.codex {
+            let recs = &history.calls;
             if recs.is_empty() && guard.cold_manifest.contains_key(path) {
                 continue;
             }
@@ -355,7 +361,7 @@ pub(crate) fn collect_windowed_records(min_since_ms: i64) -> (Vec<LedgerRecord>,
                 .is_some_and(|entries| {
                     entries.iter().any(|(sess, t)| {
                         (!gw.session.is_empty() && sess.as_ref() == gw.session.as_ref())
-                            || (t - gw.t).abs() <= 5_000
+                            || (t - gw.t).abs() <= 15_000
                     })
                 });
             if !matched {
@@ -410,18 +416,6 @@ fn claude_records_arc_with_status(force: bool) -> (Arc<Vec<LedgerRecord>>, bool)
     (merged, cold_ok)
 }
 
-/// Releases free allocator heap pages back to the OS (explicitly avoids Windows
-/// `SetProcessWorkingSetSize` thrashing during periodic scans).
-pub(crate) fn trim_working_set() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    unsafe {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> std::ffi::c_int;
-        }
-        let _ = malloc_trim(0);
-    }
-}
-
 /// Walks every usage store now and reports whether anything changed.
 ///
 /// The scan pass calls this once per tick, after the session stores were
@@ -462,6 +456,17 @@ pub fn digest_cached_with_force(
     force: bool,
 ) -> (u64, Arc<LedgerDigest>) {
     walk_stores_if_needed(force);
+    digest_cached_inner(period, recent_limit, false)
+}
+
+pub(crate) fn digest_cached_inner(
+    period: Period,
+    recent_limit: usize,
+    walk_if_needed: bool,
+) -> (u64, Arc<LedgerDigest>) {
+    if walk_if_needed {
+        walk_stores_if_needed(false);
+    }
     let now_ms = chrono::Local::now().timestamp_millis();
     let today = local_day(now_ms);
     let key = (period.key(), recent_limit, today.clone());

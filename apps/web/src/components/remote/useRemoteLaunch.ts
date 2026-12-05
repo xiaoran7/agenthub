@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type MutableRefObject } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import type { AgentPlugin } from "@agent-pulse/contracts";
+import {
+  captureNavigationIntent,
+  shouldApplyAsyncSessionSwitch,
+} from "../../lib/remote-command-helpers";
 import { safeRandomUUID } from "../../lib/uuid";
 import {
   remoteError,
@@ -36,6 +40,8 @@ export interface UseRemoteLaunchParams {
   refresh: MutableRefObject<() => void>;
   refreshSessionDetail: MutableRefObject<() => void>;
   setError: (msg: string) => void;
+  selectedRef: MutableRefObject<string>;
+  navigationEpochRef: MutableRefObject<number>;
   setSelected: (key: string) => void;
   setSelectedRunnerId: (id: string) => void;
   setProviderFilter: (provider: ProviderKind) => void;
@@ -65,6 +71,8 @@ export function useRemoteLaunch({
   refresh,
   refreshSessionDetail,
   setError,
+  selectedRef,
+  navigationEpochRef,
   setSelected,
   setSelectedRunnerId,
   setProviderFilter,
@@ -91,6 +99,42 @@ export function useRemoteLaunch({
   const runnerInfo = runners.find((item) => item.runner_id === runner);
 
   const availableLaunchAgents = useMemo(() => {
+    const probed = runnerInfo?.hello?.available_agents;
+    const coreByValue = new Map<string, (typeof CORE_LAUNCH_AGENTS)[number]>(
+      CORE_LAUNCH_AGENTS.map((item) => [item.value, item]),
+    );
+    const pluginById = new Map<string, AgentPlugin>(
+      plugins.map((plugin) => [plugin.id, plugin]),
+    );
+    if (Array.isArray(probed) && probed.length > 0) {
+      const list: Array<{
+        value: string;
+        label: string;
+        catalog: readonly string[];
+      }> = [];
+      const seen = new Set<string>();
+      for (const agent of probed) {
+        if (!agent.launchable || !agent.id || seen.has(agent.id)) continue;
+        seen.add(agent.id);
+        const core = coreByValue.get(agent.id);
+        const plugin = pluginById.get(agent.id);
+        list.push({
+          value: agent.id,
+          label:
+            agent.label ||
+            core?.label ||
+            plugin?.displayName ||
+            plugin?.name ||
+            agent.id,
+          catalog: core
+            ? core.catalog
+            : plugin
+              ? [plugin.id, ...(plugin.aliases ?? [])]
+              : [agent.id],
+        });
+      }
+      if (list.length > 0) return list;
+    }
     const list: Array<{
       value: string;
       label: string;
@@ -114,7 +158,7 @@ export function useRemoteLaunch({
       }
     }
     return list;
-  }, [plugins]);
+  }, [runnerInfo, plugins]);
 
   const launchAgentOptions = useMemo(
     () => availableLaunchAgents.map(({ value, label }) => ({ value, label })),
@@ -183,6 +227,11 @@ export function useRemoteLaunch({
     const launchRunner = runners.find((item) => item.runner_id === runner);
     const generation = launchRunner?.hello?.host_generation;
     if (!runner || !workspace || !generation) return;
+    navigationEpochRef.current += 1;
+    const navIntent = captureNavigationIntent(
+      selectedRef.current,
+      navigationEpochRef.current,
+    );
     setLaunchBusy(true);
     setError("");
     const effectiveSandbox =
@@ -248,6 +297,17 @@ export function useRemoteLaunch({
         command,
       );
       attempts.current.delete(attemptKey);
+      setLaunchModalOpen(false);
+      if (
+        !shouldApplyAsyncSessionSwitch(
+          navIntent,
+          selectedRef.current,
+          navigationEpochRef.current,
+        )
+      ) {
+        refresh.current();
+        return;
+      }
       setSelectedRunnerId(runner);
       if (!nativeId) {
         const nextProvider: ProviderKind =
@@ -269,7 +329,6 @@ export function useRemoteLaunch({
       setPermissionMode(launchPermissionMode);
       setPermissionModeTouched(launchPermissionMode !== "default");
       setSelected(launchedKey);
-      setLaunchModalOpen(false);
       if (isMobile) setMobileDrawerOpen(false);
       refresh.current();
       refreshSessionDetail.current();
@@ -291,6 +350,11 @@ export function useRemoteLaunch({
     const runnerObj = runners.find((item) => item.runner_id === targetRunnerId);
     const generation = runnerObj?.hello?.host_generation;
     if (!runnerObj || !generation || launchBusy) return;
+    navigationEpochRef.current += 1;
+    const navIntent = captureNavigationIntent(
+      selectedRef.current,
+      navigationEpochRef.current,
+    );
     const candidateKey = `${targetRunnerId}/${providerSessionId}`;
     setResumingCandidateKey(candidateKey);
     setLaunchBusy(true);
@@ -309,6 +373,9 @@ export function useRemoteLaunch({
         s.runner_id === targetRunnerId &&
         s.binding.provider_session_id === providerSessionId,
     );
+    const preferPreview =
+      (runnerObj.codex_session_control && isCodexThreadId(providerSessionId)) ||
+      runnerObj.universal_preview === true;
     const command =
       attempts.current.get(attemptKey) ??
       ({
@@ -321,11 +388,7 @@ export function useRemoteLaunch({
         host_generation: generation,
         command: {
           action: "connect",
-          mode:
-            runnerObj.codex_session_control &&
-            isCodexThreadId(providerSessionId)
-              ? "preview"
-              : "resume",
+          mode: preferPreview ? "preview" : "resume",
           workspace_path: targetWorkspace,
           sandbox: "read-only",
           approval_policy: "untrusted",
@@ -339,6 +402,16 @@ export function useRemoteLaunch({
         command,
       );
       attempts.current.delete(attemptKey);
+      if (
+        !shouldApplyAsyncSessionSwitch(
+          navIntent,
+          selectedRef.current,
+          navigationEpochRef.current,
+        )
+      ) {
+        refresh.current();
+        return;
+      }
       setSelected(`${targetRunnerId}/${command.hub_session_id}`);
       refresh.current();
       refreshSessionDetail.current();

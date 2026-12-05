@@ -38,6 +38,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,7 +71,108 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ToolActivitySummary(items: List<TranscriptItem>, onOpen: () -> Unit) {
+internal fun ConversationActivity(
+    items: List<TranscriptItem>,
+    onOpenTools: () -> Unit,
+    onExpandThought: () -> Unit,
+) {
+    val tools = remember(items) { items.filter { it.kind == TranscriptKind.TOOL } }
+    if (tools.size == items.size) {
+        ToolActivitySummary(items = tools, onOpen = onOpenTools)
+        return
+    }
+
+    val thinkingLive = items.any { it.kind == TranscriptKind.ASSISTANT && it.streaming }
+    val toolRunning = tools.any { it.state == ToolState.RUNNING }
+    val failed = tools.count { it.state == ToolState.FAILED }
+    val dotColor =
+        when {
+            failed > 0 -> OrcaColors.accentRed
+            thinkingLive || toolRunning -> OrcaColors.accentAmber
+            else -> OrcaColors.textMuted
+        }
+    val summary =
+        buildString {
+            append(
+                when {
+                    thinkingLive -> "思考中…"
+                    tools.isNotEmpty() -> "会话活动"
+                    else -> "思考摘要"
+                },
+            )
+            if (tools.isNotEmpty()) append(" · ${tools.size} 次工具调用")
+            if (toolRunning) append(" · 执行中")
+            if (failed > 0) append(" · ${failed} 项失败")
+        }
+    val activityKey = items.firstOrNull()?.displayKey ?: ""
+    var expanded by rememberSaveable(activityKey) { mutableStateOf(false) }
+    val summaryColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = OrcaColors.bgRaised.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, OrcaColors.borderSubtle),
+    ) {
+        Column {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) {
+                            if (!expanded) onExpandThought()
+                            expanded = !expanded
+                        }
+                        .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OrcaStatusDot(dotColor, 6.dp)
+                Text(
+                    text = summary,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                )
+                OrcaChevronDown(tint = summaryColor, size = 13.dp, expanded = expanded)
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+                ) {
+                    for (item in items) {
+                        key(item.displayKey) {
+                            if (item.kind == TranscriptKind.TOOL) {
+                                ToolActivityRow(item)
+                            } else {
+                                Column {
+                                    SelectionContainer {
+                                        Text(
+                                            text = item.text,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = summaryColor,
+                                        )
+                                    }
+                                    ThinkingCopyAction(item.text, modifier = Modifier.align(Alignment.End))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolActivitySummary(items: List<TranscriptItem>, onOpen: () -> Unit) {
     val running = items.count { it.state == ToolState.RUNNING }
     val failed = items.count { it.state == ToolState.FAILED }
     val summary = remember(items) { summarizeToolGroup(items) }

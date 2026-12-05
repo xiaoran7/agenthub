@@ -7,16 +7,24 @@ pub(crate) enum NetworkEvent {
     Sent(u64, i64),
     ResetInboundCommandSeq(u64),
     Frame(u64, Value),
+    /// Gateway rejected an in-flight outbox `seq` with Close(1008) / policy error.
+    PolicyRejected(u64, i64, String),
     Offline(u64),
 }
 pub(crate) enum NetworkSend {
     Data(u64, i64, Value),
     Ack(u64, i64),
     Control(u64, Value),
+    /// Ephemeral owner-scoped FS directory reply; bypasses `ws-*` path scrubbing.
+    FsResponse(u64, Value),
+    /// Ephemeral owner-scoped insights reply (pre-sanitized compact DTO).
+    InsightsResponse(u64, Value),
 }
 
 pub(crate) struct NetworkLoopContext {
     pub(crate) url: String,
+    pub(crate) preferred_urls: Vec<String>,
+    pub(crate) fallback_urls: Vec<String>,
     pub(crate) identity: DeviceIdentity,
     pub(crate) host_generation: String,
     pub(crate) command_seq: Arc<AtomicI64>,
@@ -28,10 +36,13 @@ pub(crate) struct NetworkLoopContext {
 pub(crate) fn network_loop(
     context: NetworkLoopContext,
     events: SyncSender<NetworkEvent>,
+    control_outgoing: Receiver<NetworkSend>,
     outgoing: Receiver<NetworkSend>,
 ) {
     let NetworkLoopContext {
         url,
+        preferred_urls,
+        fallback_urls,
         identity,
         host_generation,
         command_seq,
@@ -39,6 +50,23 @@ pub(crate) fn network_loop(
         remote_generation,
         expected_generation,
     } = context;
+    let mut ordered_urls = Vec::with_capacity(preferred_urls.len() + 1 + fallback_urls.len());
+    ordered_urls.extend(preferred_urls);
+    ordered_urls.push(url.clone());
+    ordered_urls.extend(fallback_urls);
+    let mut endpoints = match ordered_urls
+        .split_first()
+        .and_then(|(first, rest)| RemoteEndpoints::from_primary_and_fallbacks(first, rest).ok())
+    {
+        Some(eps) => eps,
+        None => match RemoteEndpoints::from_primary_and_fallbacks(&url, &[]) {
+            Ok(eps) => eps,
+            Err(err) => {
+                control.set_last_error(Some(format!("invalid_remote_url: {err}")));
+                return;
+            }
+        },
+    };
     let mut epoch = expected_generation << 32;
     let mut attempt: u32 = 0;
     while !control.stopped.load(Ordering::Acquire)
@@ -46,9 +74,16 @@ pub(crate) fn network_loop(
     {
         epoch += 1;
         // Drop stale queued frames before announcing a new transport epoch.
+        for _ in control_outgoing.try_iter() {}
         for _ in outgoing.try_iter() {}
+        let active_url = endpoints.current().to_owned();
+        let active_kind = endpoints.current_kind();
+        let dial_timeout = endpoints.connect_timeout();
+        let primary_reprobe_url = (!endpoints.is_primary() && endpoints.has_fallbacks())
+            .then(|| endpoints.primary().to_owned());
+        let mut switch_to_primary = false;
         let result = (|| -> Result<Duration> {
-            let mut socket = connect_with_timeout(&url, Duration::from_secs(10))?;
+            let mut socket = connect_with_timeout(&active_url, dial_timeout, &control.stopped)?;
             let handshake_deadline = Instant::now() + Duration::from_secs(10);
             let challenge =
                 receive_with_deadline(&mut socket, handshake_deadline, &control.stopped)?;
@@ -75,7 +110,16 @@ pub(crate) fn network_loop(
                     "host_generation": host_generation,
                     "received_command_seq": received,
                     "signature": hex::encode(identity.sign(signed.as_bytes()).to_bytes()),
-                    "capabilities": ["plugins", "plugins_v2", "codex_session_control"],
+                    "capabilities": [
+                        "plugins",
+                        "plugins_v2",
+                        "codex_session_control",
+                        "universal_preview",
+                        "remote_fs",
+                        "session_release",
+                        "runner_insights",
+                        "receipt_replay"
+                    ],
                 }),
             )?;
             let ack = receive_with_deadline(&mut socket, handshake_deadline, &control.stopped)?;
@@ -91,8 +135,10 @@ pub(crate) fn network_loop(
                     command_seq.store(0, Ordering::Release);
                     let _ = events.send(NetworkEvent::ResetInboundCommandSeq(epoch));
                 }
-                bail!("remote_handshake_rejected");
+                let reason = ack["code"].as_str().unwrap_or("remote_handshake_rejected");
+                bail!("handshake_rejected:{reason}");
             }
+            let supports_receipt_replay = ack["receipt_replay"] == true;
             // `command_seq` is the Gateway's own high-water mark. An older
             // Gateway does not send it, and then the local watermark stands.
             let received_seq = ack["received_seq"]
@@ -116,66 +162,191 @@ pub(crate) fn network_loop(
                     command_seq.load(Ordering::Acquire)
                 );
             }
+            control.set_active_endpoint(Some(active_url.clone()), Some(active_kind.as_str()));
+            control.set_last_error(None);
             events.send(NetworkEvent::Connected(
                 epoch,
                 received_seq,
                 server_command_seq,
             ))?;
-            const INBOUND_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(35);
+            const INBOUND_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(55);
+            const MAX_INBOUND_READS_PER_TICK: usize = 32;
+            const PRIMARY_REPROBE_INTERVAL: Duration = Duration::from_secs(600);
             let mut read_timeout = AdaptiveReadTimeout::new(Instant::now());
             set_timeouts(&mut socket, read_timeout.current())?;
             let connected_at = Instant::now();
             let mut heartbeat = Instant::now();
             let mut last_inbound_at = Instant::now();
+            let mut last_primary_probe = Instant::now();
+            let primary_probe_ok = Arc::new(AtomicBool::new(false));
+            let primary_probe_inflight = Arc::new(AtomicBool::new(false));
+            let mut in_flight = InFlightWindow::default();
+            let mut deferred_data = std::collections::VecDeque::<NetworkSend>::new();
+            let mut protocol_error: Option<String> = None;
+            let mut policy_error: Option<String> = None;
             while remote_epoch_is_active(&control, &remote_generation, expected_generation, epoch) {
-                let outbound_batch = drain_prioritized(&outgoing, epoch, OUTBOUND_DRAIN_LIMIT);
-                let mut had_io = !outbound_batch.is_empty();
-                for value in outbound_batch {
-                    match value {
-                        NetworkSend::Data(e, seq, mut payload) if e == epoch => {
-                            crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
-                            send(
-                                &mut socket,
-                                json!({"type":"data","seq":seq,"payload":payload}),
-                            )?;
-                            events.send(NetworkEvent::Sent(epoch, seq))?;
+                // Always prioritize control/ack frames; stage sequenced data into
+                // `deferred_data` so flow control never drops or reorders frames.
+                let mut control_batch = Vec::new();
+                for frame in drain_prioritized_lanes(
+                    &control_outgoing,
+                    &outgoing,
+                    epoch,
+                    OUTBOUND_DRAIN_LIMIT,
+                ) {
+                    match frame {
+                        NetworkSend::Data(e, seq, payload) if e == epoch => {
+                            deferred_data.push_back(NetworkSend::Data(e, seq, payload));
                         }
+                        other => control_batch.push(other),
+                    }
+                }
+                let mut had_io = !control_batch.is_empty();
+                for value in control_batch {
+                    match value {
                         NetworkSend::Ack(e, seq) if e == epoch => {
-                            send(&mut socket, json!({"type":"command_ack","seq":seq}))?
+                            send(&mut socket, json!({"type":"command_ack","seq":seq}))?;
                         }
                         NetworkSend::Control(e, mut payload) if e == epoch => {
                             crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
                             send(&mut socket, payload)?;
                         }
+                        NetworkSend::FsResponse(e, payload) if e == epoch => {
+                            send(&mut socket, payload)?;
+                        }
+                        NetworkSend::InsightsResponse(e, payload) if e == epoch => {
+                            send(&mut socket, payload)?;
+                        }
+                        NetworkSend::Ack(_, _)
+                        | NetworkSend::Control(_, _)
+                        | NetworkSend::FsResponse(_, _)
+                        | NetworkSend::InsightsResponse(_, _)
+                        | NetworkSend::Data(_, _, _) => {}
+                    }
+                }
+                let mut sent_data_frames = 0usize;
+                let mut sent_data_bytes = 0usize;
+                while sent_data_frames < MAX_DATA_FRAMES_PER_TICK
+                    && (sent_data_frames == 0 || sent_data_bytes < MAX_DATA_BYTES_PER_TICK)
+                    && in_flight.can_send()
+                {
+                    let Some(NetworkSend::Data(e, seq, mut payload)) = deferred_data.pop_front()
+                    else {
+                        break;
+                    };
+                    if e != epoch {
+                        continue;
+                    }
+                    had_io = true;
+                    if !supports_receipt_replay && let Some(payload) = payload.as_object_mut() {
+                        payload.remove("receipt_replay");
+                    }
+                    crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
+                    let wire_bytes = send(
+                        &mut socket,
+                        json!({"type":"data","seq":seq,"payload":payload}),
+                    )?;
+                    in_flight.record_sent(seq, wire_bytes);
+                    sent_data_frames += 1;
+                    sent_data_bytes = sent_data_bytes.saturating_add(wire_bytes);
+                    events.send(NetworkEvent::Sent(epoch, seq))?;
+                }
+                let mut should_break = false;
+                for read_idx in 0..MAX_INBOUND_READS_PER_TICK {
+                    // Use the adaptive timeout on the first read, then switch to 1ms
+                    // only to drain already-buffered frames without stalling writes.
+                    if read_idx == 1 {
+                        set_timeouts(&mut socket, Duration::from_millis(1))?;
+                    }
+                    match socket.read() {
+                        Ok(Message::Text(text)) => {
+                            had_io = true;
+                            last_inbound_at = Instant::now();
+                            if let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) {
+                                match frame.get("type").and_then(Value::as_str) {
+                                    Some("ack") => {
+                                        if let Some(seq) = frame.get("seq").and_then(Value::as_i64)
+                                        {
+                                            in_flight.ack_through(seq);
+                                        }
+                                    }
+                                    Some("error") => {
+                                        let code = frame
+                                            .get("code")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("remote_error");
+                                        eprintln!(
+                                            "{{\"code\":\"remote_server_error\",\"reason\":\"{code}\",\"transport\":\"{}\"}}",
+                                            active_kind.as_str()
+                                        );
+                                        if matches!(
+                                            code,
+                                            "unsafe_provider_event"
+                                                | "invalid_event"
+                                                | "invalid_content_type"
+                                                | "invalid_models"
+                                                | "invalid_approval_event"
+                                                | "invalid_question_event"
+                                                | "unsafe_approval_event"
+                                                | "unsafe_question_event"
+                                                | "unknown_command_receipt"
+                                        ) {
+                                            policy_error = Some(code.to_string());
+                                        }
+                                        protocol_error = Some(format!("server_error:{code}"));
+                                    }
+                                    _ => {}
+                                }
+                                if events.send(NetworkEvent::Frame(epoch, frame)).is_err() {
+                                    should_break = true;
+                                    break;
+                                }
+                                if protocol_error.is_some() {
+                                    should_break = true;
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(Message::Pong(_)) | Ok(Message::Ping(_)) => {
+                            // tungstenite queues the Pong reply itself for Ping;
+                            // both Ping and Pong prove the transport path is alive.
+                            last_inbound_at = Instant::now();
+                        }
+                        Ok(Message::Close(close_frame)) => {
+                            if let Some(cf) = close_frame {
+                                let code_num: u16 = cf.code.into();
+                                let reason = cf.reason.as_str();
+                                eprintln!(
+                                    "{{\"code\":\"remote_closed\",\"close_code\":{code_num},\"reason\":\"{reason}\",\"transport\":\"{}\"}}",
+                                    active_kind.as_str()
+                                );
+                                if code_num == 1008 {
+                                    policy_error.get_or_insert_with(|| reason.to_string());
+                                }
+                                if matches!(code_num, 1008 | 1009 | 1013) {
+                                    protocol_error = Some(format!("ws_close_{code_num}:{reason}"));
+                                }
+                            }
+                            should_break = true;
+                            break;
+                        }
+                        Err(tungstenite::Error::Io(error))
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            break;
+                        }
+                        Err(error) => return Err(error.into()),
                         _ => {}
                     }
                 }
-                match socket.read() {
-                    Ok(Message::Text(text)) => {
-                        had_io = true;
-                        last_inbound_at = Instant::now();
-                        if let Ok(frame) = serde_json::from_str(text.as_str())
-                            && events.send(NetworkEvent::Frame(epoch, frame)).is_err()
-                        {
-                            // The consumer is gone, so there is nothing left
-                            // to deliver frames to.
-                            break;
-                        }
-                    }
-                    Ok(Message::Pong(_)) => {
-                        last_inbound_at = Instant::now();
-                    }
-                    // tungstenite queues the Pong reply itself; answering here
-                    // would replace that reply with a second one.
-                    Ok(Message::Ping(_)) => {}
-                    Ok(Message::Close(_)) => break,
-                    Err(tungstenite::Error::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) => {}
-                    Err(error) => return Err(error.into()),
-                    _ => {}
+                if should_break {
+                    break;
+                }
+                if read_timeout.current() != Duration::from_millis(1) {
+                    set_timeouts(&mut socket, read_timeout.current())?;
                 }
                 let now = Instant::now();
                 let next_timeout = if had_io {
@@ -198,27 +369,85 @@ pub(crate) fn network_loop(
                     send(&mut socket, json!({"type":"heartbeat"}))?;
                     heartbeat = Instant::now();
                 }
+                if let Some(ref primary_url) = primary_reprobe_url {
+                    if primary_probe_ok.load(Ordering::Acquire)
+                        && deferred_data.is_empty()
+                        && in_flight.is_empty()
+                    {
+                        eprintln!(
+                            "{{\"code\":\"remote_primary_recovered\",\"from\":\"{}\",\"to\":\"{}\"}}",
+                            active_kind.as_str(),
+                            classify_endpoint(primary_url).as_str()
+                        );
+                        switch_to_primary = true;
+                        break;
+                    }
+                    if last_primary_probe.elapsed() >= PRIMARY_REPROBE_INTERVAL
+                        && !primary_probe_inflight.swap(true, Ordering::AcqRel)
+                    {
+                        last_primary_probe = Instant::now();
+                        let url_clone = primary_url.clone();
+                        let ok_flag = primary_probe_ok.clone();
+                        let inflight_flag = primary_probe_inflight.clone();
+                        let _ = thread::Builder::new()
+                            .name("runner-primary-probe".into())
+                            .spawn(move || {
+                                if probe_endpoint_reachable(&url_clone, Duration::from_secs(3)) {
+                                    ok_flag.store(true, Ordering::Release);
+                                }
+                                inflight_flag.store(false, Ordering::Release);
+                            });
+                    }
+                }
             }
             let _ = socket.close(None);
+            if let (Some(reason), Some(poison_seq)) = (policy_error, in_flight.oldest_seq()) {
+                let _ = events.send(NetworkEvent::PolicyRejected(epoch, poison_seq, reason));
+            }
+            if let Some(err_reason) = protocol_error {
+                bail!("{err_reason}");
+            }
             Ok(connected_at.elapsed())
         })();
         if remote_generation.load(Ordering::SeqCst) != expected_generation {
             return;
         }
         control.connected.store(false, Ordering::Release);
+        control.set_active_endpoint(None, None);
         if events.send(NetworkEvent::Offline(epoch)).is_err() {
             break;
         }
         let stayed_healthy = matches!(result, Ok(elapsed) if elapsed >= Duration::from_secs(10));
-        if stayed_healthy {
+        let mut fast_failover = false;
+        if switch_to_primary {
             attempt = 0;
+            endpoints.reset_to_primary();
+            fast_failover = true;
+        } else if stayed_healthy {
+            attempt = 0;
+            endpoints.reset_to_primary();
         } else {
-            attempt = attempt.saturating_add(1);
+            if let Err(ref err) = result {
+                control.set_last_error(Some(err.to_string()));
+                eprintln!(
+                    "{{\"code\":\"remote_transport_retry\",\"attempt\":{},\"transport\":\"{}\",\"error\":\"{}\"}}",
+                    attempt.saturating_add(1),
+                    active_kind.as_str(),
+                    err
+                );
+            }
+            let wrapped = endpoints.advance_on_failure();
+            if wrapped {
+                attempt = attempt.saturating_add(1);
+            } else {
+                fast_failover = true;
+            }
         }
-        if result.is_err() {
-            eprintln!("{{\"code\":\"remote_transport_retry\",\"attempt\":{attempt}}}");
-        }
-        let delay = reconnect_delay(attempt);
+        let delay = if fast_failover {
+            Duration::from_millis(200)
+        } else {
+            reconnect_delay(attempt)
+        };
         let deadline = Instant::now() + delay;
         while Instant::now() < deadline {
             if control.stopped.load(Ordering::Acquire)

@@ -134,12 +134,23 @@ impl PluginStore {
     }
 
     fn load_state_inner(&self, create_corrupt_backup: bool) -> Result<PluginStateFile, String> {
+        const MAX_PLUGIN_JSON_BYTES: u64 = 4 * 1024 * 1024;
         let path = self.state_path();
-        let raw = match fs::read_to_string(&path) {
-            Ok(raw) => raw,
+        match fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => return Err("read_plugin_state:not_a_file".to_string()),
+            Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(PluginStateFile::default());
             }
+            Err(err) => return Err(format!("read_plugin_state:{err}")),
+        }
+        let raw = match crate::collectors::read_bounded_json_file(
+            &path,
+            MAX_PLUGIN_JSON_BYTES,
+            "plugin-state",
+        ) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return Err("read_plugin_state:file_too_large".to_string()),
             Err(err) => return Err(format!("read_plugin_state:{err}")),
         };
         let mut parsed: PluginStateFile = match serde_json::from_str(&raw) {
@@ -229,8 +240,12 @@ impl PluginStore {
         expected_url: &str,
         ttl_ms: i64,
     ) -> Option<RegistryDocument> {
-        let raw = fs::read_to_string(self.registry_cache_path()).ok()?;
-        let cache: RegistryCacheFile = serde_json::from_str(&raw).ok()?;
+        let cache: RegistryCacheFile = crate::collectors::read_bounded_json_de(
+            &self.registry_cache_path(),
+            4 * 1024 * 1024,
+            "plugin-registry-cache",
+        )
+        .ok()??;
         if cache.registry_url != expected_url {
             return None;
         }
@@ -244,8 +259,12 @@ impl PluginStore {
     }
 
     pub fn load_stale_cached_registry(&self, expected_url: &str) -> Option<RegistryDocument> {
-        let raw = fs::read_to_string(self.registry_cache_path()).ok()?;
-        let cache: RegistryCacheFile = serde_json::from_str(&raw).ok()?;
+        let cache: RegistryCacheFile = crate::collectors::read_bounded_json_de(
+            &self.registry_cache_path(),
+            4 * 1024 * 1024,
+            "plugin-registry-cache",
+        )
+        .ok()??;
         if cache.registry_url == expected_url {
             Some(cache.document)
         } else {

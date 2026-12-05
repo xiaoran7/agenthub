@@ -95,21 +95,123 @@ pub(crate) fn clean_antigravity_title(raw: &str) -> Option<String> {
     local_prompt_title(trimmed)
 }
 
-const CWD_DIRECT_KEYS: [&str; 6] = [
+const CWD_DIRECT_KEYS: [&str; 5] = [
     "Cwd",
     "cwd",
     "WorkingDirectory",
     "SearchDirectory",
     "TargetDir",
-    "Path",
 ];
-const CWD_PARENT_KEYS: [&str; 5] = [
+const CWD_PARENT_KEYS: [&str; 6] = [
     "TargetFile",
     "AbsolutePath",
     "file_path",
+    "Path",
     "path",
     "DirectoryPath",
 ];
+
+fn is_internal_antigravity_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    lower.contains("/.gemini/antigravity/brain/")
+        || lower.contains("/.gemini/antigravity-cli/brain/")
+        || lower.contains("/.system_generated/")
+        || lower.contains("/.user_uploaded/")
+        || lower.contains("/tempmediastorage/")
+}
+
+fn looks_like_file_path(path: &str) -> bool {
+    let last = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    if last.is_empty() || last.starts_with('.') {
+        return false;
+    }
+    if let Some((_, ext)) = last.rsplit_once('.') {
+        let ext_l = ext.to_ascii_lowercase();
+        if (1..=8).contains(&ext_l.len())
+            && ext_l.bytes().all(|b| b.is_ascii_alphanumeric())
+            && matches!(
+                ext_l.as_str(),
+                "md" | "txt"
+                    | "json"
+                    | "jsonl"
+                    | "yaml"
+                    | "yml"
+                    | "toml"
+                    | "xml"
+                    | "html"
+                    | "css"
+                    | "js"
+                    | "jsx"
+                    | "ts"
+                    | "tsx"
+                    | "rs"
+                    | "go"
+                    | "py"
+                    | "kt"
+                    | "java"
+                    | "c"
+                    | "cpp"
+                    | "h"
+                    | "hpp"
+                    | "sh"
+                    | "ps1"
+                    | "bat"
+                    | "cmd"
+                    | "sql"
+                    | "db"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "webp"
+                    | "svg"
+                    | "pdf"
+                    | "mp4"
+                    | "mp3"
+                    | "wav"
+                    | "zip"
+                    | "tar"
+                    | "gz"
+                    | "log"
+                    | "csv"
+                    | "lock"
+                    | "env"
+            )
+        {
+            return true;
+        }
+    }
+    Path::new(path).is_file()
+}
+
+fn cross_platform_parent(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(idx) if idx > 0 => &trimmed[..idx],
+        _ => "",
+    }
+}
+
+fn sanitize_extracted_cwd(raw: &str, prefer_parent_if_file: bool) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() || is_internal_antigravity_path(trimmed) {
+        return None;
+    }
+    let resolved = if prefer_parent_if_file && looks_like_file_path(trimmed) {
+        cross_platform_parent(trimmed).to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    let clean = resolved.trim().trim_end_matches(['/', '\\']);
+    if clean.is_empty() || is_internal_antigravity_path(clean) {
+        return None;
+    }
+    Some(clean.to_owned())
+}
 
 /// Extracts model label from `<USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from ... to <Label>.`
 pub(crate) fn extract_model_selection_from_content(content: &str) -> Option<String> {
@@ -163,8 +265,10 @@ fn extract_cwd_from_content(content: &str) -> Option<String> {
                 .find(['\n', '\r', ' ', '"', '\'', '>', '`', ']', ')'])
                 .unwrap_or(tail.len());
             let extracted = tail[..end_pos].trim();
-            if let Some(decoded) = decode_file_uri_to_path(extracted) {
-                return Some(decoded);
+            if let Some(decoded) = decode_file_uri_to_path(extracted)
+                && let Some(clean) = sanitize_extracted_cwd(&decoded, true)
+            {
+                return Some(clean);
             }
         }
     }
@@ -194,11 +298,11 @@ impl<'de> serde::Deserialize<'de> for ToolParamsCwd {
                     if let Some(pos) = CWD_DIRECT_KEYS.iter().position(|k| *k == key.as_ref()) {
                         let val = map.next_value::<JsonOptStr<'de>>()?;
                         if pos < best_rank
-                            && let Some(raw) = val.as_deref().map(str::trim)
-                            && !raw.is_empty()
+                            && let Some(raw) = val.as_deref()
+                            && let Some(clean) = sanitize_extracted_cwd(raw, true)
                         {
                             best_rank = pos;
-                            best_val = Some(raw.to_owned());
+                            best_val = Some(clean);
                         }
                     } else if let Some(pos) =
                         CWD_PARENT_KEYS.iter().position(|k| *k == key.as_ref())
@@ -207,13 +311,19 @@ impl<'de> serde::Deserialize<'de> for ToolParamsCwd {
                         let val = map.next_value::<JsonOptStr<'de>>()?;
                         if rank < best_rank
                             && let Some(path_str) = val.as_deref()
-                            && let Some(parent) = Path::new(path_str).parent()
                         {
-                            let s = parent.to_string_lossy();
-                            let trimmed = s.trim();
-                            if !trimmed.is_empty() {
+                            let is_dir_key = key.as_ref() == "DirectoryPath";
+                            let candidate = if is_dir_key {
+                                sanitize_extracted_cwd(path_str, true)
+                            } else {
+                                let parent = cross_platform_parent(path_str);
+                                (!parent.is_empty())
+                                    .then(|| sanitize_extracted_cwd(parent, false))
+                                    .flatten()
+                            };
+                            if let Some(clean) = candidate {
                                 best_rank = rank;
-                                best_val = Some(trimmed.to_owned());
+                                best_val = Some(clean);
                             }
                         }
                     } else {
@@ -531,21 +641,24 @@ pub fn extract_antigravity_cwd(value: &Value) -> Option<String> {
                 .or_else(|| tc.get("arguments"));
             if let Some(params) = params {
                 for key in CWD_DIRECT_KEYS {
-                    if let Some(raw) = params.get(key).and_then(Value::as_str) {
-                        let trimmed = raw.trim();
-                        if !trimmed.is_empty() {
-                            return Some(trimmed.to_owned());
-                        }
+                    if let Some(raw) = params.get(key).and_then(Value::as_str)
+                        && let Some(clean) = sanitize_extracted_cwd(raw, true)
+                    {
+                        return Some(clean);
                     }
                 }
                 for field in CWD_PARENT_KEYS {
                     if let Some(path_str) = params.get(field).and_then(Value::as_str) {
-                        let path = Path::new(path_str);
-                        if let Some(parent) = path.parent() {
-                            let s = parent.to_string_lossy();
-                            if !s.trim().is_empty() {
-                                return Some(s.trim().to_owned());
-                            }
+                        let candidate = if field == "DirectoryPath" {
+                            sanitize_extracted_cwd(path_str, true)
+                        } else {
+                            let parent = cross_platform_parent(path_str);
+                            (!parent.is_empty())
+                                .then(|| sanitize_extracted_cwd(parent, false))
+                                .flatten()
+                        };
+                        if let Some(clean) = candidate {
+                            return Some(clean);
                         }
                     }
                 }

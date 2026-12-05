@@ -158,7 +158,7 @@ fn prompt_response_resolves_turn_completion() {
     assert_eq!(events[0]["method"], "turn/completed");
     assert_eq!(events[0]["params"]["threadId"], "session-acp-1");
     assert_eq!(events[0]["params"]["turn"]["id"], "turn-prompt-1");
-    assert_eq!(events[0]["params"]["turn"]["status"]["type"], "completed");
+    assert_eq!(events[0]["params"]["turn"]["status"], "completed");
     assert!(turns.is_empty());
     assert!(prompts.is_empty());
 }
@@ -346,7 +346,7 @@ fn pending_permissions_are_bounded_and_cleaned_up_on_turn_completed() {
     active_turns.insert("sess-a".to_owned(), "turn-a".to_owned());
     active_turns.insert("sess-b".to_owned(), "turn-b".to_owned());
 
-    for i in 0..(protocol::MAX_PENDING_PERMISSIONS + 20) {
+    for i in 0..(MAX_PENDING_PERMISSIONS + 20) {
         let sess = if i.is_multiple_of(2) {
             "sess-a"
         } else {
@@ -369,7 +369,7 @@ fn pending_permissions_are_bounded_and_cleaned_up_on_turn_completed() {
             &mut active_turns,
         );
     }
-    assert_eq!(pending_permissions.len(), protocol::MAX_PENDING_PERMISSIONS);
+    assert_eq!(pending_permissions.len(), MAX_PENDING_PERMISSIONS);
 
     pending_prompts.insert(
         999,
@@ -402,4 +402,169 @@ fn pending_permissions_are_bounded_and_cleaned_up_on_turn_completed() {
             .any(|req| req.session_id == "sess-b"),
         "other active session permissions must remain intact"
     );
+}
+#[test]
+fn tool_call_update_preserves_type_output_and_in_progress_state() {
+    let mut prompts = HashMap::new();
+    let mut permissions = HashMap::new();
+    let mut turns = HashMap::new();
+    let mut tools = HashMap::new();
+    turns.insert("s-1".to_string(), "t-9".to_string());
+
+    let started = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-edit-1",
+                "kind": "edit",
+                "title": "Edit src/app.rs",
+                "rawInput": { "file_path": "src/app.rs" }
+            }
+        }
+    });
+    let ev1 = normalize_acp_message_with_tools(
+        started,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+    );
+    assert_eq!(ev1.len(), 1);
+    assert_eq!(ev1[0]["method"], "item/started");
+    assert_eq!(ev1[0]["params"]["item"]["type"], "fileChange");
+    assert_eq!(ev1[0]["params"]["item"]["path"], "src/app.rs");
+
+    let running = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-edit-1",
+                "status": "in_progress"
+            }
+        }
+    });
+    let ev2 = normalize_acp_message_with_tools(
+        running,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+    );
+    assert_eq!(ev2.len(), 1);
+    assert_eq!(ev2[0]["method"], "item/started");
+    assert!(tools.contains_key("call-edit-1"));
+
+    let completed = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-edit-1",
+                "status": "completed",
+                "rawOutput": "updated 3 lines"
+            }
+        }
+    });
+    let ev3 = normalize_acp_message_with_tools(
+        completed,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+    );
+    assert_eq!(ev3.len(), 1);
+    assert_eq!(ev3[0]["method"], "item/completed");
+    assert_eq!(ev3[0]["params"]["item"]["type"], "fileChange");
+    assert_eq!(ev3[0]["params"]["item"]["path"], "src/app.rs");
+    assert_eq!(ev3[0]["params"]["item"]["output"], "updated 3 lines");
+    assert_eq!(ev3[0]["params"]["item"]["status"], "completed");
+    assert!(tools.is_empty());
+}
+
+#[test]
+fn prompt_completion_flushes_pending_acp_tools_and_skips_empty_chunks() {
+    let mut prompts = HashMap::new();
+    prompts.insert(
+        55,
+        PendingPromptInfo {
+            turn_id: "t-55".into(),
+            session_id: "s-55".into(),
+        },
+    );
+    let mut permissions = HashMap::new();
+    let mut turns = HashMap::new();
+    let mut tools = HashMap::new();
+    turns.insert("s-55".into(), "t-55".into());
+
+    let empty_chunk = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-55",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "" }
+            }
+        }
+    });
+    assert!(
+        normalize_acp_message_with_tools(
+            empty_chunk,
+            &mut prompts,
+            &mut permissions,
+            &mut turns,
+            &mut tools
+        )
+        .is_empty()
+    );
+
+    let read_tool = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-55",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-read-1",
+                "kind": "read",
+                "title": "Read README.md",
+                "rawInput": { "path": "README.md" }
+            }
+        }
+    });
+    let started = normalize_acp_message_with_tools(
+        read_tool,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+    );
+    assert_eq!(started[0]["params"]["item"]["type"], "toolCall");
+
+    let done = json!({
+        "jsonrpc": "2.0",
+        "id": 55,
+        "result": { "stopReason": "end_turn" }
+    });
+    let evs = normalize_acp_message_with_tools(
+        done,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+    );
+    assert_eq!(evs.len(), 2);
+    assert_eq!(evs[0]["method"], "item/completed");
+    assert_eq!(evs[0]["params"]["item"]["id"], "call-read-1");
+    assert_eq!(evs[0]["params"]["item"]["type"], "toolCall");
+    assert_eq!(evs[1]["method"], "turn/completed");
+    assert_eq!(evs[1]["params"]["turn"]["status"], "completed");
 }

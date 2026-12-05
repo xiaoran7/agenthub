@@ -195,6 +195,13 @@ fun connectCommand(
     return body
 }
 
+internal fun RemoteAttachment.toCommandJson(): JSONObject =
+    JSONObject()
+        .put("name", name)
+        .put("media_type", mediaType)
+        .put("data", data)
+        .put("encoding", encoding)
+
 /**
  * Builds a `send_prompt` body.
  *
@@ -241,15 +248,15 @@ fun sendPromptCommand(
         // and the picker's own cap cannot be the only guard — a caller that
         // builds a list programmatically would take the session down with it.
         usable.take(RemoteAttachment.MAX_COUNT).forEach { attachment ->
-            array.put(
-                JSONObject()
-                    .put("name", attachment.name)
-                    .put("media_type", attachment.mediaType)
-                    .put("data", attachment.data)
-                    .put("encoding", attachment.encoding),
-            )
+            array.put(attachment.toCommandJson())
         }
         body.put("attachments", array)
     }
     return body
 }
+
+/** Releases live runtime control / child process while keeping the session binding. */
+fun releaseControlCommand(): JSONObject = JSONObject().put("action", "release_control")
+
+/** Releases runtime control and unbinds the session back to native discovery history. */
+fun detachSessionCommand(): JSONObject = JSONObject().put("action", "detach_session")

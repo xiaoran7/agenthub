@@ -206,6 +206,69 @@ fn platform_subscription_streams_versioned_cursor_events() {
     server.join().unwrap().unwrap();
 }
 
+#[test]
+fn subscription_slot_cap_preserves_control_plane_responsiveness() {
+    let endpoint = default_endpoint(&format!("sub-cap-{}", uuid::Uuid::new_v4()));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let handler: Arc<dyn DaemonRequestHandler> = Arc::new(|request| match request {
+        DaemonRequest::GetEvents { after_cursor, .. } => {
+            DaemonResponse::Events(EventsAfter::Events {
+                events: vec![],
+                cursor: after_cursor,
+            })
+        }
+        DaemonRequest::GetModels => DaemonResponse::Models(json!({"ok": true})),
+        _ => DaemonResponse::Error {
+            code: "unexpected".into(),
+        },
+    });
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let server_endpoint = endpoint.clone();
+    let server_stopped = stopped.clone();
+    let server = thread::spawn(move || {
+        serve_with_ready(&server_endpoint, handler, server_stopped, ready_tx)
+    });
+    assert_eq!(
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(())
+    );
+
+    let mut held = Vec::with_capacity(MAX_ACTIVE_IPC_SUBSCRIPTIONS);
+    for idx in 0..MAX_ACTIVE_IPC_SUBSCRIPTIONS {
+        let sub_req = DaemonRequestEnvelope {
+            protocol_version: DAEMON_PROTOCOL_VERSION,
+            request_id: format!("sub-{idx}"),
+            request: DaemonRequest::Subscribe { after_cursor: 0 },
+        };
+        let (initial, sub) = subscribe(&endpoint, &sub_req).expect("slot within cap");
+        assert!(matches!(initial.response, DaemonResponse::Events(_)));
+        held.push(sub);
+    }
+
+    let overflow_req = DaemonRequestEnvelope {
+        protocol_version: DAEMON_PROTOCOL_VERSION,
+        request_id: "sub-overflow".into(),
+        request: DaemonRequest::Subscribe { after_cursor: 0 },
+    };
+    let (overflow_resp, _overflow_sub) = subscribe(&endpoint, &overflow_req).unwrap();
+    assert_eq!(
+        overflow_resp.response,
+        DaemonResponse::Error {
+            code: "too_many_subscriptions".into()
+        }
+    );
+
+    // Control plane requests must still succeed immediately while all 24 subscription slots are full.
+    let ctrl = request(&endpoint, &envelope("ctrl-still-works")).expect("control plane responsive");
+    assert_eq!(ctrl.response, DaemonResponse::Models(json!({"ok": true})));
+
+    drop(held);
+    stopped.store(true, Ordering::Relaxed);
+    #[cfg(windows)]
+    let _ = request(&endpoint, &envelope("shutdown"));
+    server.join().unwrap().unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_serve_rejects_symlink_or_non_directory_parent_before_bind() {

@@ -8,6 +8,9 @@ pub struct WebServerConfig {
     /// The rename endpoint has to write the same file the Runner reads, so the
     /// path is carried in rather than assumed to be the default one.
     pub identity_path: PathBuf,
+    /// Optional explicit local authentication token (used by unit tests; when
+    /// `None`, `serve` generates a fresh 32-byte random hex token).
+    pub auth_token: Option<String>,
 }
 
 impl Default for WebServerConfig {
@@ -16,6 +19,7 @@ impl Default for WebServerConfig {
             port: 4200,
             open_browser: true,
             identity_path: crate::device_name::default_identity_path(),
+            auth_token: None,
         }
     }
 }

@@ -91,17 +91,47 @@ pub fn load_session_conversation_with_workspace(
         agent_type.clone(),
         session_id.to_string(),
     );
+    let mut can_try_incremental: Option<(PathBuf, u64, Option<SystemTime>)> = None;
     if let Ok(guard) = conversation_cache().read()
         && let Some(entry) = guard.get(&cache_key)
         && !entry.fingerprints.is_empty()
-        && entry.fingerprints.iter().all(|(p, c_len, c_mtime)| {
+    {
+        if entry.fingerprints.len() == 1 {
+            let (p, c_len, c_mtime) = &entry.fingerprints[0];
+            let meta = fs::metadata(p).ok();
+            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mtime = meta.and_then(|m| m.modified().ok());
+            if len == *c_len && mtime == *c_mtime {
+                return entry.messages.as_ref().clone();
+            }
+            if entry.incremental.is_some() && len > *c_len && len <= MAX_CONVERSATION_BYTES {
+                can_try_incremental = Some((p.clone(), len, mtime));
+            }
+        } else if entry.fingerprints.iter().all(|(p, c_len, c_mtime)| {
             let meta = fs::metadata(p).ok();
             let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             let mtime = meta.and_then(|m| m.modified().ok());
             len == *c_len && mtime == *c_mtime
-        })
+        }) {
+            return entry.messages.as_ref().clone();
+        }
+    }
+    if let Some((inc_path, new_len, new_mtime)) = can_try_incremental
+        && let Ok(mut guard) = conversation_cache().write()
+        && let Some(entry) = guard.get_mut(&cache_key)
+        && let Some(ref mut inc_state) = entry.incremental
+        && let Some(updated) = super::incremental::try_advance_incremental(
+            inc_state,
+            &inc_path,
+            new_len,
+            raw_session_id,
+            session_id,
+        )
     {
-        return entry.messages.clone();
+        entry.fingerprints = vec![(inc_path, new_len, new_mtime)];
+        let shared = std::sync::Arc::new(updated);
+        entry.messages = std::sync::Arc::clone(&shared);
+        return std::sync::Arc::try_unwrap(shared).unwrap_or_else(|arc| arc.as_ref().clone());
     }
 
     let mut paths = Vec::new();
@@ -110,12 +140,21 @@ pub fn load_session_conversation_with_workspace(
             let codex_root = home.join(".codex");
             ensure_codex_path_index(&codex_root);
             if let Ok(guard) = codex_path_index().read()
-                && let Some((_, ref cached_root, ref list)) = *guard
+                && let Some((_, ref cached_root, ref index)) = *guard
                 && cached_root == &codex_root
             {
-                for (name, p) in list {
-                    if codex_rollout_matches_session_id(name, raw_session_id) && p.is_file() {
-                        paths.push(p.clone());
+                if let Some(matched) = index.by_id.get(raw_session_id) {
+                    for p in matched {
+                        if p.is_file() {
+                            paths.push(p.clone());
+                        }
+                    }
+                }
+                if paths.is_empty() {
+                    for (name, p) in &index.list {
+                        if codex_rollout_matches_session_id(name, raw_session_id) && p.is_file() {
+                            paths.push(p.clone());
+                        }
                     }
                 }
             }
@@ -200,7 +239,7 @@ pub fn load_session_conversation_with_workspace(
         && let Some(entry) = guard.get(&cache_key)
         && entry.fingerprints == fingerprints
     {
-        return entry.messages.clone();
+        return entry.messages.as_ref().clone();
     }
     let mut omitted = paths.len() > 8;
     if paths.len() > 8 {
@@ -255,6 +294,17 @@ pub fn load_session_conversation_with_workspace(
     {
         records.sort_by(|a, b| a["timestamp"].as_str().cmp(&b["timestamp"].as_str()));
     }
+    let all_have_timestamps = records
+        .iter()
+        .all(|v| v.get("timestamp").and_then(Value::as_str).is_some());
+    let last_timestamp = if all_have_timestamps {
+        records
+            .last()
+            .and_then(|v| v.get("timestamp").and_then(Value::as_str))
+            .map(str::to_owned)
+    } else {
+        None
+    };
     if super::antigravity::is_antigravity_record_sequence(&records) {
         let items = super::antigravity::normalize_antigravity_records(&records);
         let output = budget_conversation(items, omitted);
@@ -263,7 +313,8 @@ pub fn load_session_conversation_with_workspace(
                 cache_key,
                 CachedConversationEntry {
                     fingerprints,
-                    messages: output.clone(),
+                    messages: std::sync::Arc::new(output.clone()),
+                    incremental: None,
                 },
             );
         }
@@ -271,41 +322,53 @@ pub fn load_session_conversation_with_workspace(
     }
 
     let mut items = Vec::new();
+    let mut item_sizes = Vec::new();
     let mut tools = HashMap::<String, String>::new();
     let mut codex_call_map = HashMap::<String, usize>::new();
-    for value in records {
-        if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
-            for block in blocks {
-                if block["type"] == "tool_use"
-                    && let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
-                {
-                    tools.insert(id.to_owned(), name.to_owned());
-                }
-            }
-        }
-        let mut normalized = normalize_local_conversation_items(&value);
-        if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
-            let mut results = blocks.iter().filter(|b| b["type"] == "tool_result");
-            for item in normalized
-                .iter_mut()
-                .filter(|i| i["role"] == "system" && i["kind"] == "tool")
-            {
-                if let Some(block) = results.next()
-                    && let Some(name) = block["tool_use_id"].as_str().and_then(|id| tools.get(id))
-                {
-                    item["label"] = Value::String(format!("{name} · 结果"));
-                }
-            }
-        }
-        super::codex::merge_codex_call_outputs(&mut codex_call_map, &value, &mut items, normalized);
+    for value in &records {
+        super::incremental::process_record_into_items(
+            value,
+            &mut tools,
+            &mut codex_call_map,
+            &mut items,
+            &mut item_sizes,
+        );
     }
-    let output = budget_conversation(items, omitted);
+    let output = super::incremental::budget_conversation_with_sizes(&items, &item_sizes, omitted);
+    let incremental = if fingerprints.len() == 1
+        && !omitted
+        && fingerprints[0].1 <= MAX_CONVERSATION_BYTES
+        && !fingerprints[0]
+            .0
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".zst"))
+    {
+        super::incremental::read_head_sample(&fingerprints[0].0).map(|head_sample| {
+            super::incremental::IncrementalTranscriptState {
+                path: fingerprints[0].0.clone(),
+                offset: fingerprints[0].1,
+                head_sample,
+                all_have_timestamps,
+                last_timestamp,
+                omitted,
+                items,
+                item_sizes,
+                tools,
+                codex_call_map,
+                seen_uuids,
+            }
+        })
+    } else {
+        None
+    };
     if let Ok(mut guard) = conversation_cache().write() {
         guard.insert(
             cache_key,
             CachedConversationEntry {
                 fingerprints,
-                messages: output.clone(),
+                messages: std::sync::Arc::new(output.clone()),
+                incremental,
             },
         );
     }
@@ -315,7 +378,7 @@ pub fn load_session_conversation_with_workspace(
 /// Reads the bounded head/tail windows of one transcript and returns the parsed
 /// records. Lines are parsed exactly once here: callers reuse these values
 /// instead of re-parsing the same JSONL text.
-fn parse_window_bytes(bytes: &[u8], values: &mut Vec<Value>, invalid: &mut bool) {
+pub(crate) fn parse_window_bytes(bytes: &[u8], values: &mut Vec<Value>, invalid: &mut bool) {
     if bytes.is_empty() {
         return;
     }
@@ -328,7 +391,7 @@ fn parse_window_bytes(bytes: &[u8], values: &mut Vec<Value>, invalid: &mut bool)
     if let Some(text) = maybe_utf8 {
         for line in text.lines() {
             let trimmed = line.trim();
-            if trimmed.is_empty() {
+            if trimmed.is_empty() || super::incremental::should_skip_raw_transcript_line(trimmed) {
                 continue;
             }
             match serde_json::from_str::<Value>(trimmed) {
@@ -341,7 +404,7 @@ fn parse_window_bytes(bytes: &[u8], values: &mut Vec<Value>, invalid: &mut bool)
     let text = decode_local_text(bytes);
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || super::incremental::should_skip_raw_transcript_line(trimmed) {
             continue;
         }
         match serde_json::from_str::<Value>(trimmed) {
@@ -351,7 +414,84 @@ fn parse_window_bytes(bytes: &[u8], values: &mut Vec<Value>, invalid: &mut bool)
     }
 }
 
+fn read_zst_transcript_windows(path: &Path, budget: u64) -> (Vec<Value>, bool) {
+    let Ok(file) = fs::File::open(path) else {
+        return (Vec::new(), true);
+    };
+    let Ok(mut decoder) = zstd::stream::Decoder::new(std::io::BufReader::new(file)) else {
+        return (Vec::new(), true);
+    };
+    let head_cap = (budget / 4).max(16 * 1024) as usize;
+    let tail_cap = (budget as usize).saturating_sub(head_cap).max(32 * 1024);
+    let mut head = Vec::with_capacity(head_cap.min(256 * 1024));
+    let mut tail = std::collections::VecDeque::<u8>::new();
+    let mut buf = [0u8; 32 * 1024];
+    let mut total_read: u64 = 0;
+    let mut overflowed = false;
+    loop {
+        let n = match decoder.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return (Vec::new(), true),
+        };
+        total_read = total_read.saturating_add(n as u64);
+        let chunk = &buf[..n];
+        if head.len() < head_cap {
+            let take = (head_cap - head.len()).min(n);
+            head.extend_from_slice(&chunk[..take]);
+            if take < n {
+                overflowed = true;
+                for &b in &chunk[take..] {
+                    if tail.len() >= tail_cap {
+                        tail.pop_front();
+                    }
+                    tail.push_back(b);
+                }
+            }
+        } else {
+            overflowed = true;
+            for &b in chunk {
+                if tail.len() >= tail_cap {
+                    tail.pop_front();
+                }
+                tail.push_back(b);
+            }
+        }
+        if total_read > MAX_CONVERSATION_BYTES.saturating_mul(2) {
+            overflowed = true;
+            break;
+        }
+    }
+    if overflowed {
+        if let Some(end) = head.iter().rposition(|b| *b == b'\n') {
+            head.truncate(end + 1);
+        } else {
+            head.clear();
+        }
+    }
+    let mut invalid = overflowed;
+    let mut values = Vec::new();
+    parse_window_bytes(&head, &mut values, &mut invalid);
+    drop(head);
+    if !tail.is_empty() {
+        let tail_vec: Vec<u8> = tail.into_iter().collect();
+        if let Some(start) = tail_vec.iter().position(|b| *b == b'\n') {
+            parse_window_bytes(&tail_vec[start + 1..], &mut values, &mut invalid);
+        } else {
+            parse_window_bytes(&tail_vec, &mut values, &mut invalid);
+        }
+    }
+    (values, invalid)
+}
+
 pub(crate) fn read_transcript_windows(path: &Path, budget: u64) -> (Vec<Value>, bool) {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".zst"))
+    {
+        return read_zst_transcript_windows(path, budget);
+    }
     let Ok(mut file) = fs::File::open(path) else {
         return (Vec::new(), true);
     };
@@ -420,9 +560,7 @@ pub(crate) fn budget_conversation(items: Vec<Value>, omitted: bool) -> Vec<Value
         if selected.contains(&i) {
             continue;
         }
-        let size = serde_json::to_vec(&items[i])
-            .map(|s| s.len() + 1)
-            .unwrap_or(budget);
+        let size = super::incremental::json_serialized_len(&items[i]) + 1;
         if selected.len() < MAX_CONVERSATION_MESSAGES - 1 && bytes + size <= budget {
             selected.insert(i);
             bytes += size;

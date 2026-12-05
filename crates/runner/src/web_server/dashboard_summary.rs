@@ -107,6 +107,7 @@ pub(crate) fn aggregate_dashboard_sessions(
     let mut total_prompt_tokens: u64 = 0;
     let mut total_completion_tokens: u64 = 0;
     let mut total_cache_read_tokens: u64 = 0;
+    let mut overall_net_tokens: u64 = 0;
     let mut total_cost_usd: f64 = 0.0;
     let mut model_aggs: HashMap<String, ModelAgg> = HashMap::new();
     let mut agent_aggs: HashMap<String, AgentAgg> = HashMap::new();
@@ -155,6 +156,7 @@ pub(crate) fn aggregate_dashboard_sessions(
             total_prompt_tokens = total_prompt_tokens.saturating_add(pt);
             total_completion_tokens = total_completion_tokens.saturating_add(ct);
             total_cache_read_tokens = total_cache_read_tokens.saturating_add(cr);
+            overall_net_tokens = overall_net_tokens.saturating_add(tt);
 
             let model_name = c
                 .get("model")
@@ -225,7 +227,7 @@ pub(crate) fn aggregate_dashboard_sessions(
     }
 
     let total_sessions = discovered_sessions.len();
-    let overall_tokens = total_prompt_tokens.saturating_add(total_completion_tokens);
+    let overall_tokens = overall_net_tokens;
     let (_, overall_cache_hit_rate) = share_and_hit_rate(
         overall_tokens,
         total_prompt_tokens,
@@ -436,7 +438,7 @@ pub(crate) fn build_dashboard_agents_json(stats: &DashboardSessionStats) -> (Val
     let mut agents = vec![
         json!({
             "id": "claude_code",
-            "name": "Coding Assistant",
+            "name": "Claude Code",
             "installed": claude_installed,
             "path": claude_path,
             "sessions_count": stats.claude_count,

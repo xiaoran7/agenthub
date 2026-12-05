@@ -448,11 +448,9 @@ pub fn discover_claude_gateway() -> Option<ClaudeGatewayProfile> {
 pub fn discover_claude_settings_env() -> Option<(String, String, Vec<ClaudeGatewayModel>, String)> {
     let home = crate::collectors::home_dir()?;
     let path = home.join(".claude").join("settings.json");
-    if !path.is_file() {
-        return None;
-    }
-    let content = fs::read_to_string(&path).ok()?;
-    let val: Value = serde_json::from_str(&content).ok()?;
+    let val: Value =
+        crate::collectors::read_bounded_json_de(&path, 4 * 1024 * 1024, "claude-settings")
+            .ok()??;
     let env_obj = val.get("env")?.as_object()?;
     let base_url = env_obj
         .get("ANTHROPIC_BASE_URL")?
@@ -500,13 +498,11 @@ pub fn discover_magpie_provider() -> Option<(String, String, Vec<ClaudeGatewayMo
     }
 
     for path in candidate_paths {
-        if !path.is_file() {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<Value>(&content) else {
+        let Ok(Some(val)) = crate::collectors::read_bounded_json_de::<Value>(
+            &path,
+            4 * 1024 * 1024,
+            "magpie-providers",
+        ) else {
             continue;
         };
         let Some(providers) = val.as_array() else {

@@ -6,17 +6,23 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.agentplatform.mobile.data.AppearancePreferences
 import com.agentplatform.mobile.data.AppearanceTheme
 import com.agentplatform.mobile.data.OrcaPalette
+import com.agentplatform.mobile.data.findActivity
 
 // =========================================================================
 // AgentHub mobile design tokens
@@ -47,7 +53,7 @@ import com.agentplatform.mobile.data.OrcaPalette
  */
 object OrcaColors {
     private val palette: OrcaPalette
-        @Composable get() = LocalAppearance.current.palette
+        @Composable get() = LocalPalette.current
 
     val bgBase: Color @Composable get() = palette.bgBase
     val bgPanel: Color @Composable get() = palette.bgPanel
@@ -271,15 +277,23 @@ private val OrcaShapes =
 @Composable
 fun AgentPlatformTheme(
     appearance: AppearanceTheme = AppearanceTheme.SYSTEM,
+    preferences: AppearancePreferences = AppearancePreferences(theme = appearance),
     content: @Composable () -> Unit,
 ) {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val effective = appearance.resolve(systemDark)
-    val palette = effective.palette
+    val effective = preferences.theme.resolve(systemDark)
+    val palette = preferences.theme.resolvedPalette(systemDark, preferences.pureBlack)
+    val baseDensity = LocalDensity.current
+    val scaledDensity =
+        Density(
+            density = baseDensity.density,
+            fontScale = (baseDensity.fontScale * preferences.textSize.scale).coerceIn(0.85f, 1.55f),
+        )
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            window.decorView.setBackgroundColor(palette.bgBase.toArgb())
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = effective.light
             controller.isAppearanceLightNavigationBars = effective.light
@@ -334,10 +348,20 @@ fun AgentPlatformTheme(
                 outline = palette.borderSubtle,
                 outlineVariant = palette.borderStrong,
                 error = palette.accentRed,
-                onError = Color.White,
+                onError = Color(0xFF1A090B),
             )
         }
-    androidx.compose.runtime.CompositionLocalProvider(LocalAppearance provides effective) {
+    CompositionLocalProvider(
+        LocalAppearance provides effective,
+        LocalPalette provides palette,
+        LocalDensity provides scaledDensity,
+        LocalGlow provides preferences.glowEnabled,
+        LocalCodeWrap provides preferences.wrapCodeLines,
+        LocalHapticsEnabled provides preferences.hapticsEnabled,
+        LocalAppIconId provides preferences.iconId,
+        LocalAcrylicGlass provides preferences.acrylicGlass,
+        LocalAvatarVersion provides preferences.avatarVersion,
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = OrcaTypography,

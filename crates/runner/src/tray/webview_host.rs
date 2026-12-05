@@ -383,7 +383,7 @@ pub fn run_ui_window(url: &str, idle_seconds: u64, title: &str) -> Result<()> {
 
     let state = Box::new(UiHostState {
         agenthub_dir,
-        base_url: RefCell::new(url_base(url).to_string()),
+        base_url: RefCell::new(url_base(url)),
         dark: Cell::new(dark),
         closing: Cell::new(false),
         theme_msg,

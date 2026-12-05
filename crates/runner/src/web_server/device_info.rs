@@ -89,14 +89,8 @@ pub(crate) fn get_device_info(identity_path: &Path) -> serde_json::Value {
 pub(crate) fn cached_agent_installations() -> [(bool, Option<String>); 5] {
     let home = crate::collectors::home_dir();
     [
-        crate::device_name::find_executable(
-            "claude",
-            &[r"AppData\Roaming\npm\claude.cmd", r".local\bin\claude"],
-        ),
-        crate::device_name::find_executable(
-            "codex",
-            &[r"AppData\Roaming\npm\codex.cmd", r".local\bin\codex"],
-        ),
+        crate::device_name::find_claude_executable(),
+        crate::device_name::find_codex_executable(),
         check_agent_dir("AppData\\Local\\AIClaude"),
         crate::collectors::antigravity::check_antigravity_installed_at(home.as_deref()),
         (false, None),

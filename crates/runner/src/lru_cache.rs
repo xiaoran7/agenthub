@@ -72,6 +72,23 @@ impl<K: Eq + Hash, V> BoundedLruCache<K, V> {
         Some(&entry.value)
     }
 
+    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Eq + Hash,
+    {
+        let now = Instant::now();
+        let ttl = self.ttl;
+        let entry = self.map.get_mut(key)?;
+        if ttl.is_some_and(|limit| now.saturating_duration_since(entry.inserted_at) >= limit) {
+            return None;
+        }
+        let stamp = self.clock.fetch_add(1, Ordering::Relaxed);
+        entry.last_used.store(stamp, Ordering::Relaxed);
+        entry.inserted_at = now;
+        Some(&mut entry.value)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.map.clear();
         if self.map.capacity() > self.max_entries.saturating_mul(2) {

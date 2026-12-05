@@ -2,7 +2,6 @@ package com.agentplatform.mobile.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -19,33 +18,6 @@ import androidx.compose.ui.unit.dp
 // =========================================================================
 // Monochrome vector icon primitives (zero icon-font / zero emoji dependency)
 // =========================================================================
-
-@Composable
-fun OrcaLogo(size: Dp = 20.dp, tint: Color = MaterialTheme.colorScheme.onBackground) {
-    Canvas(modifier = Modifier.size(size * 1.45f, size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val body = Path().apply {
-            moveTo(w * 0.04f, h * 0.62f)
-            cubicTo(w * 0.18f, h * 0.20f, w * 0.52f, h * 0.08f, w * 0.78f, h * 0.26f)
-            cubicTo(w * 0.96f, h * 0.38f, w * 0.98f, h * 0.62f, w * 0.86f, h * 0.78f)
-            cubicTo(w * 0.72f, h * 0.96f, w * 0.42f, h * 0.98f, w * 0.24f, h * 0.84f)
-            lineTo(w * 0.40f, h * 0.74f)
-            cubicTo(w * 0.50f, h * 0.80f, w * 0.68f, h * 0.80f, w * 0.76f, h * 0.66f)
-            cubicTo(w * 0.84f, h * 0.52f, w * 0.76f, h * 0.36f, w * 0.58f, h * 0.32f)
-            cubicTo(w * 0.38f, h * 0.28f, w * 0.18f, h * 0.42f, w * 0.12f, h * 0.60f)
-            close()
-        }
-        drawPath(body, color = tint)
-        val fin = Path().apply {
-            moveTo(w * 0.46f, h * 0.20f)
-            lineTo(w * 0.54f, h * 0.04f)
-            lineTo(w * 0.62f, h * 0.22f)
-            close()
-        }
-        drawPath(fin, color = tint)
-    }
-}
 
 @Composable
 fun OrcaMonitorIcon(tint: Color, size: Dp = OrcaSize.icon) {
@@ -160,18 +132,67 @@ fun OrcaBackChevron(tint: Color, size: Dp = 20.dp) {
 @Composable
 fun OrcaRefreshIcon(tint: Color, size: Dp = OrcaSize.icon) {
     Canvas(modifier = Modifier.size(size)) {
-        val stroke = 1.7.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = 1.6.dp.toPx()
+        val inset = w * 0.16f
+        val arcTopLeft = Offset(inset, inset)
+        val arcSize = Size(w - inset * 2f, h - inset * 2f)
         drawArc(
             color = tint,
-            startAngle = 40f,
-            sweepAngle = 280f,
+            startAngle = 205f,
+            sweepAngle = 120f,
             useCenter = false,
+            topLeft = arcTopLeft,
+            size = arcSize,
             style = Stroke(width = stroke, cap = StrokeCap.Round),
         )
-        val tipX = this.size.width * 0.80f
-        val tipY = this.size.height * 0.24f
-        drawLine(tint, Offset(tipX - 5.dp.toPx(), tipY), Offset(tipX, tipY), stroke, StrokeCap.Round)
-        drawLine(tint, Offset(tipX, tipY), Offset(tipX, tipY + 5.dp.toPx()), stroke, StrokeCap.Round)
+        val topArrow = Path().apply {
+            moveTo(w * 0.79f, h * 0.16f)
+            lineTo(w * 0.78f, h * 0.31f)
+            lineTo(w * 0.63f, h * 0.30f)
+        }
+        drawPath(topArrow, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawArc(
+            color = tint,
+            startAngle = 25f,
+            sweepAngle = 120f,
+            useCenter = false,
+            topLeft = arcTopLeft,
+            size = arcSize,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        val bottomArrow = Path().apply {
+            moveTo(w * 0.21f, h * 0.84f)
+            lineTo(w * 0.22f, h * 0.69f)
+            lineTo(w * 0.37f, h * 0.70f)
+        }
+        drawPath(bottomArrow, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun OrcaThemeIcon(tint: Color, size: Dp = OrcaSize.icon) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = 1.6.dp.toPx()
+        val r = w * 0.36f
+        drawCircle(
+            color = tint,
+            radius = r,
+            center = Offset(w * 0.50f, h * 0.50f),
+            style = Stroke(width = stroke),
+        )
+        val innerInset = w * 0.22f
+        drawArc(
+            color = tint,
+            startAngle = -90f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(innerInset, innerInset),
+            size = Size(w - innerInset * 2f, h - innerInset * 2f),
+        )
     }
 }
 
@@ -296,5 +317,133 @@ fun OrcaQueueIcon(tint: Color, size: Dp = 15.dp) {
         drawLine(tint, Offset(w * 0.14f, h * 0.78f), Offset(w * 0.54f, h * 0.78f), stroke, StrokeCap.Round)
         drawLine(tint, Offset(w * 0.78f, h * 0.56f), Offset(w * 0.78f, h * 0.88f), stroke, StrokeCap.Round)
         drawLine(tint, Offset(w * 0.62f, h * 0.72f), Offset(w * 0.94f, h * 0.72f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun OrcaBellIcon(tint: Color, size: Dp = OrcaSize.icon) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = 1.6.dp.toPx()
+        val bell = Path().apply {
+            moveTo(w * 0.22f, h * 0.72f)
+            lineTo(w * 0.22f, h * 0.44f)
+            cubicTo(w * 0.22f, h * 0.22f, w * 0.78f, h * 0.22f, w * 0.78f, h * 0.44f)
+            lineTo(w * 0.78f, h * 0.72f)
+        }
+        drawPath(bell, color = tint, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.14f, h * 0.72f),
+            end = Offset(w * 0.86f, h * 0.72f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.42f, h * 0.86f),
+            end = Offset(w * 0.58f, h * 0.86f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun OrcaShieldIcon(tint: Color, size: Dp = OrcaSize.icon) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = 1.6.dp.toPx()
+        val shield = Path().apply {
+            moveTo(w * 0.50f, h * 0.10f)
+            lineTo(w * 0.84f, h * 0.24f)
+            lineTo(w * 0.84f, h * 0.50f)
+            cubicTo(w * 0.84f, h * 0.72f, w * 0.68f, h * 0.84f, w * 0.50f, h * 0.92f)
+            cubicTo(w * 0.32f, h * 0.84f, w * 0.16f, h * 0.72f, w * 0.16f, h * 0.50f)
+            lineTo(w * 0.16f, h * 0.24f)
+            close()
+        }
+        drawPath(shield, color = tint, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun OrcaUsageIcon(tint: Color, size: Dp = OrcaSize.icon) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = 1.6.dp.toPx()
+        val r = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.14f, h * 0.54f),
+            size = Size(w * 0.18f, h * 0.30f),
+            cornerRadius = r,
+            style = Stroke(width = stroke),
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.41f, h * 0.22f),
+            size = Size(w * 0.18f, h * 0.62f),
+            cornerRadius = r,
+            style = Stroke(width = stroke),
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.68f, h * 0.38f),
+            size = Size(w * 0.18f, h * 0.46f),
+            cornerRadius = r,
+            style = Stroke(width = stroke),
+        )
+    }
+}
+
+@Composable
+fun OrcaLockIcon(tint: Color, size: Dp = 11.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = 1.4.dp.toPx()
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.18f, h * 0.44f),
+            size = Size(w * 0.64f, h * 0.46f),
+            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+            style = Stroke(width = stroke),
+        )
+        drawArc(
+            color = tint,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.28f, h * 0.12f),
+            size = Size(w * 0.44f, h * 0.56f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+    }
+}
+
+@Composable
+fun OrcaPulseIcon(tint: Color, size: Dp = OrcaSize.icon) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = 1.7.dp.toPx()
+        val wave = Path().apply {
+            moveTo(w * 0.10f, h * 0.54f)
+            lineTo(w * 0.28f, h * 0.54f)
+            lineTo(w * 0.40f, h * 0.20f)
+            lineTo(w * 0.56f, h * 0.80f)
+            lineTo(w * 0.68f, h * 0.44f)
+            lineTo(w * 0.76f, h * 0.54f)
+            lineTo(w * 0.90f, h * 0.54f)
+        }
+        drawPath(
+            path = wave,
+            color = tint,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
     }
 }

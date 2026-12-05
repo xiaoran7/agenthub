@@ -153,6 +153,49 @@ impl RemoteJournal {
         receipt: &CommandReceipt,
         sessions: &[SessionBinding],
     ) -> Result<i64> {
+        self.store_inbound_receipt(seq, receipt, sessions, false)
+    }
+
+    pub(super) fn finish_recovered_inbound_command(
+        &mut self,
+        seq: i64,
+        receipt: &CommandReceipt,
+    ) -> Result<i64> {
+        self.store_inbound_receipt(seq, receipt, &[], true)
+    }
+
+    pub(crate) fn replay_inbound_receipt(
+        &mut self,
+        seq: i64,
+        command: &RemoteCommand,
+    ) -> Result<()> {
+        if seq > self.received_command_seq()? {
+            return Err(JournalError::InvalidAck);
+        }
+        let BeginInboundCommand::AlreadyCompleted(receipt) =
+            self.begin_inbound_command(seq, command)?
+        else {
+            return Err(JournalError::InvalidAck);
+        };
+        let original = serde_json::to_string(&inbound_receipt_payload(&receipt, false))?;
+        let replay = serde_json::to_string(&inbound_receipt_payload(&receipt, true))?;
+        self.connection.execute(
+            "INSERT INTO remote_outbox(payload_json)
+             SELECT ?1 WHERE NOT EXISTS (
+               SELECT 1 FROM remote_outbox WHERE payload_json IN (?1, ?2)
+             )",
+            params![replay, original],
+        )?;
+        Ok(())
+    }
+
+    fn store_inbound_receipt(
+        &mut self,
+        seq: i64,
+        receipt: &CommandReceipt,
+        sessions: &[SessionBinding],
+        replay: bool,
+    ) -> Result<i64> {
         let transaction = self.connection.transaction()?;
         let received: i64 = transaction.query_row(
             "SELECT received FROM remote_inbound WHERE singleton=1",
@@ -179,14 +222,30 @@ impl RemoteJournal {
         for binding in sessions {
             persist_binding(&transaction, binding)?;
         }
-        let remote_payload = json!({"type":"receipt","receipt":projected_remote_receipt(receipt)});
+        if !replay
+            && receipt.status == "accepted"
+            && receipt
+                .result
+                .as_ref()
+                .and_then(|r| r.get("detached"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            delete_binding(&transaction, &receipt.hub_session_id)?;
+        }
+        let remote_payload = inbound_receipt_payload(receipt, replay);
         transaction.execute(
             "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
             [serde_json::to_string(&remote_payload)?],
         )?;
         let outbox_seq = transaction.last_insert_rowid();
         let local_payload = json!({"type":"receipt","receipt":receipt});
-        append_local_event(&transaction, &local_payload, self.max_local_events)?;
+        append_local_event(
+            &transaction,
+            &local_payload,
+            self.max_local_events,
+            self.max_local_event_bytes,
+        )?;
         transaction.execute(
             "UPDATE remote_inbound SET received=?1 WHERE singleton=1",
             [seq],
@@ -208,8 +267,23 @@ impl RemoteJournal {
         for binding in sessions {
             persist_binding(&transaction, binding)?;
         }
+        if receipt.status == "accepted"
+            && receipt
+                .result
+                .as_ref()
+                .and_then(|r| r.get("detached"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            delete_binding(&transaction, &receipt.hub_session_id)?;
+        }
         let payload = json!({"type":"receipt","receipt":receipt});
-        let cursor = append_local_event(&transaction, &payload, self.max_local_events)?;
+        let cursor = append_local_event(
+            &transaction,
+            &payload,
+            self.max_local_events,
+            self.max_local_event_bytes,
+        )?;
         transaction.commit()?;
         Ok(cursor)
     }
@@ -229,7 +303,12 @@ impl RemoteJournal {
             [serde_json::to_string(remote_payload)?],
         )?;
         let seq = transaction.last_insert_rowid();
-        append_local_event(&transaction, local_payload, self.max_local_events)?;
+        append_local_event(
+            &transaction,
+            local_payload,
+            self.max_local_events,
+            self.max_local_event_bytes,
+        )?;
         transaction.commit()?;
         reclaim_freelist_if_needed(
             &self.connection,
@@ -248,7 +327,12 @@ impl RemoteJournal {
         for binding in sessions {
             persist_binding(&transaction, binding)?;
         }
-        let cursor = append_local_event(&transaction, payload, self.max_local_events)?;
+        let cursor = append_local_event(
+            &transaction,
+            payload,
+            self.max_local_events,
+            self.max_local_event_bytes,
+        )?;
         transaction.commit()?;
         reclaim_freelist_if_needed(
             &self.connection,
@@ -269,37 +353,167 @@ impl RemoteJournal {
         }
         let transaction = self.connection.transaction()?;
         let mut last = 0i64;
-        for item in batch {
-            for binding in item.bindings {
-                persist_binding(&transaction, binding)?;
+        {
+            let mut ins_outbox = transaction
+                .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?;
+            for item in batch {
+                for binding in item.bindings {
+                    persist_binding(&transaction, binding)?;
+                }
+                if let Some(remote) = item.remote {
+                    ins_outbox.execute([serde_json::to_string(remote)?])?;
+                }
+                last = retention::insert_local_event_row(&transaction, item.local)?;
             }
-            if let Some(remote) = item.remote {
+        }
+        retention::trim_local_events_retained(
+            &transaction,
+            last,
+            self.max_local_events,
+            self.max_local_event_bytes,
+        )?;
+        let max_remote_seq = if batch.iter().any(|item| item.remote.is_some()) {
+            transaction
+                .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM remote_outbox")?
+                .query_row([], |row| row.get::<_, i64>(0))
+                .ok()
+        } else {
+            None
+        };
+        transaction.commit()?;
+        if let Some(seq) = max_remote_seq {
+            self.cached_max_outbox = Some(seq);
+        }
+        self.maybe_reclaim_freelist();
+        Ok(last)
+    }
+
+    pub fn enqueue_remote(&mut self, payload: &Value) -> Result<i64> {
+        let serialized = serde_json::to_string(payload)?;
+        if payload.get("type").and_then(Value::as_str) == Some("ready") {
+            let transaction = self.connection.transaction()?;
+            let sent: i64 = transaction.query_row(
+                "SELECT sent FROM remote_watermarks WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )?;
+            let tail: Option<(i64, String)> = transaction
+                .query_row(
+                    "SELECT seq,payload_json FROM remote_outbox ORDER BY seq DESC LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((last_seq, last_json)) = tail
+                && last_seq > sent
+                && is_ready_outbox_json(&last_json)
+            {
                 transaction.execute(
-                    "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
-                    [serde_json::to_string(remote)?],
+                    "UPDATE remote_outbox SET payload_json=?1 WHERE seq=?2",
+                    params![serialized, last_seq],
                 )?;
+                transaction.commit()?;
+                return Ok(last_seq);
             }
             transaction.execute(
-                "INSERT INTO local_events(payload_json) VALUES (?1)",
-                [serde_json::to_string(item.local)?],
+                "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
+                [serialized],
             )?;
-            last = transaction.last_insert_rowid();
+            let seq = transaction.last_insert_rowid();
+            transaction.commit()?;
+            return Ok(seq);
         }
-        trim_local_events(&transaction, last, self.max_local_events)?;
+        self.connection.execute(
+            "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
+            [serialized],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    /// Collapses redundant trailing un-acked `ready` snapshots after the Gateway
+    /// reports its authoritative `acked_seq` watermark on reconnect.
+    ///
+    /// Keeps the latest `ready` payload at the earliest contiguous sequence of the
+    /// trailing `ready` run so `seq == server_seq + 1` stays strictly contiguous
+    /// without leaving any sequence gaps.
+    pub fn compact_unacked_ready_outbox(&mut self, acked_seq: i64) -> Result<usize> {
+        if acked_seq < 0 {
+            return Err(JournalError::InvalidAck);
+        }
+        let transaction = self.connection.transaction()?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = transaction.prepare(
+                "SELECT seq,payload_json FROM remote_outbox WHERE seq>?1 ORDER BY seq ASC",
+            )?;
+            let mapped = stmt.query_map([acked_seq], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            out
+        };
+        let mut suffix_start = rows.len();
+        while suffix_start > 0 && is_ready_outbox_json(&rows[suffix_start - 1].1) {
+            suffix_start -= 1;
+        }
+        let suffix_len = rows.len() - suffix_start;
+        if suffix_len < 2 {
+            return Ok(0);
+        }
+        let first_ready_seq = rows[suffix_start].0;
+        let latest_payload = &rows[rows.len() - 1].1;
+        transaction.execute(
+            "UPDATE remote_outbox SET payload_json=?1 WHERE seq=?2",
+            params![latest_payload, first_ready_seq],
+        )?;
+        transaction.execute("DELETE FROM remote_outbox WHERE seq>?1", [first_ready_seq])?;
+        transaction.execute("DELETE FROM sqlite_sequence WHERE name='remote_outbox'", [])?;
+        transaction.execute(
+            "INSERT INTO sqlite_sequence(name,seq) VALUES ('remote_outbox',?1)",
+            [first_ready_seq],
+        )?;
+        let sent: i64 = transaction.query_row(
+            "SELECT sent FROM remote_watermarks WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let clamped_sent = sent.min(first_ready_seq - 1).max(acked_seq);
+        if clamped_sent != sent {
+            transaction.execute(
+                "UPDATE remote_watermarks SET sent=?1 WHERE singleton=1",
+                [clamped_sent],
+            )?;
+        }
         transaction.commit()?;
+        self.invalidate_watermark_cache();
         reclaim_freelist_if_needed(
             &self.connection,
             AUTO_VACUUM_FREELIST_THRESHOLD,
             AUTO_VACUUM_PAGE_BATCH,
         );
-        Ok(last)
+        Ok(suffix_len - 1)
     }
+}
 
-    pub fn enqueue_remote(&mut self, payload: &Value) -> Result<i64> {
-        self.connection.execute(
-            "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
-            [serde_json::to_string(payload)?],
-        )?;
-        Ok(self.connection.last_insert_rowid())
+fn inbound_receipt_payload(receipt: &CommandReceipt, replay: bool) -> Value {
+    let mut payload = json!({"type":"receipt","receipt":projected_remote_receipt(receipt)});
+    if replay {
+        payload["receipt_replay"] = Value::Bool(true);
     }
+    payload
+}
+
+fn is_ready_outbox_json(raw: &str) -> bool {
+    // Fast rejection: avoid parsing multi-hundred-KB non-ready JSON frames.
+    if !raw.contains("\"ready\"") {
+        return false;
+    }
+    #[derive(serde::Deserialize)]
+    struct FrameType<'a> {
+        #[serde(borrow, rename = "type")]
+        kind: Option<std::borrow::Cow<'a, str>>,
+    }
+    serde_json::from_str::<FrameType<'_>>(raw)
+        .ok()
+        .is_some_and(|f| f.kind.as_deref() == Some("ready"))
 }

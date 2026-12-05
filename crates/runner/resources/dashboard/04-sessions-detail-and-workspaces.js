@@ -1,107 +1,7 @@
-// ---- the sessions view: subagents under their conversation, and delete ----
+// ---- the sessions view: selection, delete, filtering, and workspaces ----
 
 // the sessions the reader ticked; a delete takes every one of them
 const pickedSessions = new Set();
-
-// subagents expanded states (subagents are collapsed by default; user-expanded sessions persist across renders and reloads)
-const expandedSubagents = new Set(
-  (() => {
-    try {
-      // Clean up legacy inverted key if present
-      localStorage.removeItem("agenthub_closed_subagents");
-    } catch (e) {}
-    try {
-      return JSON.parse(
-        localStorage.getItem(STORE.expandedSubagents || "agenthub_expanded_subagents") || "[]",
-      );
-    } catch (e) {
-      return [];
-    }
-  })(),
-);
-
-function toggleSubagents(el) {
-  const row = el.closest(".row.sess");
-  if (!row) return;
-  const id = row.getAttribute("data-id") || "";
-  let subs = row.nextElementSibling;
-  if (!subs || !subs.classList.contains("subs")) {
-    const base = lastGoodSessions.length ? lastGoodSessions : allSessionsData;
-    const hit = base.find(
-      (s) => (s.provider_session_id || s.session_id || s.id || "") === id,
-    );
-    if (!hit || !Array.isArray(hit.subagents) || !hit.subagents.length) return;
-    row.insertAdjacentHTML("afterend", renderSubagents(hit.subagents, true));
-    subs = row.nextElementSibling;
-  }
-  if (!subs || !subs.classList.contains("subs")) return;
-  const closing = !subs.classList.contains("folded");
-  subs.classList.toggle("folded", closing);
-  row.classList.toggle("subs-closed", closing);
-  const toggleBtn = row.querySelector(".sm-toggle-subs");
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(!closing));
-    toggleBtn.setAttribute("title", closing ? "展开子代理" : "收起子代理");
-  }
-  if (id) {
-    if (closing) expandedSubagents.delete(id);
-    else expandedSubagents.add(id);
-    try {
-      localStorage.setItem(
-        STORE.expandedSubagents || "agenthub_expanded_subagents",
-        JSON.stringify([...expandedSubagents]),
-      );
-    } catch (e) {}
-  }
-}
-
-// one subagent a line, under its conversation: what it was for, which model
-// wrote it, and what it spent. A subagent another subagent started is indented
-// under that one, the way its meta file says it was spawned.
-function renderSubagents(subs, subsClosed = true) {
-  const byId = new Map(subs.map((s) => [s.id, s]));
-  const order = [];
-  const depthOf = (s) => {
-    let depth = 0;
-    let cur = s;
-    const seen = new Set();
-    while (cur && cur.parent && byId.has(cur.parent) && !seen.has(cur.parent) && depth < 8) {
-      seen.add(cur.parent);
-      cur = byId.get(cur.parent);
-      depth += 1;
-    }
-    return depth;
-  };
-  const sorted = [...subs].sort((a, b) => {
-    const da = depthOf(a);
-    const db = depthOf(b);
-    if (da !== db) return da - db;
-    return (b.last_activity_at_ms || 0) - (a.last_activity_at_ms || 0);
-  });
-  return `<div class="subs${subsClosed ? " folded" : ""}">${sorted
-    .map((s) => {
-      const depth = Math.min(3, depthOf(s));
-      const kind = escapeHtml(s.kind || "子代理");
-      const desc = escapeHtml(s.description || "");
-      const model = escapeHtml(s.model || "");
-      const tokens =
-        (Number(s.prompt_tokens) || 0) + (Number(s.completion_tokens) || 0);
-      const calls = Number(s.request_count) || 0;
-      const facts = [
-        model,
-        calls ? `${calls} 次请求` : "",
-        tokens ? `${fmtN(tokens)} Tokens` : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      return `<div class="sub-row" style="--d:${depth}" title="${kind}${desc ? " · " + desc : ""}${facts ? " · " + facts : ""}">
-        <span class="sub-kind">${kind}</span>
-        <span class="sub-desc">${desc || "（没有留下任务说明）"}</span>
-        <span class="sub-facts">${facts}</span>
-      </div>`;
-    })
-    .join("")}</div>`;
-}
 
 function pickSession(id, on) {
   if (!id) return;
@@ -270,62 +170,27 @@ function dedupeSessions(sessions) {
   return out;
 }
 
-// a group folds from its head; the fold survives re-renders and reloads.
-// The body is a grid whose rows go 1fr → 0fr, so the fold is the same
-// motion whether the group opens or shuts (dashboard.css .group-body);
-// the rows' own staggered arrival is CSS's, from --i / --n.
-const collapsedGroups = new Set(
-  (() => {
-    try {
-      return JSON.parse(localStorage.getItem(STORE.closedGroups) || "[]");
-    } catch (e) {
-      return [];
-    }
-  })(),
-);
-
-function toggleSessionGroup(head) {
-  const list = head.closest(".list");
-  const body = list && list.querySelector(".group-body");
-  if (!body) return;
-  const key = list.getAttribute("data-group") || "";
-  const closing = !head.classList.contains("closed");
-  head.classList.toggle("closed", closing);
-  head.setAttribute("aria-expanded", String(!closing));
-  body.classList.toggle("folded", closing);
-  if (closing) collapsedGroups.add(key);
-  else collapsedGroups.delete(key);
-  try {
-    localStorage.setItem(
-      STORE.closedGroups,
-      JSON.stringify([...collapsedGroups]),
-    );
-  } catch (e) {}
-}
-
 function filterSessionsList() {
   const q = (document.getElementById("sessionSearchInput")?.value || "")
     .toLowerCase()
     .trim();
-  const badge = document.getElementById("sessionCountBadge");
   const base = dedupeSessions(
     lastGoodSessions.length ? lastGoodSessions : allSessionsData,
   );
-  if (!q) {
-    if (badge && base.length)
-      badge.textContent = `${base.length.toLocaleString()} 个历史会话`;
-    renderSessions(lastGoodSessions.length ? lastGoodSessions : allSessionsData);
-    return;
+  reconcileActiveSessionAgent(base);
+  let filtered = base;
+  if (activeSessionAgent && activeSessionAgent !== "all") {
+    filtered = filtered.filter((s) => normalizeSessionProvider(s) === activeSessionAgent);
   }
-  const filtered = base.filter((s) => {
-    const text =
-      `${s.prompt || ""} ${s.title || ""} ${s.session_id || ""} ${s.id || ""} ${s.workspace_name || ""} ${s.workspace_path || ""} ${s.model || ""} ${s.model_name || ""}`.toLowerCase();
-    return text.includes(q);
-  });
-  // the rows are drawn without the badge being reset behind our back
+  if (q) {
+    filtered = filtered.filter((s) => {
+      const agent = providerLabel(normalizeSessionProvider(s));
+      const text =
+        `${s.prompt || ""} ${s.title || ""} ${s.session_id || ""} ${s.id || ""} ${agent} ${s.workspace_name || ""} ${s.workspace_path || ""} ${s.model || ""} ${s.model_name || ""}`.toLowerCase();
+      return text.includes(q);
+    });
+  }
   renderSessions(filtered, "data");
-  if (badge)
-    badge.textContent = `${filtered.length.toLocaleString()} / ${base.length.toLocaleString()} 个历史会话`;
 }
 
 // Number and cost formatting
@@ -468,7 +333,7 @@ function renderWorkspaces(workspaces, mode = "data") {
     const rawName = (s.workspace_name || "").toLowerCase();
     const pt = s.prompt_tokens || 0;
     const ct = s.completion_tokens || 0;
-    const tt = pt + ct || s.total_tokens || 0;
+    const tt = Number(s.total_tokens) || pt + ct || 0;
 
     let matchedPath =
       (rawPath && exactPathMap.get(rawPath)) ||

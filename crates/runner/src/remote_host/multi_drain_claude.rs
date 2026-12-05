@@ -1,46 +1,12 @@
+use super::claude_tool_normalize::*;
+use super::multi_request_claude::ClaudePendingRequest;
 use super::*;
-
-const MAX_DIFF_JSON_BYTES: usize = 65_536;
-
-fn serialize_bounded_json_diff(
-    mut obj: serde_json::Map<String, Value>,
-    max_bytes: usize,
-) -> String {
-    for _ in 0..16 {
-        let encoded = Value::Object(obj.clone()).to_string();
-        if encoded.len() <= max_bytes {
-            return encoded;
-        }
-        let excess = encoded.len() - max_bytes;
-        let longest_key = obj
-            .iter()
-            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.len())))
-            .max_by_key(|(_, len)| *len)
-            .map(|(k, _)| k);
-        let Some(key) = longest_key else {
-            break;
-        };
-        if let Some(Value::String(s)) = obj.get_mut(&key) {
-            if s.is_empty() {
-                break;
-            }
-            let shrink = (excess / 2).max(1).min(s.len());
-            let target = s.len().saturating_sub(shrink);
-            crate::collectors::truncate_utf8_bytes(s, target);
-        }
-    }
-    for value in obj.values_mut() {
-        if let Value::String(s) = value {
-            s.clear();
-        }
-    }
-    Value::Object(obj).to_string()
-}
 
 impl MultiProviderTransport {
     pub(crate) fn drain_claude_process_sessions(&mut self, messages: &mut Vec<Value>) {
         let mut claude_completed = Vec::new();
         let mut claude_dead_sessions = Vec::new();
+        let mut claude_promotions: Vec<(String, String)> = Vec::new();
         for (session_id, session) in self.claude_sessions.iter_mut() {
             let active_turn_id = self
                 .claude_active_turns
@@ -76,7 +42,6 @@ impl MultiProviderTransport {
                                         .and_then(Value::as_str)
                                         && !thinking_delta.is_empty()
                                     {
-                                        self.claude_turn_streamed_deltas.insert(session_id.clone());
                                         messages.push(json!({
                                             "method": "item/reasoning/delta",
                                             "params": {
@@ -123,8 +88,8 @@ impl MultiProviderTransport {
                                         msg.pointer("/message/content").and_then(Value::as_array)
                                     {
                                         let already_streamed =
-                                            self.claude_turn_streamed_deltas.contains(session_id);
-                                        for block in content {
+                                            self.claude_turn_streamed_deltas.remove(session_id);
+                                        for (block_idx, block) in content.iter().enumerate() {
                                             if block.get("type").and_then(Value::as_str)
                                                 == Some("tool_use")
                                             {
@@ -132,16 +97,42 @@ impl MultiProviderTransport {
                                                     .get("name")
                                                     .and_then(Value::as_str)
                                                     .unwrap_or("unknown");
+                                                let tool_id = block
+                                                    .get("id")
+                                                    .and_then(Value::as_str)
+                                                    .filter(|s| !s.trim().is_empty())
+                                                    .map(str::to_string)
+                                                    .unwrap_or_else(|| {
+                                                        format!("claude_tool_{active_turn_id}_{block_idx}")
+                                                    });
+                                                let input_val = &block["input"];
+                                                let (item_type, command, path, input_summary) =
+                                                    classify_claude_tool(tool_name, input_val);
+                                                let tool = ClaudePendingTool {
+                                                    id: tool_id.clone(),
+                                                    turn_id: active_turn_id.to_string(),
+                                                    item_type: item_type.to_string(),
+                                                    name: tool_name.chars().take(256).collect(),
+                                                    command,
+                                                    path,
+                                                    input: input_summary,
+                                                };
+                                                let item =
+                                                    build_claude_tool_item(&tool, "running", None);
+                                                let list = self
+                                                    .claude_pending_tools
+                                                    .entry(session_id.clone())
+                                                    .or_default();
+                                                if !list.iter().any(|t| t.id == tool.id) {
+                                                    list.push(tool);
+                                                }
                                                 messages.push(json!({
                                                     "method": "item/started",
                                                     "params": {
                                                         "threadId": session_id,
-                                                        "turnId": self.claude_active_turns.get(session_id).cloned().unwrap_or_default(),
-                                                        "item": {
-                                                            "id": format!("claude_tool_{}", tool_name),
-                                                            "type": "commandExecution",
-                                                            "toolName": tool_name
-                                                        }
+                                                        "turnId": active_turn_id,
+                                                        "itemId": tool_id,
+                                                        "item": item
                                                     }
                                                 }));
                                             } else if !already_streamed
@@ -166,6 +157,67 @@ impl MultiProviderTransport {
                                         }
                                     }
                                 }
+                                "user" => {
+                                    if let Some(content) =
+                                        msg.pointer("/message/content").and_then(Value::as_array)
+                                    {
+                                        for block in content {
+                                            if block.get("type").and_then(Value::as_str)
+                                                != Some("tool_result")
+                                            {
+                                                continue;
+                                            }
+                                            let Some(tool_use_id) = block
+                                                .get("tool_use_id")
+                                                .and_then(Value::as_str)
+                                                .filter(|s| !s.trim().is_empty())
+                                            else {
+                                                continue;
+                                            };
+                                            let output = extract_claude_tool_result_text(
+                                                block.get("content"),
+                                            );
+                                            let is_err = block
+                                                .get("is_error")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false);
+                                            let status =
+                                                if is_err { "failed" } else { "completed" };
+                                            let matched = self
+                                                .claude_pending_tools
+                                                .get_mut(session_id)
+                                                .and_then(|list| {
+                                                    list.iter()
+                                                        .position(|t| t.id == tool_use_id)
+                                                        .map(|pos| list.remove(pos))
+                                                });
+                                            let tool =
+                                                matched.unwrap_or_else(|| ClaudePendingTool {
+                                                    id: tool_use_id.to_string(),
+                                                    turn_id: active_turn_id.to_string(),
+                                                    item_type: "toolCall".to_string(),
+                                                    name: "tool".to_string(),
+                                                    command: None,
+                                                    path: None,
+                                                    input: None,
+                                                });
+                                            let item = build_claude_tool_item(
+                                                &tool,
+                                                status,
+                                                output.as_deref(),
+                                            );
+                                            messages.push(json!({
+                                                "method": "item/completed",
+                                                "params": {
+                                                    "threadId": session_id,
+                                                    "turnId": tool.turn_id,
+                                                    "itemId": tool.id,
+                                                    "item": item
+                                                }
+                                            }));
+                                        }
+                                    }
+                                }
                                 "control_request" => {
                                     if let Some(req_id) =
                                         msg.get("request_id").and_then(Value::as_str)
@@ -184,11 +236,16 @@ impl MultiProviderTransport {
                                             req.get("tool_name").and_then(Value::as_str);
                                         let is_question = subtype == "ask_user_question"
                                             || tool_name == Some("AskUserQuestion");
+                                        let input = &req["input"];
+                                        self.claude_pending_requests.insert(
+                                            req_id.to_string(),
+                                            ClaudePendingRequest {
+                                                session_id: session_id.clone(),
+                                                input: input.clone(),
+                                            },
+                                        );
 
                                         if is_question {
-                                            self.claude_pending_requests
-                                                .insert(req_id.to_string(), session_id.clone());
-                                            let input = &req["input"];
                                             let questions =
                                                 input.get("questions").and_then(Value::as_array);
                                             let first_q = questions.and_then(|q| q.first());
@@ -245,7 +302,6 @@ impl MultiProviderTransport {
                                                 tool_name_str,
                                                 "Edit" | "Write" | "NotebookEdit" | "fileChange"
                                             );
-                                            let input = &req["input"];
                                             let file_path = input
                                                 .get("file_path")
                                                 .or_else(|| input.get("path"))
@@ -352,8 +408,6 @@ impl MultiProviderTransport {
                                                     None
                                                 };
 
-                                                self.claude_pending_requests
-                                                    .insert(req_id.to_string(), session_id.clone());
                                                 messages.push(json!({
                                                     "id": format!("claude_req_{}", req_id),
                                                     "method": "item/fileChange/requestApproval",
@@ -369,8 +423,6 @@ impl MultiProviderTransport {
                                                     }
                                                 }));
                                             } else {
-                                                self.claude_pending_requests
-                                                    .insert(req_id.to_string(), session_id.clone());
                                                 let cmd_preview = command.unwrap_or(tool_name_str);
                                                 messages.push(json!({
                                                 "id": format!("claude_req_{}", req_id),
@@ -447,6 +499,18 @@ impl MultiProviderTransport {
                                         .and_then(Value::as_str)
                                         .filter(|s| !s.is_empty())
                                         .map(|s| format!("claude_{s}"));
+                                    if let Some(ref real) = real_sid
+                                        && real != session_id
+                                    {
+                                        claude_promotions.push((session_id.clone(), real.clone()));
+                                    }
+
+                                    flush_claude_pending_tools(
+                                        &mut self.claude_pending_tools,
+                                        session_id,
+                                        is_error,
+                                        messages,
+                                    );
 
                                     if is_error {
                                         let err_msg = if result_text.trim().is_empty() {
@@ -554,11 +618,20 @@ impl MultiProviderTransport {
         }
         for sid in claude_completed {
             self.claude_active_turns.remove(&sid);
+            if !claude_dead_sessions.contains(&sid) {
+                self.claude_pending_requests
+                    .retain_values(|pending| pending.session_id != sid);
+            }
             self.claude_cancels.remove(&sid);
             self.claude_turn_emitted_text.remove(&sid);
             self.claude_turn_streamed_deltas.remove(&sid);
+            flush_claude_pending_tools(&mut self.claude_pending_tools, &sid, false, messages);
+        }
+        for (temp_sid, real_sid) in claude_promotions {
+            self.promote_claude_real_session_id(&temp_sid, &real_sid);
         }
         for sid in claude_dead_sessions {
+            flush_claude_pending_tools(&mut self.claude_pending_tools, &sid, true, messages);
             let stderr_hint = self
                 .claude_sessions
                 .remove(&sid)
@@ -567,7 +640,7 @@ impl MultiProviderTransport {
             let orphaned_reqs: Vec<String> = self
                 .claude_pending_requests
                 .iter()
-                .filter(|(_, owner)| *owner == &sid)
+                .filter(|(_, pending)| pending.session_id == sid)
                 .map(|(req_id, _)| req_id.clone())
                 .collect();
             for req_id in orphaned_reqs {

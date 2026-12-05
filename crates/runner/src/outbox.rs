@@ -77,7 +77,17 @@ impl Outbox {
             r#"
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
-
+            "#,
+        )?;
+        let auto_vacuum: i64 = self
+            .connection
+            .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))?;
+        if auto_vacuum != 2 {
+            self.connection
+                .execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
+        }
+        self.connection.execute_batch(
+            r#"
             CREATE TABLE IF NOT EXISTS outbox_events (
                 event_id TEXT PRIMARY KEY,
                 device_id TEXT NOT NULL,
@@ -126,6 +136,11 @@ impl Outbox {
             );
             "#,
         )?;
+        crate::remote_journal::reclaim_freelist_if_needed(
+            &self.connection,
+            1,
+            crate::remote_journal::AUTO_VACUUM_PAGE_BATCH,
+        );
         Ok(())
     }
 
@@ -271,10 +286,18 @@ impl Outbox {
         device_id: &str,
         sequence: i64,
     ) -> Result<usize, OutboxError> {
-        Ok(self.connection.execute(
+        let deleted = self.connection.execute(
             "DELETE FROM outbox_events WHERE device_id = ?1 AND sequence <= ?2",
             params![device_id, sequence],
-        )?)
+        )?;
+        if deleted > 0 {
+            crate::remote_journal::reclaim_freelist_if_needed(
+                &self.connection,
+                crate::remote_journal::AUTO_VACUUM_FREELIST_THRESHOLD,
+                crate::remote_journal::AUTO_VACUUM_PAGE_BATCH,
+            );
+        }
+        Ok(deleted)
     }
 
     pub fn snapshot(&self, session_key: &str) -> Result<Option<SessionObservation>, OutboxError> {
@@ -615,5 +638,49 @@ mod tests {
         assert_eq!(outbox.enqueue_if_changed(&first).unwrap(), Some(1));
         assert_eq!(outbox.enqueue_if_changed(&repeated).unwrap(), None);
         assert_eq!(outbox.stats().unwrap().pending_events, 1);
+    }
+
+    #[test]
+    fn enables_incremental_auto_vacuum_and_reclaims_acknowledged_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("outbox.sqlite");
+        let mut outbox = Outbox::open(&db_path).unwrap();
+        let auto_vacuum: i64 = outbox
+            .connection
+            .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2);
+
+        let large_status = "x".repeat(16 * 1024);
+        let mut last_seq = 0;
+        for idx in 0..20 {
+            let mut obs = observation(ActivityStatus::Working);
+            obs.event_id = uuid::Uuid::new_v4();
+            obs.agent_session_id = format!("sess-{idx}");
+            obs.state.raw_status = large_status.clone();
+            last_seq = outbox.enqueue(&obs).unwrap();
+        }
+        let pages_before: i64 = outbox
+            .connection
+            .query_row("PRAGMA page_count;", [], |row| row.get(0))
+            .unwrap();
+        let deleted = outbox.acknowledge_through("device-1", last_seq).unwrap();
+        assert_eq!(deleted, 20);
+        let pages_after: i64 = outbox
+            .connection
+            .query_row("PRAGMA page_count;", [], |row| row.get(0))
+            .unwrap();
+        let freelist: i64 = outbox
+            .connection
+            .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
+            .unwrap();
+        assert!(
+            pages_after < pages_before,
+            "expected page_count to shrink ({pages_before} -> {pages_after})"
+        );
+        assert!(
+            freelist < crate::remote_journal::AUTO_VACUUM_FREELIST_THRESHOLD,
+            "expected incremental vacuum to reclaim freelist pages, remaining: {freelist}"
+        );
     }
 }

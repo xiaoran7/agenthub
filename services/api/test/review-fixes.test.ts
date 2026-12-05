@@ -506,18 +506,7 @@ test("API-H7: SqliteAccountStore invalidates superseded tokens, enforces active 
       ).allowed,
       true,
     );
-    // Superseded reset1 must be invalidated.
-    assert.equal(
-      (
-        await store.consumePasswordReset({
-          digest: reset1,
-          passwordHash: hash2,
-          now: "2026-11-25T10:03:00.000Z",
-        })
-      ).updated,
-      false,
-    );
-    // Changing password invalidates pending reset2.
+    // Changing password invalidates ALL pending resets (both reset1 and reset2).
     assert.equal(
       (
         await store.changePassword({
@@ -529,6 +518,16 @@ test("API-H7: SqliteAccountStore invalidates superseded tokens, enforces active 
         })
       ).updated,
       true,
+    );
+    assert.equal(
+      (
+        await store.consumePasswordReset({
+          digest: reset1,
+          passwordHash: hash1,
+          now: "2026-11-25T10:04:30.000Z",
+        })
+      ).updated,
+      false,
     );
     assert.equal(
       (

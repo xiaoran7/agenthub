@@ -1,0 +1,495 @@
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { useDialogFocus } from "../../lib/dialog-focus";
+import { remoteError, type RemoteRequest } from "../../lib/remote";
+import { validateNewFolderName } from "../../lib/remote-command-helpers";
+
+export interface RemoteFsEntry {
+  name: string;
+  path: string;
+  has_children?: boolean;
+}
+
+export interface RemoteFsDirsResponse {
+  ok: boolean;
+  error?: string;
+  current_path?: string;
+  display_path?: string;
+  parent_path?: string | null;
+  home_path?: string | null;
+  roots?: string[];
+  entries?: RemoteFsEntry[];
+  has_more?: boolean;
+}
+
+export interface RemoteFsMkdirResponse {
+  ok: boolean;
+  error?: string;
+  created_path?: string;
+}
+
+export interface RemoteFsSelectResponse {
+  ok: boolean;
+  error?: string;
+  workspace_id?: string;
+  label?: string;
+  display_path?: string;
+}
+
+export interface RemoteFolderBrowserModalProps {
+  open: boolean;
+  runnerId: string;
+  runnerLabel: string;
+  requestWithIdentity: RemoteRequest;
+  onClose: () => void;
+  onAuthorized: (result: {
+    workspaceId: string;
+    label: string;
+    displayPath: string;
+  }) => void;
+}
+
+function describeFsCode(code: string | undefined, fallback: string): string {
+  if (!code) return fallback;
+  return remoteError(new Error(code));
+}
+
+function isFilesystemRootPath(rawPath: string): boolean {
+  const norm = rawPath.trim().replace(/\\/g, "/").replace(/\/+/g, "/");
+  if (!norm) return false;
+  return norm === "/" || /^[A-Za-z]:\/?$/.test(norm);
+}
+
+export function RemoteFolderBrowserModal({
+  open,
+  runnerId,
+  runnerLabel,
+  requestWithIdentity,
+  onClose,
+  onAuthorized,
+}: RemoteFolderBrowserModalProps) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(open, dialogRef);
+
+  const [loading, setLoading] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [creatingDir, setCreatingDir] = useState(false);
+  const [mkdirOpen, setMkdirOpen] = useState(false);
+  const [newDirName, setNewDirName] = useState("");
+  const [filterText, setFilterText] = useState("");
+  const [pathInput, setPathInput] = useState("");
+  const [currentPath, setCurrentPath] = useState("");
+  const [displayPath, setDisplayPath] = useState("");
+  const [parentPath, setParentPath] = useState<string | null>(null);
+  const [homePath, setHomePath] = useState<string | null>(null);
+  const [roots, setRoots] = useState<string[]>([]);
+  const [entries, setEntries] = useState<RemoteFsEntry[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState("");
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const busy = selecting || creatingDir;
+  const isRootDir = isFilesystemRootPath(currentPath);
+
+  const loadDirectory = useCallback(
+    async (targetPath?: string) => {
+      if (!runnerId) return;
+      abortRef.current?.abort();
+      const ac = new AbortController();
+      abortRef.current = ac;
+      const seq = (loadSeqRef.current += 1);
+      setLoading(true);
+      setError("");
+      const trimmed = targetPath?.trim() ?? "";
+      const query =
+        trimmed !== "" ? `?path=${encodeURIComponent(trimmed)}` : "";
+      try {
+        const res = await requestWithIdentity<RemoteFsDirsResponse>(
+          `/runners/${encodeURIComponent(runnerId)}/fs/dirs${query}`,
+          undefined,
+          15_000,
+          undefined,
+          ac.signal,
+        );
+        if (seq !== loadSeqRef.current) return;
+        if (!res.ok) {
+          setError(describeFsCode(res.error, "无法读取该目录"));
+          return;
+        }
+        const resolvedCurrent = res.current_path ?? trimmed;
+        const resolvedDisplay = res.display_path || resolvedCurrent;
+        setCurrentPath(resolvedCurrent);
+        setDisplayPath(resolvedDisplay);
+        setPathInput(resolvedDisplay);
+        setParentPath(res.parent_path ?? null);
+        if (res.home_path !== undefined) setHomePath(res.home_path ?? null);
+        if (Array.isArray(res.roots)) setRoots(res.roots);
+        setEntries(Array.isArray(res.entries) ? res.entries : []);
+        setHasMore(Boolean(res.has_more));
+        setFilterText("");
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        if (err instanceof Error && err.message === "request_aborted") return;
+        setError(remoteError(err));
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [runnerId, requestWithIdentity],
+  );
+
+  useEffect(() => {
+    if (!open || !runnerId) {
+      abortRef.current?.abort();
+      setMkdirOpen(false);
+      setNewDirName("");
+      setFilterText("");
+      setError("");
+      return;
+    }
+    void loadDirectory();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [open, runnerId, loadDirectory]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (!busy) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, busy, onClose]);
+
+  const filteredEntries = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((entry) => entry.name.toLowerCase().includes(q));
+  }, [entries, filterText]);
+
+  const handleCreateFolder = async () => {
+    if (!currentPath || creatingDir) return;
+    const validationError = validateNewFolderName(newDirName);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+    setCreatingDir(true);
+    setError("");
+    try {
+      const res = await requestWithIdentity<RemoteFsMkdirResponse>(
+        `/runners/${encodeURIComponent(runnerId)}/fs/mkdir`,
+        { path: currentPath, name: newDirName.trim() },
+        15_000,
+      );
+      if (!res.ok) {
+        setError(describeFsCode(res.error, "新建文件夹失败"));
+        return;
+      }
+      setNewDirName("");
+      setMkdirOpen(false);
+      await loadDirectory(res.created_path || currentPath);
+    } catch (err) {
+      setError(remoteError(err));
+    } finally {
+      setCreatingDir(false);
+    }
+  };
+
+  const handleAuthorizeCurrent = async () => {
+    if (!currentPath || selecting) return;
+    setSelecting(true);
+    setError("");
+    try {
+      const res = await requestWithIdentity<RemoteFsSelectResponse>(
+        `/runners/${encodeURIComponent(runnerId)}/fs/select`,
+        { path: currentPath },
+        15_000,
+      );
+      if (!res.ok || !res.workspace_id) {
+        setError(describeFsCode(res.error, "授权工作区目录失败"));
+        return;
+      }
+      onAuthorized({
+        workspaceId: res.workspace_id,
+        label: res.label || res.display_path || displayPath || currentPath,
+        displayPath: res.display_path || displayPath || currentPath,
+      });
+    } catch (err) {
+      setError(remoteError(err));
+    } finally {
+      setSelecting(false);
+    }
+  };
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      className="remote-modal-backdrop remote-fs-backdrop"
+      role="presentation"
+      onClick={(event) => {
+        if (!busy && event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="remote-fs-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="remote-fs-header">
+          <div>
+            <h2 id={titleId} className="remote-fs-title">
+              浏览主机目录
+            </h2>
+            <p className="remote-fs-subtitle">
+              {runnerLabel} · 选择或新建项目目录并授权给 AgentHub
+            </p>
+          </div>
+          <button
+            type="button"
+            className="remote-modal-close"
+            aria-label="关闭目录浏览器"
+            disabled={busy}
+            onClick={() => {
+              if (!busy) onClose();
+            }}
+          >
+            ×
+          </button>
+        </header>
+
+        <form
+          className="remote-fs-pathbar"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (pathInput.trim()) void loadDirectory(pathInput.trim());
+          }}
+        >
+          <input
+            type="text"
+            className="remote-fs-input"
+            value={pathInput}
+            onChange={(event) => setPathInput(event.target.value)}
+            placeholder="输入主机绝对路径跳转…"
+            aria-label="当前主机路径"
+          />
+          <button
+            type="submit"
+            className="remote-fs-btn"
+            disabled={loading || busy || !pathInput.trim()}
+          >
+            前往
+          </button>
+          <button
+            type="button"
+            className="remote-fs-btn"
+            disabled={loading || busy}
+            onClick={() => void loadDirectory(currentPath || undefined)}
+          >
+            刷新
+          </button>
+        </form>
+
+        <div className="remote-fs-quickbar">
+          <div className="remote-fs-nav-pills">
+            {parentPath && (
+              <button
+                type="button"
+                className="remote-fs-pill"
+                disabled={loading || busy}
+                onClick={() => void loadDirectory(parentPath)}
+              >
+                上级目录
+              </button>
+            )}
+            {homePath && (
+              <button
+                type="button"
+                className={`remote-fs-pill ${currentPath === homePath ? "active" : ""}`}
+                disabled={loading || busy}
+                onClick={() => void loadDirectory(homePath)}
+              >
+                主目录
+              </button>
+            )}
+            {roots.map((rootPath) => (
+              <button
+                key={rootPath}
+                type="button"
+                className={`remote-fs-pill ${currentPath === rootPath ? "active" : ""}`}
+                disabled={loading || busy}
+                onClick={() => void loadDirectory(rootPath)}
+              >
+                {rootPath}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="remote-fs-btn"
+            disabled={loading || busy || !currentPath || isRootDir}
+            onClick={() => {
+              setMkdirOpen((prev) => !prev);
+              setError("");
+            }}
+          >
+            {mkdirOpen ? "取消新建" : "新建文件夹"}
+          </button>
+        </div>
+
+        {mkdirOpen && (
+          <form
+            className="remote-fs-mkdir"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreateFolder();
+            }}
+          >
+            <input
+              type="text"
+              className="remote-fs-input"
+              value={newDirName}
+              onChange={(event) => setNewDirName(event.target.value)}
+              placeholder="输入新文件夹名称…"
+              aria-label="新文件夹名称"
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="remote-primary remote-fs-mkdir-submit"
+              disabled={creatingDir || !newDirName.trim()}
+            >
+              {creatingDir ? "创建中…" : "创建并进入"}
+            </button>
+          </form>
+        )}
+
+        {entries.length > 6 && (
+          <div className="remote-fs-filter">
+            <input
+              type="search"
+              className="remote-fs-input"
+              value={filterText}
+              onChange={(event) => setFilterText(event.target.value)}
+              placeholder="筛选当前目录下的子文件夹…"
+              aria-label="筛选子文件夹"
+            />
+          </div>
+        )}
+
+        {error && (
+          <div className="remote-fs-error" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="remote-fs-list" role="listbox" aria-label="子目录列表">
+          {loading && entries.length === 0 ? (
+            <div className="remote-fs-empty">正在读取主机目录…</div>
+          ) : filteredEntries.length === 0 ? (
+            <div className="remote-fs-empty">
+              {entries.length === 0
+                ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
+                : "没有匹配筛选条件的子文件夹。"}
+            </div>
+          ) : (
+            filteredEntries.map((entry) => (
+              <button
+                key={entry.path}
+                type="button"
+                className="remote-fs-item"
+                disabled={busy}
+                onClick={() => void loadDirectory(entry.path)}
+              >
+                <svg
+                  className="remote-fs-folder-icon"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                </svg>
+                <span className="remote-fs-item-name">{entry.name}</span>
+                <svg
+                  className="remote-fs-chevron"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </button>
+            ))
+          )}
+          {hasMore && (
+            <div className="remote-fs-more-note">
+              仅展示前部分目录项，可输入完整路径直接进入深层目录。
+            </div>
+          )}
+        </div>
+
+        <footer className="remote-fs-footer">
+          <div className="remote-fs-current" title={displayPath || currentPath}>
+            <span className="remote-fs-current-label">当前目录：</span>
+            <code>{displayPath || currentPath || "未选择"}</code>
+          </div>
+          <div className="remote-modal-actions">
+            <button
+              type="button"
+              className="remote-modal-cancel"
+              disabled={busy}
+              onClick={onClose}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="remote-primary remote-modal-submit"
+              disabled={busy || loading || !currentPath || isRootDir}
+              onClick={() => void handleAuthorizeCurrent()}
+            >
+              {selecting
+                ? "正在授权…"
+                : isRootDir
+                  ? "请进入具体文件夹"
+                  : "选择此目录"}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>,
+    document.body,
+  );
+}

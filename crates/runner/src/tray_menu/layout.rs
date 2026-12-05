@@ -8,6 +8,7 @@ pub(crate) struct RectI {
     pub bottom: i32,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl RectI {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
@@ -31,10 +32,12 @@ pub(crate) enum TargetOutcome {
     InvokeAction(usize),
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) struct CardLayout {
     pub scale: f32,
     pub view: TrayView,
     pub tab: TrayTab,
+    #[allow(dead_code)]
     pub period: TrayUsagePeriod,
     pub win_w: i32,
     pub win_h: i32,
@@ -60,6 +63,7 @@ pub(crate) struct CardLayout {
     pub footer_exit: RectI,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl CardLayout {
     pub fn compute(
         menu: &Menu,

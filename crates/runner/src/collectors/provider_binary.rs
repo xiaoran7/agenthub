@@ -30,12 +30,12 @@ pub fn discover_antigravity_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("agy"))
 }
 
-/// Discovers candidate Antigravity CLI executables (`agy` preferred, then `antigravity`).
-pub fn antigravity_binary_candidates() -> Vec<crate::agent_binary::BinaryCandidate> {
+/// Collects candidate Antigravity CLI executables without spawning subprocesses.
+pub fn antigravity_candidate_set() -> crate::agent_binary::CandidateSet {
     let mut set = crate::agent_binary::CandidateSet::new();
     if let Some(path) = env::var_os("ANTIGRAVITY_BINARY").filter(|value| !value.is_empty()) {
         set.push_override(path);
-        return set.into_ranked(BINARY_PROBE_TIMEOUT);
+        return set;
     }
 
     if let Some(home) = home_dir() {
@@ -89,6 +89,12 @@ pub fn antigravity_binary_candidates() -> Vec<crate::agent_binary::BinaryCandida
             }
         }
     }
+    set
+}
+
+/// Discovers candidate Antigravity CLI executables (`agy` preferred, then `antigravity`).
+pub fn antigravity_binary_candidates() -> Vec<crate::agent_binary::BinaryCandidate> {
+    let mut set = antigravity_candidate_set();
     if set.is_empty() {
         set.push(
             PathBuf::from("agy"),
@@ -100,6 +106,14 @@ pub fn antigravity_binary_candidates() -> Vec<crate::agent_binary::BinaryCandida
         );
     }
     set.into_ranked(BINARY_PROBE_TIMEOUT)
+}
+
+/// Pure non-spawning check whether any non-GUI Antigravity CLI executable exists.
+pub fn is_antigravity_binary_present() -> bool {
+    antigravity_candidate_set()
+        .candidates()
+        .iter()
+        .any(|c| is_antigravity_cli_available(&c.path))
 }
 
 fn is_electron_antigravity_gui_binary(path: &Path) -> bool {
@@ -153,7 +167,6 @@ pub fn is_antigravity_cli_available(binary: &Path) -> bool {
 pub fn is_antigravity_runtime_available(binary: &Path) -> bool {
     is_antigravity_cli_available(binary)
         || crate::collectors::antigravity::discover_live_antigravity_daemon().is_some()
-        || discover_antigravity_agentapi_binary().is_some()
 }
 
 /// Locates Antigravity Desktop's bundled `agentapi` helper (`~/.gemini/antigravity/bin/agentapi[.bat]`).

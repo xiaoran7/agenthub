@@ -38,8 +38,9 @@ const gatewayDbPath =
 let store: GatewayStore;
 let accounts: AccountStore;
 if (databaseUrl === undefined) {
-  store = new SqliteGatewayStore(gatewayDbPath);
-  accounts = new SqliteAccountStore(gatewayDbPath);
+  const sqliteStore = new SqliteGatewayStore(gatewayDbPath);
+  store = sqliteStore;
+  accounts = new SqliteAccountStore(sqliteStore.database());
 } else {
   const postgresStore = await PostgresGatewayStore.connect(databaseUrl);
   store = postgresStore;

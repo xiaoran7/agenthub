@@ -172,18 +172,14 @@ pub(crate) fn read_magpie_usage_log(
             .filter(|s| !s.is_empty());
         let failed = status >= 400 || err_str.is_some();
 
-        let model = val
-            .served
-            .as_deref()
-            .or(val.model.as_deref())
-            .or(val.req.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_default()
-            .trim_end_matches("[1m]")
-            .trim_end_matches("[1M]")
-            .trim()
-            .to_owned();
+        let model = normalize_usage_model_name(
+            val.served
+                .as_deref()
+                .or(val.model.as_deref())
+                .or(val.req.as_deref())
+                .unwrap_or_default(),
+        )
+        .to_owned();
         if model.is_empty() && !failed {
             continue;
         }
@@ -232,12 +228,7 @@ pub(crate) fn read_magpie_usage_log(
             cost: if failed {
                 0.0
             } else {
-                calc_cost(
-                    &model,
-                    input.saturating_add(cache_read).saturating_add(cache_write),
-                    output,
-                    cache_read,
-                )
+                calc_cost_split(&model, input, output, cache_read, cache_write)
             },
             retried: false,
             recovered: false,

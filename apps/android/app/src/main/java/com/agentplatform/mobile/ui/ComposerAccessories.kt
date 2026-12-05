@@ -192,12 +192,14 @@ fun AttachmentChips(
                         style = OrcaType.mono,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "移除",
                         style = OrcaType.mono,
                         color = OrcaColors.accentRed,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

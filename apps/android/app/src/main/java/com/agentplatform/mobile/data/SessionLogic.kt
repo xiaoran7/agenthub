@@ -37,6 +37,7 @@ import java.util.UUID
  */
 class EventWindow(private val capacity: Int = 1_200) {
     private val events = ArrayDeque<RemoteEvent>()
+    internal var replayEpoch: String? = null
 
     /** Highest cursor this window has consumed. */
     var cursor: Long = 0L
@@ -79,6 +80,7 @@ class EventWindow(private val capacity: Int = 1_200) {
     fun clear() {
         events.clear()
         cursor = 0L
+        replayEpoch = null
     }
 
     /**
@@ -249,6 +251,15 @@ class CommandLedger(private val maxEntries: Int = MAX_ENTRIES) {
         keys.remove(hash)
     }
 
+    @Synchronized
+    fun forgetClientCmdId(clientCmdId: String) {
+        if (clientCmdId.isBlank()) return
+        val iter = keys.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value == clientCmdId) iter.remove()
+        }
+    }
+
     /** The Gateway accepted (or rejected) it, so the key has served its purpose. */
     @Synchronized
     fun forget(scope: String, action: String, payload: String) {
@@ -411,7 +422,8 @@ data class SessionPhase(
                 }
             val hint =
                 when {
-                    !connected -> "电脑离线或控制已断开，点上方重新连接后可发送。"
+                    !hostOnline -> "电脑当前离线，恢复连线后可继续发送。"
+                    !controlConnected -> "会话待续接，恢复连接后可继续发送。"
                     waiting -> "处理上方请求，或先输入下一条加入待发队列…"
                     state.busy -> "Agent 执行中，输入指令点“排队”加入待发…"
                     else -> "输入指令，或点上方常用指令…"
@@ -426,9 +438,3 @@ data class SessionPhase(
         }
     }
 }
-
-internal data class QueuedPromptDraft(
-    val text: String,
-    val attachments: List<RemoteAttachment> = emptyList(),
-    val count: Int = 1,
-)

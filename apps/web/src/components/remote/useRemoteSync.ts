@@ -1,21 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  AgentPlugin,
-  RemotePluginsResponse,
-} from "@agent-pulse/contracts";
+import { useEffect, useRef, useState } from "react";
 import type { AccountView } from "../../lib/account";
 import type { PanelConfig } from "../../lib/config";
-import { parseNotificationPresentedAt } from "../../lib/notifications";
 import {
   isTransientRemoteError,
   isTransientRemoteMessage,
   remoteError,
-  type DiscoveryCandidate,
   type RemoteCommandRecord,
   type RemoteEvent,
   type RemoteRequest,
-  type RemoteRunner,
-  type RemoteRunnerHelloResponse,
   type RemoteSession,
   type RemoteSessionDetail,
   type RemoteSnapshot,
@@ -33,15 +25,10 @@ import {
   type RemoteEventsBatchResponse,
 } from "../../lib/remote-sse-sync";
 import {
-  RunnerHelloSyncController,
-  mergeRunnerHelloEntries,
-  type RunnerHelloEntry,
-} from "../../lib/runner-hello-sync";
-import {
   followContentStream,
   streamBatchAffectsSnapshot,
 } from "../../lib/stream";
-import { parseSessionRef, type SessionRef } from "../../lib/types";
+import { useRemoteAuxiliarySync } from "./useRemoteAuxiliarySync";
 
 const EMPTY_SNAPSHOT: RemoteSnapshot = { cursor: 0, runners: [], sessions: [] };
 const EMPTY_EVENTS: RemoteEvent[] = [];
@@ -86,12 +73,17 @@ export function useRemoteSync({
   >({ byKey: {}, order: [] });
   const commandsBySession = commandsState.byKey;
   const sessionCursorRef = useRef<
-    Map<string, { cursor: number; lastPolledGlobalCursor: number }>
+    Map<
+      string,
+      {
+        cursor: number;
+        lastPolledGlobalCursor: number;
+        replayEpoch: string | undefined;
+      }
+    >
   >(new Map());
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const pendingPushSessionRef = useRef<SessionRef | null>(null);
-  const prevSelectedForPushRef = useRef(selected);
 
   const [error, setError] = useState("");
   const errorRef = useRef(error);
@@ -99,17 +91,7 @@ export function useRemoteSync({
 
   const [loading, setLoading] = useState(true);
   const [sessionLoading, setSessionLoading] = useState(false);
-  const [notificationPresentedAt, setNotificationPresentedAt] = useState<
-    number | undefined
-  >(undefined);
-
-  const [helloEntries, setHelloEntries] = useState<
-    Record<string, RunnerHelloEntry>
-  >({});
-  const helloSyncRef = useRef<RunnerHelloSyncController | null>(null);
-
-  const [pluginsResponse, setPluginsResponse] =
-    useState<RemotePluginsResponse | null>(null);
+  const [sessionSeeded, setSessionSeeded] = useState(false);
 
   const refresh = useRef(() => {});
   const refreshSessionDetail = useRef(() => {});
@@ -142,13 +124,6 @@ export function useRemoteSync({
   }, [eventsBySession]);
 
   useEffect(() => {
-    if (prevSelectedForPushRef.current !== selected) {
-      prevSelectedForPushRef.current = selected;
-      pendingPushSessionRef.current = null;
-    }
-  }, [selected]);
-
-  useEffect(() => {
     if (!error || !isTransientRemoteMessage(error)) return;
     const timer = setTimeout(() => {
       setError((current) => (isTransientRemoteMessage(current) ? "" : current));
@@ -156,181 +131,20 @@ export function useRemoteSync({
     return () => clearTimeout(timer);
   }, [error]);
 
-  const runners = useMemo<RemoteRunner[]>(
-    () => mergeRunnerHelloEntries(snapshot.runners, helloEntries),
-    [snapshot.runners, helloEntries],
-  );
-
-  useEffect(() => {
-    setHelloEntries({});
-    const controller = new RunnerHelloSyncController({
-      fetcher: (id, signal) =>
-        requestWithIdentity<RemoteRunnerHelloResponse>(
-          `/runners/${encodeURIComponent(id)}/hello`,
-          undefined,
-          25000,
-          undefined,
-          signal,
-        ),
-      onChange: setHelloEntries,
-      ttlMs: SNAPSHOT_FALLBACK_MS,
-    });
-    helloSyncRef.current = controller;
-    return () => {
-      controller.dispose();
-      if (helloSyncRef.current === controller) {
-        helloSyncRef.current = null;
-      }
-    };
-  }, [requestWithIdentity]);
-
-  useEffect(() => {
-    const targets = snapshot.runners
-      .filter((runner) => !runner.revoked)
-      .map((runner) => ({
-        runnerId: runner.runner_id,
-        hasThinHello: runner.hello !== null,
-        hostGeneration: runner.hello?.host_generation ?? null,
-      }));
-    helloSyncRef.current?.sync(targets);
-  }, [snapshot.runners, requestWithIdentity]);
-
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        refresh.current();
-        refreshSessionDetail.current();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
-    const onMessage = (event: MessageEvent) => {
-      const presentedAt = parseNotificationPresentedAt(event.data);
-      if (presentedAt !== undefined) setNotificationPresentedAt(presentedAt);
-      if (
-        event.data &&
-        typeof event.data === "object" &&
-        event.data.type === "select-session"
-      ) {
-        const rawSession = event.data.session;
-        if (typeof rawSession === "string") {
-          pendingPushSessionRef.current = null;
-          setSelected(rawSession);
-        } else {
-          const parsed = parseSessionRef(rawSession);
-          if (parsed) {
-            const found = snapshotRef.current.sessions.find(
-              (s) =>
-                s.runner_id === parsed.device_id &&
-                s.binding.provider_session_id === parsed.agent_session_id,
-            );
-            if (found) {
-              pendingPushSessionRef.current = null;
-              setSelected(`${found.runner_id}/${found.binding.hub_session_id}`);
-            } else {
-              pendingPushSessionRef.current = parsed;
-            }
-          }
-        }
-      }
-    };
-    navigator.serviceWorker.addEventListener("message", onMessage);
-    navigator.serviceWorker.controller?.postMessage({
-      type: "consume-pending-session",
-    });
-    void navigator.serviceWorker.ready
-      .then((reg) =>
-        reg.active?.postMessage({ type: "consume-pending-session" }),
-      )
-      .catch(() => undefined);
-    return () =>
-      navigator.serviceWorker.removeEventListener("message", onMessage);
-  }, [setSelected]);
-
-  useEffect(() => {
-    const pending = pendingPushSessionRef.current;
-    if (!pending) return;
-    const found = snapshot.sessions.find(
-      (s) =>
-        s.runner_id === pending.device_id &&
-        s.binding.provider_session_id === pending.agent_session_id,
-    );
-    if (found) {
-      pendingPushSessionRef.current = null;
-      setSelected(`${found.runner_id}/${found.binding.hub_session_id}`);
-    }
-  }, [snapshot.sessions, setSelected]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadPlugins = () => {
-      requestWithIdentity<RemotePluginsResponse>("/plugins")
-        .then((res) => {
-          if (!cancelled && res && Array.isArray(res.plugins)) {
-            setPluginsResponse(res);
-          }
-        })
-        .catch(() => {});
-    };
-    loadPlugins();
-    const unfollowPlugins = followContentStream({
-      gatewayBase: panelConfig?.gatewayBase ?? "",
-      event: "plugins",
-      onChange: () => {
-        if (!cancelled) loadPlugins();
-      },
-    });
-    return () => {
-      cancelled = true;
-      unfollowPlugins();
-    };
-  }, [requestWithIdentity, settingsOpen, panelConfig?.gatewayBase]);
-
-  const plugins = useMemo(() => {
-    if (!pluginsResponse) return [];
-    if (launchRunner && Array.isArray(pluginsResponse.runners)) {
-      const snap = pluginsResponse.runners.find(
-        (r) => r.runner === launchRunner,
-      );
-      if (snap) return snap.plugins;
-      if (pluginsResponse.runners.length > 0) return [];
-    }
-    return pluginsResponse.plugins;
-  }, [pluginsResponse, launchRunner]);
-
-  const allKnownPlugins = useMemo(() => {
-    if (!pluginsResponse) return [];
-    const merged = new Map<string, AgentPlugin>();
-    for (const r of pluginsResponse.runners ?? []) {
-      for (const p of r.plugins) {
-        if (!merged.has(p.id)) merged.set(p.id, p);
-      }
-    }
-    for (const p of pluginsResponse.plugins) {
-      if (!merged.has(p.id)) merged.set(p.id, p);
-    }
-    return [...merged.values()];
-  }, [pluginsResponse]);
-
-  const discovered = useMemo(() => {
-    const candidates = new Map<string, DiscoveryCandidate>();
-    for (const r of runners) {
-      if (r.revoked) continue;
-      for (const candidate of r.hello?.discovery?.candidates ?? [])
-        candidates.set(
-          `${r.runner_id}/${candidate.provider_session_id}`,
-          candidate,
-        );
-    }
-    return candidates;
-  }, [runners]);
+  const aux = useRemoteAuxiliarySync({
+    snapshot,
+    snapshotRef,
+    setSnapshot,
+    requestWithIdentity,
+    selected,
+    setSelected,
+    panelConfig,
+    settingsOpen,
+    launchRunner,
+    refresh,
+    refreshSessionDetail,
+    helloTtlMs: SNAPSHOT_FALLBACK_MS,
+  });
 
   useEffect(() => {
     let stopped = false;
@@ -405,11 +219,21 @@ export function useRemoteSync({
         }
       },
     });
+    const unfollowPresence = followContentStream({
+      gatewayBase: panelConfig?.gatewayBase ?? "",
+      event: "presence",
+      onChange: (frames) => {
+        if (frames && frames.length > 0) {
+          void poll();
+        }
+      },
+    });
     return () => {
       stopped = true;
       abortController.abort();
       clearTimeout(timer);
       unfollow();
+      unfollowPresence();
     };
   }, [
     requestWithIdentity,
@@ -420,6 +244,7 @@ export function useRemoteSync({
   ]);
 
   useEffect(() => {
+    setSessionSeeded(false);
     if (!selected) {
       setSessionLoading(false);
       return;
@@ -455,6 +280,7 @@ export function useRemoteSync({
       accumulated.length > 0 ? accumulated[accumulated.length - 1]!.cursor : 0,
     );
     let lastPolledGlobalCursor = existingMeta?.lastPolledGlobalCursor ?? -1;
+    let replayEpoch = existingMeta?.replayEpoch;
     let timer: ReturnType<typeof setTimeout>;
     const applyBindingUpdate = (resolvedBinding: RemoteSession["binding"]) => {
       setSnapshot((prev) => {
@@ -498,7 +324,8 @@ export function useRemoteSync({
         let resetCleared = false;
         if (
           lastPolledGlobalCursor >= 0 &&
-          detail.cursor < lastPolledGlobalCursor
+          (detail.cursor < lastPolledGlobalCursor ||
+            detail.replay_epoch !== replayEpoch)
         ) {
           liveBatcher.cancel();
           accumulated = [];
@@ -508,6 +335,10 @@ export function useRemoteSync({
           resetCleared = true;
         }
         if (detail.cursor > lastPolledGlobalCursor || sseCursor > httpCursor) {
+          const epochQuery =
+            detail.replay_epoch === undefined
+              ? ""
+              : `&epoch=${encodeURIComponent(detail.replay_epoch)}`;
           const startCursor =
             lastPolledGlobalCursor === -1 && httpCursor === 0 && detail.resume
               ? computeResumeStartCursor(detail.resume)
@@ -515,7 +346,7 @@ export function useRemoteSync({
           const result = await fetchSessionEventsSince({
             requestPage: (after) =>
               requestWithIdentity<RemoteEventsBatchResponse>(
-                `/events?runner=${encodeURIComponent(runnerId)}&hub=${encodeURIComponent(hub)}&after=${after}`,
+                `/events?runner=${encodeURIComponent(runnerId)}&hub=${encodeURIComponent(hub)}&after=${after}${epochQuery}`,
                 undefined,
                 25000,
                 undefined,
@@ -548,12 +379,15 @@ export function useRemoteSync({
           sessionCursorRef.current.set(sKey, {
             cursor: httpCursor,
             lastPolledGlobalCursor,
+            replayEpoch: detail.replay_epoch,
           });
         } else if (resetCleared) {
           setEventsForSession(sKey, accumulated);
           sessionCursorRef.current.delete(sKey);
         }
+        replayEpoch = detail.replay_epoch;
         seeded = true;
+        setSessionSeeded(true);
         setCommandsForSession(sKey, detail.commands);
         setSessionLoading(false);
         if (isTransientRemoteMessage(errorRef.current)) {
@@ -565,7 +399,15 @@ export function useRemoteSync({
           !stopped &&
           !(err instanceof Error && err.message === "request_aborted")
         ) {
-          if (
+          if (err instanceof Error && err.message === "cursor_epoch_changed") {
+            lastPolledGlobalCursor = -1;
+            httpCursor = 0;
+            sseCursor = 0;
+            liveBatcher.cancel();
+            accumulated = [];
+            setEventsForSession(sKey, accumulated);
+            sessionCursorRef.current.delete(sKey);
+          } else if (
             typeof document !== "undefined" &&
             document.hidden &&
             isTransientRemoteError(err)
@@ -607,6 +449,11 @@ export function useRemoteSync({
       gatewayBase: panelConfig?.gatewayBase ?? "",
       event: "remote",
       onChange: (frames) => {
+        if (!frames || frames.length === 0) {
+          clearTimeout(timer);
+          void poll();
+          return;
+        }
         const parsed = parseDirectSseBatch(frames, runnerId, hub);
         if (!parsed.relevant) return;
         if (seeded && parsed.events.length > 0) {
@@ -635,18 +482,20 @@ export function useRemoteSync({
 
   return {
     snapshot,
-    runners,
-    helloEntries,
+    runners: aux.runners,
+    helloEntries: aux.helloEntries,
     events,
     commands,
     loading,
     sessionLoading,
+    sessionSeeded,
+    authorizeWorkspaceLocally: aux.authorizeWorkspaceLocally,
     error,
     setError,
-    notificationPresentedAt,
-    plugins,
-    allKnownPlugins,
-    discovered,
+    notificationPresentedAt: aux.notificationPresentedAt,
+    plugins: aux.plugins,
+    allKnownPlugins: aux.allKnownPlugins,
+    discovered: aux.discovered,
     refresh,
     refreshSessionDetail,
   };

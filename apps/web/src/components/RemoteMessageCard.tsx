@@ -5,6 +5,7 @@ import {
   readableRemoteText,
   type ConversationItem,
 } from "../lib/remote";
+import { splitThinkingContent } from "../lib/thinking-content";
 import { MarkdownView } from "./MarkdownView";
 import { ThinkingAccordion } from "./ThinkingAccordion";
 
@@ -59,70 +60,16 @@ export function CopyIcon({
   );
 }
 
-const FENCED_CODE_SEGMENT_RE =
-  /(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2[ \t]*(?=\n|$)|$)/g;
-const THINKING_BLOCK_GLOBAL_RE = /<(thinking|thought)>([\s\S]*?)(?:<\/\1>|$)/gi;
-
-/**
- * Extracts <thinking> or <thought> blocks outside fenced Markdown code blocks
- * for CDS ThinkingAccordion, supporting multiple blocks across a turn.
- */
-export function splitThinkingContent(
-  content: string,
-  isStreaming = false,
-): {
-  thinking: string | null;
-  cleanText: string;
-  isThinkingLive: boolean;
-} {
-  const collected: string[] = [];
-  let isThinkingLive = false;
-  let cleanBuffer = "";
-  let cursor = 0;
-
-  const extractProse = (prose: string) => {
-    THINKING_BLOCK_GLOBAL_RE.lastIndex = 0;
-    let lastPos = 0;
-    let match: RegExpExecArray | null;
-    while ((match = THINKING_BLOCK_GLOBAL_RE.exec(prose)) !== null) {
-      cleanBuffer += prose.slice(lastPos, match.index);
-      const inner = (match[2] ?? "").trim();
-      if (inner) collected.push(inner);
-      const full = match[0];
-      const tag = (match[1] ?? "thinking").toLowerCase();
-      if (isStreaming && !new RegExp(`</${tag}>\\s*$`, "i").test(full)) {
-        isThinkingLive = true;
-      }
-      lastPos = match.index + full.length;
-    }
-    cleanBuffer += prose.slice(lastPos);
-  };
-
-  FENCED_CODE_SEGMENT_RE.lastIndex = 0;
-  let fenceMatch: RegExpExecArray | null;
-  while ((fenceMatch = FENCED_CODE_SEGMENT_RE.exec(content)) !== null) {
-    extractProse(content.slice(cursor, fenceMatch.index));
-    cleanBuffer += fenceMatch[0];
-    cursor = fenceMatch.index + fenceMatch[0].length;
-  }
-  extractProse(content.slice(cursor));
-
-  const thinking = collected.length > 0 ? collected.join("\n\n") : null;
-  return {
-    thinking,
-    cleanText: cleanBuffer.trim(),
-    isThinkingLive,
-  };
-}
-
 export interface RemoteMessageCardProps {
   item: ConversationItem;
+  answerText?: string | undefined;
   isStreamingThis: boolean;
   providerName?: string | undefined;
 }
 
 export const RemoteMessageCard = memo(function RemoteMessageCard({
   item,
+  answerText,
   isStreamingThis,
   providerName,
 }: RemoteMessageCardProps) {
@@ -139,10 +86,11 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
     };
   }, []);
 
-  if (isRedactedPathOnly(item.text)) {
+  const text = answerText ?? item.text;
+  if (isRedactedPathOnly(text)) {
     return null;
   }
-  const rawText = readableRemoteText(item.text);
+  const rawText = readableRemoteText(text);
   const { thinking, cleanText, isThinkingLive } =
     item.kind === "assistant"
       ? splitThinkingContent(rawText, isStreamingThis)

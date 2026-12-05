@@ -25,6 +25,7 @@ interface PluginSettingsSectionProps {
   identity: GatewayIdentity;
   devices: DeviceRecord[] | undefined;
   onEnsureDevices: () => void;
+  preferredRunnerId?: string | undefined;
 }
 
 const CAP_LABELS: ReadonlyArray<
@@ -49,6 +50,7 @@ export function PluginSettingsSection({
   identity,
   devices,
   onEnsureDevices,
+  preferredRunnerId,
 }: PluginSettingsSectionProps) {
   const [response, setResponse] = useState<RemotePluginsResponse | undefined>(
     undefined,
@@ -110,11 +112,15 @@ export function PluginSettingsSection({
   );
 
   useEffect(() => {
+    if (preferredRunnerId && runnerIds.includes(preferredRunnerId)) {
+      setSelectedRunner(preferredRunnerId);
+      return;
+    }
     if (!selectedRunner && runnerIds.length > 0) {
       const online = activeDevices.find((d) => d.online);
       setSelectedRunner(online?.device_id ?? runnerIds[0]!);
     }
-  }, [selectedRunner, runnerIds, activeDevices]);
+  }, [preferredRunnerId, selectedRunner, runnerIds, activeDevices]);
 
   const currentRunnerSnap = response?.runners.find(
     (r) => r.runner === selectedRunner,
@@ -293,14 +299,19 @@ export function PluginSettingsSection({
         </p>
       )}
 
-      {loading && response === undefined && (
+      {selectedRunner && loading && response === undefined && (
         <p className="settings-hint">正在读取 Runner 插件状态…</p>
       )}
 
       <span className="settings-subheading">
         已安装插件 ({installedPlugins.length})
       </span>
-      {installedPlugins.length === 0 ? (
+      {!selectedRunner ? (
+        <p className="settings-hint">
+          绑定在线 Runner 后，即可在此查看并管理外部 ACP 插件。
+        </p>
+      ) : loading && response === undefined ? null : installedPlugins.length ===
+        0 ? (
         <p className="settings-hint">
           当前 Runner 尚未安装外部 ACP 插件；可点击"刷新目录"从下方列表安装。
         </p>

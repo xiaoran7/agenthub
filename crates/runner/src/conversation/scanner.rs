@@ -113,11 +113,11 @@ pub(crate) fn collect_provider_transcripts(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
-            let name = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default();
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if path.is_file() && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
             let parent_matches = path
                 .ancestors()
                 .any(|part| part.file_name().and_then(|value| value.to_str()) == Some(session_id));

@@ -1,3 +1,4 @@
+import { isInsideMarkdownFence } from "./markdown-blocks";
 import type {
   ConversationItem,
   RemoteCommandRecord,
@@ -6,6 +7,7 @@ import type {
 import {
   extractEventTurnId,
   foldEventsInto,
+  markFoldDirty,
   mutableItem,
   type ConversationFold,
 } from "./remote-transcript-events";
@@ -34,7 +36,16 @@ function stableConversationItem(
 interface TranscriptCache {
   fold: ConversationFold;
   items: Map<string, ConversationItem>;
+  result: ConversationItem[];
+  resultIndexByFoldIndex: number[];
+  turnActive: boolean;
 }
+
+const commandArrayKeyCache = new WeakMap<
+  RemoteCommandRecord[],
+  { len: number; key: string }
+>();
+const receiptJsonCache = new WeakMap<object, string>();
 
 const transcriptCaches = new Map<string, TranscriptCache>();
 const MAX_TRANSCRIPT_CACHES = 4;
@@ -51,6 +62,43 @@ function cacheTranscript(scope: string, cache: TranscriptCache): void {
   }
 }
 
+const MEMORY_CITATION_OPEN = "<oai-mem-citation>";
+const MEMORY_CITATION_CLOSE = "</oai-mem-citation>";
+const CITATION_ENTRIES_OPEN = "<citation_entries>";
+const MEMORY_CITATION_BODY =
+  /^<citation_entries>[\s\S]*?<\/citation_entries>\s*<rollout_ids>[\s\S]*?<\/rollout_ids>\s*<\/oai-mem-citation>$/u;
+
+function visibleAssistantText(text: string, streaming: boolean): string {
+  if (!text.includes("<")) return text;
+  const trimmed = text.trimEnd();
+  const start = trimmed.lastIndexOf(MEMORY_CITATION_OPEN);
+  if (start === 0 || (start > 0 && trimmed[start - 1] === "\n")) {
+    const body = trimmed.slice(start + MEMORY_CITATION_OPEN.length).trimStart();
+    const incomplete =
+      !body.includes(MEMORY_CITATION_CLOSE) &&
+      (body.startsWith(CITATION_ENTRIES_OPEN) ||
+        (streaming && CITATION_ENTRIES_OPEN.startsWith(body)));
+    if (
+      (MEMORY_CITATION_BODY.test(body) || incomplete) &&
+      !isInsideMarkdownFence(trimmed.slice(0, start))
+    ) {
+      return trimmed.slice(0, start).trimEnd();
+    }
+  }
+  if (streaming) {
+    const lineStart = trimmed.lastIndexOf("\n") + 1;
+    const lastLine = trimmed.slice(lineStart);
+    if (
+      lastLine.length > 0 &&
+      MEMORY_CITATION_OPEN.startsWith(lastLine) &&
+      !isInsideMarkdownFence(trimmed.slice(0, lineStart))
+    ) {
+      return trimmed.slice(0, lineStart).trimEnd();
+    }
+  }
+  return text;
+}
+
 export function conversationItems(
   events: RemoteEvent[],
   commands: RemoteCommandRecord[],
@@ -60,33 +108,134 @@ export function conversationItems(
   const cached = transcriptCaches.get(scope);
   const previous = cached?.fold ?? null;
   const commandsKey = commandKey(commands);
-  const fold =
+  const canContinue =
     resumableFold(previous, events, scope, commandsKey) &&
-    previous!.activeTurnId === activeTurnId
-      ? continueFold(previous!, events, commandsKey, commands)
-      : buildConversationItems(
-          events,
-          commands,
-          scope,
-          commandsKey,
-          activeTurnId,
-        );
+    previous!.activeTurnId === activeTurnId;
+  const prevFoldLen = previous?.items.length ?? 0;
+  const fold = canContinue
+    ? continueFold(previous!, events, commandsKey, commands)
+    : buildConversationItems(
+        events,
+        commands,
+        scope,
+        commandsKey,
+        activeTurnId,
+      );
+  const turnActive = (fold.currentTurnId ?? activeTurnId) !== null;
+
+  // Incremental output fast path: reuse the immutable prefix of already-stabilized
+  // conversation items and only recompute items from `dirtyStart` onward.
+  if (
+    canContinue &&
+    cached !== undefined &&
+    cached.turnActive === turnActive &&
+    fold.dirtyFrom !== undefined &&
+    fold.dirtyFrom > 0 &&
+    prevFoldLen > 0
+  ) {
+    // If the previous tail item is no longer the last item, recompute it too in
+    // case its streaming-tail visibility changed.
+    const safePrefixEnd =
+      fold.items.length === prevFoldLen
+        ? Math.min(fold.dirtyFrom, prevFoldLen)
+        : Math.min(fold.dirtyFrom, prevFoldLen - 1);
+    if (safePrefixEnd > 0) {
+      const prevResCount = cached.resultIndexByFoldIndex[safePrefixEnd]!;
+      const result = cached.result.slice(0, prevResCount);
+      const resultIndexByFoldIndex = cached.resultIndexByFoldIndex.slice(
+        0,
+        safePrefixEnd + 1,
+      );
+      const itemMap = cached.items;
+      for (let index = safePrefixEnd; index < fold.items.length; index++) {
+        const item = fold.items[index]!;
+        fold.frozen.add(item);
+        const text =
+          item.kind === "assistant"
+            ? visibleAssistantText(
+                item.text,
+                turnActive && index === fold.items.length - 1,
+              )
+            : item.text;
+        if (text !== item.text && !text.trim()) {
+          resultIndexByFoldIndex.push(result.length);
+          continue;
+        }
+        const visible = text === item.text ? item : { ...item, text };
+        const stable = stableConversationItem(itemMap, visible);
+        itemMap.set(stable.id, stable);
+        result.push(stable);
+        resultIndexByFoldIndex.push(result.length);
+      }
+      cacheTranscript(scope, {
+        fold,
+        items: itemMap,
+        result,
+        resultIndexByFoldIndex,
+        turnActive,
+      });
+      return result;
+    }
+  }
+
   const nextCache = new Map<string, ConversationItem>();
-  const result = fold.items.map((item) => {
-    const stable = stableConversationItem(cached?.items, item);
-    fold.frozen.add(stable);
+  const result: ConversationItem[] = [];
+  const resultIndexByFoldIndex: number[] = new Array(fold.items.length + 1);
+  resultIndexByFoldIndex[0] = 0;
+  for (let index = 0; index < fold.items.length; index++) {
+    const item = fold.items[index]!;
+    // Keep the original text in the fold so the next delta continues the same message.
+    fold.frozen.add(item);
+    const text =
+      item.kind === "assistant"
+        ? visibleAssistantText(
+            item.text,
+            turnActive && index === fold.items.length - 1,
+          )
+        : item.text;
+    if (text !== item.text && !text.trim()) {
+      resultIndexByFoldIndex[index + 1] = result.length;
+      continue;
+    }
+    const visible = text === item.text ? item : { ...item, text };
+    const stable = stableConversationItem(cached?.items, visible);
     nextCache.set(stable.id, stable);
-    return stable;
+    result.push(stable);
+    resultIndexByFoldIndex[index + 1] = result.length;
+  }
+  cacheTranscript(scope, {
+    fold,
+    items: nextCache,
+    result,
+    resultIndexByFoldIndex,
+    turnActive,
   });
-  cacheTranscript(scope, { fold, items: nextCache });
   return result;
 }
 
+function serializeReceiptCached(receipt: unknown): string {
+  if (!receipt) return "";
+  if (typeof receipt === "object") {
+    let cached = receiptJsonCache.get(receipt);
+    if (cached === undefined) {
+      cached = JSON.stringify(receipt);
+      receiptJsonCache.set(receipt, cached);
+    }
+    return cached;
+  }
+  return JSON.stringify(receipt);
+}
+
 function commandKey(commands: RemoteCommandRecord[]): string {
+  const cached = commandArrayKeyCache.get(commands);
+  if (cached !== undefined && cached.len === commands.length) {
+    return cached.key;
+  }
   let key = "";
   for (const record of commands) {
-    key += `${record.command.client_cmd_id}:${record.receipt ? JSON.stringify(record.receipt) : ""}\u0000`;
+    key += `${record.command.client_cmd_id}:${serializeReceiptCached(record.receipt)}\u0000`;
   }
+  commandArrayKeyCache.set(commands, { len: commands.length, key });
   return key;
 }
 
@@ -159,13 +308,15 @@ function resumableFold(
     previous !== null &&
     previous.scope === scope &&
     previous.commandsKey === commandsKey &&
-    lastHistoryIndexIn(events, previous.historyIndex + 1) === -1 &&
-    previous.history !== undefined &&
-    previous.history ===
-      events[previous.historyIndex]?.payload.event?.raw?.params?.items &&
+    previous.events.length > 0 &&
     previous.events.length <= events.length &&
     events.length - previous.events.length <= INCREMENTAL_EVENT_LIMIT &&
-    previous.events.length > 0 &&
+    lastHistoryIndexIn(events, previous.events.length) === -1 &&
+    (previous.historyIndex === -1
+      ? previous.history === undefined
+      : previous.history !== undefined &&
+        previous.history ===
+          events[previous.historyIndex]?.payload.event?.raw?.params?.items) &&
     eventsArePrefixOf(previous.events, events)
   );
 }
@@ -194,10 +345,14 @@ function continueFold(
     trailingPromptIds: [],
     historyIndex: previous.historyIndex,
     history: previous.history,
+    dirtyFrom: previous.items.length,
   };
   for (const id of previous.trailingPromptIds) {
     const position = fold.items.findIndex((item) => item.id === id);
-    if (position >= 0) fold.items.splice(position, 1);
+    if (position >= 0) {
+      markFoldDirty(fold, position);
+      fold.items.splice(position, 1);
+    }
     fold.byId.delete(id);
   }
   void mutableItem;
@@ -362,9 +517,54 @@ function appendUnansweredPrompts(
   commands: RemoteCommandRecord[],
 ): void {
   fold.trailingPromptIds = [];
-  for (const command of commands) {
+  if (commands.length === 0) return;
+  let hasAwaiting = false;
+  for (let i = 0; i < commands.length; i++) {
+    const cmd = commands[i]!;
     if (
-      command.command.command.action === "send_prompt" &&
+      isCommandAwaitingTurnStart(cmd, fold.activeTurnId, fold.seenTurnIds) &&
+      !fold.renderedPromptCmdIds.has(cmd.command.client_cmd_id)
+    ) {
+      hasAwaiting = true;
+      break;
+    }
+  }
+  if (!hasAwaiting) return;
+  const unclaimedLiveUsers = new Map<string, number>();
+  for (const item of fold.items) {
+    if (
+      item.kind === "user" &&
+      fold.byId.has(item.id) &&
+      !fold.renderedPromptCmdIds.has(item.id)
+    ) {
+      const key = item.text.trim();
+      if (key)
+        unclaimedLiveUsers.set(key, (unclaimedLiveUsers.get(key) ?? 0) + 1);
+    }
+  }
+  for (const command of commands) {
+    if (command.command.command.action !== "send_prompt") continue;
+    const receipt = command.receipt;
+    const acceptedTurnId =
+      receipt?.status === "accepted" ? receipt.result?.turn?.id : undefined;
+    if (
+      acceptedTurnId !== undefined &&
+      fold.seenTurnIds.has(acceptedTurnId) &&
+      !fold.renderedPromptCmdIds.has(command.command.client_cmd_id)
+    ) {
+      const attNames =
+        command.command.command.attachments
+          ?.map((a) => `[附件: ${a.name}]`)
+          .join(" ") ?? "";
+      const fullText = [attNames, command.command.command.text]
+        .filter((part) => part && part.trim().length > 0)
+        .join("\n")
+        .trim();
+      const cur = unclaimedLiveUsers.get(fullText) ?? 0;
+      if (cur > 0) unclaimedLiveUsers.set(fullText, cur - 1);
+      continue;
+    }
+    if (
       isCommandAwaitingTurnStart(
         command,
         fold.activeTurnId,
@@ -380,6 +580,12 @@ function appendUnansweredPrompts(
         .filter((part) => part && part.trim().length > 0)
         .join("\n");
       if (fullText) {
+        const key = fullText.trim();
+        const liveMatches = unclaimedLiveUsers.get(key) ?? 0;
+        if (liveMatches > 0) {
+          unclaimedLiveUsers.set(key, liveMatches - 1);
+          continue;
+        }
         const id = command.command.client_cmd_id;
         fold.items.push({ id, kind: "user", text: fullText });
         fold.trailingPromptIds.push(id);

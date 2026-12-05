@@ -4,11 +4,13 @@ import type {
 } from "@agent-pulse/contracts/remote";
 import { isRedactedPathOnly } from "./remote-client";
 import type {
+  ConversationActivityEntry,
   ConversationGroup,
   ConversationItem,
   RemoteEvent,
   TurnFailure,
 } from "./remote-types";
+import { splitLeadingThinkingContent } from "./thinking-content";
 
 export * from "./remote-types";
 export * from "./remote-client";
@@ -136,23 +138,51 @@ export function groupConversationItems(
   items: ConversationItem[],
 ): ConversationGroup[] {
   const groups: ConversationGroup[] = [];
-  let tools: ConversationItem[] = [];
+  let entries: ConversationActivityEntry[] = [];
+  let activityTurnId: string | undefined;
   const flush = () => {
-    if (tools.length === 1) groups.push({ type: "single", item: tools[0]! });
-    else if (tools.length > 1) {
-      groups.push({ type: "tool_group", items: tools });
+    const first = entries[0];
+    if (!first) return;
+    if (entries.length === 1 && first.type === "tool") {
+      groups.push({ type: "single", item: first.item });
+    } else {
+      groups.push({ type: "activity_group", entries });
     }
-    tools = [];
+    entries = [];
+    activityTurnId = undefined;
+  };
+  const append = (entry: ConversationActivityEntry, turnId?: string) => {
+    if (turnId && activityTurnId && turnId !== activityTurnId) flush();
+    entries.push(entry);
+    activityTurnId ??= turnId;
   };
   for (const item of items) {
-    if (item.kind !== "tool" && isRedactedPathOnly(item.text)) {
+    if (item.kind === "tool") {
+      append({ type: "tool", item }, item.turnId);
       continue;
     }
-    if (item.kind === "tool") tools.push(item);
-    else {
+    if (isRedactedPathOnly(item.text)) continue;
+    const thought =
+      item.kind === "assistant" ? splitLeadingThinkingContent(item.text) : null;
+    if (thought) {
+      append(
+        {
+          type: "thinking",
+          id: item.id,
+          text: thought.thinking,
+          unclosed: thought.unclosed,
+        },
+        item.turnId,
+      );
+      if (!thought.answerText || isRedactedPathOnly(thought.answerText)) {
+        continue;
+      }
       flush();
-      groups.push({ type: "single", item });
+      groups.push({ type: "single", item, answerText: thought.answerText });
+      continue;
     }
+    flush();
+    groups.push({ type: "single", item });
   }
   flush();
   return groups;

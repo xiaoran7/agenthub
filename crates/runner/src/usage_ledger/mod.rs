@@ -46,6 +46,9 @@ pub use types::*;
 pub mod cache;
 pub use cache::*;
 
+pub(crate) mod remote_cache;
+pub(crate) use remote_cache::*;
+
 pub mod collector_codex;
 pub(crate) use collector_codex::*;
 
@@ -62,6 +65,7 @@ pub(crate) mod index_db;
 pub(crate) use index_db::*;
 
 pub mod digest;
+pub(crate) mod digest_agg;
 pub use digest::*;
 
 #[cfg(test)]

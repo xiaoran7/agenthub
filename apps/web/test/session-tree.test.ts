@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   attentionEntries,
   buildSessionTree,
+  flattenDeviceSessions,
   getDeviceLabel,
   getItemActivityMs,
   getProviderInfo,
@@ -749,6 +750,7 @@ test("unfiltered session tree surfaces cross-agent plugin approvals in attention
 import {
   buildLaunchSessionOptions,
   buildSessionModelOptions,
+  filterDeviceGroups,
 } from "../src/components/remote/remote-model-options";
 
 test("buildSessionModelOptions and buildLaunchSessionOptions resolve custom plugins via sessionPrefix", () => {
@@ -813,4 +815,185 @@ test("buildSessionModelOptions and buildLaunchSessionOptions resolve custom plug
     modelOpts.map((o) => o.value),
     ["", "zcode-pro"],
   );
+});
+
+test("getProviderInfo and buildSessionModelOptions classify ACP and official plugin fallbacks without hydrated plugins", () => {
+  assert.equal(getProviderInfo("acp_001").type, "acp");
+  assert.equal(getProviderInfo("acp_001").name, "ACP");
+  assert.equal(getProviderInfo("gemini_001").type, "gemini_cli");
+  assert.equal(getProviderInfo("grok_001").type, "grok_build");
+  assert.equal(getProviderInfo("zcode_001").type, "zcode");
+  assert.equal(getProviderInfo("any", "gemini").type, "gemini_cli");
+  assert.equal(getProviderInfo("any", "grok").type, "grok_build");
+
+  const runner = {
+    runner_id: "dev_b",
+    online: true,
+    revoked: false,
+    hello: {
+      host_generation: "gen-1",
+      workspaces: ["ws-demo"],
+      models: {
+        data: [],
+        agents: {
+          gemini_cli: [
+            { id: "gemini-2.5-pro", display_name: "Gemini 2.5 Pro" },
+          ],
+          acp: [{ id: "acp-default", display_name: "ACP Default" }],
+        },
+      },
+    },
+  };
+  const gemSession = {
+    runner_id: "dev_b",
+    online: true,
+    provider: "gemini",
+    binding: {
+      hub_session_id: "hub-g",
+      provider_session_id: "gemini_123",
+      workspace_path: "ws-demo",
+      host_generation: "gen-1",
+      control_connected: true,
+      execution_state: "idle",
+      current_turn_id: null,
+    },
+  };
+  assert.deepEqual(
+    buildSessionModelOptions(gemSession, [runner], new Map()).map(
+      (o) => o.value,
+    ),
+    ["", "gemini-2.5-pro"],
+  );
+  const acpSession = {
+    ...gemSession,
+    provider: "acp",
+    binding: {
+      ...gemSession.binding,
+      hub_session_id: "hub-a",
+      provider_session_id: "acp_123",
+    },
+  };
+  assert.deepEqual(
+    buildSessionModelOptions(acpSession, [runner], new Map()).map(
+      (o) => o.value,
+    ),
+    ["", "acp-default"],
+  );
+});
+
+test("flattenDeviceSessions sorts across agents and workspaces newest-first and keeps token breakdown", () => {
+  const tree = buildSessionTree({
+    discovered: new Map([
+      [
+        "dev_a/claude_live",
+        {
+          provider: "claude_code",
+          model: "claude-opus-4-6",
+          input_tokens: 1200,
+          completion_tokens: 300,
+          cache_read_tokens: 50000,
+          total_tokens: 1500,
+          last_activity_at_ms: 1_700_000_000_000,
+        },
+      ],
+    ]),
+    devices: [
+      { runner_id: "dev_a", online: true, hello: { device_name: "DevA" } },
+    ],
+    activeSessions: [active("dev_a", "claude_live", "/work/alpha")],
+    candidates: [
+      {
+        runner_id: "dev_a",
+        provider_session_id: "codex-older",
+        workspace_path: "/work/beta",
+        title: "Older Codex",
+        provider: "codex",
+        input_tokens: 800,
+        completion_tokens: 200,
+        cache_read_tokens: 9000,
+        total_tokens: 1000,
+        last_activity_at_ms: 1_700_000_100_000,
+      },
+      {
+        runner_id: "dev_a",
+        provider_session_id: "antigravity_newer",
+        workspace_path: "/work/gamma",
+        title: "Newer Antigravity",
+        provider: "antigravity",
+        input_tokens: 4000,
+        completion_tokens: 1000,
+        cache_read_tokens: 80000,
+        total_tokens: 5000,
+        last_activity_at_ms: 1_700_000_500_000,
+      },
+    ],
+    providerFilter: "all",
+  });
+
+  const flat = flattenDeviceSessions(tree[0]);
+  assert.deepEqual(
+    flat.map((item) => item.providerSessionId),
+    ["claude_live", "antigravity_newer", "codex-older"],
+  );
+  assert.equal(flat[0]?.totalTokens, 1500);
+  assert.equal(flat[0]?.cacheReadTokens, 50000);
+  assert.equal(flat[1]?.totalTokens, 5000);
+  assert.equal(flat[1]?.inputTokens, 4000);
+  assert.equal(flat[1]?.completionTokens, 1000);
+  assert.equal(flat[1]?.cacheReadTokens, 80000);
+});
+
+test("filterDeviceGroups matches model names and full workspace paths and preserves cacheWriteTokens", () => {
+  const tree = buildSessionTree({
+    discovered: new Map(),
+    devices: [
+      {
+        runner_id: "dev_a",
+        online: true,
+        hello: { device_name: "DevBox" },
+      },
+    ],
+    activeSessions: [],
+    candidates: [
+      {
+        runner_id: "dev_a",
+        provider_session_id: "claude_cw",
+        workspace_path: "/srv/deep/payments-service",
+        title: "排查结算异常",
+        provider: "claude_code",
+        model: "claude-opus-4-6",
+        input_tokens: 1200,
+        cache_write_tokens: 45000,
+        completion_tokens: 3800,
+        cache_read_tokens: 900000,
+        total_tokens: 50000,
+        last_activity_at_ms: 1_700_000_200_000,
+      },
+      {
+        runner_id: "dev_a",
+        provider_session_id: "codex-search",
+        workspace_path: "/srv/other/repo",
+        title: "普通任务",
+        provider: "codex",
+        model: "gpt-6.2-astra",
+        total_tokens: 12000,
+        last_activity_at_ms: 1_700_000_100_000,
+      },
+    ],
+    providerFilter: "all",
+  });
+
+  const byModel = filterDeviceGroups(tree, "gpt-6.2-astra");
+  assert.deepEqual(
+    flattenDeviceSessions(byModel[0]).map((i) => i.providerSessionId),
+    ["codex-search"],
+  );
+
+  const byPath = filterDeviceGroups(tree, "deep/payments-service");
+  const pathItems = flattenDeviceSessions(byPath[0]);
+  assert.deepEqual(
+    pathItems.map((i) => i.providerSessionId),
+    ["claude_cw"],
+  );
+  assert.equal(pathItems[0]?.cacheWriteTokens, 45000);
 });

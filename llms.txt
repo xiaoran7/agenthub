@@ -13,8 +13,8 @@ AgentHub connects local CLI coding agents to remote browsers, mobile PWAs, and A
    - `npm run dev --workspace @agent-pulse/web` (Vite Web UI on `:5173`)
 
 ## Key Technical Facts
-- Version: 2.7.9 | License: MIT (Copyright 2026 Tanner) | Repo: https://github.com/xiaoran7/agenthub
+- Version: 2.8.16 | License: MIT (Copyright 2026 Tanner) | Repo: https://github.com/xiaoran7/agenthub
 - Pure Rust 2024 runner (`~13.5 MB` steady RSS) with on-demand isolated WebView2 UI child (`agenthub-runner ui`), native Win32 tray, `UsageIndexDb` cold/hot SQLite usage ledger, and federated Skill/MCP/Hook library.
 - Static Web front-door: Vite 8 MPA + `nginx:1.29-alpine` same-origin proxy (`~8.4 MiB` RAM), paired with a Kotlin + Jetpack Compose Remote v3 Android client (`apps/android`).
-- Security: Outbound-only WSS, Ed25519 device auth, `ws-*` path redaction, 64 KiB diff cap, single-writer `host_generation` fencing, and `client_cmd_id` idempotency.
+- Security: Outbound-only WSS, Ed25519 device auth, `:4200` local token/cookie auth (`local-web.token`), `ws-*` path redaction & sensitive-dir guards, 64 KiB diff cap, single-writer `host_generation` fencing, and `client_cmd_id` idempotency.
 - Primary docs: [docs/README.md](docs/README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SYNC_PROTOCOL.md](docs/SYNC_PROTOCOL.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).

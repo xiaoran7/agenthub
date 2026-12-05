@@ -26,16 +26,30 @@ use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 pub mod local_channel;
 pub use local_channel::*;
 
+pub mod remote_control;
+pub use remote_control::*;
+
 pub mod remote_runner;
 pub use remote_runner::*;
 
 pub(crate) mod connection;
 pub(crate) use connection::*;
 
+pub(crate) mod endpoints;
+pub(crate) use endpoints::*;
+
 pub(crate) mod network_loop;
 pub(crate) use network_loop::*;
 mod outbound_lanes;
 use outbound_lanes::*;
+mod agent_probe;
+use agent_probe::*;
+pub(crate) mod fs_guard;
+pub(crate) use fs_guard::*;
+mod fs_commands;
+use fs_commands::*;
+mod insights_commands;
+use insights_commands::*;
 mod plugin_commands;
 use plugin_commands::*;
 mod network_events;

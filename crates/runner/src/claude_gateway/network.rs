@@ -72,6 +72,40 @@ pub(crate) fn is_private_or_tailnet_host(host: &str) -> bool {
         || (!lower.contains('.') && !lower.contains(':'))
 }
 
+/// Requires `https://` for public WAN hosts so Bearer / API keys are never transmitted
+/// in cleartext over public networks; `http://` is permitted only for loopback, RFC1918
+/// private LAN, link-local, or Tailnet (`100.64.0.0/10` / `.ts.net`) hosts.
+pub(crate) fn is_secure_or_private_gateway_url(url: &str) -> bool {
+    let Some((parsed, host, _)) = parse_http_url(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => true,
+        "http" => is_loopback_host(&host) || is_private_or_tailnet_host(&host),
+        _ => false,
+    }
+}
+
+const MAX_UPSTREAM_MODELS_BODY_BYTES: usize = 512 * 1024;
+const MAX_UPSTREAM_MODELS_CACHE_ENTRIES: usize = 64;
+
+fn store_upstream_models_cache(
+    cache_key: UpstreamModelsCacheKey,
+    ttl: Duration,
+    models: Vec<ClaudeGatewayModel>,
+) {
+    if let Ok(mut guard) = UPSTREAM_MODELS_CACHE.write() {
+        let map = guard.get_or_insert_with(HashMap::new);
+        if !map.contains_key(&cache_key) && map.len() >= MAX_UPSTREAM_MODELS_CACHE_ENTRIES {
+            map.retain(|_, (cached_at, entry_ttl, _)| cached_at.elapsed() < *entry_ttl);
+            if map.len() >= MAX_UPSTREAM_MODELS_CACHE_ENTRIES {
+                map.clear();
+            }
+        }
+        map.insert(cache_key, (Instant::now(), ttl, models));
+    }
+}
+
 /// Determines if an endpoint points to CC Switch (`:15721` or `/claude-desktop` proxy path).
 pub fn is_cc_switch_endpoint(url: &str) -> bool {
     let Some((parsed, _, port)) = parse_http_url(url) else {
@@ -103,6 +137,9 @@ static GATEWAY_REACHABILITY_CACHE: std::sync::OnceLock<RwLock<HashMap<String, (I
 const GATEWAY_REACHABILITY_TTL: Duration = Duration::from_secs(30);
 
 pub(crate) fn is_gateway_url_reachable(url: &str) -> bool {
+    if !is_secure_or_private_gateway_url(url) {
+        return false;
+    }
     let Some((host, port)) = parse_url_host_port(url) else {
         return false;
     };
@@ -194,13 +231,7 @@ pub fn fetch_live_upstream_models(base_url: &str, token: &str) -> Vec<ClaudeGate
         .header("x-api-key", token)
         .call()
     else {
-        if let Ok(mut guard) = UPSTREAM_MODELS_CACHE.write() {
-            let map = guard.get_or_insert_with(HashMap::new);
-            map.insert(
-                cache_key,
-                (Instant::now(), Duration::from_secs(15), Vec::new()),
-            );
-        }
+        store_upstream_models_cache(cache_key, Duration::from_secs(15), Vec::new());
         return Vec::new();
     };
 
@@ -214,24 +245,24 @@ pub fn fetch_live_upstream_models(base_url: &str, token: &str) -> Vec<ClaudeGate
         return Vec::new();
     }
     if !(200..300).contains(&status) {
-        if let Ok(mut guard) = UPSTREAM_MODELS_CACHE.write() {
-            let map = guard.get_or_insert_with(HashMap::new);
-            map.insert(
-                cache_key,
-                (Instant::now(), Duration::from_secs(10), Vec::new()),
-            );
-        }
+        store_upstream_models_cache(cache_key, Duration::from_secs(10), Vec::new());
         return Vec::new();
     }
 
-    let Ok(val) = resp.body_mut().read_json::<Value>() else {
-        if let Ok(mut guard) = UPSTREAM_MODELS_CACHE.write() {
-            let map = guard.get_or_insert_with(HashMap::new);
-            map.insert(
-                cache_key,
-                (Instant::now(), Duration::from_secs(10), Vec::new()),
-            );
-        }
+    let mut raw_body = Vec::with_capacity(8 * 1024);
+    let body_within_cap = {
+        use std::io::Read;
+        resp.body_mut()
+            .as_reader()
+            .take((MAX_UPSTREAM_MODELS_BODY_BYTES + 1) as u64)
+            .read_to_end(&mut raw_body)
+            .is_ok()
+            && raw_body.len() <= MAX_UPSTREAM_MODELS_BODY_BYTES
+    };
+    let val = if body_within_cap && let Ok(parsed) = serde_json::from_slice::<Value>(&raw_body) {
+        parsed
+    } else {
+        store_upstream_models_cache(cache_key, Duration::from_secs(10), Vec::new());
         return Vec::new();
     };
 
@@ -285,13 +316,7 @@ pub fn fetch_live_upstream_models(base_url: &str, token: &str) -> Vec<ClaudeGate
         }
     }
 
-    if let Ok(mut guard) = UPSTREAM_MODELS_CACHE.write() {
-        let map = guard.get_or_insert_with(HashMap::new);
-        map.insert(
-            cache_key,
-            (Instant::now(), Duration::from_secs(120), fetched.clone()),
-        );
-    }
+    store_upstream_models_cache(cache_key, Duration::from_secs(120), fetched.clone());
 
     fetched
 }

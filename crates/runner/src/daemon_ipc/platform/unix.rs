@@ -124,6 +124,7 @@ pub(crate) fn serve(
         let _ = ready.send(Ok(()));
     }
     let active_connections = Arc::new(AtomicUsize::new(0));
+    let active_subscriptions = Arc::new(AtomicUsize::new(0));
     while !stopped.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -141,15 +142,32 @@ pub(crate) fn serve(
                 let permit = ConnectionPermit(active_connections.clone());
                 let worker_handler = handler.clone();
                 let worker_stopped = stopped.clone();
+                let sub_counter = active_subscriptions.clone();
                 thread::spawn(move || {
                     let _permit = permit;
-                    let _ = serve_connection(stream, worker_handler, worker_stopped);
+                    let _ = serve_connection(stream, worker_handler, worker_stopped, &sub_counter);
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(20));
             }
-            Err(error) => return Err(error).context("ipc_socket_accept_failed"),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                eprintln!("[agenthubd-ipc] transient unix accept error: {error}");
+                thread::sleep(Duration::from_millis(50));
+            }
         }
     }
     Ok(())

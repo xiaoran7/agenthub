@@ -57,6 +57,8 @@ export function mapSqliteAccountUser(row: SqliteUserRow): AccountUser {
 
 export function mapSqliteAccountView(
   row: SqliteUserRow | undefined,
+  subscription: SubscriptionRecord = { plan: "free", status: "active" },
+  now: Date = new Date(),
 ): AccountView | undefined {
   if (!row || row.status !== "active") return undefined;
   const user: Omit<AccountUser, "password_hash"> = {
@@ -72,14 +74,16 @@ export function mapSqliteAccountView(
   if (row.avatar_data_url !== null) {
     user.avatar_data_url = row.avatar_data_url;
   }
-  const subscription: SubscriptionRecord = {
-    plan: "pro",
-    status: "active",
-  };
   return {
     user,
-    subscription,
-    entitlements: entitlementsFor(subscription),
+    subscription: {
+      plan: subscription.plan,
+      status: subscription.status,
+      ...(subscription.current_period_end === undefined
+        ? {}
+        : { current_period_end: subscription.current_period_end }),
+    },
+    entitlements: entitlementsFor(subscription, now),
   };
 }
 
@@ -264,7 +268,27 @@ export function consumeSqliteEmailVerification(
     const userRow = db
       .prepare("SELECT * FROM agent_pulse_users WHERE user_id = ?")
       .get(row.user_id) as SqliteUserRow | undefined;
-    return mapSqliteAccountView(userRow);
+    const subRow = db
+      .prepare(
+        "SELECT plan, status, current_period_end FROM agent_pulse_subscriptions WHERE user_id = ?",
+      )
+      .get(row.user_id) as
+      | {
+          plan: SubscriptionRecord["plan"];
+          status: SubscriptionRecord["status"];
+          current_period_end: string | null;
+        }
+      | undefined;
+    const sub: SubscriptionRecord = subRow
+      ? {
+          plan: subRow.plan,
+          status: subRow.status,
+          ...(subRow.current_period_end !== null
+            ? { current_period_end: subRow.current_period_end }
+            : {}),
+        }
+      : { plan: "free", status: "active" };
+    return mapSqliteAccountView(userRow, sub, new Date(Date.parse(now)));
   });
 }
 
@@ -299,9 +323,22 @@ export function issueSqlitePasswordReset(
       );
       if (waitSec > 0) return { allowed: false, retry_after_seconds: waitSec };
     }
-    db.prepare(
-      "UPDATE agent_pulse_password_resets SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL",
-    ).run(input.createdAt, input.userId);
+    const hourWindowStart = new Date(
+      Date.parse(input.createdAt) - 3_600_000,
+    ).toISOString();
+    const recentHour = db
+      .prepare(
+        "SELECT created_at FROM agent_pulse_password_resets WHERE user_id = ? AND created_at > ? ORDER BY created_at ASC",
+      )
+      .all(input.userId, hourWindowStart) as Array<{ created_at: string }>;
+    if (recentHour.length >= 5) {
+      const oldestMs = Date.parse(recentHour[0]!.created_at);
+      const retryAfter = Math.max(
+        1,
+        Math.ceil((oldestMs + 3_600_000 - Date.parse(input.createdAt)) / 1_000),
+      );
+      return { allowed: false, retry_after_seconds: retryAfter };
+    }
     db.prepare(
       "INSERT INTO agent_pulse_password_resets (digest, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
     ).run(input.digest, input.userId, input.createdAt, input.expiresAt);

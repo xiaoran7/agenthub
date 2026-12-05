@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { AgentHubLogoMark } from "./AgentHubLogoMark";
 
 import {
   accountErrorMessage,
@@ -45,11 +46,7 @@ export function ResetPasswordClient() {
     <main className="verification-page">
       <section className="verification-panel" aria-live="polite">
         <div className="account-brand">
-          <span className="account-brand-mark" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
+          <AgentHubLogoMark size={32} />
           <strong>AgentHub</strong>
         </div>
         <span

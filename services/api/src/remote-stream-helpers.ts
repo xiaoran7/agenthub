@@ -3,8 +3,54 @@ import { ContractError } from "@agent-pulse/contracts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { AccountError } from "./accounts.js";
 import { AuthenticationError } from "./auth.js";
-import { RemoteContentStore, RemoteStoreError } from "./remote-store.js";
+import type { RunnerPresence } from "./presence.js";
+import {
+  REMOTE_COMMAND_PAGE_SIZE,
+  RemoteContentStore,
+  RemoteStoreError,
+} from "./remote-store.js";
 import type { GatewayStore } from "./store.js";
+
+export function pumpRemoteCommands(
+  content: RemoteContentStore,
+  connection: {
+    runner: string;
+    offered: number;
+    receiptReplay?: { offered: number; through: number };
+  },
+  transmit: (frame: unknown) => void,
+) {
+  try {
+    const replay = connection.receiptReplay;
+    if (replay && replay.offered < replay.through) {
+      const recovery = content.commands(
+        connection.runner,
+        replay.offered,
+        replay.through,
+      );
+      for (const item of recovery) {
+        transmit({ type: "command", ...item, receipt_replay: true });
+        replay.offered = item.seq;
+      }
+      if (recovery.length < REMOTE_COMMAND_PAGE_SIZE)
+        replay.offered = replay.through;
+    }
+    for (const item of content.commands(
+      connection.runner,
+      connection.offered,
+    )) {
+      transmit({ type: "command", ...item });
+      connection.offered = item.seq;
+    }
+  } catch (error) {
+    if (
+      !(error instanceof RemoteStoreError) ||
+      error.code !== "runner_backpressure"
+    ) {
+      throw error;
+    }
+  }
+}
 
 export function createRemoteErrorHandler(app: FastifyInstance) {
   return (error: unknown, _request: FastifyRequest, reply: FastifyReply) => {
@@ -22,21 +68,43 @@ export function createRemoteErrorHandler(app: FastifyInstance) {
     }
     if (error instanceof RemoteStoreError) {
       const code = error.code;
+      if (code === "client_disconnected") {
+        if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+          void reply.status(499).send({ error: code });
+        }
+        return;
+      }
       const status =
         code === "device_not_found" ||
         code === "session_not_found" ||
         code === "plugin_not_found"
           ? 404
-          : code === "runner_offline"
+          : code === "runner_offline" ||
+              code === "connection_replaced" ||
+              code === "usage_indexing"
             ? 503
-            : code === "plugin_action_timeout"
+            : code === "plugin_action_timeout" ||
+                code === "fs_action_timeout" ||
+                code === "insights_action_timeout"
               ? 504
-              : code === "stream_limit"
-                ? 429
-                : code === "plugin_permission_denied" ||
-                    code === "workspace_permission_denied"
-                  ? 403
-                  : 400;
+              : code === "invalid_fs_result" ||
+                  code === "invalid_insights_result"
+                ? 502
+                : code === "stream_limit" ||
+                    code === "fs_busy" ||
+                    code === "plugin_busy" ||
+                    code === "insights_busy"
+                  ? 429
+                  : code === "fs_request_conflict" ||
+                      code === "plugin_request_conflict" ||
+                      code === "insights_request_conflict" ||
+                      code === "runner_owner_conflict"
+                    ? 409
+                    : code === "plugin_permission_denied" ||
+                        code === "workspace_permission_denied" ||
+                        code === "insights_permission_denied"
+                      ? 403
+                      : 400;
       void reply.status(status).send({ error: code });
       return;
     }
@@ -113,20 +181,27 @@ export function registerRemoteStreamEndpoint(
   resolveOwner: (request: FastifyRequest) => Promise<string>,
   getAuthEpoch: () => number,
   streamAuthRevalidateMs: number,
+  presence?: RunnerPresence,
 ): void {
-  app.get<{ Querystring: { after?: string } }>(
+  app.get<{ Querystring: { after?: string; epoch?: string } }>(
     "/v3/remote/stream",
     async (request, reply) => {
       const owner = await resolveOwner(request);
+      if (
+        request.query.epoch !== undefined &&
+        request.query.epoch !== content.replayEpoch
+      )
+        throw new RemoteStoreError("cursor_epoch_changed");
       if (request.query.after !== undefined) {
         const parsedAfter = Number(request.query.after);
         if (!Number.isSafeInteger(parsedAfter) || parsedAfter < 0)
           throw new RemoteStoreError("invalid_cursor");
       }
+      const latestCursor = content.cursor(owner);
       let cursor =
         request.query.after === undefined
-          ? content.cursor(owner)
-          : Number(request.query.after);
+          ? latestCursor
+          : Math.min(Number(request.query.after), latestCursor);
       const ownerSet = ownerStreams.get(owner);
       if (streams.size >= 128 || (ownerSet?.size ?? 0) >= 8) {
         throw new RemoteStoreError("stream_limit");
@@ -137,12 +212,14 @@ export function registerRemoteStreamEndpoint(
         "content-type": "text/event-stream",
         "cache-control": "no-store",
         "x-accel-buffering": "no",
+        "x-agenthub-replay-epoch": content.replayEpoch,
       });
       let closed = false;
       let busy = false;
       let queued = false;
       let pendingHeartbeat = false;
       const pendingPluginRunners = new Set<string>();
+      const pendingPresence = new Map<string, boolean>();
       let cancelDrain: (() => void) | undefined;
       const close = (destroySocket = false): void => {
         if (closed) {
@@ -156,6 +233,7 @@ export function registerRemoteStreamEndpoint(
         clearInterval(heartbeat);
         unsubscribe();
         unsubscribePlugins();
+        unsubscribePresence();
         streamRevalidators.delete(pump);
         streams.delete(close);
         const set = ownerStreams.get(owner);
@@ -226,6 +304,7 @@ export function registerRemoteStreamEndpoint(
         const hasWork =
           content.cursor(owner) > cursor ||
           pendingPluginRunners.size > 0 ||
+          pendingPresence.size > 0 ||
           pendingHeartbeat;
         if (!hasWork && !mustRevalidate) return;
         busy = true;
@@ -239,6 +318,20 @@ export function registerRemoteStreamEndpoint(
             }
             const ok = await writeChunk(
               `event: plugins\ndata: ${JSON.stringify({ runner: pluginRunner })}\n\n`,
+            );
+            if (!ok) {
+              close();
+              return;
+            }
+          }
+          for (const [presenceRunner, online] of [...pendingPresence]) {
+            pendingPresence.delete(presenceRunner);
+            if (closed) return;
+            if (lastAuthEpoch !== getAuthEpoch() && !(await verifyAuth())) {
+              return;
+            }
+            const ok = await writeChunk(
+              `event: presence\ndata: ${JSON.stringify({ runner: presenceRunner, online })}\n\n`,
             );
             if (!ok) {
               close();
@@ -259,19 +352,17 @@ export function registerRemoteStreamEndpoint(
           for (;;) {
             if (closed) return;
             let wrote = 0;
-            for (const event of content.events(owner, cursor)) {
+            for (const frame of content.streamFrames(owner, cursor)) {
               if (closed) return;
               if (lastAuthEpoch !== getAuthEpoch() && !(await verifyAuth())) {
                 return;
               }
-              const ok = await writeChunk(
-                `id: ${event.cursor}\nevent: remote\ndata: ${JSON.stringify(event)}\n\n`,
-              );
+              const ok = await writeChunk(frame.sseFrame);
               if (!ok) {
                 close();
                 return;
               }
-              cursor = event.cursor;
+              cursor = frame.cursor;
               wrote += 1;
             }
             if (wrote < 256) break;
@@ -295,6 +386,15 @@ export function registerRemoteStreamEndpoint(
           pump();
         }
       });
+      const unsubscribePresence =
+        presence?.onChange((runner, online, eventOwner) => {
+          if (closed) return;
+          const targetOwner = eventOwner ?? content.runnerOwner(runner);
+          if (targetOwner === owner) {
+            pendingPresence.set(runner, online);
+            pump();
+          }
+        }) ?? (() => {});
       const pollIntervalMs =
         streamAuthRevalidateMs > 0
           ? Math.min(10_000, Math.max(streamAuthRevalidateMs, 1_000))

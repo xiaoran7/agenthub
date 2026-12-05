@@ -113,7 +113,7 @@
 @media (prefers-reduced-motion: reduce) { .heat-grid i:hover { transform: none; } }
 
 /* the three tables: one card, the header row stuck while the list scrolls */
-.led-wrap { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: auto; max-height: calc(100vh - 210px); min-height: 0; }
+.led-wrap { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: auto; max-height: calc(100dvh - 210px); min-height: 0; }
 .led-wrap table.led { width: 100%; border-collapse: collapse; font-size: var(--fs-note); }
 .led-wrap thead th {
   position: sticky; top: 0; z-index: 1; padding: 7px 10px; background: var(--card-2);
@@ -147,7 +147,7 @@
 .led-filter-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
-  background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; line-height: 1;
+  background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 1;
 }
 .led-filter-badge[hidden] { display: none; }
 .led-pop-menu {
@@ -209,7 +209,7 @@
   background: var(--card); color: transparent; font-size: 11px; line-height: 1;
   transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
-.led-pop-item.on .led-pop-chk { background: var(--accent); border-color: var(--accent); color: #fff; }
+.led-pop-item.on .led-pop-chk { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .led-pop-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .led-pop-cnt { flex: none; font-size: calc(var(--fs-note) - 1.5px); color: var(--muted); font-variant-numeric: tabular-nums; }
 .led-active-chips {
@@ -217,7 +217,7 @@
 }
 .led-active-chips[hidden] { display: none; }
 .led-chip {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px;
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
   border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   background: color-mix(in srgb, var(--accent) 6%, var(--card)); color: var(--fg);
   font-size: calc(var(--fs-note) - 1px); cursor: pointer;

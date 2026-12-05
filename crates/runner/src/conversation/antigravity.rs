@@ -3,6 +3,33 @@ use std::collections::VecDeque;
 use super::parser::{clean_message_text, compact_json, conversation_item, tool_call_label};
 use super::*;
 
+pub(crate) fn antigravity_planner_text(step: &Value) -> (Option<&str>, Option<&str>) {
+    let planner = step.get("plannerResponse").unwrap_or(step);
+    let thinking = [planner.get("thinking"), step.get("thinking")];
+    let reply = [
+        planner.get("response"),
+        planner.get("modifiedResponse"),
+        planner.get("content"),
+        step.get("content"),
+    ];
+    fn first_text<const SIZE: usize>(values: [Option<&Value>; SIZE]) -> Option<&str> {
+        values
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|text| !text.trim().is_empty())
+    }
+    (first_text(thinking), first_text(reply))
+}
+
+pub(crate) fn last_antigravity_disk_step(path: &Path) -> Option<u64> {
+    let (records, _) = super::loader::read_transcript_windows(path, 256 * 1024);
+    records
+        .iter()
+        .filter_map(|record| record.get("step_index")?.as_u64())
+        .max()
+}
+
 fn decode_string_arg(val: Option<&Value>) -> Option<String> {
     let s = val?.as_str()?;
     let trimmed = s.trim();

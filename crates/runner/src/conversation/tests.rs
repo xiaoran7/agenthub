@@ -504,3 +504,97 @@ fn codex_rollout_renders_reasoning_apply_patch_diffs_and_folds_call_outputs() {
     assert_eq!(items[3]["role"], "assistant");
     assert_eq!(items[3]["content"], "Updated `src/lib.rs`.");
 }
+
+#[test]
+fn codex_collab_agent_messages_drop_encrypted_and_secret_blobs_and_format_final_answers() {
+    let home = tempfile::tempdir().unwrap();
+    let sess_dir = home
+        .path()
+        .join(".codex")
+        .join("sessions")
+        .join("2026")
+        .join("11")
+        .join("30");
+    fs::create_dir_all(&sess_dir).unwrap();
+    let fernet = "gAAAAABqLP5G_A7bC5tLMfpX24Wa2BCCJ6oPvo3wloMT78VWJXRDUBCCUCALUeC4U1f92Tl82RjzOR0YqDMIuD1skO7nY-TXU5o2HViT0J2fCKmx0uoxP7YsO7vGsFpHct6-3KTkht9OolBT_BHkqwiu";
+    let lines = [
+        json!({"type": "session_meta", "payload": {"id": "cx-collab-1"}}).to_string(),
+        json!({"type": "event_msg", "payload": {"type": "user_message", "message": "继续任务"}}).to_string(),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "agent_message",
+                "author": "/root/cloud_readiness",
+                "recipient": "/root",
+                "content": [{"type": "input_text", "text": format!("Message Type: MESSAGE\nTask name: /root\nSender: /root/cloud_readiness\nPayload:\n{fernet}")}]
+            }
+        }).to_string(),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "agent_message",
+                "author": "/root/pdf_cloud",
+                "recipient": "/root",
+                "content": [
+                    {"type": "input_text", "text": "Message Type: MESSAGE\nTask name: /root\nSender: /root/pdf_cloud\nPayload:\n"},
+                    {"type": "encrypted_content", "encrypted_content": fernet}
+                ]
+            }
+        }).to_string(),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "agent_message",
+                "author": "/root/atomic_delivery_tests",
+                "recipient": "/root",
+                "content": [{"type": "input_text", "text": "Message Type: MESSAGE\nTask name: /root\nSender: /root/atomic_delivery_tests\nPayload:\n{{SECRET_c8y47wf0}}"}]
+            }
+        }).to_string(),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "agent_message",
+                "author": "/root/atomic_delivery_tests",
+                "recipient": "/root",
+                "content": [{"type": "input_text", "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/atomic_delivery_tests\nPayload:\n已完成测试，全部通过。"}]
+            }
+        }).to_string(),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "call_fu_1",
+                "name": "followup_task",
+                "arguments": json!({"target": "/root/atomic_delivery_tests", "message": fernet}).to_string()
+            }
+        }).to_string(),
+        json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "云端回归已经稳定通过。"}]
+            }
+        }).to_string(),
+    ];
+    fs::write(
+        sess_dir.join("rollout-2026-11-30-cx-collab-1.jsonl"),
+        lines.join("\n"),
+    )
+    .unwrap();
+
+    let items = load_session_conversation(home.path(), AgentType::Codex, "cx-collab-1");
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["role"], "user");
+    assert_eq!(items[0]["content"], "继续任务");
+    assert_eq!(items[1]["kind"], "tool");
+    assert_eq!(items[1]["label"], "子代理回报 · atomic_delivery_tests");
+    assert_eq!(items[1]["content"], "已完成测试，全部通过。");
+    assert_eq!(items[2]["kind"], "tool");
+    assert_eq!(items[2]["label"], "followup_task: （加密协作载荷）");
+    assert!(!items[2]["content"].as_str().unwrap().contains("gAAAAAB"));
+    assert_eq!(items[3]["role"], "assistant");
+    assert_eq!(items[3]["content"], "云端回归已经稳定通过。");
+    assert!(!crate::conversation::codex::is_opaque_encrypted_or_secret_payload(""));
+    assert!(!crate::conversation::codex::is_opaque_encrypted_or_secret_payload("   \n  "));
+}

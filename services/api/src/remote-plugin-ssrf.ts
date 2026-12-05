@@ -15,7 +15,7 @@ function isForbiddenIpv4(a: number, b: number, c: number): boolean {
   );
 }
 
-function parseIpv6Groups(ip: string): number[] | null {
+export function parseIpv6Groups(ip: string): number[] | null {
   const noZone = ip.split("%")[0]?.toLowerCase() ?? "";
   if (!noZone) return null;
   const dbl = noZone.split("::");
@@ -49,6 +49,33 @@ function parseIpv6Groups(ip: string): number[] | null {
     return null;
   }
   return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isLoopbackHostOnly(hostname: string): boolean {
+  const h = hostname
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .split("%")[0]!
+    .toLowerCase();
+  if (h === "localhost") return true;
+  if (isIP(h) === 4) {
+    return h.startsWith("127.");
+  }
+  if (isIP(h) === 6 || h.includes(":")) {
+    const g = parseIpv6Groups(h);
+    return Boolean(
+      g &&
+      g[0] === 0 &&
+      g[1] === 0 &&
+      g[2] === 0 &&
+      g[3] === 0 &&
+      g[4] === 0 &&
+      g[5] === 0 &&
+      g[6] === 0 &&
+      g[7] === 1,
+    );
+  }
+  return false;
 }
 
 export function isForbiddenHost(hostname: string): boolean {
@@ -104,9 +131,14 @@ export function isForbiddenHost(hostname: string): boolean {
     if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) {
       return true;
     }
+    // 6to4 prefix 2002::/16 and Teredo prefix 2001:0000::/32
+    if (g[0] === 0x2002 || (g[0] === 0x2001 && g[1] === 0x0000)) {
+      return true;
+    }
     const first = g[0]!;
     return (
       (first & 0xfe00) === 0xfc00 ||
+      (first & 0xffc0) === 0xff00 ||
       (first & 0xffc0) === 0xfe80 ||
       (first & 0xffc0) === 0xfec0 ||
       (first & 0xff00) === 0xff00
@@ -125,8 +157,17 @@ export function isSafeHttpsRegistryUrl(raw: unknown): raw is string {
   try {
     const u = new URL(trimmed);
     if (u.username || u.password) return false;
-    if (process.env.AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY === "1") {
+    if (
+      process.env.AGENTHUB_ALLOW_LOOPBACK_PLUGIN_REGISTRY_FOR_TESTS === "1" &&
+      isLoopbackHostOnly(u.hostname)
+    ) {
       return u.protocol === "https:" || u.protocol === "http:";
+    }
+    if (process.env.AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY === "1") {
+      return (
+        (u.protocol === "https:" || u.protocol === "http:") &&
+        !isForbiddenHost(u.hostname)
+      );
     }
     return u.protocol === "https:" && !isForbiddenHost(u.hostname);
   } catch {

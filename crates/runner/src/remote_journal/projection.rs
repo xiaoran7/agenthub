@@ -1,16 +1,21 @@
 use super::*;
 
-const MAX_PROJECTED_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PROJECTED_TEXT_BYTES: usize = 512 * 1024;
 const MAX_PROJECTED_HISTORY_ITEM_BYTES: usize = 512 * 1024;
-const MAX_PROJECTED_HISTORY_TOTAL_BYTES: usize = 6 * 1024 * 1024;
-const MAX_PROJECTED_JSON_STRINGS_TOTAL_BYTES: usize = 6 * 1024 * 1024;
-pub(crate) const MAX_PROJECTED_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PROJECTED_HISTORY_TOTAL_BYTES: usize = 3 * 1024 * 1024;
+const MAX_PROJECTED_HISTORY_ITEMS: usize = 2000;
+const MAX_PROJECTED_USER_CONTENT_BYTES: usize = 65_536;
+pub(crate) const MAX_PROJECTED_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 fn bound_utf8_string(mut text: String, max_bytes: usize) -> String {
     if text.len() > max_bytes {
         crate::collectors::truncate_utf8_bytes(&mut text, max_bytes);
     }
     text
+}
+
+fn bound_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
 }
 
 fn json_escaped_byte_len(text: &str) -> usize {
@@ -80,6 +85,8 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
     if serde_json::to_vec(frame)?.len() <= max_bytes {
         return Ok(());
     }
+    let is_history =
+        frame.pointer("/event/kind").and_then(Value::as_str) == Some("history/snapshot");
     let mut trimmed_items = false;
     while serde_json::to_vec(frame)?.len() > max_bytes {
         let Some(items) = frame
@@ -96,6 +103,7 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
         trimmed_items = true;
     }
     if trimmed_items
+        && is_history
         && let Some(obj) = frame
             .pointer_mut("/event/raw/params")
             .and_then(Value::as_object_mut)
@@ -110,7 +118,9 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
         if let Some(raw) = frame.pointer_mut("/event/raw") {
             let mut remaining = budget;
             bound_json_strings(raw, budget, &mut remaining);
-            if let Some(params_obj) = raw.get_mut("params").and_then(Value::as_object_mut) {
+            if is_history
+                && let Some(params_obj) = raw.get_mut("params").and_then(Value::as_object_mut)
+            {
                 params_obj.insert("truncated".into(), json!(true));
             }
         } else {
@@ -121,7 +131,14 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
     if serde_json::to_vec(frame)?.len() > max_bytes
         && let Some(event_obj) = frame.get_mut("event").and_then(Value::as_object_mut)
     {
-        event_obj.insert("raw".into(), json!({"params":{"truncated":true}}));
+        if is_history {
+            event_obj.insert(
+                "raw".into(),
+                json!({"params":{"items":[],"truncated":true}}),
+            );
+        } else {
+            event_obj.remove("raw");
+        }
     }
     Ok(())
 }
@@ -135,7 +152,7 @@ pub(crate) fn projected_remote_receipt(receipt: &CommandReceipt) -> Value {
         if let Some(turn_id) = result.pointer("/turn/id").and_then(Value::as_str) {
             projected.insert("turn".into(), json!({"id":turn_id}));
         }
-        for key in ["approval_id", "response_sent"] {
+        for key in ["approval_id", "response_sent", "detached"] {
             if let Some(value) = result.get(key) {
                 projected.insert(key.into(), value.clone());
             }
@@ -233,20 +250,28 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
             // a resumed session shows its history instead of an empty
             // transcript, and drop fields no client understands.
             let mut remaining_budget = MAX_PROJECTED_HISTORY_TOTAL_BYTES;
-            let mut truncated = false;
-            let mut normalized: Vec<Value> = Vec::with_capacity(items.len().min(2048));
-            for item in items {
+            let mut truncated = items.len() > MAX_PROJECTED_HISTORY_ITEMS;
+            let start_idx = items.len().saturating_sub(MAX_PROJECTED_HISTORY_ITEMS);
+            let window = &items[start_idx..];
+            let mut normalized: Vec<Value> = Vec::with_capacity(window.len());
+            for item in window {
                 if remaining_budget < 64 {
                     truncated = true;
                     break;
                 }
                 let mut out = serde_json::Map::new();
                 let mut meta_bytes = 32usize;
-                for key in ["role", "kind", "label", "status"] {
+                for (key, max_chars) in [
+                    ("role", 64usize),
+                    ("kind", 64),
+                    ("label", 1024),
+                    ("status", 128),
+                ] {
                     if let Some(value) = item.get(key).and_then(Value::as_str) {
+                        let clipped = bound_chars(value, max_chars);
                         let (bounded_meta, was_cut) =
-                            bound_utf8_json_escaped(value.to_string(), 1024);
-                        if was_cut {
+                            bound_utf8_json_escaped(clipped, max_chars.max(1024));
+                        if was_cut || bounded_meta.len() < value.len() {
                             truncated = true;
                         }
                         meta_bytes = meta_bytes
@@ -279,15 +304,19 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
         "turn/started" => params
             .pointer("/turn/id")
             .and_then(Value::as_str)
-            .map(|id| json!({"params":{"turn":{"id":id}}})),
+            .map(|id| json!({"params":{"turn":{"id":bound_chars(id, 256)}}})),
         "turn/completed" => params
             .pointer("/turn/id")
             .and_then(Value::as_str)
             .map(|id| {
                 let mut turn = serde_json::Map::new();
-                turn.insert("id".into(), json!(id));
-                if let Some(status) = params.pointer("/turn/status").and_then(Value::as_str) {
-                    turn.insert("status".into(), json!(status));
+                turn.insert("id".into(), json!(bound_chars(id, 256)));
+                if let Some(status) = params
+                    .pointer("/turn/status")
+                    .and_then(Value::as_str)
+                    .or_else(|| params.pointer("/turn/status/type").and_then(Value::as_str))
+                {
+                    turn.insert("status".into(), json!(bound_chars(status, 256)));
                 }
                 let error_msg = params.pointer("/turn/error").and_then(|v| {
                     v.as_str()
@@ -330,13 +359,31 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
             }
             Some(projected)
         }
-        "item/agentMessage/delta" => {
-            let item_id = params.get("itemId").and_then(Value::as_str)?;
+        "item/agentMessage/delta"
+        | "item/reasoning/delta"
+        | "item/reasoning/textDelta"
+        | "item/reasoning/summaryTextDelta"
+        | "item/commandExecution/outputDelta"
+        | "item/fileChange/outputDelta" => {
+            let item_id = params
+                .get("itemId")
+                .and_then(Value::as_str)
+                .map(|s| bound_chars(s, 256))
+                .filter(|s| !s.is_empty())?;
             let delta = bound_utf8_string(
                 params.get("delta").and_then(Value::as_str)?.to_string(),
                 MAX_PROJECTED_TEXT_BYTES,
             );
-            Some(json!({"params":{"itemId":item_id,"delta":delta}}))
+            let mut projected_params = json!({"itemId": item_id, "delta": delta});
+            if let Some(turn_id) = params
+                .get("turnId")
+                .and_then(Value::as_str)
+                .map(|s| bound_chars(s, 256))
+                .filter(|s| !s.is_empty())
+            {
+                projected_params["turnId"] = json!(turn_id);
+            }
+            Some(json!({"params": projected_params}))
         }
         // A turn that died must say why. Without this the remote console shows
         // "执行出错" with no cause, and the only way to learn the real reason is
@@ -378,7 +425,7 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                 }
             }
             if let Some(value) = error.get("type").and_then(Value::as_str) {
-                projected_error.insert("type".into(), json!(value));
+                projected_error.insert("type".into(), json!(bound_chars(value, 256)));
             }
             // An error object with nothing a human can act on is not a cause;
             // dropping it keeps the console from rendering an empty banner.
@@ -388,7 +435,7 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
             let mut projected_params = serde_json::Map::new();
             projected_params.insert("error".into(), Value::Object(projected_error));
             if let Some(turn_id) = params.get("turnId").and_then(Value::as_str) {
-                projected_params.insert("turnId".into(), json!(turn_id));
+                projected_params.insert("turnId".into(), json!(bound_chars(turn_id, 256)));
             }
             // `willRetry: true` means the provider is still working on it, so the
             // console must not present this as the turn's final outcome.
@@ -404,48 +451,64 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
         // are projected, and no provider payload is copied wholesale.
         "item/started" => {
             let item = params.get("item")?;
-            let id = item.get("id").and_then(Value::as_str)?;
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|s| bound_chars(s, 256))
+                .filter(|s| !s.is_empty())?;
             let item_type = item.get("type").and_then(Value::as_str)?;
             if !matches!(
                 item_type,
-                "commandExecution" | "fileChange" | "reasoning" | "thinking"
+                "commandExecution"
+                    | "fileChange"
+                    | "reasoning"
+                    | "thinking"
+                    | "toolCall"
+                    | "mcpToolCall"
             ) {
                 return None;
             }
             let mut started = json!({"id": id, "type": item_type});
-            for key in [
-                "command",
-                "commandLine",
-                "toolName",
-                "name",
-                "path",
-                "status",
-                "text",
+            for (key, max_chars) in [
+                ("command", 4096usize),
+                ("commandLine", 4096),
+                ("toolName", 256),
+                ("tool", 256),
+                ("server", 256),
+                ("name", 256),
+                ("path", 1024),
+                ("status", 256),
+                ("text", 65536),
             ] {
                 if let Some(value) = item.get(key).and_then(Value::as_str) {
-                    started[key] = json!(bound_utf8_string(
-                        value.to_string(),
-                        MAX_PROJECTED_TEXT_BYTES,
-                    ));
+                    started[key] = json!(bound_chars(value, max_chars));
                 }
+            }
+            if matches!(item_type, "toolCall" | "mcpToolCall")
+                && let Some(value) = item.get("input").and_then(Value::as_str)
+            {
+                started["input"] = json!(bound_chars(value, 4096));
             }
             Some(json!({"params":{"item": started}}))
         }
         "item/completed" => {
             let item = params.get("item")?;
-            let id = item.get("id").and_then(Value::as_str)?;
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|s| bound_chars(s, 256))?;
             match item.get("type").and_then(Value::as_str)? {
                 "userMessage" => {
                     let mut user_item = json!({"id": id, "type": "userMessage"});
-                    let mut remaining = MAX_PROJECTED_JSON_STRINGS_TOTAL_BYTES;
                     if let Some(content) = item.get("content") {
                         let mut bounded_content = content.clone();
-                        bound_json_strings(
-                            &mut bounded_content,
-                            MAX_PROJECTED_TEXT_BYTES,
-                            &mut remaining,
-                        );
-                        user_item["content"] = bounded_content;
+                        let mut remaining = MAX_PROJECTED_USER_CONTENT_BYTES.saturating_sub(4096);
+                        bound_json_strings(&mut bounded_content, 32 * 1024, &mut remaining);
+                        if serde_json::to_string(&bounded_content)
+                            .is_ok_and(|s| s.len() <= MAX_PROJECTED_USER_CONTENT_BYTES)
+                        {
+                            user_item["content"] = bounded_content;
+                        }
                     }
                     let text = item
                         .get("text")
@@ -459,14 +522,31 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                     Some(json!({"params":{"item": user_item}}))
                 }
                 "agentMessage" => {
-                    let text = bound_utf8_string(
-                        item.get("text")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .or_else(|| item.get("content").and_then(extract_text_from_value))
-                            .unwrap_or_default(),
-                        MAX_PROJECTED_TEXT_BYTES,
-                    );
+                    let raw_text = item
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| item.get("content").and_then(extract_text_from_value))
+                        .unwrap_or_default();
+                    let cleaned_text = if let Some((_, _, body)) =
+                        crate::conversation::codex::parse_codex_collab_envelope(&raw_text)
+                    {
+                        if body.trim().is_empty()
+                            || crate::conversation::codex::is_opaque_encrypted_or_secret_payload(
+                                &body,
+                            )
+                        {
+                            return None;
+                        }
+                        body
+                    } else if crate::conversation::codex::is_opaque_encrypted_or_secret_payload(
+                        &raw_text,
+                    ) {
+                        return None;
+                    } else {
+                        raw_text
+                    };
+                    let text = bound_utf8_string(cleaned_text, MAX_PROJECTED_TEXT_BYTES);
                     Some(json!({"params":{"item":{
                         "id": id,
                         "type": "agentMessage",
@@ -475,48 +555,96 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                 }
                 "commandExecution" => {
                     let mut cmd_item = json!({"id": id, "type": "commandExecution"});
-                    let mut remaining = MAX_PROJECTED_JSON_STRINGS_TOTAL_BYTES;
                     if let Some(cmd) = item.get("command") {
-                        let mut bounded_cmd = cmd.clone();
-                        bound_json_strings(
-                            &mut bounded_cmd,
-                            MAX_PROJECTED_TEXT_BYTES,
-                            &mut remaining,
-                        );
-                        cmd_item["command"] = bounded_cmd;
+                        let cmd_text = cmd.as_str().map(str::to_string).or_else(|| {
+                            cmd.as_array().map(|parts| {
+                                parts
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                        });
+                        if let Some(text) = cmd_text.filter(|s| !s.is_empty()) {
+                            cmd_item["command"] = json!(bound_chars(&text, 65_536));
+                        }
                     }
-                    if let Some(output) = item.get("output") {
-                        let mut bounded_output = output.clone();
-                        bound_json_strings(
-                            &mut bounded_output,
-                            MAX_PROJECTED_TEXT_BYTES,
-                            &mut remaining,
-                        );
-                        cmd_item["output"] = bounded_output;
+                    if let Some(output) =
+                        item.get("output").or_else(|| item.get("aggregatedOutput"))
+                    {
+                        if let Some(text) = extract_text_from_value(output) {
+                            cmd_item["output"] =
+                                json!(bound_utf8_string(text, MAX_PROJECTED_TEXT_BYTES));
+                        }
                     }
-                    if let Some(status) = item.get("status") {
-                        cmd_item["status"] = status.clone();
+                    if let Some(status) = item.get("status").and_then(Value::as_str) {
+                        cmd_item["status"] = json!(bound_chars(status, 256));
                     }
-                    if let Some(exit_code) = item.get("exitCode") {
-                        cmd_item["exitCode"] = exit_code.clone();
+                    if let Some(tool_name) = item
+                        .get("toolName")
+                        .or_else(|| item.get("tool_name"))
+                        .and_then(Value::as_str)
+                    {
+                        cmd_item["toolName"] = json!(bound_chars(tool_name, 256));
+                    }
+                    if let Some(exit_code) = item.get("exitCode").and_then(Value::as_i64) {
+                        cmd_item["exitCode"] = json!(exit_code);
                     }
                     Some(json!({"params":{"item": cmd_item}}))
                 }
-                "thinking" => {
+                item_type @ ("thinking" | "reasoning") => {
                     let text = bound_utf8_string(
                         item.get("text")
                             .or_else(|| item.get("thought"))
                             .or_else(|| item.get("thinking"))
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
+                            .or_else(|| item.get("summary"))
+                            .and_then(extract_text_from_value)
+                            .unwrap_or_default(),
                         MAX_PROJECTED_TEXT_BYTES,
                     );
                     Some(json!({"params":{"item": {
                         "id": id,
-                        "type": "thinking",
+                        "type": item_type,
                         "text": text
                     }}}))
+                }
+                "fileChange" => {
+                    let mut file_item = json!({"id": id, "type": "fileChange"});
+                    for (key, max_chars) in [("path", 1024usize), ("name", 256), ("status", 256)] {
+                        if let Some(value) = item.get(key).and_then(Value::as_str) {
+                            file_item[key] = json!(bound_chars(value, max_chars));
+                        }
+                    }
+                    for key in ["diff", "patch", "output"] {
+                        if let Some(text) = item.get(key).and_then(extract_text_from_value) {
+                            file_item[key] =
+                                json!(bound_utf8_string(text, MAX_PROJECTED_TEXT_BYTES));
+                        }
+                    }
+                    Some(json!({"params":{"item": file_item}}))
+                }
+                item_type @ ("toolCall" | "mcpToolCall") => {
+                    let mut tool_item = json!({"id": id, "type": item_type});
+                    for (key, max_chars) in [
+                        ("name", 256usize),
+                        ("tool", 256),
+                        ("server", 256),
+                        ("status", 256),
+                        ("input", 65_536),
+                    ] {
+                        if let Some(value) = item.get(key).and_then(Value::as_str) {
+                            tool_item[key] = json!(bound_chars(value, max_chars));
+                        }
+                    }
+                    if let Some(text) = item
+                        .get("output")
+                        .or_else(|| item.get("aggregatedOutput"))
+                        .and_then(extract_text_from_value)
+                    {
+                        tool_item["output"] =
+                            json!(bound_utf8_string(text, MAX_PROJECTED_TEXT_BYTES));
+                    }
+                    Some(json!({"params":{"item": tool_item}}))
                 }
                 _ => None,
             }

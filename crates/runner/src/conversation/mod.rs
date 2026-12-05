@@ -19,6 +19,8 @@ pub use std::{
 pub mod antigravity;
 pub mod codex;
 
+pub(crate) mod incremental;
+
 pub mod index;
 pub use index::*;
 

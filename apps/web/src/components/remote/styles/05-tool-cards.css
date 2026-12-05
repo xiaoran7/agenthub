@@ -37,11 +37,11 @@ details[open] > .remote-tool-summary > .remote-disclosure {
 /* Each tool shape carries its own accent so a block of tool rows is scannable
    by colour as well as by glyph. */
 .remote-tool[data-tool="command"] .remote-tool-glyph {
-  color: #d97706;
+  color: var(--remote-amber);
   background: rgba(217, 119, 6, 0.12);
 }
 .remote-tool[data-tool="read"] .remote-tool-glyph {
-  color: #2563eb;
+  color: var(--remote-blue);
   background: rgba(37, 99, 235, 0.12);
 }
 .remote-tool[data-tool="search"] .remote-tool-glyph {
@@ -49,7 +49,7 @@ details[open] > .remote-tool-summary > .remote-disclosure {
   background: var(--cds-alpha-1, var(--remote-hover));
 }
 .remote-tool[data-tool="edit"] .remote-tool-glyph {
-  color: #16a34a;
+  color: var(--remote-green);
   background: rgba(22, 163, 74, 0.12);
 }
 .remote-tool[data-tool="web"] .remote-tool-glyph {
@@ -79,13 +79,13 @@ details[open] > .remote-tool-summary > .remote-disclosure {
 .remote-tool-status.running,
 .remote-tool.state-running .remote-tool-status {
   background: rgba(59, 130, 246, 0.12);
-  color: #3b82f6;
+  color: var(--remote-blue);
   border: 1px solid rgba(59, 130, 246, 0.28);
 }
 .remote-tool-status.completed,
 .remote-tool.state-completed .remote-tool-status {
   background: rgba(34, 197, 94, 0.1);
-  color: #16a34a;
+  color: var(--remote-green);
   border: 1px solid rgba(34, 197, 94, 0.25);
 }
 [data-theme="dark"] .remote-tool-status.completed,
@@ -97,7 +97,7 @@ details[open] > .remote-tool-summary > .remote-disclosure {
 .remote-tool-status.failed,
 .remote-tool.state-failed .remote-tool-status {
   background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
+  color: var(--remote-red);
   border: 1px solid rgba(239, 68, 68, 0.28);
 }
 .remote-tool.state-failed {
@@ -204,7 +204,7 @@ details[open] > .remote-tool-summary > .remote-disclosure {
   border-color: var(--cds-border-strong, rgba(0, 0, 0, 0.2));
 }
 .remote-card-mini-copy.copied {
-  color: #16a34a;
+  color: var(--remote-green);
   border-color: rgba(22, 163, 74, 0.35);
   background: rgba(22, 163, 74, 0.08);
 }
@@ -220,7 +220,7 @@ details[open] > .remote-tool-summary > .remote-disclosure {
   white-space: nowrap;
 }
 .remote-copied-badge {
-  color: #16a34a;
+  color: var(--remote-green);
   font-weight: 600;
 }
 /* The command is the action being taken, monospaced;
@@ -231,7 +231,7 @@ details[open] > .remote-tool-summary > .remote-disclosure {
   background: var(--cds-surface-0, #0d0e12);
   border: 1px solid var(--cds-border, #1e222a);
   border-radius: var(--radius-md, 6px);
-  color: #d97706;
+  color: var(--remote-amber);
   font-size: 12px;
   line-height: 1.5;
   font-family: var(--font-mono);
@@ -267,7 +267,7 @@ details[open] > .remote-tool-summary > .remote-disclosure {
   margin-left: 6px;
 }
 .remote-diff-badge .diff-add {
-  color: #16a34a;
+  color: var(--remote-green);
   background: rgba(22, 163, 74, 0.12);
   padding: 1px 5px;
   border-radius: var(--radius-xs, 3px);
@@ -277,7 +277,7 @@ details[open] > .remote-tool-summary > .remote-disclosure {
   color: #4ade80;
 }
 .remote-diff-badge .diff-del {
-  color: #dc2626;
+  color: var(--remote-red);
   background: rgba(220, 38, 38, 0.12);
   padding: 1px 5px;
   border-radius: var(--radius-xs, 3px);
@@ -323,10 +323,10 @@ details[open] > .remote-tool-summary > .remote-disclosure {
   font-family: var(--font-mono);
 }
 .remote-diff-chunk.del .remote-diff-tag {
-  color: #ef4444;
+  color: var(--remote-red);
 }
 .remote-diff-chunk.add .remote-diff-tag {
-  color: #16a34a;
+  color: var(--remote-green);
 }
 [data-theme="dark"] .remote-diff-chunk.add .remote-diff-tag {
   color: #4ade80;

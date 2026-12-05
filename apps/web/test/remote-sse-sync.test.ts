@@ -2,11 +2,29 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { mergeMonotonicEvents } from "../src/lib/remote-session-state";
 import {
+  computeResumeStartCursor,
   createRafBatcher,
   fetchSessionEventsSince,
   parseDirectSseBatch,
 } from "../src/lib/remote-sse-sync";
 import type { RemoteEvent } from "../src/lib/remote-types";
+
+describe("computeResumeStartCursor", () => {
+  it("starts at the beginning when either checkpoint is missing", () => {
+    assert.equal(
+      computeResumeStartCursor({ transcript: null, approvals: 121 }),
+      0,
+    );
+    assert.equal(
+      computeResumeStartCursor({ transcript: 87, approvals: null }),
+      0,
+    );
+    assert.equal(
+      computeResumeStartCursor({ transcript: 87, approvals: 121 }),
+      86,
+    );
+  });
+});
 
 describe("parseDirectSseBatch", () => {
   it("decodes live message_delta SSE frames directly without triggering HTTP reconcile", () => {

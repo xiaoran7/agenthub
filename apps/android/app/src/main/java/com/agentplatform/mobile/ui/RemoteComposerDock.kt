@@ -1,68 +1,64 @@
 package com.agentplatform.mobile.ui
 
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.agentplatform.mobile.data.AttachmentReader
 import com.agentplatform.mobile.data.CatalogModel
 import com.agentplatform.mobile.data.ComposerMode
 import com.agentplatform.mobile.data.EffortLevel
-import com.agentplatform.mobile.data.PermissionMode
 import com.agentplatform.mobile.data.RemoteAttachment
-import kotlinx.coroutines.delay
+import com.agentplatform.mobile.data.matchCatalogModel
 
 // =========================================================================
 // Composer dock, QueuedPromptBar, SessionSettingsSheet & Accessory keys
@@ -181,70 +177,119 @@ internal fun shouldAutoDispatchQueue(
         !hasTurnFailure
 
 @Composable
-internal fun QueuedPromptBar(
-    queued: QueuedPromptDraft,
-    canSendNow: Boolean,
-    onEdit: () -> Unit,
-    onCancel: () -> Unit,
-    onSendNow: () -> Unit,
+private fun ComposerOptionChip(
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    contentDesc: String,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    maxLabelWidth: Dp = 128.dp,
+    horizontalPadding: Dp = 10.dp,
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = OrcaSpace.md, vertical = 4.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = OrcaColors.accentBlue.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, OrcaColors.accentBlue.copy(alpha = 0.45f)),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = OrcaSpace.md, vertical = OrcaSpace.sm),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+    val colors = MaterialTheme.colorScheme
+    val bg =
+        when {
+            !enabled -> colors.surfaceVariant.copy(alpha = 0.72f)
+            active -> OrcaColors.accentBlue.copy(alpha = 0.13f)
+            else -> OrcaColors.bgRaised
+        }
+    val border =
+        when {
+            !enabled -> colors.outlineVariant.copy(alpha = 0.55f)
+            active -> OrcaColors.accentBlue.copy(alpha = 0.48f)
+            else -> OrcaColors.borderSubtle
+        }
+    val tint =
+        when {
+            !enabled -> colors.onSurfaceVariant.copy(alpha = 0.48f)
+            active -> OrcaColors.accentBlue
+            else -> colors.onSurfaceVariant
+        }
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            modifier =
+                modifier
+                    .heightIn(min = 32.dp)
+                    .semantics { contentDescription = contentDesc },
+            shape = RoundedCornerShape(OrcaRadius.pill),
+            color = bg,
+            border = BorderStroke(1.dp, border),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OrcaStatusDot(OrcaColors.accentBlue, 5.dp)
-                    Text(
-                        text =
-                            if (queued.count > 1) "待发队列（已合并 ${queued.count} 条）· 当前轮完成后自动发出"
-                            else "待发队列 · 当前轮完成后自动发出",
-                        style = OrcaType.mono.copy(fontWeight = FontWeight.SemiBold),
-                        color = OrcaColors.accentBlue,
-                    )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = tint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = maxLabelWidth),
+                )
+                if (enabled) {
+                    OrcaChevronDown(tint = tint, size = 8.dp)
+                } else {
+                    OrcaLockIcon(tint = tint, size = 10.dp)
                 }
             }
-            val preview =
-                queued.text.ifBlank {
-                    "附件：${queued.attachments.joinToString("、") { it.name }}"
-                } +
-                    if (queued.text.isNotBlank() && queued.attachments.isNotEmpty()) {
-                        "（含 ${queued.attachments.size} 个附件）"
-                    } else {
-                        ""
-                    }
-            Text(
-                text = preview,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OrcaTextAction(label = "编辑", onClick = onEdit)
-                OrcaTextAction(label = "取消", onClick = onCancel)
-                if (canSendNow) {
-                    OrcaTextAction(label = "立即发送", onClick = onSendNow)
+        }
+    }
+}
+
+@Composable
+private fun ComposerCircleAction(
+    label: String,
+    enabled: Boolean,
+    bgColor: Color,
+    borderColor: Color? = null,
+    hapticType: HapticFeedbackType? = HapticFeedbackType.TextHandleMove,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by
+        animateFloatAsState(
+            targetValue = if (pressed && enabled) 0.90f else 1f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+            label = "composer-btn-scale",
+        )
+    Box(
+        modifier =
+            Modifier
+                .size(40.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
                 }
-            }
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = {
+                        if (hapticsEnabled && hapticType != null) haptics.performHapticFeedback(hapticType)
+                        onClick()
+                    },
+                )
+                .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.size(34.dp),
+            shape = CircleShape,
+            color = bgColor,
+            border = borderColor?.let { BorderStroke(1.dp, it) },
+        ) {
+            Box(contentAlignment = Alignment.Center) { content() }
         }
     }
 }
@@ -255,8 +300,13 @@ internal fun Composer(
     onDraftChange: (String) -> Unit,
     mode: ComposerMode,
     hint: String,
+    explicitTakeover: Boolean = true,
     sending: Boolean,
     hasAttachments: Boolean,
+    modelOptions: List<CatalogModel> = emptyList(),
+    model: String = "",
+    modelSwitchable: Boolean = true,
+    onModelChange: ((String) -> Unit)? = null,
     effort: EffortLevel = EffortLevel.DEFAULT,
     onEffortChange: ((EffortLevel) -> Unit)? = null,
     onSend: () -> Unit,
@@ -265,6 +315,7 @@ internal fun Composer(
     onAttachmentError: (String) -> Unit = {},
     stoppable: Boolean,
     canInterrupt: Boolean,
+    interrupting: Boolean = false,
     onInterrupt: () -> Unit,
 ) {
     val canInput = mode != ComposerMode.BLOCKED && !sending
@@ -272,8 +323,11 @@ internal fun Composer(
     val canSubmit = canInput && (draft.isNotBlank() || hasAttachments)
     val submit = if (isQueueMode) onQueue else onSend
     val colors = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     var focused by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var showModelSheet by remember { mutableStateOf(false) }
     var showEffortSheet by remember { mutableStateOf(false) }
     val attachmentPicker =
         rememberAttachmentPicker(
@@ -281,10 +335,42 @@ internal fun Composer(
             onError = onAttachmentError,
         )
 
+    val canPickModel =
+        onModelChange != null && canInput && modelSwitchable && modelOptions.isNotEmpty()
+    val modelDisplay =
+        if (model.isBlank()) "默认模型"
+        else matchCatalogModel(modelOptions, model)?.label ?: model
+
     if (showAttachSheet) {
         AttachmentPickerSheet(
             controller = attachmentPicker,
             onDismiss = { showAttachSheet = false },
+        )
+    }
+
+    if (showModelSheet && onModelChange != null && modelOptions.isNotEmpty()) {
+        val modelChoices =
+            listOf(
+                LaunchSheetChoice(
+                    id = "",
+                    title = "默认",
+                    subtitle = "跟随电脑端当前默认配置",
+                ),
+            ) +
+                modelOptions.map { item ->
+                    LaunchSheetChoice(
+                        id = item.id,
+                        title = item.label,
+                        subtitle = item.id.takeIf { it != item.label },
+                    )
+                }
+        LaunchOptionSheet(
+            title = "选择模型",
+            headerSubtitle = "下一轮发送立即生效",
+            choices = modelChoices,
+            selectedId = model,
+            onSelect = onModelChange,
+            onDismiss = { showModelSheet = false },
         )
     }
 
@@ -308,33 +394,37 @@ internal fun Composer(
         )
     }
 
+    val acrylic = LocalAcrylicGlass.current
+    val composerBg =
+        when {
+            acrylic && mode == ComposerMode.BLOCKED -> acrylicSurfaceColor(colors.surfaceVariant, lightAlpha = 0.56f, darkAlpha = 0.46f)
+            acrylic -> acrylicSurfaceColor(colors.surface, lightAlpha = 0.70f, darkAlpha = 0.56f)
+            mode == ComposerMode.BLOCKED -> colors.surfaceVariant
+            else -> colors.surface
+        }
+    val composerBorder =
+        when {
+            focused && canInput -> colors.primary
+            acrylic -> acrylicBorderColor()
+            else -> colors.outlineVariant
+        }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.md, vertical = 6.dp),
-        shape = RoundedCornerShape(28.dp),
-        color = if (mode == ComposerMode.BLOCKED) colors.surfaceVariant else colors.surface,
-        border = BorderStroke(1.dp, if (focused && canInput) colors.primary else colors.outlineVariant),
-        shadowElevation = if (mode == ComposerMode.BLOCKED) 0.dp else 2.dp,
+        shape = RoundedCornerShape(22.dp),
+        color = composerBg,
+        border = BorderStroke(1.dp, composerBorder),
+        shadowElevation = if (mode == ComposerMode.BLOCKED || acrylic) 0.dp else 2.dp,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.Bottom,
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(
-                onClick = { showAttachSheet = true },
-                enabled = canInput,
-                modifier = Modifier.semantics { contentDescription = "添加附件" },
-            ) {
-                OrcaPlusIcon(
-                    tint = if (canInput) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.45f),
-                    size = 19.dp,
-                )
-            }
             BasicTextField(
                 value = draft,
                 onValueChange = onDraftChange,
                 modifier =
                     Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .onFocusChanged { focused = it.isFocused },
                 enabled = canInput,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
@@ -344,403 +434,155 @@ internal fun Composer(
                 keyboardActions = KeyboardActions(onSend = { if (canSubmit) submit() }),
                 decorationBox = { innerTextField ->
                     Box(
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                            .padding(vertical = 11.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 36.dp)
+                                .padding(horizontal = 2.dp, vertical = 4.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = hint.ifBlank { "发消息…" },
+                                text = hint.ifBlank { "输入消息…" },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         innerTextField()
                     }
                 },
             )
-            if (onEffortChange != null && mode != ComposerMode.BLOCKED) {
-                val activeEffort = effort != EffortLevel.DEFAULT
-                Surface(
-                    onClick = { showEffortSheet = true },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ComposerCircleAction(
+                    label = "添加附件",
                     enabled = canInput,
-                    modifier =
-                        Modifier
-                            .padding(end = 2.dp, bottom = 7.dp)
-                            .semantics { contentDescription = "思考强度：${effort.label}" },
-                    shape = RoundedCornerShape(OrcaRadius.pill),
-                    color =
-                        if (activeEffort) OrcaColors.accentBlue.copy(alpha = 0.13f)
-                        else OrcaColors.bgRaised,
-                    border =
-                        BorderStroke(
-                            1.dp,
-                            if (activeEffort) OrcaColors.accentBlue.copy(alpha = 0.5f)
-                            else OrcaColors.borderSubtle,
-                        ),
+                    bgColor = if (hasAttachments) OrcaColors.accentBlue.copy(alpha = 0.14f) else OrcaColors.bgRaised,
+                    borderColor = if (hasAttachments) OrcaColors.accentBlue.copy(alpha = 0.45f) else OrcaColors.borderSubtle,
+                    onClick = { showAttachSheet = true },
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = if (activeEffort) effort.label else "思考",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color =
-                                if (activeEffort) OrcaColors.accentBlue
-                                else colors.onSurfaceVariant,
-                            maxLines = 1,
+                    OrcaPlusIcon(
+                        tint =
+                            when {
+                                !canInput -> colors.onSurfaceVariant.copy(alpha = 0.42f)
+                                hasAttachments -> OrcaColors.accentBlue
+                                else -> colors.onSurface
+                            },
+                        size = 16.dp,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val compactTakeoverRow = mode == ComposerMode.TAKE_CONTROL && explicitTakeover
+                    if (onModelChange != null) {
+                        ComposerOptionChip(
+                            label = modelDisplay,
+                            active = model.isNotBlank(),
+                            enabled = canPickModel,
+                            contentDesc = if (canPickModel) "选择模型：$modelDisplay" else "模型已锁定：$modelDisplay",
+                            onClick = { showModelSheet = true },
+                            maxLabelWidth = if (compactTakeoverRow) 94.dp else 124.dp,
+                            horizontalPadding = if (compactTakeoverRow) 8.dp else 10.dp,
                         )
-                        OrcaChevronDown(
-                            tint = if (activeEffort) OrcaColors.accentBlue else colors.onSurfaceVariant,
-                            size = 8.dp,
+                    }
+                    if (onEffortChange != null) {
+                        val activeEffort = effort != EffortLevel.DEFAULT
+                        ComposerOptionChip(
+                            label = if (activeEffort) effort.label else "思考",
+                            active = activeEffort,
+                            enabled = canInput,
+                            contentDesc = if (canInput) "思考强度：${effort.label}" else "思考强度已锁定",
+                            onClick = { showEffortSheet = true },
+                            maxLabelWidth = 64.dp,
+                            horizontalPadding = if (compactTakeoverRow) 8.dp else 10.dp,
                         )
                     }
                 }
-            }
-            if (stoppable) {
-                IconButton(
-                    onClick = onInterrupt,
-                    enabled = canInterrupt,
-                    modifier = Modifier.semantics { contentDescription = "停止执行" },
-                ) {
-                    OrcaStopIcon(OrcaColors.accentRed, 14.dp)
+
+                if (stoppable) {
+                    val stopEnabled = canInterrupt && !interrupting
+                    ComposerCircleAction(
+                        label = if (interrupting) "正在停止" else "停止执行",
+                        enabled = stopEnabled,
+                        bgColor = OrcaColors.accentRed.copy(alpha = if (interrupting) 0.18f else 0.12f),
+                        borderColor = OrcaColors.accentRed.copy(alpha = if (interrupting) 0.55f else 0.36f),
+                        hapticType = HapticFeedbackType.LongPress,
+                        onClick = onInterrupt,
+                    ) {
+                        if (interrupting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 1.8.dp,
+                                color = OrcaColors.accentRed,
+                            )
+                        } else {
+                            OrcaStopIcon(OrcaColors.accentRed, 12.dp)
+                        }
+                    }
                 }
-            }
-            if (mode == ComposerMode.TAKE_CONTROL) {
-                OrcaTextAction(label = "接管并发送", enabled = canSubmit, onClick = submit)
-            } else {
-                val actionLabel = when {
-                    sending -> "发送中"
-                    isQueueMode -> "加入待发队列"
-                    else -> "发送消息"
-                }
-                IconButton(
-                    onClick = submit,
-                    enabled = canSubmit,
-                    modifier = Modifier.semantics { contentDescription = actionLabel },
-                ) {
-                    val tint = if (canSubmit) colors.onPrimary else colors.onSurfaceVariant
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(38.dp)
-                                .background(if (canSubmit) colors.primary else colors.surfaceVariant, CircleShape),
-                        contentAlignment = Alignment.Center,
+
+                if (mode == ComposerMode.TAKE_CONTROL && explicitTakeover) {
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                        Surface(
+                            onClick = {
+                                if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                submit()
+                            },
+                            enabled = canSubmit,
+                            shape = RoundedCornerShape(OrcaRadius.pill),
+                            color = if (canSubmit) colors.primary else colors.surfaceVariant,
+                            modifier = Modifier.heightIn(min = 34.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "接管并发送",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (canSubmit) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.5f),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val actionLabel =
+                        when {
+                            sending -> "发送中"
+                            isQueueMode -> "加入排队发送"
+                            else -> "发送消息"
+                        }
+                    val iconTint =
+                        if (canSubmit || sending) colors.onPrimary
+                        else colors.onSurfaceVariant.copy(alpha = 0.42f)
+                    ComposerCircleAction(
+                        label = actionLabel,
+                        enabled = canSubmit,
+                        bgColor = if (canSubmit || sending) colors.primary else colors.surfaceVariant,
+                        onClick = submit,
                     ) {
                         when {
                             sending ->
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 1.6.dp,
-                                    color = tint,
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 1.7.dp,
+                                    color = iconTint,
                                 )
-                            isQueueMode -> OrcaQueueIcon(tint = tint, size = 17.dp)
-                            else -> OrcaSendIcon(tint = tint, size = 17.dp)
+                            isQueueMode -> OrcaQueueIcon(tint = iconTint, size = 15.dp)
+                            else -> OrcaSendIcon(tint = iconTint, size = 15.dp)
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-internal fun SessionHeroCard(
-    connected: Boolean,
-    canReconnect: Boolean,
-    onReconnect: () -> Unit,
-    onQuickPrompt: (String) -> Unit,
-) {
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = OrcaSpace.xxl, horizontal = OrcaSpace.sm),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
-    ) {
-        Surface(
-            modifier = Modifier.size(54.dp),
-            shape = RoundedCornerShape(16.dp),
-            color =
-                if (connected) OrcaColors.accentBlue.copy(alpha = 0.12f)
-                else MaterialTheme.colorScheme.surfaceVariant,
-            border =
-                BorderStroke(
-                    1.dp,
-                    if (connected) OrcaColors.accentBlue.copy(alpha = 0.35f)
-                    else MaterialTheme.colorScheme.outline,
-                ),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                OrcaTerminalIcon(
-                    tint =
-                        if (connected) OrcaColors.accentBlue
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    size = 26.dp,
-                )
-            }
-        }
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
-        ) {
-            Text(
-                text = if (connected) "工作台已就绪" else "会话控制未连接",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text =
-                    if (connected) "向电脑端 Agent 发送指令，执行输出将实时同步在此"
-                    else "电脑在线时可一键重新接管当前会话，或等待电脑端 Runner 恢复连线",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.widthIn(max = 280.dp),
-                textAlign = TextAlign.Center,
-            )
-        }
-        if (connected) {
-            Column(
-                modifier = Modifier.padding(top = OrcaSpace.sm),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-            ) {
-                Text(
-                    text = "快速操作",
-                    style = OrcaType.section,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FilterRow(
-                    options =
-                        listOf(
-                            "查看当前工作区 git status 与改动" to "查看项目状态",
-                            "git log -n 5 查看最近提交记录" to "查看最近提交",
-                        ),
-                    selected = "",
-                    onSelect = onQuickPrompt,
-                )
-            }
-        } else if (canReconnect) {
-            OrcaPrimaryButton(
-                label = "重新连接并接管会话",
-                modifier = Modifier.widthIn(max = 240.dp),
-                onClick = onReconnect,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun SessionSettingsSheet(
-    modelOptions: List<CatalogModel>,
-    model: String,
-    onModelChange: (String) -> Unit,
-    effort: EffortLevel,
-    onEffortChange: (EffortLevel) -> Unit,
-    permissionMode: PermissionMode,
-    onPermissionModeChange: (PermissionMode) -> Unit,
-    sessionIdText: String,
-    enabled: Boolean,
-    onRefreshModels: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    var copiedId by remember { mutableStateOf(false) }
-
-    LaunchedEffect(copiedId) {
-        if (copiedId) {
-            delay(1800)
-            copiedId = false
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = OrcaRadius.card, topEnd = OrcaRadius.card),
-        dragHandle = {
-            Box(
-                modifier =
-                    Modifier
-                        .padding(vertical = OrcaSpace.sm)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .background(
-                            MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(2.dp),
-                        ),
-            )
-        },
-    ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = OrcaSpace.xl)
-                    .padding(bottom = OrcaSpace.xl),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.lg),
-        ) {
-            Column {
-                Text(
-                    text = "会话配置",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "下一轮生效，随时可切回默认",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            // 1. Model choice (includes "默认" via ModelChoiceRow!)
-            Column(verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "模型 (Model)",
-                        style = OrcaType.section,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OrcaTextAction(label = "刷新列表", onClick = onRefreshModels)
-                }
-                ModelChoiceRow(
-                    options = modelOptions,
-                    selected = model,
-                    onSelect = onModelChange,
-                    enabled = enabled,
-                )
-            }
-
-            // 2. Effort
-            Column(verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs)) {
-                Text(
-                    text = "思考强度 (Effort)",
-                    style = OrcaType.section,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FilterRow(
-                    options = EffortLevel.entries.map { it to it.label },
-                    selected = effort,
-                    onSelect = onEffortChange,
-                    enabled = enabled,
-                )
-            }
-
-            // 3. Permission Mode
-            Column(verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs)) {
-                Text(
-                    text = "权限模式 (Permission)",
-                    style = OrcaType.section,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FilterRow(
-                    options = PermissionMode.entries.map { it to it.label },
-                    selected = permissionMode,
-                    onSelect = onPermissionModeChange,
-                    enabled = enabled,
-                )
-            }
-
-            // 4. Session ID
-            OrcaListGroup {
-                OrcaRow(
-                    title = "会话 ID",
-                    subtitle = sessionIdText,
-                    trailing = {
-                        OrcaTextAction(if (copiedId) "已复制" else "复制") {
-                            clipboard.setText(AnnotatedString(sessionIdText))
-                            copiedId = true
-                        }
-                    },
-                )
-            }
-
-            OrcaPrimaryButton(
-                label = "完成配置",
-                onClick = {
-                    scope.launch {
-                        runCatching { sheetState.hide() }
-                        onDismiss()
-                    }
-                },
-            )
-        }
-    }
-}
-
-private data class AccessoryKey(val label: String, val danger: Boolean = false)
-
-private val ACCESSORY_KEYS =
-    listOf(
-        AccessoryKey("Esc"),
-        AccessoryKey("Tab"),
-        AccessoryKey("Ctrl+C", danger = true),
-    )
-
-private val ACCESSORY_MACROS =
-    listOf(
-        "继续",
-        "git status",
-        "运行测试",
-        "git diff",
-    )
-
-@Composable
-internal fun TerminalAccessoryBar(
-    enabled: Boolean,
-    onKey: (String) -> Unit,
-    onMacro: (String) -> Unit,
-) {
-    Column {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = OrcaSpace.lg),
-            horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items(ACCESSORY_KEYS) { key ->
-                KeyCap(label = key.label, enabled = enabled, danger = key.danger) {
-                    onKey(key.label)
-                }
-            }
-            item {
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(MaterialTheme.colorScheme.outline),
-                )
-            }
-            items(ACCESSORY_MACROS) { macro ->
-                Surface(
-                    onClick = { onMacro(macro) },
-                    enabled = enabled,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                    shape = RoundedCornerShape(OrcaRadius.button),
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Text(
-                        text = macro,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = OrcaSpace.md, vertical = 7.dp),
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(OrcaSpace.xs))
     }
 }

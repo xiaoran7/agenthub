@@ -6,28 +6,20 @@ pub fn serve(
     handler: Arc<dyn DaemonRequestHandler>,
     stopped: Arc<AtomicBool>,
 ) -> anyhow::Result<u16> {
-    // 尝试在指定端口绑定，如果被占用则递增端口
-    let mut bound_listener = None;
-    let mut actual_port = config.port;
-
-    for port_offset in 0..10 {
-        let test_port = config.port + port_offset;
-        let addr = format!("127.0.0.1:{}", test_port);
-        match TcpListener::bind(&addr) {
-            Ok(l) => {
-                actual_port = test_port;
-                bound_listener = Some(l);
-                break;
-            }
-            Err(_) => continue,
-        }
-    }
-
-    let listener = bound_listener
-        .ok_or_else(|| anyhow::anyhow!("failed_to_bind_web_server_port_{}", config.port))?;
+    let addr = format!("127.0.0.1:{}", config.port);
+    let listener = TcpListener::bind(&addr).map_err(|err| {
+        anyhow::anyhow!("failed_to_bind_web_server_port_{}: {}", config.port, err)
+    })?;
+    let actual_port = listener.local_addr()?.port();
 
     // 设置非阻塞以便定期检测 stopped 信号
     listener.set_nonblocking(true)?;
+
+    let local_auth = Arc::new(LocalWebAuth::init(
+        &config.identity_path,
+        config.auth_token.as_deref(),
+    ));
+    let bootstrap_url = local_auth.bootstrap_url(actual_port);
 
     println!(
         "[AgentHub] Runtime Web UI running at http://127.0.0.1:{}",
@@ -35,15 +27,14 @@ pub fn serve(
     );
 
     if config.open_browser {
-        let url = format!("http://127.0.0.1:{}", actual_port);
+        let url = bootstrap_url.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
             crate::tray::open_desktop_window(&url);
         });
     }
 
-    let web_url = format!("http://127.0.0.1:{}", actual_port);
-    crate::tray::start_tray(web_url, stopped.clone());
+    crate::tray::start_tray(bootstrap_url, stopped.clone());
 
     let server_stopped = stopped.clone();
     let server_handler = handler.clone();
@@ -58,10 +49,13 @@ pub fn serve(
         .name("agenthub-web-server".into())
         .spawn(move || {
             const MAX_ACTIVE_WEB_CONNECTIONS: usize = 32;
+            const WEB_WORKER_POOL_SIZE: usize = 8;
+            let worker_pool = HttpWorkerPool::new(WEB_WORKER_POOL_SIZE);
 
             while !server_stopped.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nodelay(true);
                         let prev = active_connections.fetch_add(1, Ordering::AcqRel);
                         if prev >= MAX_ACTIVE_WEB_CONNECTIONS {
                             active_connections.fetch_sub(1, Ordering::AcqRel);
@@ -82,7 +76,8 @@ pub fn serve(
                         let s = server_stopped.clone();
                         let id = identity_path.clone();
                         let csrf = csrf_token.clone();
-                        thread::spawn(move || {
+                        let auth = local_auth.clone();
+                        worker_pool.dispatch(move || {
                             let _ = handle_connection(
                                 stream,
                                 h,
@@ -90,19 +85,21 @@ pub fn serve(
                                 actual_port,
                                 id,
                                 &csrf,
+                                &auth,
                                 Some(permit),
                                 sse_counter,
                             );
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(50));
+                        wait_for_listener_readable(&listener, Duration::from_millis(50));
                     }
                     Err(_) => {
-                        thread::sleep(Duration::from_millis(100));
+                        thread::sleep(Duration::from_millis(20));
                     }
                 }
             }
+            crate::tray::stop_tray();
         })?;
 
     Ok(actual_port)
@@ -123,12 +120,12 @@ pub(crate) fn handle_connection(
     port: u16,
     identity_path: PathBuf,
     csrf_token: &str,
+    auth: &LocalWebAuth,
     mut web_permit: Option<ConnectionPermit>,
     sse_counter: Arc<std::sync::atomic::AtomicUsize>,
 ) -> anyhow::Result<()> {
     const MAX_ACTIVE_SSE_CONNECTIONS: usize = 16;
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let header_deadline = Instant::now() + Duration::from_secs(10);
 
@@ -262,6 +259,8 @@ pub(crate) fn handle_connection(
                     | "transfer-encoding"
                     | "x-agenthub-csrf"
                     | "content-type"
+                    | "authorization"
+                    | "cookie"
             ) && headers.contains_key(&key)
             {
                 send_response(
@@ -337,6 +336,11 @@ pub(crate) fn handle_connection(
         return Ok(());
     }
 
+    if path.starts_with("/api/") && !auth.is_authorized(&headers) {
+        send_unauthorized_json(&mut stream)?;
+        return Ok(());
+    }
+
     // Mutating `/api/*` endpoints require a JSON content-type and the per-daemon
     // CSRF header (`X-AgentHub-Csrf`) stamped into `window.AppLayout`.
     if path.starts_with("/api/") && !matches!(method, "GET" | "HEAD") {
@@ -378,6 +382,10 @@ pub(crate) fn handle_connection(
         }
         Err(_) => return Ok(()),
     };
+
+    if auth.handle_auth_route(&mut stream, method, path, &query, &headers, &body)? {
+        return Ok(());
+    }
 
     if path == "/favicon.ico" {
         send_response(
@@ -604,6 +612,19 @@ pub(crate) fn handle_connection(
             identity_path,
         };
         req.route()?;
+        return Ok(());
+    }
+
+    if !auth.is_authorized(&headers) {
+        let unlock_page = render_unlock_html(false);
+        send_response(
+            &mut stream,
+            200,
+            "OK",
+            "text/html; charset=utf-8",
+            unlock_page.as_bytes(),
+            Some("no-store"),
+        )?;
         return Ok(());
     }
 

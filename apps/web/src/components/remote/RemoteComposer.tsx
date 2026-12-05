@@ -131,6 +131,9 @@ export function RemoteComposer({
                   className="remote-attachment-thumb"
                   src={`data:${att.media_type};base64,${att.data}`}
                   alt={att.name}
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
                 />
               ) : (
                 <span className="remote-attachment-icon" aria-hidden="true">
@@ -451,7 +454,11 @@ export function RemoteComposer({
               onChange={(next) => onEffortChange(next as EffortLevel)}
             />
           </div>
-          <RemoteContextCapacity events={events} candidate={candidate} />
+          <RemoteContextCapacity
+            events={events}
+            candidate={candidate}
+            readOnly={!connected && !canTakeControl}
+          />
           {/* One control for the send slot, not two buttons side by
               side: while a turn is running the slot *becomes* stop. */}
           {isTurnExecuting ? (

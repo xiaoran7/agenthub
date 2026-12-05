@@ -11,7 +11,7 @@ pub(crate) fn run_json_command(
     args: &[&str],
     timeout: Duration,
 ) -> Result<CommandProbe, AuthError> {
-    let mut command = Command::new(binary);
+    let mut command = crate::collectors::command_for_binary(binary);
     command
         .args(args)
         .stdin(Stdio::null())

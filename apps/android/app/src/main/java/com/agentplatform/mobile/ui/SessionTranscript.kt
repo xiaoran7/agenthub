@@ -108,33 +108,70 @@ internal sealed interface ConversationBlock {
         override val displayKey: String get() = item.displayKey
     }
 
-    data class Tools(val items: List<TranscriptItem>) : ConversationBlock {
+    /** Assistant summaries and tools in the order they occurred between messages. */
+    data class Activity(val items: List<TranscriptItem>) : ConversationBlock {
         override val displayKey: String get() = items.first().displayKey
     }
 }
 
 internal fun groupTranscript(items: List<TranscriptItem>): List<ConversationBlock> {
     val blocks = ArrayList<ConversationBlock>(items.size)
-    val tools = mutableListOf<TranscriptItem>()
+    val activity = mutableListOf<TranscriptItem>()
+    var activityTurn: String? = null
+
     fun flush() {
-        if (tools.size == 1) blocks.add(ConversationBlock.Single(tools.first()))
-        if (tools.size > 1) blocks.add(ConversationBlock.Tools(tools.toList()))
-        tools.clear()
+        if (activity.isEmpty()) return
+        blocks.add(ConversationBlock.Activity(activity.toList()))
+        activity.clear()
+        activityTurn = null
     }
+
+    fun addActivity(item: TranscriptItem) {
+        val turn = item.turnId
+        if (turn != null && activityTurn != null && turn != activityTurn) flush()
+        if (turn != null) activityTurn = turn
+        activity.add(item)
+    }
+
     for (item in items) {
-        if (item.kind != TranscriptKind.TOOL && isRedactedPathOnly(item.text)) {
+        if (item.kind == TranscriptKind.TOOL) {
+            addActivity(item)
             continue
         }
-        if (item.kind == TranscriptKind.TOOL) {
-            tools.add(item)
-        } else {
-            flush()
-            blocks.add(ConversationBlock.Single(item))
+        if (isRedactedPathOnly(item.text)) continue
+
+        // History can prefix a prose reply with a summary from a separate provider item.
+        if (item.kind == TranscriptKind.ASSISTANT && '<' in item.text) {
+            val (thinking, body, thinkingLive) = splitThinking(item.text, item.streaming)
+            if (thinking != null) {
+                addActivity(item.copy(text = thinking, streaming = thinkingLive))
+                if (body.isNotBlank() && !isRedactedPathOnly(body)) {
+                    flush()
+                    blocks.add(
+                        ConversationBlock.Single(item.copy(text = body, displayKey = "body:${item.displayKey}")),
+                    )
+                }
+                continue
+            }
         }
+        flush()
+        blocks.add(ConversationBlock.Single(item))
     }
     flush()
     return blocks
 }
+
+internal fun hideToolActivity(blocks: List<ConversationBlock>): List<ConversationBlock> =
+    blocks.mapNotNull { block ->
+        when (block) {
+            is ConversationBlock.Single -> block
+            is ConversationBlock.Activity ->
+                block.items
+                    .filter { it.kind != TranscriptKind.TOOL }
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { block.copy(items = it) }
+        }
+    }
 
 internal class TranscriptFoldState(
     val prompts: LinkedHashMap<String, String>,
@@ -305,6 +342,8 @@ private fun buildTranscriptState(
     events: List<RemoteEvent>,
     commands: List<RemoteCommandRecord>,
     hubSessionId: String,
+    activeTurnId: String? = null,
+    hostGeneration: String = "",
 ): TranscriptFoldState {
     val state = TranscriptFoldState(collectPrompts(commands, hubSessionId))
 
@@ -419,7 +458,7 @@ private fun buildTranscriptState(
     }
 
     foldEventsRange(state, events, (lastHistory + 1).coerceAtLeast(0))
-    appendUnansweredPrompts(state, commands, hubSessionId)
+    appendUnansweredPrompts(state, events, commands, hubSessionId, activeTurnId, hostGeneration)
     return state
 }
 
@@ -432,14 +471,68 @@ internal fun nextOptimisticPromptNeeded(pending: List<Int>, userRowCount: Int): 
     return maxOf(head, behindQueue)
 }
 
+private fun eventHostGeneration(envelope: RemoteEvent): String =
+    envelope.event?.optStringOrEmpty("host_generation").orEmpty().ifBlank {
+        envelope.event?.optJSONObject("binding")?.optStringOrEmpty("host_generation").orEmpty()
+    }.ifBlank {
+        envelope.receipt?.optJSONObject("result")?.optJSONObject("binding")?.optStringOrEmpty("host_generation").orEmpty()
+    }.ifBlank {
+        envelope.payload.optStringOrEmpty("host_generation")
+    }
+
+private fun latestActiveGeneration(events: List<RemoteEvent>, fallback: String): String {
+    for (i in events.lastIndex downTo 0) {
+        val gen = eventHostGeneration(events[i])
+        if (gen.isNotEmpty()) return gen
+    }
+    return fallback.trim()
+}
+
+private fun findReceiptEventIndex(events: List<RemoteEvent>, clientId: String): Int {
+    if (clientId.isBlank()) return -1
+    for (i in events.lastIndex downTo 0) {
+        val env = events[i]
+        if (env.payloadType == "receipt" && env.receipt?.optStringOrEmpty("client_cmd_id") == clientId) {
+            return i
+        }
+    }
+    return -1
+}
+
+private fun hasTurnEndedAfter(events: List<RemoteEvent>, startExclusive: Int): Boolean {
+    for (i in (startExclusive + 1) until events.size) {
+        val kind = events[i].eventKind
+        if (kind == "turn/completed" || kind == "turn/failed") return true
+    }
+    return false
+}
+
 private fun appendUnansweredPrompts(
     fold: TranscriptFoldState,
+    events: List<RemoteEvent>,
     commands: List<RemoteCommandRecord>,
     hubSessionId: String,
+    activeTurnId: String? = null,
+    hostGeneration: String = "",
 ) {
+    val effectiveGeneration = latestActiveGeneration(events, hostGeneration)
+    val effectiveActiveTurnId = activeTurnId?.takeIf { it.isNotBlank() } ?: fold.liveTurnId
+    val unclaimedLiveUsers = HashMap<String, Int>()
+    for (item in fold.items) {
+        if (!item.history && item.kind == TranscriptKind.USER && !item.id.startsWith("user:")) {
+            val key = item.text.trim()
+            if (key.isNotEmpty()) {
+                unclaimedLiveUsers[key] = (unclaimedLiveUsers[key] ?: 0) + 1
+            }
+        }
+    }
     for (record in commands) {
         if (record.action != "send_prompt") continue
         if (record.hubSessionId.isNotBlank() && record.hubSessionId != hubSessionId) continue
+        val cmdGeneration = record.command.optStringOrEmpty("host_generation")
+        if (cmdGeneration.isNotBlank() && effectiveGeneration.isNotBlank() && cmdGeneration != effectiveGeneration) {
+            continue
+        }
         val receipt = record.receipt
         val acceptedTurnId =
             if (receipt?.optStringOrEmpty("status") == "accepted") {
@@ -447,10 +540,26 @@ private fun appendUnansweredPrompts(
             } else {
                 ""
             }
-        if (receipt != null && (acceptedTurnId.isEmpty() || acceptedTurnId in fold.seenTurnIds)) {
+        if (receipt != null && acceptedTurnId.isNotEmpty() && acceptedTurnId in fold.seenTurnIds) {
+            if (fold.positions["user:$acceptedTurnId"] == null) {
+                val key = formatCommandPromptText(record.command.optJSONObject("command")).trim()
+                val cur = unclaimedLiveUsers[key] ?: 0
+                if (cur > 0) unclaimedLiveUsers[key] = cur - 1
+            }
             continue
         }
+        if (receipt != null && acceptedTurnId.isEmpty()) continue
         val clientId = record.command.optStringOrEmpty("client_cmd_id")
+        if (receipt != null) {
+            // Accepted prompts from earlier runs or already inside history/snapshot must never
+            // render as ghost bubbles before history loads or get pinned below newer replies.
+            if (events.isEmpty()) continue
+            val receiptIdx = findReceiptEventIndex(events, clientId)
+            val isLiveAcceptedTurn =
+                (effectiveActiveTurnId != null && acceptedTurnId == effectiveActiveTurnId) ||
+                    (receiptIdx >= 0 && !hasTurnEndedAfter(events, receiptIdx))
+            if (!isLiveAcceptedTurn) continue
+        }
         val id =
             if (acceptedTurnId.isNotEmpty()) "user:$acceptedTurnId"
             else if (clientId.isNotBlank()) "pending:$clientId"
@@ -458,30 +567,97 @@ private fun appendUnansweredPrompts(
         if (fold.positions[id] != null) continue
         val text = formatCommandPromptText(record.command.optJSONObject("command"))
         if (text.isBlank()) continue
-        fold.put(TranscriptItem(id = id, kind = TranscriptKind.USER, text = text, streaming = receipt == null))
+        val key = text.trim()
+        val liveMatches = unclaimedLiveUsers[key] ?: 0
+        if (liveMatches > 0) {
+            unclaimedLiveUsers[key] = liveMatches - 1
+            continue
+        }
+        fold.put(TranscriptItem(id = id, kind = TranscriptKind.USER, text = text, streaming = true))
         fold.trailingPromptIds.add(id)
     }
 }
 
-private fun applyTailStreaming(items: List<TranscriptItem>, turnActive: Boolean): List<TranscriptItem> {
-    val tail = items.lastOrNull() ?: return items
-    if (turnActive && tail.kind == TranscriptKind.ASSISTANT && !tail.history && !tail.streaming) {
-        val copy = items.toMutableList()
-        copy[copy.lastIndex] = tail.copy(streaming = true)
-        return copy
+private const val MEMORY_CITATION_OPEN = "<oai-mem-citation>"
+private const val MEMORY_CITATION_CLOSE = "</oai-mem-citation>"
+private const val CITATION_ENTRIES_OPEN = "<citation_entries>"
+private val memoryCitationBody =
+    Regex(
+        """<citation_entries>[\s\S]*?</citation_entries>\s*<rollout_ids>[\s\S]*?</rollout_ids>\s*</oai-mem-citation>""",
+    )
+
+private val markdownFenceLine = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
+
+private fun hasOpenMarkdownFence(text: String): Boolean {
+    var openMarker: String? = null
+    for (line in text.lineSequence()) {
+        val (marker, rest) = markdownFenceLine.matchEntire(line)?.destructured ?: continue
+        val open = openMarker
+        if (open == null) {
+            if (marker[0] != '`' || '`' !in rest) openMarker = marker
+        } else if (marker[0] == open[0] && marker.length >= open.length && rest.isBlank()) {
+            openMarker = null
+        }
     }
-    return items
+    return openMarker != null
 }
+
+private fun visibleAssistantText(text: String, streaming: Boolean): String {
+    if (!streaming && !text.contains(MEMORY_CITATION_OPEN)) return text
+    val trimmed = text.trimEnd()
+    val start = trimmed.lastIndexOf(MEMORY_CITATION_OPEN)
+    if (start == 0 || (start > 0 && trimmed[start - 1] == '\n')) {
+        val body = trimmed.substring(start + MEMORY_CITATION_OPEN.length).trimStart()
+        val incomplete =
+            !body.contains(MEMORY_CITATION_CLOSE) &&
+                (body.startsWith(CITATION_ENTRIES_OPEN) || (streaming && CITATION_ENTRIES_OPEN.startsWith(body)))
+        if (memoryCitationBody.matches(body) || incomplete) {
+            val prefix = trimmed.substring(0, start)
+            return if (hasOpenMarkdownFence(prefix)) text else prefix.trimEnd()
+        }
+    }
+    if (streaming) {
+        val lineStart = trimmed.lastIndexOf('\n') + 1
+        val lastLine = trimmed.substring(lineStart)
+        if (lastLine.isNotEmpty() && MEMORY_CITATION_OPEN.startsWith(lastLine)) {
+            val prefix = trimmed.substring(0, lineStart)
+            return if (hasOpenMarkdownFence(prefix)) text else prefix.trimEnd()
+        }
+    }
+    return text
+}
+
+private fun visibleTranscript(items: List<TranscriptItem>, turnActive: Boolean): List<TranscriptItem> =
+    items.mapIndexedNotNull { index, item ->
+        if (item.kind == TranscriptKind.TOOL) {
+            return@mapIndexedNotNull if (!turnActive && item.state == ToolState.RUNNING) {
+                item.copy(state = ToolState.COMPLETED, text = "工具执行已完成")
+            } else {
+                item
+            }
+        }
+        if (item.kind != TranscriptKind.ASSISTANT) return@mapIndexedNotNull item
+        val streaming = item.streaming || (turnActive && index == items.lastIndex && !item.history)
+        // Keep the original text in the fold so the next delta continues the same message.
+        val text = visibleAssistantText(item.text, streaming)
+        when {
+            text != item.text && text.isBlank() -> null
+            text == item.text && streaming == item.streaming -> item
+            else -> item.copy(text = text, streaming = streaming)
+        }
+    }
 
 fun buildTranscript(
     events: List<RemoteEvent>,
     commands: List<RemoteCommandRecord>,
     hubSessionId: String,
     live: Boolean = false,
+    activeTurnId: String? = null,
+    hostGeneration: String = "",
 ): List<TranscriptItem> {
-    val state = buildTranscriptState(events, commands, hubSessionId)
+    val state = buildTranscriptState(events, commands, hubSessionId, activeTurnId, hostGeneration)
     val turnActive = live || state.liveTurnId != null
-    return applyTailStreaming(state.items, turnActive)
+    return visibleTranscript(state.items, turnActive)
 }
 
 class IncrementalTranscriptFold {
@@ -489,6 +665,8 @@ class IncrementalTranscriptFold {
     private var lastCommands: List<RemoteCommandRecord> = emptyList()
     private var lastHubSessionId: String = ""
     private var lastLive: Boolean = false
+    private var lastActiveTurnId: String? = null
+    private var lastHostGeneration: String = ""
     private var fold: TranscriptFoldState? = null
     private var cachedItems: List<TranscriptItem> = emptyList()
 
@@ -498,6 +676,8 @@ class IncrementalTranscriptFold {
         commands: List<RemoteCommandRecord>,
         hubSessionId: String,
         live: Boolean,
+        activeTurnId: String? = null,
+        hostGeneration: String = "",
     ): List<TranscriptItem> {
         val prevFold = fold
         if (
@@ -510,31 +690,39 @@ class IncrementalTranscriptFold {
             isPrefixByIdentity(lastEvents, events) &&
             !hasNonEmptySnapshotInRange(events, lastEvents.size)
         ) {
-            if (events.size == lastEvents.size) {
+            val promptScopeChanged =
+                activeTurnId != lastActiveTurnId || hostGeneration != lastHostGeneration
+            if (events.size == lastEvents.size && !promptScopeChanged) {
                 if (live == lastLive) return cachedItems
-                val result = applyTailStreaming(prevFold.items.toList(), live || prevFold.liveTurnId != null)
+                val result = visibleTranscript(prevFold.items, live || prevFold.liveTurnId != null)
                 lastLive = live
                 cachedItems = result
                 return result
             }
             prevFold.stripTrailingPrompts()
-            foldEventsRange(prevFold, events, lastEvents.size)
-            appendUnansweredPrompts(prevFold, commands, hubSessionId)
-            val result = applyTailStreaming(prevFold.items.toList(), live || prevFold.liveTurnId != null)
+            if (events.size > lastEvents.size) {
+                foldEventsRange(prevFold, events, lastEvents.size)
+            }
+            appendUnansweredPrompts(prevFold, events, commands, hubSessionId, activeTurnId, hostGeneration)
+            val result = visibleTranscript(prevFold.items, live || prevFold.liveTurnId != null)
             lastEvents = events
             lastCommands = commands
             lastLive = live
+            lastActiveTurnId = activeTurnId
+            lastHostGeneration = hostGeneration
             cachedItems = result
             return result
         }
 
-        val fresh = buildTranscriptState(events, commands, hubSessionId)
-        val result = applyTailStreaming(fresh.items.toList(), live || fresh.liveTurnId != null)
+        val fresh = buildTranscriptState(events, commands, hubSessionId, activeTurnId, hostGeneration)
+        val result = visibleTranscript(fresh.items, live || fresh.liveTurnId != null)
         fold = fresh
         lastEvents = events
         lastCommands = commands
         lastHubSessionId = hubSessionId
         lastLive = live
+        lastActiveTurnId = activeTurnId
+        lastHostGeneration = hostGeneration
         cachedItems = result
         return result
     }
@@ -545,6 +733,8 @@ class IncrementalTranscriptFold {
         lastCommands = emptyList()
         lastHubSessionId = ""
         lastLive = false
+        lastActiveTurnId = null
+        lastHostGeneration = ""
         fold = null
         cachedItems = emptyList()
     }

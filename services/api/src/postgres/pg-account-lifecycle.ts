@@ -181,11 +181,26 @@ export class PostgresAccountLifecycleRepo {
           ),
         };
       }
-      await sql`
-        UPDATE agent_pulse_password_resets
-        SET consumed_at = ${input.createdAt}
-        WHERE user_id = ${input.userId} AND consumed_at IS NULL
+      const hourWindowStart = new Date(
+        Date.parse(input.createdAt) - 3_600_000,
+      ).toISOString();
+      const recentHour = await sql<Array<{ created_at: unknown }>>`
+        SELECT created_at
+        FROM agent_pulse_password_resets
+        WHERE user_id = ${input.userId}
+          AND created_at > ${hourWindowStart}::timestamptz
+        ORDER BY created_at ASC
       `;
+      if (recentHour.length >= 5) {
+        const oldestMs = Date.parse(isoTimestamp(recentHour[0]!.created_at));
+        const retryAfter = Math.max(
+          1,
+          Math.ceil(
+            (oldestMs + 3_600_000 - Date.parse(input.createdAt)) / 1_000,
+          ),
+        );
+        return { allowed: false, retry_after_seconds: retryAfter };
+      }
       await sql`
         INSERT INTO agent_pulse_password_resets (
           token_digest, user_id, created_at, expires_at

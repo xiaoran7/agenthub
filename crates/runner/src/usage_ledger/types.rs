@@ -321,53 +321,419 @@ pub(crate) const MAX_DECODE_SPEED: u64 = 10_000;
 pub(crate) const FLOOR_MIN_OUTPUT: u64 = 1_000;
 pub(crate) const FLOOR_MIN_MS: u64 = 1_000;
 
-/// The per-model rate card, one place for both the summary and the ledger.
-/// Values are US dollars per million tokens.
-pub fn rates(model_name: &str) -> (f64, f64, f64) {
-    let m = model_name.to_ascii_lowercase();
+/// Strips proxy/routing prefixes (`cloud/`, `models/`) and `[1m]` tags so the
+/// same underlying model does not split across rows in usage rankings.
+pub(crate) fn normalize_usage_model_name(raw: &str) -> &str {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("cloud/") {
+        s = rest;
+    }
+    if let Some(rest) = s.strip_prefix("models/") {
+        s = rest;
+    }
+    s.trim_end_matches("[1m]").trim_end_matches("[1M]").trim()
+}
+
+fn has_model_segment(model: &str, seg: &str) -> bool {
+    model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == seg)
+}
+
+/// Optional long-context pricing tier (matching Magpie's `catalog.Tier`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RateTier {
+    pub above: u64,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+/// Full per-model price entry in USD per million tokens (aligned with Magpie's
+/// `catalog.Price` + `models.json` / `settings.json`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelPrice {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+    pub tier: Option<RateTier>,
+}
+
+impl ModelPrice {
+    const fn flat(input: f64, output: f64, cache_read: f64, cache_write: f64) -> Self {
+        Self {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            tier: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn with_tier(
+        input: f64,
+        output: f64,
+        cache_read: f64,
+        cache_write: f64,
+        above: u64,
+        t_in: f64,
+        t_out: f64,
+        t_cr: f64,
+        t_cw: f64,
+    ) -> Self {
+        Self {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            tier: Some(RateTier {
+                above,
+                input: t_in,
+                output: t_out,
+                cache_read: t_cr,
+                cache_write: t_cw,
+            }),
+        }
+    }
+
+    pub fn cost_split(
+        self,
+        uncached_input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+    ) -> f64 {
+        let total_prompt = uncached_input
+            .saturating_add(cache_read)
+            .saturating_add(cache_write);
+        let (in_r, out_r, cr_r, cw_r) = match self.tier {
+            Some(t) if total_prompt > t.above => (t.input, t.output, t.cache_read, t.cache_write),
+            _ => (self.input, self.output, self.cache_read, self.cache_write),
+        };
+        (uncached_input as f64 * in_r
+            + output as f64 * out_r
+            + cache_read as f64 * cr_r
+            + cache_write as f64 * cw_r)
+            / 1_000_000.0
+    }
+}
+
+#[cfg(not(test))]
+fn bare_model_key(raw: &str) -> String {
+    let norm = normalize_usage_model_name(raw).to_ascii_lowercase();
+    norm.rsplit('/').next().unwrap_or(&norm).trim().to_owned()
+}
+
+/// Optional local Magpie `settings.json` `modelPrices` override cache so when
+/// Magpie runs on the same machine, custom user rates take precedence.
+#[cfg(not(test))]
+fn lookup_local_magpie_price(model_name: &str) -> Option<ModelPrice> {
+    use std::time::Instant;
+    type PriceMap = HashMap<String, ModelPrice>;
+    static CACHE: OnceLock<RwLock<(Option<Instant>, PriceMap)>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| RwLock::new((None, HashMap::new())));
+    let stale = cell
+        .read()
+        .ok()
+        .is_none_or(|g| g.0.is_none_or(|ts| ts.elapsed().as_secs() >= 60));
+    if stale && let Ok(mut guard) = cell.write() {
+        let mut map = HashMap::new();
+        if let Some(home) = home_dir() {
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut candidates = vec![home.join(".config").join("magpie").join("settings.json")];
+            #[cfg(windows)]
+            if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+                candidates.push(PathBuf::from(appdata).join("magpie").join("settings.json"));
+            }
+            for p in candidates {
+                if let Ok(raw) = fs::read_to_string(&p)
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                    && let Some(prices) = val.get("modelPrices").and_then(|v| v.as_object())
+                {
+                    for (k, v) in prices {
+                        let Some(input) = v.get("input").and_then(|x| x.as_f64()) else {
+                            continue;
+                        };
+                        let Some(output) = v.get("output").and_then(|x| x.as_f64()) else {
+                            continue;
+                        };
+                        let cache_read =
+                            v.get("cache_read").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let cache_write =
+                            v.get("cache_write").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let tier = v
+                            .get("tiers")
+                            .and_then(|x| x.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|t| {
+                                let above = t.get("above").and_then(|x| x.as_u64())?;
+                                Some(RateTier {
+                                    above,
+                                    input: t.get("input").and_then(|x| x.as_f64()).unwrap_or(input),
+                                    output: t
+                                        .get("output")
+                                        .and_then(|x| x.as_f64())
+                                        .unwrap_or(output),
+                                    cache_read: t
+                                        .get("cache_read")
+                                        .and_then(|x| x.as_f64())
+                                        .unwrap_or(cache_read),
+                                    cache_write: t
+                                        .get("cache_write")
+                                        .and_then(|x| x.as_f64())
+                                        .unwrap_or(cache_write),
+                                })
+                            });
+                        let mp = ModelPrice {
+                            input,
+                            output,
+                            cache_read,
+                            cache_write,
+                            tier,
+                        };
+                        let key_norm = k.trim().to_ascii_lowercase();
+                        map.insert(key_norm.clone(), mp);
+                        if let Some(stripped) = key_norm.strip_prefix("*/") {
+                            map.insert(stripped.to_owned(), mp);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        *guard = (Some(Instant::now()), map);
+    }
+    let guard = cell.read().ok()?;
+    if guard.1.is_empty() {
+        return None;
+    }
+    let full = normalize_usage_model_name(model_name).to_ascii_lowercase();
+    let bare = bare_model_key(model_name);
+    guard.1.get(&full).or_else(|| guard.1.get(&bare)).copied()
+}
+
+/// Authoritative per-model price aligned with Magpie's `models.json` & `settings.json`.
+pub fn price_for(model_name: &str) -> ModelPrice {
+    #[cfg(not(test))]
+    if let Some(mp) = lookup_local_magpie_price(model_name) {
+        return mp;
+    }
+    let norm = normalize_usage_model_name(model_name).to_ascii_lowercase();
+    let m = norm.rsplit('/').next().unwrap_or(&norm);
+    if m.contains("fable") || m.contains("mythos") {
+        if m.contains("5-1") || m.contains("5.1") {
+            return ModelPrice::flat(10.0, 50.0, 0.25, 12.5);
+        }
+        return ModelPrice::flat(10.0, 50.0, 1.0, 12.5);
+    }
     if m.contains("opus") {
-        (15.0, 75.0, 1.5)
-    } else if m.contains("sonnet") || m.contains("fable") || m.contains("mythos") {
-        (3.0, 15.0, 0.3)
-    } else if m.contains("haiku") || m.contains("flash") || m.contains("mini") || m.contains("lite")
-    {
-        (0.25, 1.25, 0.025)
-    } else if m.contains("gemini-4")
-        || m.contains("gemini4")
-        || m.contains("argon")
-        || m.contains("gemini-3")
-        || m.contains("gemini")
-    {
-        (2.0, 12.0, 0.2)
-    } else if m.contains("deepseek") {
-        (0.14, 0.28, 0.014)
-    } else if m.contains("codex")
-        || m.contains("gpt-6")
-        || m.contains("gpt-5")
-        || m.contains("gpt-4")
+        if m.contains("5-5") || m.contains("5.5") {
+            return ModelPrice::flat(4.0, 20.0, 0.2, 5.0);
+        }
+        if m.contains("opus-5")
+            || m.contains("opus-4-5")
+            || m.contains("opus-4.5")
+            || m.contains("opus-4-6")
+            || m.contains("opus-4.6")
+            || m.contains("opus-4-7")
+            || m.contains("opus-4.7")
+            || m.contains("opus-4-8")
+            || m.contains("opus-4.8")
+        {
+            return ModelPrice::flat(5.0, 25.0, 0.5, 6.25);
+        }
+        return ModelPrice::flat(15.0, 75.0, 1.5, 18.75);
+    }
+    if m.contains("sonnet") {
+        if m.contains("5-5") || m.contains("5.5") {
+            return ModelPrice::flat(2.0, 10.0, 0.1, 2.5);
+        }
+        if m.contains("sonnet-5") {
+            return ModelPrice::flat(2.0, 10.0, 0.2, 2.5);
+        }
+        return ModelPrice::flat(3.0, 15.0, 0.3, 3.75);
+    }
+    if m.contains("haiku") {
+        if m.contains("5-5") || m.contains("5.5") {
+            return ModelPrice::flat(0.1, 0.5, 0.01, 0.125);
+        }
+        if m.contains("4-5") || m.contains("4.5") {
+            return ModelPrice::flat(1.0, 5.0, 0.1, 1.25);
+        }
+        return ModelPrice::flat(0.8, 4.0, 0.08, 1.0);
+    }
+    if m.contains("deepseek") {
+        if m.contains("v4-pro") || m.contains("v4.pro") {
+            return ModelPrice::flat(0.66, 1.98, 0.022, 0.0);
+        }
+        if has_model_segment(m, "flash") || m.contains("v4") {
+            return ModelPrice::flat(0.15, 0.6, 0.003, 0.0);
+        }
+        if m.contains("v3.1") || m.contains("v3-1") {
+            return ModelPrice::flat(0.55, 1.67, 0.055, 0.0);
+        }
+        if m.contains("v3.2") || m.contains("v3-2") {
+            return ModelPrice::flat(0.28, 0.42, 0.028, 0.0);
+        }
+        return ModelPrice::flat(0.44, 1.32, 0.014, 0.0);
+    }
+    if m.contains("gemini") || m.contains("argon") || m.contains("neon") || m.contains("hydrogen") {
+        if m.contains("neon") {
+            return ModelPrice::flat(3.0, 15.0, 0.15, 0.0);
+        }
+        if m.contains("hydrogen") {
+            return ModelPrice::flat(1.5, 7.5, 0.075, 0.0);
+        }
+        if m.contains("argon") || m.contains("carbon") {
+            return ModelPrice::flat(2.0, 10.0, 0.1, 0.0);
+        }
+        if m.contains("3.5-flash-lite") || m.contains("3-5-flash-lite") {
+            return ModelPrice::flat(0.3, 2.5, 0.03, 0.0);
+        }
+        if m.contains("3.5-flash") || m.contains("3-5-flash") {
+            return ModelPrice::flat(1.5, 9.0, 0.15, 0.0);
+        }
+        if m.contains("3.6-flash") || m.contains("3.7-flash") || m.contains("3.8-flash") {
+            return ModelPrice::flat(0.75, 3.75, 0.075, 0.0);
+        }
+        if has_model_segment(m, "flash") || has_model_segment(m, "lite") {
+            return ModelPrice::flat(0.25, 1.5, 0.025, 0.0);
+        }
+        return ModelPrice::flat(2.0, 12.0, 0.2, 0.0);
+    }
+    if m.contains("astra") {
+        if m.contains("gpt-6-astra") || m.contains("gpt-6.0-astra") {
+            return ModelPrice::with_tier(10.0, 50.0, 1.0, 12.5, 272_000, 20.0, 75.0, 2.0, 25.0);
+        }
+        return ModelPrice::with_tier(8.0, 40.0, 0.4, 10.0, 272_000, 16.0, 60.0, 0.8, 20.0);
+    }
+    if m.contains("gpt-6.2-sol") || m.contains("gpt-6.1-sol") || m.contains("codex-business") {
+        return ModelPrice::with_tier(2.0, 10.0, 0.1, 2.5, 272_000, 4.0, 15.0, 0.2, 5.0);
+    }
+    if m.contains("gpt-6-sol") || m.contains("gpt-6.0-sol") {
+        return ModelPrice::with_tier(2.0, 10.0, 0.2, 2.5, 272_000, 4.0, 15.0, 0.4, 5.0);
+    }
+    if m.contains("terra") {
+        return ModelPrice::with_tier(1.0, 5.0, 0.05, 1.25, 272_000, 2.0, 7.5, 0.1, 2.5);
+    }
+    if m.contains("luna") {
+        return ModelPrice::with_tier(0.1, 0.5, 0.01, 0.125, 272_000, 0.2, 0.75, 0.02, 0.25);
+    }
+    if m.contains("gpt-5.6-sol") {
+        return ModelPrice::flat(4.0, 20.0, 0.4, 5.0);
+    }
+    if m.contains("gpt-5-nano") {
+        return ModelPrice::flat(0.05, 0.4, 0.005, 0.0);
+    }
+    if m.contains("gpt-5-mini") {
+        return ModelPrice::flat(0.25, 2.0, 0.025, 0.0);
+    }
+    if m.contains("codex-mini") {
+        return ModelPrice::flat(0.75, 3.0, 0.025, 0.0);
+    }
+    if m.contains("gpt-6") {
+        return ModelPrice::with_tier(2.0, 10.0, 0.1, 2.5, 272_000, 4.0, 15.0, 0.2, 5.0);
+    }
+    if m.contains("gpt-5") || m.contains("codex") {
+        return ModelPrice::flat(1.25, 10.0, 0.125, 0.0);
+    }
+    if m.contains("gpt-4.1-nano") {
+        return ModelPrice::flat(0.1, 0.4, 0.025, 0.0);
+    }
+    if m.contains("gpt-4.1-mini") {
+        return ModelPrice::flat(0.4, 1.6, 0.1, 0.0);
+    }
+    if m.contains("gpt-4.1") {
+        return ModelPrice::flat(2.0, 8.0, 0.5, 0.0);
+    }
+    if m.contains("gpt-4o-mini") {
+        return ModelPrice::flat(0.15, 0.6, 0.075, 0.0);
+    }
+    if m.contains("gpt-4")
         || m.starts_with("o1")
         || m.starts_with("o3")
         || m.starts_with("o4")
         || m.contains("grok")
     {
-        (2.5, 10.0, 1.25)
-    } else if m.contains("qwen") || m.contains("glm") || m.contains("kimi") || m.contains("minimax")
-    {
-        (0.5, 2.0, 0.05)
-    } else {
-        (3.0, 15.0, 0.3)
+        return ModelPrice::flat(2.5, 10.0, 0.25, 0.0);
     }
+    if m.contains("kimi") {
+        if m.contains("k3.1-pro-highspeed") || m.contains("k3-1-pro-highspeed") {
+            return ModelPrice::flat(4.0, 20.0, 0.2, 4.0);
+        }
+        if m.contains("k3.1") || m.contains("k3-1") {
+            return ModelPrice::flat(2.0, 10.0, 0.2, 2.0);
+        }
+        if m.contains("k3") {
+            return ModelPrice::flat(3.0, 15.0, 0.3, 3.0);
+        }
+        return ModelPrice::flat(0.55, 2.2, 0.1, 0.0);
+    }
+    if m.contains("glm") {
+        if m.contains("flashx") {
+            return ModelPrice::flat(0.37, 1.25, 0.075, 0.0);
+        }
+        if has_model_segment(m, "flash") {
+            return ModelPrice::flat(0.15, 0.5, 0.03, 0.0);
+        }
+        if m.contains("5.1") || m.contains("5.2") || m.contains("5.3") {
+            return ModelPrice::flat(1.4, 4.4, 0.26, 0.0);
+        }
+        if m.contains("5-turbo") || m.contains("5v-turbo") {
+            return ModelPrice::flat(1.2, 4.0, 0.24, 0.0);
+        }
+        if m.contains("glm-5") {
+            return ModelPrice::flat(1.0, 3.2, 0.2, 0.0);
+        }
+        return ModelPrice::flat(0.6, 2.2, 0.11, 0.0);
+    }
+    if m.contains("minimax") {
+        if has_model_segment(m, "flash") {
+            return ModelPrice::flat(0.15, 0.6, 0.015, 0.0);
+        }
+        return ModelPrice::flat(0.5, 2.0, 0.05, 0.0);
+    }
+    if m.contains("qwen") {
+        if has_model_segment(m, "flash") || has_model_segment(m, "lite") {
+            return ModelPrice::flat(0.25, 1.25, 0.025, 0.0);
+        }
+        return ModelPrice::flat(0.5, 2.0, 0.05, 0.0);
+    }
+    if has_model_segment(m, "flash")
+        || has_model_segment(m, "mini")
+        || has_model_segment(m, "nano")
+        || has_model_segment(m, "lite")
+    {
+        return ModelPrice::flat(0.25, 1.25, 0.025, 0.0);
+    }
+    ModelPrice::flat(3.0, 15.0, 0.3, 0.0)
 }
 
-/// What a call cost at the rate card. Cache reads bill at the cache rate;
-/// regular input is everything that was not read from the cache.
+/// The per-model base rate card: `(input, output, cache_read)` in USD per 1M tokens.
+pub fn rates(model_name: &str) -> (f64, f64, f64) {
+    let p = price_for(model_name);
+    (p.input, p.output, p.cache_read)
+}
+
+/// Exact cost computation matching Magpie's `Price.CostSplit`, including
+/// `cache_write` billing and long-context pricing tiers.
+pub fn calc_cost_split(
+    model_name: &str,
+    uncached_input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+) -> f64 {
+    price_for(model_name).cost_split(uncached_input, output, cache_read, cache_write)
+}
+
+/// Backwards-compatible cost helper where `prompt` includes `cache_read`.
 pub fn calc_cost(model_name: &str, prompt: u64, completion: u64, cache_read: u64) -> f64 {
-    let (input_rate, output_rate, cache_read_rate) = rates(model_name);
     let regular_prompt = prompt.saturating_sub(cache_read);
-    (regular_prompt as f64 * input_rate
-        + completion as f64 * output_rate
-        + cache_read as f64 * cache_read_rate)
-        / 1_000_000.0
+    calc_cost_split(model_name, regular_prompt, completion, cache_read, 0)
 }
 
 /// A rollout or transcript file's live size and modification/change timestamp.

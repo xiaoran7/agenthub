@@ -55,9 +55,18 @@ export function registerV1StreamRoute(
 
     let closed = false;
     let writePaused = false;
+    let dirtyWhilePaused = false;
+    let pendingPausedData = '{"refresh":true}';
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
-    const write = (chunk: string): void => {
-      if (closed || raw.destroyed || raw.writableEnded || writePaused) return;
+    const write = (chunk: string, sessionData?: string): void => {
+      if (closed || raw.destroyed || raw.writableEnded) return;
+      if (writePaused) {
+        if (sessionData !== undefined) {
+          dirtyWhilePaused = true;
+          pendingPausedData = sessionData;
+        }
+        return;
+      }
       if (!raw.write(chunk)) {
         writePaused = true;
         drainTimer = setTimeout(() => close(true), 15_000);
@@ -66,6 +75,17 @@ export function registerV1StreamRoute(
           if (drainTimer !== undefined) clearTimeout(drainTimer);
           drainTimer = undefined;
           writePaused = false;
+          if (
+            dirtyWhilePaused &&
+            !closed &&
+            !raw.destroyed &&
+            !raw.writableEnded
+          ) {
+            const catchup = pendingPausedData;
+            dirtyWhilePaused = false;
+            pendingPausedData = '{"refresh":true}';
+            write(`event: sessions\ndata: ${catchup}\n\n`, catchup);
+          }
         });
       }
     };
@@ -73,7 +93,8 @@ export function registerV1StreamRoute(
     write("event: ready\ndata: {}\n\n");
 
     const unsubscribe = broker.subscribe(ownerId, (message) => {
-      write(`event: sessions\ndata: ${JSON.stringify(message)}\n\n`);
+      const serialized = JSON.stringify(message);
+      write(`event: sessions\ndata: ${serialized}\n\n`, serialized);
     });
     const revalidate = (): void => {
       if (closed) return;
@@ -179,6 +200,15 @@ export function assertFreshDeviceTimestamp(value: string, now: Date): void {
     throw new ContractError(
       "stale_device_request",
       "device timestamp is stale",
+    );
+  }
+}
+
+export function assertNotFutureDeviceTimestamp(value: string, now: Date): void {
+  if (Date.parse(value) - now.getTime() > MAX_DEVICE_CLOCK_SKEW_MS) {
+    throw new ContractError(
+      "stale_device_request",
+      "device timestamp is in the future",
     );
   }
 }

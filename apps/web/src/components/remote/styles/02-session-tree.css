@@ -44,6 +44,58 @@
   border-left: 1.5px solid var(--cds-alpha-1, rgba(0, 0, 0, 0.08));
   padding-bottom: 4px;
 }
+.remote-node-sessions.flat {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: none;
+  gap: 3px;
+}
+.remote-sidebar .remote-session.remote-session-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 54px;
+}
+.remote-session-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--cds-surface-1, var(--remote-surface));
+  border: 1px solid var(--cds-border, var(--remote-line));
+  flex-shrink: 0;
+}
+.remote-session-state-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--cds-surface-0, #ffffff);
+  background: var(--cds-text-muted, #9ca3af);
+}
+.remote-session-state-dot.running {
+  background: var(--remote-green, #22c55e);
+}
+.remote-session-state-dot.waiting {
+  background: #f59e0b;
+}
+.remote-session-state-dot.reconnecting {
+  background: #f59e0b;
+  animation: remote-bullet-pulse 1.6s infinite;
+}
+.remote-session-ws-tag {
+  min-width: 0;
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--cds-text-muted, var(--remote-muted));
+  opacity: 0.9;
+}
 [data-theme="dark"] .remote-node-sessions,
 :root[data-theme="dark"] .remote-node-sessions {
   border-left-color: rgba(255, 255, 255, 0.08);
@@ -407,7 +459,7 @@
   font-weight: 700;
   font-family: var(--font-mono);
   background: var(--cds-clay, #d97757);
-  color: #ffffff;
+  color: var(--cds-on-clay, #ffffff);
   will-change: transform;
   transform: translateZ(0);
   animation: cds-clay-pulse 1.8s infinite;
@@ -468,13 +520,13 @@
   background: rgba(251, 146, 60, 0.15);
 }
 .remote-session-pill-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 4px;
-  /* A flex item defaults to a min-content floor, so the pill would refuse to
-     shrink and push the meta row past its column. */
+  display: inline-block;
+  vertical-align: middle;
+  padding: 0 5px;
+  /* Block/inline-block is required so text-overflow: ellipsis actually clips
+     long model ids with an ellipsis instead of chopping mid-letter. */
   min-width: 0;
-  max-width: 90px;
+  max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

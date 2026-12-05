@@ -9,10 +9,11 @@ use serde_json::{Value, json};
 use super::{config::is_model_placeholder, config::read_json_bom_safe, discover_antigravity_homes};
 use crate::collectors::file_modified_millis;
 
-pub(crate) const DAEMON_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
+pub(crate) const DAEMON_QUERY_TIMEOUT: Duration = Duration::from_millis(2_000);
+pub(crate) const DAEMON_CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const DAEMON_POSITIVE_TTL: Duration = Duration::from_secs(30);
 const DAEMON_EMPTY_TTL: Duration = Duration::from_secs(10);
-pub(crate) const MAX_DAEMON_CANDIDATES: usize = 5;
+pub(crate) const MAX_DAEMON_CANDIDATES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AntigravityLiveModel {
@@ -263,28 +264,87 @@ pub fn resolve_antigravity_rpc_model_enum(model_id: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Resolves the default `MODEL_PLACEHOLDER_*` enum from the live Antigravity daemon catalog
+/// (or local `antigravity_state.pbtxt`) when the caller leaves `model` unset ("默认").
+pub fn resolve_default_antigravity_rpc_model_enum() -> Option<String> {
+    if let Some(live) = discover_live_antigravity_models() {
+        if let Some(default_id) = live.default_model_id.as_deref()
+            && let Some(hit) = live
+                .models
+                .iter()
+                .find(|m| m.model_id.eq_ignore_ascii_case(default_id))
+        {
+            return hit.alias.clone().or_else(|| Some(hit.model_id.clone()));
+        }
+        if let Some(first) = live.models.first() {
+            return first.alias.clone().or_else(|| Some(first.model_id.clone()));
+        }
+    }
+    super::config::load_antigravity_local_config()
+        .state_model
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(unix)]
+pub(crate) fn is_daemon_pid_alive(pid: u32) -> bool {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if raw_pid <= 0 {
+        return false;
+    }
+    // SAFETY: `kill(pid, 0)` performs a pure existence/permission probe without delivering a signal.
+    let rc = unsafe { libc::kill(raw_pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+pub(crate) fn is_daemon_pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, STILL_ACTIVE},
+        System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` only queries liveness; handle is closed immediately.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut exit_code: u32 = 0;
+    // SAFETY: `handle` is valid and `exit_code` points to writable stack storage.
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0;
+    // SAFETY: `handle` was returned by `OpenProcess` above and is closed once.
+    unsafe { CloseHandle(handle) };
+    ok && exit_code == STILL_ACTIVE as u32
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn is_daemon_pid_alive(_pid: u32) -> bool {
+    true
+}
+
 pub(crate) fn read_daemon_endpoints(ag_home: &Path) -> Vec<AntigravityDaemonEndpoint> {
     let daemon_dir = ag_home.join("daemon");
     let Ok(entries) = std::fs::read_dir(&daemon_dir) else {
         return Vec::new();
     };
-    let mut hubs: Vec<(i64, std::path::PathBuf)> = Vec::new();
+    let mut ranked: Vec<(u8, i64, AntigravityDaemonEndpoint)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        if fname.starts_with("hub_") && fname.ends_with(".json") && path.is_file() {
-            let mtime = file_modified_millis(&path).unwrap_or(0);
-            hubs.push((mtime, path));
+        if !(fname.starts_with("hub_") && fname.ends_with(".json") && path.is_file()) {
+            continue;
         }
-    }
-    hubs.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-
-    let mut out = Vec::new();
-    for (_, hub_path) in hubs {
-        let Some(val) = read_json_bom_safe(&hub_path) else {
+        let Some(val) = read_json_bom_safe(&path) else {
             continue;
         };
         let Some(http_port) = val
@@ -304,12 +364,28 @@ pub(crate) fn read_daemon_endpoints(ag_home: &Path) -> Vec<AntigravityDaemonEndp
         else {
             continue;
         };
-        out.push(AntigravityDaemonEndpoint {
-            http_port,
-            csrf_token,
-        });
+        let pid_rank = match val
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&p| p > 0)
+        {
+            Some(pid) if is_daemon_pid_alive(pid) => 2,
+            None => 1,
+            Some(_) => 0,
+        };
+        let mtime = file_modified_millis(&path).unwrap_or(0);
+        ranked.push((
+            pid_rank,
+            mtime,
+            AntigravityDaemonEndpoint {
+                http_port,
+                csrf_token,
+            },
+        ));
     }
-    out
+    ranked.sort_by_key(|(rank, mtime, _)| std::cmp::Reverse((*rank, *mtime)));
+    ranked.into_iter().map(|(_, _, ep)| ep).collect()
 }
 
 /// Queries an Antigravity `language_server` base URL (e.g. `http://127.0.0.1:<httpPort>`)
@@ -326,6 +402,7 @@ pub fn query_daemon_models_from_url(
     let agent = ureq::Agent::config_builder()
         .proxy(None)
         .http_status_as_error(false)
+        .timeout_connect(Some(timeout.min(DAEMON_CONNECT_TIMEOUT)))
         .timeout_global(Some(timeout))
         .build()
         .new_agent();
@@ -508,5 +585,40 @@ mod tests {
         handle.join().expect("server thread");
         assert_eq!(catalog.models.len(), 1);
         assert_eq!(catalog.models[0].model_id, "gemini-3-flash");
+    }
+
+    #[test]
+    fn read_daemon_endpoints_prioritizes_live_pid_over_stale_hub_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let daemon_dir = dir.path().join("daemon");
+        std::fs::create_dir_all(&daemon_dir).expect("mkdir daemon");
+        let current_pid = std::process::id();
+        std::fs::write(
+            daemon_dir.join("hub_live.json"),
+            json!({
+                "pid": current_pid,
+                "httpPort": 60147,
+                "csrfToken": "live-token"
+            })
+            .to_string(),
+        )
+        .expect("write live hub");
+        // Write a stale hub descriptor slightly after so it has >= mtime.
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::write(
+            daemon_dir.join("hub_stale.json"),
+            json!({
+                "pid": 999_999_999u32,
+                "httpPort": 50001,
+                "csrfToken": "stale-token"
+            })
+            .to_string(),
+        )
+        .expect("write stale hub");
+
+        let endpoints = read_daemon_endpoints(dir.path());
+        assert_eq!(endpoints.len(), 2);
+        assert_eq!(endpoints[0].http_port, 60147);
+        assert_eq!(endpoints[0].csrf_token, "live-token");
     }
 }

@@ -4,7 +4,6 @@ use serde::{
     Deserialize,
     de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
-use serde_json::Value;
 
 use super::*;
 
@@ -358,6 +357,7 @@ pub(crate) fn clean_claude_prompt_text(text: &str) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn extract_claude_prompt_text(value: &Value) -> Option<String> {
     if value.get("isMeta").and_then(Value::as_bool) == Some(true)
         || value.get("isCompactSummary").and_then(Value::as_bool) == Some(true)

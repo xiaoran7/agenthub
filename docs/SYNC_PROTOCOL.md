@@ -17,6 +17,8 @@
 ## 4. 持久水位 ACK 与幂等命令
 - **连续水位**：数据帧含单调递增 `seq`（心跳/握手/ACK 不占号）；先落盘后发送，事务提交后回 `ack_seq`，同号同负载幂等忽略、异负载报冲突，越界返 `snapshot_required`。`/v3/remote/stream` 省略 `after` 时从尾部实时订阅（`?after=0` 保留重放），写缓冲满时异步等待 `drain` 不断流。
 - **命令状态机**：写命令（`create_session`、`resume_session`、`attach_session`、`send_prompt`、`resolve_approval`、`interrupt_turn`、`set_remote_enabled`）携带 `client_cmd_id`（作用域 `owner + daemon`），流转为 `queued -> dispatched -> accepted -> completed | rejected | failed | indeterminate`。超时副作用命令绝不盲目重放。
+- **回滚后对账**。支持 `receipt_replay` 的 Gateway 和 Runner 可补取已处理命令的原回执。该请求只读取已保存的结果，旧回执不更新当前绑定。每次打开 Gateway 内容存储会生成新的回放代次。会话详情返回 `replay_epoch`，SSE 返回 `X-AgentHub-Replay-Epoch`。历史及 SSE 请求携带过期的 `epoch` 时返回 `400 cursor_epoch_changed`，客户端重新加载会话数据。
+- **历史续读位置**。会话详情的 `resume` 需要同时定位非空正文快照与携带待审批状态的 `ready` 帧。两者齐备时从较早位置前一条开始读取。缺少任一快照时，从留存记录的起点恢复。
 - **审批与路径安全**：仅接受 `ws-{display}-{hash16}` 工作区标识；审批绑定 `session + turn + host_generation + approval_id`（缺失 `decision` 默认 fail-closed 拒绝），Diff 上限 `64 KiB` 且按 UTF-8 字符边界安全截断。
 
 - **Codex 历史和控制**：Gateway 仅向在握手声明 `codex_session_control` 的 Runner 派发新版控制指令。`connect/preview` 使用 `thread/read` 校验原生会话和工作区，再读取本机已保存的历史。`connect/take_control` 和明确包含 `acquire_control: true` 的 `send_prompt` 才能恢复原生写入控制。Runner 重启时把历史绑定恢复为断开。`release_control` 或借用会话空闲后调用 `thread/unsubscribe`，会话在收到 `thread/closed` 或确认原生会话已卸载前为 `releasing_control`。执行中的回合、审批及提问会阻止归还。
@@ -31,3 +33,12 @@
 ## 6. Runner 权威插件状态同步 (Plugin Sync v2)
 - **权威来源与持久化**：Runner 在 `ready.plugins` 上报本机已发现/已安装插件快照与 `registry_url`；Gateway 在 SQLite `RemoteContentStore` 的 `remote_runner_plugins` 表持久化（PostgreSQL 主库由迁移 `0018_dynamic_plugin_agent_types.sql` 放开 `agent_type` 校验），不保留写死默认列表。
 - **双向控制中继与 SSE 推送**：Web/Android 通过 `POST /v3/remote/runners/:runner/plugins/action`（支持 `install`、`uninstall`、`toggle`、`refresh_catalog`、`set_registry`）下发 WebSocket `plugin_command`（远端禁用本地 `source_url` 并强制校验 HTTPS 公共源）；Runner 执行下载与 SHA-256 校验，先推 `downloading` 中间态 `plugin_state` 帧，再推带 `ok` 结果的最终 `plugin_state` 帧，同时 Gateway 向 `/v3/remote/stream` 推送 `event: plugins` 通知。Gateway 对离线目标返回 `503 runner_offline`，超时返回 `504 plugin_action_timeout`。
+
+## 7. 按需 Runner 洞察与离线快照缓存 (Remote Insights v1)
+- **能力声明与零膨胀握手**：Runner 在 WebSocket `hello.capabilities` 中声明 `"runner_insights"`，不将用量账本或 MCP/Skill/Hook 清单塞入 `ready` 帧，避免增大首屏握手载荷。
+- **按需双向 RPC**：Gateway 新增 `PendingInsightsCommandBroker`（15s 超时、单 Runner 并发上限 8）与三条受 `owner`/`admin` RBAC 保护的端点：
+  - `GET /v3/remote/runners/:runner/usage?period=today|7d|30d|all&force=0|1`
+  - `GET /v3/remote/runners/:runner/capabilities?force=0|1`
+  - `GET /v3/remote/usage/summary?period=today|7d|30d|all&force=0|1`（多机并行汇总 + 单机独立容错）
+- **裁剪与出口强制脱敏**：Runner 在独立 `InsightsWorkerPool` 线程中执行查询；用量返回有界 `RemoteUsageDigest`（保留 KPI、时间序列、Model/Agent 排行、热力图与 Top 25 脱敏会话，省略全量 `recent` 明细）；能力清单在 Runner 出口强制剥离 MCP `env`/`headers` 的值（仅保留键名）、剥离 URL userinfo/query 并脱敏命令行敏感参数与本机完整路径。
+- **离线快照降级**：Gateway 在 SQLite `remote_runner_insights` 表持久化最近一次成功的洞察快照（设备撤销时级联删除）；当目标 Runner 离线、版本较旧或查询超时，若存在缓存则自动降级返回 `200` 并标记 `stale: true`、`stale_reason` 与 `cached_at`。
