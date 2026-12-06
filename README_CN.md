@@ -23,7 +23,7 @@
 
 <p align="center">
   <a href="https://github.com/xiaoran7/agenthub/releases"><img src="https://img.shields.io/github/v/release/xiaoran7/agenthub?style=flat-square&color=176650" alt="Latest Release" /></a>
-  <a href="https://github.com/xiaoran7/agenthub/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/xiaoran7/agenthub/ci.yml?style=flat-square&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/xiaoran7/agenthub/discussions"><img src="https://img.shields.io/github/discussions/xiaoran7/agenthub?style=flat-square&color=0284c7" alt="GitHub Discussions" /></a>
   <a href="https://github.com/xiaoran7/agenthub/stargazers"><img src="https://img.shields.io/github/stars/xiaoran7/agenthub?style=flat-square&color=10b981" alt="GitHub Stars" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/xiaoran7/agenthub?style=flat-square&color=64748b" alt="MIT License" /></a>
   <a href="llms.txt"><img src="https://img.shields.io/badge/llms.txt-ready-8b5cf6?style=flat-square" alt="llms.txt" /></a>
