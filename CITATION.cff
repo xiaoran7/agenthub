@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+title: "AgentHub: Self-Hosted Remote Continuation and Control Plane for Official AI Coding Agents"
+message: "If you reference AgentHub in technical reports, benchmarks, or tooling surveys, please cite it using this metadata."
+type: software
+authors:
+  - alias: "Tanner"
+    website: "https://github.com/xiaoran7"
+repository-code: "https://github.com/xiaoran7/agenthub"
+url: "https://agenthub.tannerlab.xyz/"
+license: MIT
+version: "2.8.39"
+date-released: "2026-12-05"
+keywords:
+  - ai-coding-agents
+  - claude-code
+  - openai-codex
+  - antigravity
+  - agent-client-protocol
+  - self-hosted
+  - remote-control
+  - rust
+  - android
+  - pwa
+abstract: >-
+  AgentHub is an MIT-licensed, self-hosted remote continuation and multi-machine
+  control plane for official CLI AI coding agents (Claude Code, OpenAI Codex,
+  Google Antigravity, Claude Desktop, DeepSeek Harness, and SHA-256 verified
+  ACP v1 plugins). It pairs a ~13.5 MB single-binary Rust daemon with outbound-only
+  TLS/WSS transport, Tailnet/LAN auto-failover, a static Web PWA, and a native
+  Kotlin Jetpack Compose Android client while keeping provider API keys strictly
+  local to each workstation.

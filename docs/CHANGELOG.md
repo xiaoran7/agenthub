@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Documentation & Ecosystem (SEO / GEO / AEO)
+- Upgraded bilingual `README.md` / `README_CN.md` with dynamic GitHub release/CI/stars badges, multi-surface desktop/Android/usage screenshot gallery, an objective comparison matrix (AgentHub vs. Claude Code Remote Control / Happy / RunPane / tmux), and direct-answer AEO FAQ blocks.
+- Expanded `llms.txt` and `llms-full.txt` to stay 100% synchronized with `https://agenthub.tannerlab.xyz/llms*.txt`, added `CITATION.cff`, updated `smithery.yaml` and `package.json` discovery metadata, and refreshed `docs/DISCUSSIONS_QA_SEEDS.md`, `docs/COMMUNITY_SUBMISSIONS.md`, and `docs/LAUNCH_COPYWRITING.md`.
+
 ## [2.8.39] - 2026-12-05
 
 ### Added

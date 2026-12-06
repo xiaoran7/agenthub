@@ -1,8 +1,13 @@
 name: "agenthub"
-description: "The Unified Remote Continuation & Web Control Plane for Claude Code and OpenAI Codex"
-version: "2.8.16"
+description: "Self-hosted remote continuation & multi-machine control plane for Claude Code, OpenAI Codex, Antigravity 2.0, Claude Desktop, DeepSeek, and SHA-256 verified ACP v1 plugins (Gemini CLI, Grok Build, ZCode). Single-binary Rust runner (~13.5 MB RSS), zero inbound ports, Web PWA & native Android."
+homepage: "https://agenthub.tannerlab.xyz/"
+repository: "https://github.com/xiaoran7/agenthub"
+version: "2.8.39"
 startCommand:
   type: stdio
+  configSchema:
+    type: object
+    properties: {}
   commandFunction:
     command: "agenthub-runner"
     args: ["daemon"]
