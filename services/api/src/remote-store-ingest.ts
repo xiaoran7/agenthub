@@ -1,7 +1,6 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
-  isRemoteWorkspaceId,
   parseRemoteBinding,
   parseRemoteReady,
   type AgentPlugin,
@@ -14,6 +13,20 @@ import {
   updateSingleRunnerPluginStatus,
   upsertRunnerPluginsRow,
 } from "./remote-plugins.js";
+import {
+  applyAuthorizedWorkspaceToHello,
+  applyDynamicWorkspaceOverlay,
+  mergeBootstrapReadyHello,
+  recordDynamicWorkspaceOverlay,
+  syncRunnerHelloApprovals,
+  type DynamicWorkspaceOverlay,
+  type RunnerHelloApprovalUpdate,
+} from "./remote-store-hello-sync.js";
+export {
+  applyAuthorizedWorkspaceToHello,
+  recordDynamicWorkspaceOverlay,
+  type DynamicWorkspaceOverlay,
+};
 import {
   MAX_RECEIPTED_COMMANDS_PER_RUNNER,
   pruneReceiptedRunnerCommands,
@@ -46,12 +59,6 @@ export type CachedRunnerHello = {
   full: Record<string, unknown> | null;
   thin: Record<string, unknown> | null;
   discoveryProviders?: Map<string, string>;
-};
-
-export type DynamicWorkspaceOverlay = {
-  owner: string;
-  generation: string;
-  entries: Map<string, string | undefined>;
 };
 
 export type RunnerEventSize = { count: number; bytes: number };
@@ -105,6 +112,12 @@ function trimRunnerEvents(
   if (size.count <= ctx.retention && size.bytes <= ctx.retentionBytes) {
     return { size };
   }
+  // For production-scale byte caps (>= 16 MiB), trim down to 92% in one batch
+  // so subsequent frames do not trigger a prune scan on every single event.
+  const targetBytes =
+    ctx.retentionBytes >= 16 * 1024 * 1024 && size.bytes > ctx.retentionBytes
+      ? Math.floor(ctx.retentionBytes * 0.92)
+      : ctx.retentionBytes;
   const oldest = ctx
     .stmt(
       "SELECT id, COALESCE(payload_bytes, octet_length(payload)) AS bytes FROM remote_events WHERE runner=? ORDER BY id",
@@ -114,7 +127,7 @@ function trimRunnerEvents(
   for (const row of oldest) {
     if (
       size.count <= 1 ||
-      (size.count <= ctx.retention && size.bytes <= ctx.retentionBytes)
+      (size.count <= ctx.retention && size.bytes <= targetBytes)
     ) {
       break;
     }
@@ -159,12 +172,17 @@ export function receiveRemoteFrame(
         if (!old) {
           throw new RemoteStoreError("sequence_pruned");
         }
-        if (
-          !isDeepStrictEqual(
-            safeJsonParse(String(old.payload), null),
-            storableFrame(payload),
-          )
-        ) {
+        const storedOld = safeJsonParse<Record<string, unknown> | null>(
+          String(old.payload),
+          null,
+        );
+        const normalizedOld =
+          storedOld &&
+          typeof storedOld === "object" &&
+          !Array.isArray(storedOld)
+            ? storableFrame(storedOld)
+            : storedOld;
+        if (!isDeepStrictEqual(normalizedOld, storableFrame(payload))) {
           throw new RemoteStoreError("sequence_conflict");
         }
         return watermarks.received;
@@ -174,6 +192,10 @@ export function receiveRemoteFrame(
       let binding: RemoteBinding | undefined;
       let detachHub: string | null = null;
       let hub: string | null = null;
+      let receiptCommandId: string | undefined;
+      let receiptValue: unknown;
+      let readyDeviceName: string | undefined;
+      let helloApprovalUpdate: RunnerHelloApprovalUpdate | undefined;
       if (payload.type === "event") {
         requireOnlyKeys(payload, ["type", "event"], "invalid_event");
         const event = payload.event as Record<string, unknown> | undefined;
@@ -220,13 +242,71 @@ export function receiveRemoteFrame(
           binding.host_generation !== activeGeneration
         )
           binding = undefined;
-        if (
-          event.kind === "session_detached" &&
-          hub !== null &&
-          (activeGeneration === undefined ||
-            event.host_generation === activeGeneration)
-        ) {
-          detachHub = hub;
+        const eventGen =
+          typeof event.host_generation === "string"
+            ? event.host_generation
+            : undefined;
+        const genAllowed =
+          activeGeneration === undefined || eventGen === activeGeneration;
+        if (genAllowed) {
+          if (
+            event.kind === "approval_requested" &&
+            event.approval &&
+            typeof event.approval === "object" &&
+            !Array.isArray(event.approval)
+          ) {
+            helloApprovalUpdate = {
+              kind: "upsert_approval",
+              hostGeneration: eventGen,
+              approval: event.approval as Record<string, unknown>,
+            };
+          } else if (
+            event.kind === "approval_resolved" &&
+            typeof event.approval_id === "string"
+          ) {
+            helloApprovalUpdate = {
+              kind: "remove_approval",
+              hostGeneration: eventGen,
+              approvalId: event.approval_id,
+            };
+          } else if (
+            event.kind === "question_requested" &&
+            event.question &&
+            typeof event.question === "object" &&
+            !Array.isArray(event.question)
+          ) {
+            helloApprovalUpdate = {
+              kind: "upsert_question",
+              hostGeneration: eventGen,
+              question: event.question as Record<string, unknown>,
+            };
+          } else if (
+            event.kind === "question_resolved" &&
+            typeof event.question_id === "string"
+          ) {
+            helloApprovalUpdate = {
+              kind: "remove_question",
+              hostGeneration: eventGen,
+              questionId: event.question_id,
+            };
+          } else if (
+            event.kind === "turn/completed" &&
+            hub !== null &&
+            (binding === undefined || binding.current_turn_id === null)
+          ) {
+            helloApprovalUpdate = {
+              kind: "clear_hub",
+              hostGeneration: eventGen,
+              hubSessionId: hub,
+            };
+          } else if (event.kind === "session_detached" && hub !== null) {
+            detachHub = hub;
+            helloApprovalUpdate = {
+              kind: "clear_hub",
+              hostGeneration: eventGen,
+              hubSessionId: hub,
+            };
+          }
         }
       } else if (payload.type === "receipt") {
         requireOnlyKeys(
@@ -267,6 +347,49 @@ export function receiveRemoteFrame(
             receipt.result?.detached === true
           )
             detachHub = hub;
+          const cmdGen =
+            typeof command.host_generation === "string"
+              ? command.host_generation
+              : undefined;
+          const receiptGenOk =
+            activeGeneration === undefined ||
+            cmdGen === undefined ||
+            cmdGen === activeGeneration;
+          if (receiptGenOk) {
+            if (
+              receipt.status === "accepted" &&
+              receipt.result?.response_sent === true &&
+              typeof receipt.result?.approval_id === "string"
+            ) {
+              helloApprovalUpdate = {
+                kind: "remove_approval",
+                hostGeneration: cmdGen,
+                approvalId: receipt.result.approval_id,
+              };
+            } else if (
+              receipt.status === "rejected" &&
+              receipt.code === "approval_not_pending" &&
+              command.command.action === "resolve_approval"
+            ) {
+              helloApprovalUpdate = {
+                kind: "remove_approval",
+                hostGeneration: cmdGen,
+                approvalId: command.command.approval_id,
+              };
+            } else if (
+              command.command.action === "answer_question" &&
+              ((receipt.status === "accepted" &&
+                receipt.result?.response_sent === true) ||
+                (receipt.status === "rejected" &&
+                  receipt.code === "question_not_pending"))
+            ) {
+              helloApprovalUpdate = {
+                kind: "remove_question",
+                hostGeneration: cmdGen,
+                questionId: command.command.question_id,
+              };
+            }
+          }
         }
         const dehydrated = dehydrateRemoteCommandBody(rawBody);
         ctx
@@ -279,6 +402,8 @@ export function receiveRemoteFrame(
             runner,
             receipt.client_cmd_id,
           );
+        receiptCommandId = receipt.client_cmd_id;
+        receiptValue = receipt;
         pruneReceiptedRunnerCommands(
           (sql) => ctx.stmt(sql),
           runner,
@@ -342,6 +467,7 @@ export function receiveRemoteFrame(
               ready.device_name ?? null,
               runner,
             );
+          if (ready.device_name) readyDeviceName = ready.device_name;
           if ("plugins" in payload) {
             upsertRunnerPluginsRow(
               (sql) => ctx.stmt(sql),
@@ -394,6 +520,27 @@ export function receiveRemoteFrame(
             execution_state: "unknown",
           })),
         );
+        helloApprovalUpdate = {
+          kind: "clear_all",
+          hostGeneration:
+            typeof payload.host_generation === "string"
+              ? payload.host_generation
+              : undefined,
+        };
+      }
+      if (helloApprovalUpdate !== undefined && !helloMutated) {
+        const existingHello = loadExistingRunnerHello(ctx, owner, runner);
+        const syncedHello = syncRunnerHelloApprovals(
+          existingHello,
+          helloApprovalUpdate,
+        );
+        if (syncedHello !== null) {
+          storedHello = syncedHello;
+          ctx
+            .stmt("UPDATE remote_runners SET hello=? WHERE runner=?")
+            .run(JSON.stringify(syncedHello), runner);
+          helloMutated = true;
+        }
       }
       const storable = storableFrame(payload);
       const storedPayload = JSON.stringify(storable);
@@ -437,6 +584,11 @@ export function receiveRemoteFrame(
         isTranscriptResume,
         isApprovalsResume,
         prunedThrough: trimmed.prunedThrough,
+        runnerSeq: seq,
+        ...(readyDeviceName ? { deviceName: readyDeviceName } : {}),
+        ...(receiptCommandId !== undefined
+          ? { receiptCommandId, receiptValue }
+          : {}),
       };
       ctx
         .stmt("UPDATE remote_runners SET received=? WHERE runner=?")
@@ -519,6 +671,7 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
      CREATE INDEX IF NOT EXISTS remote_priv_native ON remote_privileged_sessions(owner,runner,native);
      CREATE INDEX IF NOT EXISTS remote_command_session ON remote_commands(runner,hub,seq);
      CREATE INDEX IF NOT EXISTS remote_event_owner_runner_id ON remote_events(owner,runner,id);
+     CREATE INDEX IF NOT EXISTS remote_event_owner_runner_hub_id ON remote_events(owner,runner,hub,id);
      CREATE TABLE IF NOT EXISTS remote_resume_points (
        owner TEXT NOT NULL,
        runner TEXT NOT NULL,
@@ -622,158 +775,4 @@ function loadExistingRunnerHello(
   } catch {
     return null;
   }
-}
-
-const MAX_WORKSPACES = 512;
-
-export function recordDynamicWorkspaceOverlay(
-  overlays: Map<string, DynamicWorkspaceOverlay>,
-  owner: string,
-  runner: string,
-  generation: string,
-  workspaceId: string,
-  label?: string,
-): { valid: boolean; cleanLabel?: string | undefined } {
-  if (!isRemoteWorkspaceId(workspaceId)) return { valid: false };
-  const cleanLabel =
-    label && !label.includes("\0") && label.trim() !== ""
-      ? label.trim().slice(0, 160)
-      : undefined;
-  let overlay = overlays.get(runner);
-  if (
-    !overlay ||
-    overlay.owner !== owner ||
-    overlay.generation !== generation
-  ) {
-    overlay = { owner, generation, entries: new Map() };
-    overlays.set(runner, overlay);
-  }
-  if (
-    !overlay.entries.has(workspaceId) &&
-    overlay.entries.size >= MAX_WORKSPACES
-  ) {
-    const oldest = overlay.entries.keys().next().value;
-    if (oldest !== undefined) overlay.entries.delete(oldest);
-  }
-  overlay.entries.set(workspaceId, cleanLabel);
-  return { valid: true, cleanLabel };
-}
-
-export function applyAuthorizedWorkspaceToHello(
-  existing: Record<string, unknown>,
-  workspaceId: string,
-  label?: string,
-): Record<string, unknown> {
-  if (!isRemoteWorkspaceId(workspaceId)) return existing;
-  const nextHello: Record<string, unknown> = { ...existing };
-  const workspaces = Array.isArray(existing.workspaces)
-    ? existing.workspaces.filter((w): w is string => typeof w === "string")
-    : [];
-  if (!workspaces.includes(workspaceId)) {
-    if (workspaces.length >= MAX_WORKSPACES) {
-      workspaces.pop();
-    }
-    workspaces.unshift(workspaceId);
-  }
-  nextHello.workspaces = workspaces.slice(0, MAX_WORKSPACES);
-  const cleanLabel = label?.trim();
-  if (cleanLabel && !cleanLabel.includes("\0")) {
-    const prevLabels =
-      existing.workspace_labels &&
-      typeof existing.workspace_labels === "object" &&
-      !Array.isArray(existing.workspace_labels)
-        ? (existing.workspace_labels as Record<string, unknown>)
-        : {};
-    const mergedLabels: Record<string, unknown> = {
-      ...prevLabels,
-      [workspaceId]: cleanLabel.slice(0, 160),
-    };
-    const keys = Object.keys(mergedLabels);
-    if (keys.length > MAX_WORKSPACES) {
-      const keep = new Set(nextHello.workspaces as string[]);
-      const pruned: Record<string, unknown> = {};
-      for (const k of keys) {
-        if (keep.has(k) && Object.keys(pruned).length < MAX_WORKSPACES) {
-          pruned[k] = mergedLabels[k];
-        }
-      }
-      nextHello.workspace_labels = pruned;
-    } else {
-      nextHello.workspace_labels = mergedLabels;
-    }
-  }
-  return nextHello;
-}
-
-function applyDynamicWorkspaceOverlay(
-  hello: Record<string, unknown>,
-  overlay: DynamicWorkspaceOverlay | undefined,
-): Record<string, unknown> {
-  if (!overlay || overlay.entries.size === 0) return hello;
-  let current = hello;
-  for (const [workspaceId, label] of overlay.entries) {
-    current = applyAuthorizedWorkspaceToHello(current, workspaceId, label);
-  }
-  return current;
-}
-
-/**
- * When a freshly booted Runner publishes a fast bootstrap `ready` frame before
- * its background `CatalogWorker` finishes scanning models and local sessions,
- * `models` and/or `discovery` are `null`. Preserve the previous known snapshot
- * for those fields so mobile/web clients see the Runner online in <1s without
- * flickering out the session list or workspace labels until the full scan lands.
- */
-function mergeBootstrapReadyHello(
-  incoming: Record<string, unknown>,
-  previous: Record<string, unknown> | null,
-): Record<string, unknown> {
-  if (!previous) return incoming;
-  const merged: Record<string, unknown> = { ...incoming };
-  if (merged.models == null && previous.models != null) {
-    merged.models = previous.models;
-  }
-  if (merged.available_agents === null && previous.available_agents != null) {
-    merged.available_agents = previous.available_agents;
-  }
-  if (merged.discovery == null && previous.discovery != null) {
-    merged.discovery = previous.discovery;
-    if (Array.isArray(previous.workspaces)) {
-      const nextWs = Array.isArray(merged.workspaces)
-        ? [...(merged.workspaces as unknown[])]
-        : [];
-      const seen = new Set(
-        nextWs.filter((w): w is string => typeof w === "string"),
-      );
-      for (const ws of previous.workspaces) {
-        if (nextWs.length >= MAX_WORKSPACES) break;
-        if (typeof ws === "string" && !seen.has(ws)) {
-          seen.add(ws);
-          nextWs.push(ws);
-        }
-      }
-      merged.workspaces = nextWs;
-    }
-    if (
-      previous.workspace_labels &&
-      typeof previous.workspace_labels === "object" &&
-      !Array.isArray(previous.workspace_labels)
-    ) {
-      const nextLabels =
-        merged.workspace_labels &&
-        typeof merged.workspace_labels === "object" &&
-        !Array.isArray(merged.workspace_labels)
-          ? (merged.workspace_labels as Record<string, unknown>)
-          : {};
-      const combined: Record<string, unknown> = { ...nextLabels };
-      for (const [k, v] of Object.entries(
-        previous.workspace_labels as Record<string, unknown>,
-      )) {
-        if (Object.keys(combined).length >= MAX_WORKSPACES) break;
-        if (!(k in combined)) combined[k] = v;
-      }
-      merged.workspace_labels = combined;
-    }
-  }
-  return merged;
 }

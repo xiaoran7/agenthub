@@ -570,15 +570,15 @@ class RemoteUxPolishTest {
 
     @Test
     fun `WallpaperStore classifies video, animated gif, animated webp, and static images`() {
-        val gifHeader = "GIF89a ".toByteArray(Charsets.US_ASCII)
+        val gifHeader = "GIF89a\u0001\u0000".toByteArray(Charsets.US_ASCII)
         val animWebpHeader =
             ByteArray(24).apply {
-                "RIFF    WEBPVP8X".toByteArray(Charsets.US_ASCII).copyInto(this)
+                "RIFF\u0000\u0000\u0000\u0000WEBPVP8X".toByteArray(Charsets.US_ASCII).copyInto(this)
                 this[20] = 0x02
             }
         val staticWebpHeader =
             ByteArray(24).apply {
-                "RIFF    WEBPVP8 ".toByteArray(Charsets.US_ASCII).copyInto(this)
+                "RIFF\u0000\u0000\u0000\u0000WEBPVP8 ".toByteArray(Charsets.US_ASCII).copyInto(this)
             }
         val jpegHeader = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
 

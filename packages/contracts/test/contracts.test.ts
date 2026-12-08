@@ -897,3 +897,77 @@ test("parseRemoteReady bounds models, discovery, and plugins payloads", () => {
     ContractError,
   );
 });
+
+test("connect accepts atomic initial_prompt on create/resume and rejects on preview/attach", () => {
+  const validCreate = parseRemoteCommand({
+    client_cmd_id: "cmd-atomic-1",
+    hub_session_id: "hub-atomic-1",
+    host_generation: "gen-1",
+    command: {
+      action: "connect",
+      mode: "create",
+      workspace_path: "ws-demo-" + "a".repeat(16),
+      agent_type: "antigravity",
+      sandbox: "workspace-write",
+      approval_policy: "on-request",
+      permission_mode: "acceptEdits",
+      initial_prompt: {
+        text: "optimize android parser",
+        effort: "high",
+        model: "claude-opus-4-6",
+        permission_mode: "acceptEdits",
+        attachments: [
+          {
+            name: "trace.txt",
+            media_type: "text/plain",
+            data: "hello",
+            encoding: "utf8",
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(validCreate.command.action, "connect");
+  assert.equal(
+    validCreate.command.initial_prompt?.text,
+    "optimize android parser",
+  );
+
+  // preview/attach are read-only and must reject initial_prompt
+  for (const mode of ["preview", "attach"] as const) {
+    assert.throws(
+      () =>
+        parseRemoteCommand({
+          client_cmd_id: `cmd-${mode}-invalid`,
+          hub_session_id: "hub-atomic-1",
+          host_generation: "gen-1",
+          command: {
+            action: "connect",
+            mode,
+            workspace_path: "ws-demo-" + "a".repeat(16),
+            provider_session_id: "antigravity_sess_1",
+            initial_prompt: { text: "must fail" },
+          },
+        }),
+      ContractError,
+    );
+  }
+
+  // unknown nested field inside initial_prompt must be rejected
+  assert.throws(
+    () =>
+      parseRemoteCommand({
+        client_cmd_id: "cmd-atomic-unknown",
+        hub_session_id: "hub-atomic-1",
+        host_generation: "gen-1",
+        command: {
+          action: "connect",
+          mode: "create",
+          workspace_path: "ws-demo-" + "a".repeat(16),
+          agent_type: "codex",
+          initial_prompt: { text: "hi", action: "send_prompt" },
+        },
+      }),
+    ContractError,
+  );
+});

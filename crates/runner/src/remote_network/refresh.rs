@@ -194,6 +194,67 @@ pub(crate) fn structural_discovery_fingerprint(discovery: Option<&Value>) -> Opt
     })))
 }
 
+const CODEC_RAW: u8 = 0;
+const CODEC_ZSTD: u8 = 1;
+
+/// Compact zstd-compressed snapshot cache for large `ready` payloads
+/// (`models` / `discovery`) with precomputed content and structural hashes.
+///
+/// Keeps resident memory at ~20-40 KiB instead of holding multi-MB
+/// `serde_json::Value` DOM trees permanently in the runner event loop.
+/// Stores a 1-byte codec header so zstd failure falls back cleanly to raw JSON
+/// rather than corrupting the cached payload into `None`.
+pub(crate) struct CompressedJsonCache {
+    encoded: Vec<u8>,
+    pub(crate) content_hash: [u8; 32],
+    pub(crate) structural_hash: Option<[u8; 32]>,
+}
+
+impl CompressedJsonCache {
+    pub(crate) fn from_value(value: &Value, compute_structural: bool) -> Self {
+        let content_hash = crate::collectors::json_sha256(value);
+        let structural_hash = if compute_structural {
+            structural_discovery_fingerprint(Some(value))
+        } else {
+            None
+        };
+        let encoded = match serde_json::to_vec(value) {
+            Ok(bytes) => match zstd::encode_all(bytes.as_slice(), 1) {
+                Ok(zst) => {
+                    let mut out = Vec::with_capacity(zst.len() + 1);
+                    out.push(CODEC_ZSTD);
+                    out.extend_from_slice(&zst);
+                    out
+                }
+                Err(_) => {
+                    let mut out = Vec::with_capacity(bytes.len() + 1);
+                    out.push(CODEC_RAW);
+                    out.extend_from_slice(&bytes);
+                    out
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        Self {
+            encoded,
+            content_hash,
+            structural_hash,
+        }
+    }
+
+    pub(crate) fn inflate(&self) -> Option<Value> {
+        let (&tag, body) = self.encoded.split_first()?;
+        match tag {
+            CODEC_ZSTD => {
+                let raw = zstd::decode_all(body).ok()?;
+                serde_json::from_slice(&raw).ok()
+            }
+            CODEC_RAW => serde_json::from_slice(body).ok(),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct ReadyPublishDecision {
     pub publish: bool,
     pub next_models_hash: Option<[u8; 32]>,
@@ -201,21 +262,18 @@ pub(crate) struct ReadyPublishDecision {
     pub next_structural_hash: Option<[u8; 32]>,
 }
 
-pub(crate) fn evaluate_ready_publish(
-    next_models: Option<&Value>,
-    next_discovery: Option<&Value>,
-    next_agents: Option<&Value>,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_ready_publish_hashes(
+    next_models_hash: Option<[u8; 32]>,
+    next_discovery_hash: Option<[u8; 32]>,
+    next_structural_hash: Option<[u8; 32]>,
+    next_agents_hash: Option<[u8; 32]>,
     published_models: &Option<[u8; 32]>,
     published_discovery: &Option<[u8; 32]>,
     published_structural: &Option<[u8; 32]>,
     published_agents: &Option<[u8; 32]>,
     last_ready_publish: Instant,
 ) -> ReadyPublishDecision {
-    let next_models_hash = next_models.map(crate::collectors::json_sha256);
-    let next_discovery_hash = next_discovery.map(crate::collectors::json_sha256);
-    let next_structural_hash = structural_discovery_fingerprint(next_discovery);
-    let next_agents_hash = next_agents.map(crate::collectors::json_sha256);
-
     let models_changed = &next_models_hash != published_models;
     let structural_changed = &next_structural_hash != published_structural;
     let agents_changed = &next_agents_hash != published_agents;
@@ -291,5 +349,40 @@ mod tests {
             structural_discovery_fingerprint(Some(&a)),
             structural_discovery_fingerprint(Some(&c))
         );
+    }
+
+    #[test]
+    fn compressed_json_cache_round_trips_and_evaluates_hashes() {
+        let sample = json!({
+            "candidates": [
+                {
+                    "provider_session_id": "claude_abc",
+                    "provider": "claude_code",
+                    "workspace_path": "ws-1",
+                    "title": "Test",
+                    "total_tokens": 123
+                }
+            ]
+        });
+        let cached = CompressedJsonCache::from_value(&sample, true);
+        assert_eq!(cached.inflate(), Some(sample.clone()));
+        assert_eq!(cached.content_hash, crate::collectors::json_sha256(&sample));
+        assert_eq!(
+            cached.structural_hash,
+            structural_discovery_fingerprint(Some(&sample))
+        );
+
+        let same = evaluate_ready_publish_hashes(
+            Some(cached.content_hash),
+            Some(cached.content_hash),
+            cached.structural_hash,
+            None,
+            &Some(cached.content_hash),
+            &Some(cached.content_hash),
+            &cached.structural_hash,
+            &None,
+            Instant::now(),
+        );
+        assert!(!same.publish);
     }
 }

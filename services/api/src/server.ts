@@ -1,11 +1,7 @@
 import { isIP } from "node:net";
 
 import { createGatewayApp, type GatewayAppOptions } from "./app.js";
-import {
-  InMemoryAccountStore,
-  SessionAuthenticator,
-  type AccountStore,
-} from "./accounts.js";
+import { SessionAuthenticator, type AccountStore } from "./accounts.js";
 import { SqliteAccountStore } from "./sqlite-account-store.js";
 import {
   BearerTokenAuthenticator,
@@ -17,9 +13,10 @@ import { ChangeBroker, PostgresChangeBroker } from "./events.js";
 import { PostgresGatewayStore } from "./postgres-store.js";
 import { WebPushSender, vapidKeysFromEnv } from "./push.js";
 import { StripeBillingProvider } from "./stripe-billing.js";
-import { InMemoryGatewayStore, type GatewayStore } from "./store.js";
+import type { GatewayStore } from "./store.js";
 import { SqliteGatewayStore } from "./sqlite-store.js";
 import { RemoteContentStore } from "./remote-store.js";
+import { createRemoteFcmDispatcherFromEnv } from "./remote-fcm.js";
 import {
   allowedPushHostsFromEnv,
   resolveTrustProxyConfig,
@@ -170,18 +167,22 @@ if (vapidKeys !== undefined) {
   };
 }
 options.remoteContent = new RemoteContentStore(remoteDbPath);
+const fcmDispatcher = createRemoteFcmDispatcherFromEnv(
+  options.remoteContent.fcmTokens(),
+);
 options.remoteRoutes = {
+  fcmDispatcher,
   offlineGraceMs: parseGraceMs(
     process.env.AGENTHUB_RUNNER_OFFLINE_GRACE_MS,
     6_000,
   ),
   deviceRevalidateMs: parseGraceMs(
     process.env.AGENTHUB_DEVICE_REVALIDATE_MS,
-    2_000,
+    5_000,
   ),
   streamAuthRevalidateMs: parseGraceMs(
     process.env.AGENTHUB_STREAM_AUTH_REVALIDATE_MS,
-    2_000,
+    5_000,
   ),
 };
 const app = createGatewayApp(options);

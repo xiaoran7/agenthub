@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import { AccountError, normalizeEmail } from "./account-helpers.js";
 import { DUMMY_PASSWORD_HASH, accountView, newUserId } from "./account-auth.js";
 import type {

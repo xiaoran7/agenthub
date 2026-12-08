@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     collections::VecDeque,
     fmt, fs,
-    io::{BufRead, BufReader, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{OnceLock, RwLock},
     time::UNIX_EPOCH,
@@ -18,19 +18,36 @@ use super::*;
 
 const MESSAGE_USAGE_WINDOW: usize = 128;
 
+fn hash_usage_key(key: &str) -> u128 {
+    let (mut h1, mut h2) = (0xcbf29ce484222325_u64, 0x84222325cbf29ce4_u64);
+    for &b in key.as_bytes() {
+        h1 = (h1 ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ u64::from(b);
+    }
+    (u128::from(h1) << 64) | u128::from(h2)
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BoundedMessageUsage {
     pub(crate) settled_input_tokens: u64,
     pub(crate) settled_completion_tokens: u64,
     pub(crate) settled_cache_read_tokens: u64,
     pub(crate) settled_cache_write_tokens: u64,
-    pub(crate) recent: VecDeque<(String, (u64, u64, u64, u64))>,
+    pub(crate) recent: VecDeque<(u128, (u64, u64, u64, u64))>,
     pub(crate) request_count: u64,
 }
 
 impl BoundedMessageUsage {
-    pub(crate) fn record(&mut self, key: String, figures: (u64, u64, u64, u64)) {
-        if let Some((_, existing)) = self.recent.iter_mut().rev().find(|(k, _)| *k == key) {
+    fn add_settled(&mut self, (i, o, cr, cw): (u64, u64, u64, u64)) {
+        self.settled_input_tokens = self.settled_input_tokens.saturating_add(i);
+        self.settled_completion_tokens = self.settled_completion_tokens.saturating_add(o);
+        self.settled_cache_read_tokens = self.settled_cache_read_tokens.saturating_add(cr);
+        self.settled_cache_write_tokens = self.settled_cache_write_tokens.saturating_add(cw);
+    }
+
+    pub(crate) fn record(&mut self, key: impl AsRef<str>, figures: (u64, u64, u64, u64)) {
+        let key_hash = hash_usage_key(key.as_ref());
+        if let Some((_, existing)) = self.recent.iter_mut().rev().find(|(k, _)| *k == key_hash) {
             if figures != (0, 0, 0, 0) || *existing == (0, 0, 0, 0) {
                 *existing = figures;
             }
@@ -38,16 +55,11 @@ impl BoundedMessageUsage {
         }
         self.request_count = self.request_count.saturating_add(1);
         if self.recent.len() >= MESSAGE_USAGE_WINDOW
-            && let Some((_, (input, output, cache_read, cache_write))) = self.recent.pop_front()
+            && let Some((_, old)) = self.recent.pop_front()
         {
-            self.settled_input_tokens = self.settled_input_tokens.saturating_add(input);
-            self.settled_completion_tokens = self.settled_completion_tokens.saturating_add(output);
-            self.settled_cache_read_tokens =
-                self.settled_cache_read_tokens.saturating_add(cache_read);
-            self.settled_cache_write_tokens =
-                self.settled_cache_write_tokens.saturating_add(cache_write);
+            self.add_settled(old);
         }
-        self.recent.push_back((key, figures));
+        self.recent.push_back((key_hash, figures));
     }
 
     /// Returns `(input_tokens, prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens)`.
@@ -124,15 +136,14 @@ struct ClaudeContextWindowCamel {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct ClaudeAttachmentIdentity<'a> {
-    #[serde(borrow, rename = "modelId")]
-    model_id: Option<Cow<'a, str>>,
+struct ClaudeAttachmentIdentity {
+    #[serde(rename = "modelId")]
+    model_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct ClaudeAttachment<'a> {
-    #[serde(borrow)]
-    identity: Option<ClaudeAttachmentIdentity<'a>>,
+struct ClaudeAttachment {
+    identity: Option<ClaudeAttachmentIdentity>,
 }
 
 macro_rules! ignore_non_matching_json {
@@ -156,170 +167,188 @@ macro_rules! ignore_non_matching_json {
 }
 
 #[derive(Default)]
-struct ContentHasText(bool);
-
-struct StrFlagVisitor(bool);
-impl<'de> Visitor<'de> for StrFlagVisitor {
-    type Value = bool;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("string")
-    }
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<bool, E> {
-        Ok(if self.0 {
-            v == "text"
-        } else {
-            !v.trim().is_empty()
-        })
-    }
-    ignore_non_matching_json!(false);
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(false)
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-        Ok(false)
-    }
+struct ContentSummary {
+    has_text: bool,
+    prompt_title: Option<String>,
 }
 
 struct IsTextKind(bool);
 impl<'de> Deserialize<'de> for IsTextKind {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self(d.deserialize_any(StrFlagVisitor(true))?))
-    }
-}
-
-struct NonEmptyTextFlag(bool);
-impl<'de> Deserialize<'de> for NonEmptyTextFlag {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self(d.deserialize_any(StrFlagVisitor(false))?))
-    }
-}
-
-struct ContentBlockHasText(bool);
-struct ContentBlockHasTextVisitor;
-impl<'de> Visitor<'de> for ContentBlockHasTextVisitor {
-    type Value = ContentBlockHasText;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("block")
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ContentBlockHasText, A::Error> {
-        let mut is_text = false;
-        let mut has_text = false;
-        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-            match key.as_ref() {
-                "type" => is_text = map.next_value::<IsTextKind>()?.0,
-                "text" => has_text = map.next_value::<NonEmptyTextFlag>()?.0,
-                _ => {
-                    let _ = map.next_value::<IgnoredAny>()?;
-                }
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = bool;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("string")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<bool, E> {
+                Ok(v == "text")
+            }
+            ignore_non_matching_json!(false);
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(false)
             }
         }
-        Ok(ContentBlockHasText(is_text && has_text))
-    }
-    ignore_non_matching_json!(ContentBlockHasText(false));
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<ContentBlockHasText, E> {
-        Ok(ContentBlockHasText(false))
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ContentBlockHasText, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(ContentBlockHasText(false))
-    }
-}
-impl<'de> Deserialize<'de> for ContentBlockHasText {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(ContentBlockHasTextVisitor)
+        Ok(Self(d.deserialize_any(V)?))
     }
 }
 
-struct ContentHasTextVisitor;
-impl<'de> Visitor<'de> for ContentHasTextVisitor {
-    type Value = ContentHasText;
+struct TextBlockInfo(bool, Option<String>);
+impl<'de> Deserialize<'de> for TextBlockInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = TextBlockInfo;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("text string")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(TextBlockInfo(!v.trim().is_empty(), local_prompt_title(v)))
+            }
+            ignore_non_matching_json!(TextBlockInfo(false, None));
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(TextBlockInfo(false, None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(TextBlockInfo(false, None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct ContentBlockSummary(ContentSummary);
+impl<'de> Deserialize<'de> for ContentBlockSummary {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ContentBlockSummary;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("block")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut is_text = false;
+                let mut info = TextBlockInfo(false, None);
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "type" => is_text = map.next_value::<IsTextKind>()?.0,
+                        "text" => info = map.next_value::<TextBlockInfo>()?,
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ContentBlockSummary(if is_text {
+                    ContentSummary {
+                        has_text: info.0,
+                        prompt_title: info.1,
+                    }
+                } else {
+                    ContentSummary::default()
+                }))
+            }
+            ignore_non_matching_json!(ContentBlockSummary(ContentSummary::default()));
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(ContentBlockSummary(ContentSummary::default()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ContentBlockSummary(ContentSummary::default()))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct ContentSummaryVisitor;
+impl<'de> Visitor<'de> for ContentSummaryVisitor {
+    type Value = ContentSummary;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("content")
     }
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<ContentHasText, E> {
-        Ok(ContentHasText(!v.trim().is_empty()))
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<ContentSummary, E> {
+        Ok(ContentSummary {
+            has_text: !v.trim().is_empty(),
+            prompt_title: local_prompt_title(v),
+        })
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ContentHasText, A::Error> {
-        let mut found = false;
-        while !found {
-            let Some(block) = seq.next_element::<ContentBlockHasText>()? else {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ContentSummary, A::Error> {
+        let mut out = ContentSummary::default();
+        while !out.has_text || out.prompt_title.is_none() {
+            let Some(block) = seq.next_element::<ContentBlockSummary>()? else {
                 break;
             };
-            found = block.0;
+            if block.0.has_text {
+                out.has_text = true;
+            }
+            if out.prompt_title.is_none() && block.0.prompt_title.is_some() {
+                out.prompt_title = block.0.prompt_title;
+            }
         }
-        if found {
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-        }
-        Ok(ContentHasText(found))
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(out)
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ContentHasText, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ContentSummary, A::Error> {
         while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-        Ok(ContentHasText(false))
+        Ok(ContentSummary::default())
     }
-    ignore_non_matching_json!(ContentHasText(false));
+    ignore_non_matching_json!(ContentSummary::default());
 }
-impl<'de> Deserialize<'de> for ContentHasText {
+impl<'de> Deserialize<'de> for ContentSummary {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(ContentHasTextVisitor)
+        d.deserialize_any(ContentSummaryVisitor)
     }
 }
 
 #[derive(Default, Deserialize)]
-struct ClaudeMessageMeta<'a> {
-    #[serde(borrow)]
-    id: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    role: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    model: Option<Cow<'a, str>>,
+struct ClaudeMessageMeta {
+    id: Option<String>,
+    role: Option<String>,
+    model: Option<String>,
     usage: Option<ClaudeUsageFields>,
-    content: Option<ContentHasText>,
+    content: Option<ContentSummary>,
 }
 
 #[derive(Default, Deserialize)]
-struct ClaudeTranscriptLine<'a> {
-    #[serde(borrow, rename = "type")]
-    record_type: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    role: Option<Cow<'a, str>>,
+struct ClaudeTranscriptLine {
+    #[serde(rename = "type")]
+    record_type: Option<String>,
+    role: Option<String>,
     #[serde(rename = "isMeta")]
     is_meta: Option<bool>,
     #[serde(rename = "isSidechain")]
     is_sidechain: Option<bool>,
     #[serde(rename = "isApiErrorMessage")]
     is_api_error_message: Option<bool>,
-    #[serde(borrow)]
-    entrypoint: Option<Cow<'a, str>>,
+    entrypoint: Option<String>,
     context_window: Option<ClaudeContextWindowSnake>,
     #[serde(rename = "contextWindow")]
     context_window_camel: Option<ClaudeContextWindowCamel>,
-    #[serde(borrow)]
-    attachment: Option<ClaudeAttachment<'a>>,
-    #[serde(borrow)]
-    message: Option<ClaudeMessageMeta<'a>>,
-    #[serde(borrow)]
-    model: Option<Cow<'a, str>>,
-    #[serde(borrow, rename = "requestedModel")]
-    requested_model: Option<Cow<'a, str>>,
-    content: Option<ContentHasText>,
-    #[serde(borrow, rename = "sessionId")]
-    session_id: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    cwd: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    timestamp: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    title: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    summary: Option<Cow<'a, str>>,
-    #[serde(borrow, rename = "aiTitle")]
-    ai_title: Option<Cow<'a, str>>,
-    #[serde(borrow, rename = "customTitle")]
-    custom_title: Option<Cow<'a, str>>,
-    #[serde(borrow, rename = "lastPrompt")]
-    last_prompt: Option<Cow<'a, str>>,
+    attachment: Option<ClaudeAttachment>,
+    message: Option<ClaudeMessageMeta>,
+    model: Option<String>,
+    #[serde(rename = "requestedModel")]
+    requested_model: Option<String>,
+    content: Option<ContentSummary>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    cwd: Option<String>,
+    timestamp: Option<String>,
+    title: Option<String>,
+    summary: Option<String>,
+    #[serde(rename = "aiTitle")]
+    ai_title: Option<String>,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
+    #[serde(rename = "lastPrompt")]
+    last_prompt: Option<String>,
 }
 
 /// True when a transcript record is real assistant output rather than a prompt,
@@ -362,7 +391,7 @@ pub(crate) fn is_assistant_output(value: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn record_is_assistant_output(record: &ClaudeTranscriptLine<'_>) -> bool {
+fn record_is_assistant_output(record: &ClaudeTranscriptLine) -> bool {
     let record_type = record.record_type.as_deref().unwrap_or_default();
     let role = record
         .message
@@ -384,7 +413,7 @@ fn record_is_assistant_output(record: &ClaudeTranscriptLine<'_>) -> bool {
         .as_ref()
         .and_then(|m| m.content.as_ref())
         .or(record.content.as_ref())
-        .is_some_and(|content| content.0)
+        .is_some_and(|content| content.has_text)
 }
 
 /// Incremental per-file reader state for Claude transcript metadata.
@@ -462,6 +491,10 @@ impl TranscriptMetaState {
             .unwrap_or(200_000)
     }
 
+    pub(crate) fn is_hot_since(&self, cutoff_ms: i64) -> bool {
+        self.modified_ms.is_some_and(|m| m >= cutoff_ms)
+    }
+
     pub(crate) fn matches_session_id(&self, path: &Path, raw_id: &str) -> bool {
         self.session_id
             .as_deref()
@@ -476,54 +509,7 @@ impl TranscriptMetaState {
 pub(crate) fn transcript_metadata_cache()
 -> &'static RwLock<BoundedLruCache<PathBuf, TranscriptMetaState>> {
     static CACHE: OnceLock<RwLock<BoundedLruCache<PathBuf, TranscriptMetaState>>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(8_000)))
-}
-
-fn read_incremental_jsonl_line(
-    reader: &mut impl BufRead,
-    buf: &mut Vec<u8>,
-) -> std::io::Result<Option<(u64, bool, bool)>> {
-    buf.clear();
-    let mut consumed = 0_u64;
-    let mut oversized = false;
-    loop {
-        let available = match reader.fill_buf() {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        if available.is_empty() {
-            return Ok((consumed > 0).then_some((consumed, false, oversized)));
-        }
-        match memchr::memchr(b'\n', available) {
-            Some(at) => {
-                if !oversized && buf.len() + at <= MAX_PROTOCOL_LINE_BYTES {
-                    buf.extend_from_slice(&available[..at]);
-                } else {
-                    oversized = true;
-                    buf.clear();
-                }
-                let step = at + 1;
-                reader.consume(step);
-                return Ok(Some((
-                    consumed.saturating_add(step as u64),
-                    true,
-                    oversized,
-                )));
-            }
-            None => {
-                let step = available.len();
-                if !oversized && buf.len() + step <= MAX_PROTOCOL_LINE_BYTES {
-                    buf.extend_from_slice(available);
-                } else {
-                    oversized = true;
-                    buf.clear();
-                }
-                reader.consume(step);
-                consumed = consumed.saturating_add(step as u64);
-            }
-        }
-    }
+    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(2_048)))
 }
 
 pub(crate) fn read_claude_transcript_metadata(
@@ -592,35 +578,61 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
                 source,
             })?;
     }
-    let mut reader = BufReader::new(file);
-    let mut raw_line = Vec::new();
+    let mut reader = BufReader::with_capacity(8 * 1024, file);
+    let mut raw_line = Vec::with_capacity(8 * 1024);
 
     loop {
-        let Some((consumed, terminated, oversized)) =
-            read_incremental_jsonl_line(&mut reader, &mut raw_line).map_err(|source| {
+        use super::meta_disk_cache::{JsonlLine, LineSliceReader, read_jsonl_line_bounded};
+        let parsed_record =
+            match read_jsonl_line_bounded(&mut reader, &mut raw_line).map_err(|source| {
                 CollectorError::Io {
                     program: program.to_owned(),
                     source,
                 }
-            })?
-        else {
-            break;
-        };
-        if !terminated && !oversized {
-            let trimmed_end = raw_line
-                .iter()
-                .rev()
-                .find(|&&b| !b.is_ascii_whitespace())
-                .copied();
-            if trimmed_end != Some(b'}') {
-                break;
-            }
-        }
-        state.offset = state.offset.saturating_add(consumed);
-        if oversized {
-            continue;
-        }
-        let Ok(record) = serde_json::from_slice::<ClaudeTranscriptLine<'_>>(&raw_line) else {
+            })? {
+                JsonlLine::Eof => break,
+                JsonlLine::Slice {
+                    terminated,
+                    consumed,
+                } => {
+                    if !terminated {
+                        let trimmed_end = raw_line
+                            .iter()
+                            .rev()
+                            .find(|&&b| !b.is_ascii_whitespace())
+                            .copied();
+                        if trimmed_end != Some(b'}') {
+                            break;
+                        }
+                    }
+                    state.offset = state.offset.saturating_add(consumed);
+                    serde_json::from_slice::<ClaudeTranscriptLine>(&raw_line).ok()
+                }
+                JsonlLine::Overflow { prefix_consumed } => {
+                    // Stream >64 KiB lines (up to 16 MiB, e.g. pasted screenshots or large Write
+                    // tool calls) directly through `LineSliceReader` without dropping metadata.
+                    let mut tail = LineSliceReader::new(
+                        &mut reader,
+                        MAX_PROTOCOL_LINE_BYTES.saturating_sub(raw_line.len()),
+                    );
+                    let mut chained = std::io::Cursor::new(&raw_line[..]).chain(&mut tail);
+                    let parsed =
+                        serde_json::from_reader::<_, ClaudeTranscriptLine>(&mut chained).ok();
+                    tail.finish_line().map_err(|source| CollectorError::Io {
+                        program: program.to_owned(),
+                        source,
+                    })?;
+                    if !tail.hit_eol() {
+                        // Unterminated partial write >64 KiB at EOF: keep previous offset for retry.
+                        break;
+                    }
+                    state.offset = state
+                        .offset
+                        .saturating_add(prefix_consumed.saturating_add(tail.total_consumed()));
+                    parsed
+                }
+            };
+        let Some(record) = parsed_record else {
             continue;
         };
         if !state.desktop && record.entrypoint.as_deref() == Some("claude-desktop") {
@@ -676,10 +688,12 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
                     state.context_used_tokens = total_input;
                 }
                 let figures = (input, output, cache_read, cache_write);
-                let key = message_id.map(str::to_owned).unwrap_or_else(|| {
-                    format!("line-{}", state.usage.request_count.saturating_add(1))
-                });
-                state.usage.record(key, figures);
+                if let Some(id) = message_id {
+                    state.usage.record(id, figures);
+                } else {
+                    let fallback = format!("line-{}", state.usage.request_count.saturating_add(1));
+                    state.usage.record(&fallback, figures);
+                }
                 if let Some(m) = record
                     .message
                     .as_ref()
@@ -697,17 +711,17 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
                     state.model = Some(m);
                 }
             } else if let Some(id) = message_id {
-                state.usage.record(id.to_owned(), (0, 0, 0, 0));
+                state.usage.record(id, (0, 0, 0, 0));
             }
         }
         if !state.has_output && record_is_assistant_output(&record) {
             state.has_output = true;
         }
         if state.session_id.is_none() {
-            state.session_id = record.session_id.map(Cow::into_owned);
+            state.session_id = record.session_id;
         }
         if state.cwd.is_none() {
-            state.cwd = record.cwd.map(Cow::into_owned);
+            state.cwd = record.cwd;
         }
         if let Some(ct) = record
             .custom_title
@@ -735,21 +749,12 @@ pub(crate) fn read_claude_transcript_metadata_incremental(
             && record.record_type.as_deref() == Some("user")
             && record.is_meta != Some(true)
             && record.is_sidechain != Some(true)
-            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw_line)
         {
-            state.prompt_title = val
-                .pointer("/message/content")
-                .or_else(|| val.get("content"))
-                .and_then(|c| match c {
-                    serde_json::Value::String(s) => local_prompt_title(s),
-                    serde_json::Value::Array(arr) => arr.iter().find_map(|b| {
-                        (b.get("type").and_then(serde_json::Value::as_str) == Some("text"))
-                            .then(|| b.get("text").and_then(serde_json::Value::as_str))
-                            .flatten()
-                            .and_then(local_prompt_title)
-                    }),
-                    _ => None,
-                });
+            state.prompt_title = record
+                .message
+                .and_then(|m| m.content)
+                .and_then(|c| c.prompt_title)
+                .or_else(|| record.content.and_then(|c| c.prompt_title));
         }
         if let Some(lp) = record.last_prompt.as_deref().and_then(|t| {
             local_prompt_title(t).or_else(|| metadata_label(t, MAX_SESSION_TITLE_CHARS))

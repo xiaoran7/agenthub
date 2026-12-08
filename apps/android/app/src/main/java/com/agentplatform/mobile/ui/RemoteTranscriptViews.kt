@@ -46,142 +46,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agentplatform.mobile.data.MessageImageData
 import kotlinx.coroutines.delay
 
 // =========================================================================
-// Transcript rows: UserBubble, AssistantMessage, ToolCard, ToolGroup, Skeleton
+// Transcript rows: UserBubble, ToolCard, ToolGroup
 // =========================================================================
-
-@Composable
-internal fun AgentThinkingSkeleton(
-    agentLabel: String,
-    statusHint: String? = null,
-    interrupting: Boolean = false,
-) {
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val shimmerTranslate by
-        transition.animateFloat(
-            initialValue = -1f,
-            targetValue = 2f,
-            animationSpec =
-                infiniteRepeatable(
-                    animation = tween(durationMillis = 1800),
-                    repeatMode = RepeatMode.Restart,
-                ),
-            label = "shimmerTranslate",
-        )
-    val dotAlpha by
-        transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec =
-                infiniteRepeatable(
-                    animation = tween(durationMillis = 900),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-            label = "dotAlpha",
-        )
-
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = OrcaSpace.xs),
-        verticalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
-        ) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(OrcaColors.accentGreen.copy(alpha = dotAlpha)),
-            )
-            Text(
-                text = agentLabel.ifBlank { "Agent" },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(OrcaRadius.tile),
-            color = OrcaColors.bgPanel,
-            border = BorderStroke(1.dp, OrcaColors.borderSubtle),
-        ) {
-            val shimmerBrush =
-                Brush.linearGradient(
-                    colors =
-                        listOf(
-                            OrcaColors.bgPanel,
-                            OrcaColors.bgRaised,
-                            OrcaColors.bgPanel,
-                        ),
-                    start = Offset(shimmerTranslate * 600f, 0f),
-                    end = Offset((shimmerTranslate + 1f) * 600f, 200f),
-                )
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .background(shimmerBrush)
-                        .padding(OrcaSpace.sm),
-                verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-            ) {
-                val hintAccent =
-                    when {
-                        interrupting -> OrcaColors.accentRed
-                        !statusHint.isNullOrBlank() -> OrcaColors.accentAmber
-                        else -> OrcaColors.accentGreen
-                    }
-                val hintLabel =
-                    when {
-                        interrupting -> "正在停止当前执行…"
-                        !statusHint.isNullOrBlank() ->
-                            "连接重试中 · ${formatTurnFailureMessage(statusHint, true)}"
-                        else -> "正在思考与处理…"
-                    }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-                ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(hintAccent),
-                    )
-                    Text(
-                        text = hintLabel,
-                        style =
-                            MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                        color = hintAccent,
-                    )
-                }
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth(0.85f)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(OrcaColors.borderSubtle.copy(alpha = 0.6f)),
-                )
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth(0.55f)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(OrcaColors.borderSubtle.copy(alpha = 0.6f)),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun UserBubble(
@@ -189,6 +59,7 @@ internal fun UserBubble(
     sending: Boolean = false,
     status: UserMessageStatus = if (sending) UserMessageStatus.SENDING else UserMessageStatus.SENT,
     statusDetail: String? = null,
+    images: List<MessageImageData> = emptyList(),
     canSendQueuedNow: Boolean = false,
     canEditQueued: Boolean = false,
     needsResendConfirm: Boolean = false,
@@ -197,13 +68,23 @@ internal fun UserBubble(
     onEditQueued: (() -> Unit)? = null,
     onCancelQueued: (() -> Unit)? = null,
 ) {
-    if (isRedactedPathOnly(text)) return
+    val cleanText = if (isRedactedPathOnly(text)) "" else text
+    if (cleanText.isBlank() && images.isEmpty()) return
     val clipboard = LocalClipboardManager.current
     val isLight = LocalAppearance.current.light
     val hasWallpaper = LocalHasWallpaper.current
     val colors = MaterialTheme.colorScheme
     var copied by remember { mutableStateOf(false) }
     var confirmResend by remember(text, status, needsResendConfirm) { mutableStateOf(false) }
+    var lightboxIndex by remember(images) { mutableStateOf<Int?>(null) }
+
+    lightboxIndex?.let { idx ->
+        FullscreenImageLightbox(
+            images = images,
+            initialIndex = idx,
+            onDismiss = { lightboxIndex = null },
+        )
+    }
 
     if (confirmResend && canSendQueuedNow && onSendQueuedNow != null) {
         QueuedPromptResendDialog(
@@ -250,35 +131,45 @@ internal fun UserBubble(
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = OrcaSpace.xxs),
         horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Surface(
-            modifier =
-                Modifier
-                    .widthIn(min = 44.dp, max = 520.dp)
-                    .clickable {
-                        clipboard.setText(AnnotatedString(text))
-                        copied = true
-                    },
-            shape =
-                RoundedCornerShape(
-                    topStart = 20.dp,
-                    topEnd = 20.dp,
-                    bottomStart = 20.dp,
-                    bottomEnd = 6.dp,
-                ),
-            color = bubbleBg,
-            border = BorderStroke(1.dp, bubbleBorder),
-        ) {
-            Text(
-                text = readableText(text),
-                style =
-                    MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                    ),
-                color = bubbleText,
-                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+        if (images.isNotEmpty()) {
+            MessageImageStrip(
+                images = images,
+                alignEnd = true,
+                onImageClick = { lightboxIndex = it },
             )
+        }
+        if (cleanText.isNotBlank()) {
+            Surface(
+                modifier =
+                    Modifier
+                        .widthIn(min = 44.dp, max = 520.dp)
+                        .clickable {
+                            clipboard.setText(AnnotatedString(cleanText))
+                            copied = true
+                        },
+                shape =
+                    RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = 20.dp,
+                        bottomEnd = 6.dp,
+                    ),
+                color = bubbleBg,
+                border = BorderStroke(1.dp, bubbleBorder),
+            ) {
+                Text(
+                    text = readableText(cleanText),
+                    style =
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                        ),
+                    color = bubbleText,
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                )
+            }
         }
 
         val showFooter = status != UserMessageStatus.SENT || copied
@@ -378,90 +269,98 @@ private fun InlineBubbleAction(
     )
 }
 
-private val THINK_BLOCK =
-    Regex(
-        "<(?:think|thinking|thought)>([\\s\\S]*?)(?:</(?:think|thinking|thought)>|$)",
-        RegexOption.IGNORE_CASE,
-    )
-
-/** Extracts all `<think>`/`<thinking>` blocks so multi-block thoughts never leak raw XML. */
-internal fun splitThinking(text: String, streaming: Boolean): Triple<String?, String, Boolean> {
-    val matches = THINK_BLOCK.findAll(text).toList()
-    if (matches.isEmpty()) return Triple(null, text, false)
-    val thoughts =
-        matches
-            .mapNotNull { it.groupValues[1].trim().takeIf { chunk -> chunk.isNotEmpty() } }
-            .joinToString("\n\n")
-    val last = matches.last()
-    val closed =
-        last.value.contains("</think", ignoreCase = true) ||
-            last.value.contains("</thinking", ignoreCase = true) ||
-            last.value.contains("</thought", ignoreCase = true)
-    val clean = text.replace(THINK_BLOCK, "").trim()
-    return Triple(thoughts.takeIf { it.isNotEmpty() }, clean, streaming && !closed)
+private fun matchThinkOpenTagEnd(text: String, ltIndex: Int): Int {
+    val n = text.length
+    if (ltIndex + 7 > n || text[ltIndex] != '<') return -1
+    val c1 = text[ltIndex + 1]
+    if (c1 != 't' && c1 != 'T') return -1
+    if (text.regionMatches(ltIndex + 1, "think>", 0, 6, ignoreCase = true)) return ltIndex + 7
+    if (ltIndex + 10 <= n && text.regionMatches(ltIndex + 1, "thinking>", 0, 9, ignoreCase = true)) return ltIndex + 10
+    if (ltIndex + 9 <= n && text.regionMatches(ltIndex + 1, "thought>", 0, 8, ignoreCase = true)) return ltIndex + 9
+    return -1
 }
 
-@Composable
-internal fun AssistantMessage(item: TranscriptItem, onExpandThought: () -> Unit) {
-    if (isRedactedPathOnly(item.text)) return
-    val clipboard = LocalClipboardManager.current
-    val hasWallpaper = LocalHasWallpaper.current
-    var copied by remember(item.id) { mutableStateOf(false) }
-    val (thinking, body, thinkingLive) =
-        remember(item.text, item.streaming) { splitThinking(item.text, item.streaming) }
+private fun matchThinkCloseTagEnd(text: String, ltIndex: Int): Int {
+    val n = text.length
+    if (ltIndex + 8 > n || text[ltIndex] != '<' || text[ltIndex + 1] != '/') return -1
+    val c2 = text[ltIndex + 2]
+    if (c2 != 't' && c2 != 'T') return -1
+    if (text.regionMatches(ltIndex + 2, "think>", 0, 6, ignoreCase = true)) return ltIndex + 8
+    if (ltIndex + 11 <= n && text.regionMatches(ltIndex + 2, "thinking>", 0, 9, ignoreCase = true)) return ltIndex + 11
+    if (ltIndex + 10 <= n && text.regionMatches(ltIndex + 2, "thought>", 0, 8, ignoreCase = true)) return ltIndex + 10
+    return -1
+}
 
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1800)
-            copied = false
+/** Zero-regex single-pass extractor for `<think>`/`<thinking>`/`<thought>` blocks. */
+internal fun splitThinking(text: String, streaming: Boolean): Triple<String?, String, Boolean> {
+    var search = text.indexOf('<')
+    if (search < 0) return Triple(null, text, false)
+    val n = text.length
+    var firstOpenStart = -1
+    var firstContentStart = -1
+    while (search >= 0 && search < n) {
+        val afterOpen = matchThinkOpenTagEnd(text, search)
+        if (afterOpen > 0) {
+            firstOpenStart = search
+            firstContentStart = afterOpen
+            break
         }
+        search = text.indexOf('<', search + 1)
     }
+    if (firstOpenStart < 0) return Triple(null, text, false)
 
-    val contentBlock: @Composable () -> Unit = {
-        Column(
-            modifier =
-                if (hasWallpaper) Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)
-                else Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-        ) {
-            if (thinking != null) {
-                ThinkingAccordion(thought = thinking, isGenerating = thinkingLive, onExpand = onExpandThought)
+    val thoughts = StringBuilder()
+    val clean = StringBuilder(n)
+    var pos = 0
+    var openStart = firstOpenStart
+    var contentStart = firstContentStart
+    var lastClosed = false
+
+    while (openStart >= 0) {
+        if (openStart > pos) clean.append(text, pos, openStart)
+        var closeSearch = text.indexOf("</", contentStart)
+        var closeStart = -1
+        var afterClose = -1
+        while (closeSearch >= 0) {
+            val end = matchThinkCloseTagEnd(text, closeSearch)
+            if (end > 0) {
+                closeStart = closeSearch
+                afterClose = end
+                break
             }
-            if (body.isNotBlank()) {
-                SelectionContainer {
-                    RenderMarkdownContent(content = readableText(body))
+            closeSearch = text.indexOf("</", closeSearch + 2)
+        }
+        val bodyEnd = if (closeStart >= 0) closeStart else n
+        lastClosed = closeStart >= 0
+        var ts = contentStart
+        while (ts < bodyEnd && text[ts].isWhitespace()) ts++
+        var te = bodyEnd
+        while (te > ts && text[te - 1].isWhitespace()) te--
+        if (te > ts) {
+            if (thoughts.isNotEmpty()) thoughts.append("\n\n")
+            thoughts.append(text, ts, te)
+        }
+        pos = if (afterClose >= 0) afterClose else n
+        openStart = -1
+        if (pos < n) {
+            var next = text.indexOf('<', pos)
+            while (next >= 0) {
+                val end = matchThinkOpenTagEnd(text, next)
+                if (end > 0) {
+                    openStart = next
+                    contentStart = end
+                    break
                 }
-                if (!item.streaming) {
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(body))
-                            copied = true
-                        },
-                        modifier = Modifier.semantics {
-                            contentDescription = if (copied) "已复制回复" else "复制回复"
-                        },
-                    ) {
-                        if (copied) OrcaCheckIcon(OrcaColors.accentGreen, 16.dp)
-                        else OrcaCopyIcon(MaterialTheme.colorScheme.onSurfaceVariant, 16.dp)
-                    }
-                }
+                next = text.indexOf('<', next + 1)
             }
-            if (item.streaming && body.isEmpty() && !thinkingLive) StreamingCaret()
         }
     }
-    val acrylic = LocalAcrylicGlass.current
-    if (hasWallpaper || acrylic) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = if (acrylic) acrylicSurfaceColor(lightAlpha = 0.66f, darkAlpha = 0.54f) else OrcaColors.bgPanel.copy(alpha = 0.88f),
-            border = BorderStroke(1.dp, if (acrylic) acrylicBorderColor() else OrcaColors.borderSubtle),
-        ) {
-            contentBlock()
-        }
-    } else {
-        contentBlock()
-    }
+    if (pos < n) clean.append(text, pos, n)
+    return Triple(
+        thoughts.takeIf { it.isNotEmpty() }?.toString(),
+        clean.toString().trim(),
+        streaming && !lastClosed,
+    )
 }
 
 @Composable
@@ -613,4 +512,5 @@ fun RenderMarkdownContent(content: String) {
 }
 
 internal fun readableText(value: String): String =
-    value.replace("[local_path_redacted]", "（本机路径已隐藏）")
+    if (value.indexOf("[local_path_redacted]") < 0) value
+    else value.replace("[local_path_redacted]", "（本机路径已隐藏）")

@@ -107,14 +107,15 @@ impl RemoteJournal {
         }
 
         let previous: Option<(String, Option<String>)> = transaction
-            .query_row(
+            .prepare_cached(
                 "SELECT command_json,receipt_json FROM remote_commands WHERE cmd_id=?1",
-                [&command.client_cmd_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            )?
+            .query_row([&command.client_cmd_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()?;
         let result = if let Some((stored, receipt)) = previous {
-            if stored != serde_json::to_string(command)? {
+            if stored != serialized {
                 return Err(JournalError::InvalidAck);
             }
             if let Some(receipt) = receipt {
@@ -137,13 +138,13 @@ impl RemoteJournal {
             if seq <= received {
                 return Err(JournalError::InvalidAck);
             }
-            transaction.execute(
-                "INSERT INTO remote_commands(cmd_id,command_json) VALUES (?1,?2)",
-                params![command.client_cmd_id, serde_json::to_string(command)?],
-            )?;
+            transaction
+                .prepare_cached("INSERT INTO remote_commands(cmd_id,command_json) VALUES (?1,?2)")?
+                .execute(params![command.client_cmd_id, serialized])?;
             BeginInboundCommand::New
         };
         transaction.commit()?;
+        self.cached_inbound_received = Some(received);
         Ok(result)
     }
 
@@ -153,7 +154,17 @@ impl RemoteJournal {
         receipt: &CommandReceipt,
         sessions: &[SessionBinding],
     ) -> Result<i64> {
-        self.store_inbound_receipt(seq, receipt, sessions, false)
+        self.store_inbound_receipt_with_events(seq, receipt, sessions, false, &[])
+    }
+
+    pub(crate) fn finish_inbound_command_with_events(
+        &mut self,
+        seq: i64,
+        receipt: &CommandReceipt,
+        sessions: &[SessionBinding],
+        events_batch: &[BatchedAppend<'_>],
+    ) -> Result<i64> {
+        self.store_inbound_receipt_with_events(seq, receipt, sessions, false, events_batch)
     }
 
     pub(super) fn finish_recovered_inbound_command(
@@ -161,7 +172,7 @@ impl RemoteJournal {
         seq: i64,
         receipt: &CommandReceipt,
     ) -> Result<i64> {
-        self.store_inbound_receipt(seq, receipt, &[], true)
+        self.store_inbound_receipt_with_events(seq, receipt, &[], true, &[])
     }
 
     pub(crate) fn replay_inbound_receipt(
@@ -186,39 +197,39 @@ impl RemoteJournal {
              )",
             params![replay, original],
         )?;
+        self.cached_max_outbox = None;
+        self.clear_outbox_cache();
         Ok(())
     }
 
-    fn store_inbound_receipt(
+    fn store_inbound_receipt_with_events(
         &mut self,
         seq: i64,
         receipt: &CommandReceipt,
         sessions: &[SessionBinding],
         replay: bool,
+        events_batch: &[BatchedAppend<'_>],
     ) -> Result<i64> {
         let transaction = self.connection.transaction()?;
-        let received: i64 = transaction.query_row(
-            "SELECT received FROM remote_inbound WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )?;
+        let received: i64 = transaction
+            .prepare_cached("SELECT received FROM remote_inbound WHERE singleton=1")?
+            .query_row([], |row| row.get(0))?;
         if seq != received + 1 {
             return Err(JournalError::InvalidAck);
         }
         let inbound_cmd_id: Option<String> = transaction
-            .query_row(
-                "SELECT cmd_id FROM remote_inbound_commands WHERE seq=?1",
-                [seq],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT cmd_id FROM remote_inbound_commands WHERE seq=?1")?
+            .query_row([seq], |row| row.get(0))
             .optional()?;
         if inbound_cmd_id.as_deref() != Some(&receipt.client_cmd_id) {
             return Err(JournalError::InvalidAck);
         }
-        transaction.execute(
-            "UPDATE remote_commands SET receipt_json=?2 WHERE cmd_id=?1",
-            params![receipt.client_cmd_id, serde_json::to_string(receipt)?],
-        )?;
+        transaction
+            .prepare_cached("UPDATE remote_commands SET receipt_json=?2 WHERE cmd_id=?1")?
+            .execute(params![
+                receipt.client_cmd_id,
+                serde_json::to_string(receipt)?
+            ])?;
         for binding in sessions {
             persist_binding(&transaction, binding)?;
         }
@@ -234,23 +245,52 @@ impl RemoteJournal {
             delete_binding(&transaction, &receipt.hub_session_id)?;
         }
         let remote_payload = inbound_receipt_payload(receipt, replay);
-        transaction.execute(
-            "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
-            [serde_json::to_string(&remote_payload)?],
-        )?;
-        let outbox_seq = transaction.last_insert_rowid();
+        let remote_json = serde_json::to_string(&remote_payload)?;
+        let remote_len = remote_json.len();
+        let mut cached_pushes: Vec<(i64, Value, usize)> =
+            Vec::with_capacity(1 + events_batch.len());
+        let outbox_seq = {
+            let mut ins_outbox = transaction
+                .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?;
+            ins_outbox.execute([remote_json.as_str()])?;
+            let receipt_seq = transaction.last_insert_rowid();
+            cached_pushes.push((receipt_seq, remote_payload, remote_len));
+            receipt_seq
+        };
         let local_payload = json!({"type":"receipt","receipt":receipt});
-        append_local_event(
+        let mut last_cursor = retention::insert_local_event_row(&transaction, &local_payload)?;
+        if !events_batch.is_empty() {
+            let mut ins_outbox = transaction
+                .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?;
+            for item in events_batch {
+                for binding in item.bindings {
+                    persist_binding(&transaction, binding)?;
+                }
+                if let Some(remote) = item.remote {
+                    let json_str = serde_json::to_string(remote)?;
+                    let len = json_str.len();
+                    ins_outbox.execute([json_str.as_str()])?;
+                    let ev_seq = transaction.last_insert_rowid();
+                    cached_pushes.push((ev_seq, remote.clone(), len));
+                }
+                last_cursor = retention::insert_local_event_row(&transaction, item.local)?;
+            }
+        }
+        retention::trim_local_events_retained(
             &transaction,
-            &local_payload,
+            last_cursor,
             self.max_local_events,
             self.max_local_event_bytes,
         )?;
-        transaction.execute(
-            "UPDATE remote_inbound SET received=?1 WHERE singleton=1",
-            [seq],
-        )?;
+        transaction
+            .prepare_cached("UPDATE remote_inbound SET received=?1 WHERE singleton=1")?
+            .execute([seq])?;
         transaction.commit()?;
+        self.cached_inbound_received = Some(seq);
+        for (s, val, len) in cached_pushes {
+            self.push_outbox_cache(s, val, len);
+        }
+        self.maybe_reclaim_freelist();
         Ok(outbox_seq)
     }
 
@@ -298,10 +338,11 @@ impl RemoteJournal {
         for binding in sessions {
             persist_binding(&transaction, binding)?;
         }
-        transaction.execute(
-            "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
-            [serde_json::to_string(remote_payload)?],
-        )?;
+        let encoded_remote = serde_json::to_string(remote_payload)?;
+        let remote_len = encoded_remote.len();
+        transaction
+            .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?
+            .execute([encoded_remote.as_str()])?;
         let seq = transaction.last_insert_rowid();
         append_local_event(
             &transaction,
@@ -310,6 +351,7 @@ impl RemoteJournal {
             self.max_local_event_bytes,
         )?;
         transaction.commit()?;
+        self.push_outbox_cache(seq, remote_payload.clone(), remote_len);
         reclaim_freelist_if_needed(
             &self.connection,
             AUTO_VACUUM_FREELIST_THRESHOLD,
@@ -353,6 +395,7 @@ impl RemoteJournal {
         }
         let transaction = self.connection.transaction()?;
         let mut last = 0i64;
+        let mut pushed_remote: Vec<(i64, Value, usize)> = Vec::new();
         {
             let mut ins_outbox = transaction
                 .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?;
@@ -361,7 +404,11 @@ impl RemoteJournal {
                     persist_binding(&transaction, binding)?;
                 }
                 if let Some(remote) = item.remote {
-                    ins_outbox.execute([serde_json::to_string(remote)?])?;
+                    let encoded = serde_json::to_string(remote)?;
+                    let byte_len = encoded.len();
+                    ins_outbox.execute([encoded.as_str()])?;
+                    let ev_seq = transaction.last_insert_rowid();
+                    pushed_remote.push((ev_seq, remote.clone(), byte_len));
                 }
                 last = retention::insert_local_event_row(&transaction, item.local)?;
             }
@@ -372,17 +419,9 @@ impl RemoteJournal {
             self.max_local_events,
             self.max_local_event_bytes,
         )?;
-        let max_remote_seq = if batch.iter().any(|item| item.remote.is_some()) {
-            transaction
-                .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM remote_outbox")?
-                .query_row([], |row| row.get::<_, i64>(0))
-                .ok()
-        } else {
-            None
-        };
         transaction.commit()?;
-        if let Some(seq) = max_remote_seq {
-            self.cached_max_outbox = Some(seq);
+        for (ev_seq, payload, byte_len) in pushed_remote {
+            self.push_outbox_cache(ev_seq, payload, byte_len);
         }
         self.maybe_reclaim_freelist();
         Ok(last)
@@ -408,26 +447,29 @@ impl RemoteJournal {
                 && last_seq > sent
                 && is_ready_outbox_json(&last_json)
             {
-                transaction.execute(
-                    "UPDATE remote_outbox SET payload_json=?1 WHERE seq=?2",
-                    params![serialized, last_seq],
-                )?;
+                transaction
+                    .prepare_cached("UPDATE remote_outbox SET payload_json=?1 WHERE seq=?2")?
+                    .execute(params![serialized.as_str(), last_seq])?;
                 transaction.commit()?;
+                self.clear_outbox_cache();
                 return Ok(last_seq);
             }
-            transaction.execute(
-                "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
-                [serialized],
-            )?;
+            let byte_len = serialized.len();
+            transaction
+                .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?
+                .execute([serialized.as_str()])?;
             let seq = transaction.last_insert_rowid();
             transaction.commit()?;
+            self.push_outbox_cache(seq, payload.clone(), byte_len);
             return Ok(seq);
         }
-        self.connection.execute(
-            "INSERT INTO remote_outbox(payload_json) VALUES (?1)",
-            [serialized],
-        )?;
-        Ok(self.connection.last_insert_rowid())
+        let byte_len = serialized.len();
+        self.connection
+            .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?
+            .execute([serialized.as_str()])?;
+        let seq = self.connection.last_insert_rowid();
+        self.push_outbox_cache(seq, payload.clone(), byte_len);
+        Ok(seq)
     }
 
     /// Collapses redundant trailing un-acked `ready` snapshots after the Gateway

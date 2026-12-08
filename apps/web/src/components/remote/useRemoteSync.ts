@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AccountView } from "../../lib/account";
 import type { PanelConfig } from "../../lib/config";
 import {
@@ -20,12 +20,25 @@ import {
 import {
   computeResumeStartCursor,
   createRafBatcher,
+  extractReadyRunnerIds,
+  extractSnapshotBindingUpdates,
   fetchSessionEventsSince,
   parseDirectSseBatch,
+  upsertSnapshotSessions,
   type RemoteEventsBatchResponse,
 } from "../../lib/remote-sse-sync";
 import {
+  SESSION_PRELOAD_DEBOUNCE_MS,
+  SESSION_PRELOAD_LIMIT,
+  buildSessionPreloadFingerprint,
+  runRecentSessionPreloadBatch,
+  selectRecentPreloadSessions,
+  type PreloadFreshnessEntry,
+  type SessionCursorMeta,
+} from "../../lib/remote-session-preload";
+import {
   followContentStream,
+  reviveContentStreams,
   streamBatchAffectsSnapshot,
 } from "../../lib/stream";
 import { useRemoteAuxiliarySync } from "./useRemoteAuxiliarySync";
@@ -72,16 +85,11 @@ export function useRemoteSync({
     BoundedSessionState<RemoteCommandRecord[]>
   >({ byKey: {}, order: [] });
   const commandsBySession = commandsState.byKey;
-  const sessionCursorRef = useRef<
-    Map<
-      string,
-      {
-        cursor: number;
-        lastPolledGlobalCursor: number;
-        replayEpoch: string | undefined;
-      }
-    >
-  >(new Map());
+  const sessionCursorRef = useRef<Map<string, SessionCursorMeta>>(new Map());
+  const preloadFreshnessRef = useRef<Map<string, PreloadFreshnessEntry>>(
+    new Map(),
+  );
+  const preloadInFlightRef = useRef<Set<string>>(new Set());
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
@@ -119,6 +127,7 @@ export function useRemoteSync({
     for (const key of Array.from(sessionCursorRef.current.keys())) {
       if (key !== selectedRef.current && !(key in eventsBySession)) {
         sessionCursorRef.current.delete(key);
+        preloadFreshnessRef.current.delete(key);
       }
     }
   }, [eventsBySession]);
@@ -130,6 +139,40 @@ export function useRemoteSync({
     }, 6000);
     return () => clearTimeout(timer);
   }, [error]);
+
+  // Smart foreground/network wakeup: keep healthy live SSE intact on tab switch,
+  // and immediately revive + reconcile only when disconnected, stale, or network changed.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      return;
+    }
+    let lastWakeAt = 0;
+    const wakeOnOnline = () => {
+      const now = Date.now();
+      if (now - lastWakeAt < 500) return;
+      lastWakeAt = now;
+      reviveContentStreams({ force: true });
+      refresh.current();
+      refreshSessionDetail.current();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastWakeAt < 500) return;
+      lastWakeAt = now;
+      const revived = reviveContentStreams({ force: false });
+      refresh.current();
+      if (revived) {
+        refreshSessionDetail.current();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", wakeOnOnline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", wakeOnOnline);
+    };
+  }, []);
 
   const aux = useRemoteAuxiliarySync({
     snapshot,
@@ -145,6 +188,8 @@ export function useRemoteSync({
     refreshSessionDetail,
     helloTtlMs: SNAPSHOT_FALLBACK_MS,
   });
+  const invalidateRunnerHelloRef = useRef(aux.invalidateRunnerHello);
+  invalidateRunnerHelloRef.current = aux.invalidateRunnerHello;
 
   useEffect(() => {
     let stopped = false;
@@ -214,6 +259,14 @@ export function useRemoteSync({
       gatewayBase: panelConfig?.gatewayBase ?? "",
       event: "remote",
       onChange: (frames) => {
+        const bindingUpdates = extractSnapshotBindingUpdates(frames);
+        if (bindingUpdates.length > 0) {
+          setSnapshot((prev) => upsertSnapshotSessions(prev, bindingUpdates));
+        }
+        const readyRunnerIds = extractReadyRunnerIds(frames);
+        if (readyRunnerIds.length > 0) {
+          invalidateRunnerHelloRef.current(readyRunnerIds);
+        }
         if (streamBatchAffectsSnapshot(frames)) {
           void poll();
         }
@@ -243,9 +296,79 @@ export function useRemoteSync({
     account?.user.user_id,
   ]);
 
+  // Reset cached preloads when gateway or identity changes
   useEffect(() => {
-    setSessionSeeded(false);
+    preloadFreshnessRef.current.clear();
+    preloadInFlightRef.current.clear();
+  }, [panelConfig?.gatewayBase, panelConfig?.userId, account?.user.user_id]);
+
+  const discoveredRef = useRef(aux.discovered);
+  discoveredRef.current = aux.discovered;
+
+  const preloadSignature = useMemo(() => {
+    if (snapshot.sessions.length === 0) return "";
+    const awaitingInitialHello =
+      snapshot.runners.some((r) => r.online && !r.revoked) &&
+      Object.keys(aux.helloEntries).length === 0 &&
+      aux.discovered.size === 0;
+    if (awaitingInitialHello) return "";
+    const top = selectRecentPreloadSessions(
+      snapshot.sessions,
+      aux.discovered,
+      SESSION_PRELOAD_LIMIT,
+    );
+    return top
+      .map((s) => {
+        const cand = aux.discovered.get(
+          `${s.runner_id}/${s.binding.provider_session_id}`,
+        );
+        return `${s.runner_id}/${s.binding.hub_session_id}=${buildSessionPreloadFingerprint(s, cand)}`;
+      })
+      .join(";");
+  }, [snapshot.sessions, snapshot.runners, aux.discovered, aux.helloEntries]);
+
+  // Silently preload the 10 most recent bound sessions in background at low priority
+  useEffect(() => {
+    if (!preloadSignature) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const abortController = new AbortController();
+    const timer = setTimeout(() => {
+      void runRecentSessionPreloadBatch({
+        sessions: snapshotRef.current.sessions,
+        discovered: discoveredRef.current,
+        requestWithIdentity,
+        getSelectedKey: () => selectedRef.current,
+        getExistingEvents: (key) =>
+          key in eventsBySessionRef.current
+            ? eventsBySessionRef.current[key]
+            : undefined,
+        getExistingCursorMeta: (key) => sessionCursorRef.current.get(key),
+        freshness: preloadFreshnessRef.current,
+        inFlight: preloadInFlightRef.current,
+        signal: abortController.signal,
+        onLoaded: (result) => {
+          if (selectedRef.current === result.sessionKey) return;
+          setEventsForSession(result.sessionKey, result.events);
+          setCommandsForSession(result.sessionKey, result.detail.commands);
+          sessionCursorRef.current.set(result.sessionKey, result.cursorMeta);
+        },
+      });
+    }, SESSION_PRELOAD_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      abortController.abort();
+    };
+  }, [
+    preloadSignature,
+    requestWithIdentity,
+    panelConfig?.gatewayBase,
+    panelConfig?.userId,
+    account?.user.user_id,
+  ]);
+
+  useEffect(() => {
     if (!selected) {
+      setSessionSeeded(false);
       setSessionLoading(false);
       return;
     }
@@ -253,27 +376,29 @@ export function useRemoteSync({
     const runnerId = slash > 0 ? selected.slice(0, slash) : "";
     const hub = slash > 0 ? selected.slice(slash + 1) : "";
     if (!runnerId || !hub) {
+      setSessionSeeded(false);
       setSessionLoading(false);
       return;
     }
     const sKey = `${runnerId}/${hub}`;
     const abortController = new AbortController();
-    const cachedEvents =
-      sKey in eventsBySessionRef.current
-        ? eventsBySessionRef.current[sKey]
-        : [];
+    const hasCachedEntry = sKey in eventsBySessionRef.current;
+    const cachedEvents = hasCachedEntry ? eventsBySessionRef.current[sKey] : [];
     let accumulated = cachedEvents ?? [];
-    if (!(sKey in eventsBySessionRef.current) || accumulated.length === 0) {
+    if (!hasCachedEntry) {
       sessionCursorRef.current.delete(sKey);
       accumulated = [];
     }
-    const existingMeta =
-      accumulated.length > 0 ? sessionCursorRef.current.get(sKey) : undefined;
-    setSessionLoading(accumulated.length === 0);
+    const existingMeta = hasCachedEntry
+      ? sessionCursorRef.current.get(sKey)
+      : undefined;
+    const prewarmed = hasCachedEntry && existingMeta !== undefined;
+    setSessionSeeded(prewarmed);
+    setSessionLoading(!prewarmed && accumulated.length === 0);
     let stopped = false;
     let inFlight = false;
     let again = false;
-    let seeded = false;
+    let seeded = prewarmed;
     let httpCursor = existingMeta?.cursor ?? 0;
     let sseCursor = Math.max(
       httpCursor,
@@ -281,26 +406,21 @@ export function useRemoteSync({
     );
     let lastPolledGlobalCursor = existingMeta?.lastPolledGlobalCursor ?? -1;
     let replayEpoch = existingMeta?.replayEpoch;
+    let preSeedEvents: RemoteEvent[] = [];
     let timer: ReturnType<typeof setTimeout>;
-    const applyBindingUpdate = (resolvedBinding: RemoteSession["binding"]) => {
-      setSnapshot((prev) => {
-        const idx = prev.sessions.findIndex(
-          (s) => s.runner_id === runnerId && s.binding.hub_session_id === hub,
-        );
-        const prevBinding = idx >= 0 ? prev.sessions[idx]?.binding : undefined;
-        if (
-          prevBinding &&
-          (prevBinding.control_connected !==
-            resolvedBinding.control_connected ||
-            prevBinding.execution_state !== resolvedBinding.execution_state ||
-            prevBinding.current_turn_id !== resolvedBinding.current_turn_id)
-        ) {
-          const updated = [...prev.sessions];
-          updated[idx] = { ...updated[idx]!, binding: resolvedBinding };
-          return { ...prev, sessions: updated };
-        }
-        return prev;
-      });
+    const applyBindingUpdate = (
+      resolvedBinding: RemoteSession["binding"],
+      provider?: string,
+    ) => {
+      setSnapshot((prev) =>
+        upsertSnapshotSessions(prev, [
+          {
+            runnerId,
+            binding: resolvedBinding,
+            ...(provider ? { provider } : {}),
+          },
+        ]),
+      );
     };
     const poll = async () => {
       if (stopped) return;
@@ -339,10 +459,18 @@ export function useRemoteSync({
             detail.replay_epoch === undefined
               ? ""
               : `&epoch=${encodeURIComponent(detail.replay_epoch)}`;
-          const startCursor =
-            lastPolledGlobalCursor === -1 && httpCursor === 0 && detail.resume
-              ? computeResumeStartCursor(detail.resume)
-              : httpCursor;
+          const resumeStart = detail.resume
+            ? computeResumeStartCursor(detail.resume)
+            : 0;
+          const jumpToResume = resumeStart > httpCursor;
+          if (jumpToResume) {
+            liveBatcher.cancel();
+            accumulated = [];
+            httpCursor = 0;
+            sseCursor = 0;
+            resetCleared = true;
+          }
+          const startCursor = jumpToResume ? resumeStart : httpCursor;
           const result = await fetchSessionEventsSince({
             requestPage: (after) =>
               requestWithIdentity<RemoteEventsBatchResponse>(
@@ -386,6 +514,20 @@ export function useRemoteSync({
           sessionCursorRef.current.delete(sKey);
         }
         replayEpoch = detail.replay_epoch;
+        if (preSeedEvents.length > 0) {
+          const buffered = preSeedEvents;
+          preSeedEvents = [];
+          const merged = mergeMonotonicEvents(
+            accumulated,
+            buffered,
+            httpCursor,
+          );
+          if (merged.changed) {
+            accumulated = merged.nextEvents;
+            if (merged.nextCursor > sseCursor) sseCursor = merged.nextCursor;
+            setEventsForSession(sKey, accumulated);
+          }
+        }
         seeded = true;
         setSessionSeeded(true);
         setCommandsForSession(sKey, detail.commands);
@@ -393,7 +535,7 @@ export function useRemoteSync({
         if (isTransientRemoteMessage(errorRef.current)) {
           setError("");
         }
-        if (detail.binding) applyBindingUpdate(detail.binding);
+        if (detail.binding) applyBindingUpdate(detail.binding, detail.provider);
       } catch (err) {
         if (
           !stopped &&
@@ -425,7 +567,7 @@ export function useRemoteSync({
             void poll();
           } else {
             const hasPending = latestDetail?.commands?.some((c) => !c.receipt);
-            const nextDelay = hasPending ? 200 : DETAIL_FALLBACK_MS;
+            const nextDelay = hasPending ? 1_500 : DETAIL_FALLBACK_MS;
             timer = setTimeout(() => void poll(), nextDelay);
           }
         }
@@ -456,13 +598,21 @@ export function useRemoteSync({
         }
         const parsed = parseDirectSseBatch(frames, runnerId, hub);
         if (!parsed.relevant) return;
-        if (seeded && parsed.events.length > 0) {
+        if (parsed.latestBinding) applyBindingUpdate(parsed.latestBinding);
+        if (!seeded) {
+          if (parsed.events.length > 0) {
+            preSeedEvents.push(...parsed.events);
+            if (preSeedEvents.length > 512) {
+              preSeedEvents = preSeedEvents.slice(-512);
+            }
+          }
+          if (!parsed.needsDetailReconcile && inFlight) return;
+        } else if (parsed.events.length > 0) {
           const possibleRewind = parsed.events.some(
             (ev) => ev.cursor <= sseCursor,
           );
           if (!possibleRewind) {
             liveBatcher.push(parsed.events);
-            if (parsed.latestBinding) applyBindingUpdate(parsed.latestBinding);
             if (!parsed.needsDetailReconcile) return;
           }
         }

@@ -54,9 +54,70 @@ impl<T: NativeTransport> DurableHost<T> {
                 Ok(receipt)
             }
             BeginInboundCommand::New => {
+                let hub_id = command.hub_session_id.clone();
                 let receipt = self.host.handle_command(command);
+                let affected: Vec<SessionBinding> =
+                    self.host.session_binding(&hub_id).into_iter().collect();
                 self.journal
-                    .finish_inbound_command(seq, &receipt, &self.host.sessions())?;
+                    .finish_inbound_command(seq, &receipt, &affected)?;
+                Ok(receipt)
+            }
+        }
+    }
+
+    /// Executes an inbound command and immediately drains newly emitted host
+    /// events (`turn/started`, `item/completed` `userMessage`, `history/snapshot`)
+    /// into the **same** SQLite transaction so sending a prompt pays only one
+    /// commit instead of two and persists only the affected session binding.
+    pub fn handle_inbound_command_and_poll(
+        &mut self,
+        seq: i64,
+        command: RemoteCommand,
+        remote_enabled: bool,
+    ) -> Result<CommandReceipt> {
+        match self.journal.begin_inbound_command(seq, &command)? {
+            BeginInboundCommand::AlreadyCompleted(receipt) => Ok(receipt),
+            BeginInboundCommand::CompleteExisting(receipt) => {
+                self.journal
+                    .finish_recovered_inbound_command(seq, &receipt)?;
+                Ok(receipt)
+            }
+            BeginInboundCommand::New => {
+                let hub_id = command.hub_session_id.clone();
+                let receipt = self.host.handle_command(command);
+                let affected: Vec<SessionBinding> =
+                    self.host.session_binding(&hub_id).into_iter().collect();
+                let polled = self.host.poll().unwrap_or_default();
+                if polled.is_empty() {
+                    self.journal
+                        .finish_inbound_command(seq, &receipt, &affected)?;
+                } else {
+                    let mut local_payloads = Vec::with_capacity(polled.len());
+                    let mut remote_payloads = Vec::with_capacity(polled.len());
+                    let mut binding_refs = Vec::with_capacity(polled.len());
+                    for event in &polled {
+                        let bindings: Vec<SessionBinding> = event.binding.iter().cloned().collect();
+                        local_payloads.push(json!({"type":"event","event":event}));
+                        remote_payloads.push(if remote_enabled {
+                            Some(projected_remote_event(event)?)
+                        } else {
+                            None
+                        });
+                        binding_refs.push(bindings);
+                    }
+                    let batch: Vec<BatchedAppend<'_>> = local_payloads
+                        .iter()
+                        .zip(remote_payloads.iter())
+                        .zip(binding_refs.iter())
+                        .map(|((local, remote), bindings)| BatchedAppend {
+                            local,
+                            remote: remote.as_ref(),
+                            bindings,
+                        })
+                        .collect();
+                    self.journal
+                        .finish_inbound_command_with_events(seq, &receipt, &affected, &batch)?;
+                }
                 Ok(receipt)
             }
         }
@@ -70,9 +131,11 @@ impl<T: NativeTransport> DurableHost<T> {
                 Ok(receipt)
             }
             BeginCommand::New => {
+                let hub_id = command.hub_session_id.clone();
                 let receipt = self.host.handle_command(command);
-                self.journal
-                    .finish_local_command(&receipt, &self.host.sessions())?;
+                let affected: Vec<SessionBinding> =
+                    self.host.session_binding(&hub_id).into_iter().collect();
+                self.journal.finish_local_command(&receipt, &affected)?;
                 Ok(receipt)
             }
         }

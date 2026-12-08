@@ -21,7 +21,18 @@ const MAX_SUBAGENTS: usize = 500;
 /// `journal.jsonl` is not a transcript). Each one's `.meta.json` says what it
 /// was for; its own lines carry the usage, and `sessionId` stays the parent's,
 /// so it is never listed as a conversation of its own.
+#[cfg(test)]
 pub(crate) fn collect_claude_subagents(session_file: &Path) -> Vec<ClaudeSubagentEntry> {
+    let empty = super::meta_disk_cache::CachedMetaMap::new();
+    let mut dirty = Vec::new();
+    collect_claude_subagents_with_disk_cache(session_file, &empty, &mut dirty)
+}
+
+pub(crate) fn collect_claude_subagents_with_disk_cache(
+    session_file: &Path,
+    disk_cache: &super::meta_disk_cache::CachedMetaMap,
+    dirty: &mut Vec<(String, u64, i64, String)>,
+) -> Vec<ClaudeSubagentEntry> {
     let Some(stem) = session_file.file_stem().and_then(|value| value.to_str()) else {
         return Vec::new();
     };
@@ -32,68 +43,86 @@ pub(crate) fn collect_claude_subagents(session_file: &Path) -> Vec<ClaudeSubagen
     if !subagents.is_dir() {
         return Vec::new();
     }
-    let mut files: Vec<(i64, PathBuf)> = Vec::new();
-    if let Ok(entries) = fs::read_dir(&subagents) {
+    let mut files: Vec<(u64, i64, (u64, i64), PathBuf)> = Vec::new();
+    let collect_dir = |dir: &Path, out: &mut Vec<(u64, i64, (u64, i64), PathBuf)>| {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut raw_jsonl: Vec<(PathBuf, Option<fs::Metadata>)> = Vec::new();
+        let mut meta_marks: std::collections::HashMap<String, (u64, i64)> =
+            std::collections::HashMap::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
-            if name.starts_with("agent-")
-                && path.extension().and_then(|v| v.to_str()) == Some("jsonl")
-            {
-                push_subagent_file(&path, &mut files);
-            }
-        }
-    }
-    if let Ok(runs) = fs::read_dir(subagents.join("workflows")) {
-        for run in runs.flatten() {
-            let Ok(agents) = fs::read_dir(run.path()) else {
+            let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
                 continue;
             };
-            for agent in agents.flatten() {
-                let path = agent.path();
-                let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
-                if name.starts_with("agent-")
-                    && path.extension().and_then(|v| v.to_str()) == Some("jsonl")
+            if let Some(stem) = name.strip_suffix(".meta.json") {
+                if stem.starts_with("agent-")
+                    && let Some(mark) = super::meta_disk_cache::fast_file_mark(
+                        &path,
+                        entry.metadata().ok().as_ref(),
+                    )
                 {
-                    push_subagent_file(&path, &mut files);
+                    meta_marks.insert(stem.to_owned(), mark);
                 }
+            } else if name.starts_with("agent-")
+                && path.extension().and_then(|v| v.to_str()) == Some("jsonl")
+            {
+                raw_jsonl.push((path, entry.metadata().ok()));
             }
         }
+        for (path, meta) in raw_jsonl {
+            let stem = path
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default();
+            let meta_mark = meta_marks.get(stem).copied().unwrap_or((0, 0));
+            push_subagent_file(&path, meta.as_ref(), meta_mark, out);
+        }
+    };
+    collect_dir(&subagents, &mut files);
+    if let Ok(runs) = fs::read_dir(subagents.join("workflows")) {
+        for run in runs.flatten() {
+            collect_dir(&run.path(), &mut files);
+        }
     }
-    // newest first, so a cap drops the oldest agents rather than the work the
-    // reader just watched run
-    files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    files.sort_by_key(|(_, modified, _, _)| std::cmp::Reverse(*modified));
     files.truncate(MAX_SUBAGENTS);
     files
         .into_iter()
-        .filter_map(|(_, path)| read_claude_subagent_cached(&path))
+        .filter_map(|(len, modified, meta_mark, path)| {
+            read_claude_subagent_with_disk_cache(&path, len, modified, meta_mark, disk_cache, dirty)
+        })
         .collect()
 }
 
-fn push_subagent_file(path: &Path, files: &mut Vec<(i64, PathBuf)>) {
-    let Ok(meta) = fs::metadata(path) else {
+fn push_subagent_file(
+    path: &Path,
+    entry_meta: Option<&fs::Metadata>,
+    meta_mark: (u64, i64),
+    files: &mut Vec<(u64, i64, (u64, i64), PathBuf)>,
+) {
+    let Some((len, modified)) = super::meta_disk_cache::fast_file_mark(path, entry_meta) else {
         return;
     };
-    if !meta.is_file() {
-        return;
-    }
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    files.push((modified, path.to_path_buf()));
+    files.push((len, modified, meta_mark, path.to_path_buf()));
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedSubagentDisk {
+    meta_mark: (u64, i64),
+    entry: Option<ClaudeSubagentEntry>,
 }
 
 /// One subagent's read, memoised on the file's size and last write: a finished
 /// agent's transcript never changes again, and the console asks for the list
 /// every few seconds. A file still being written is read again each time.
-type SubagentCacheMap = BoundedLruCache<PathBuf, (u64, i64, Option<ClaudeSubagentEntry>)>;
+type SubagentCacheMap =
+    BoundedLruCache<PathBuf, (u64, i64, (u64, i64), Option<ClaudeSubagentEntry>)>;
 
 pub(crate) fn subagent_cache() -> &'static RwLock<SubagentCacheMap> {
     static CACHE: OnceLock<RwLock<SubagentCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(4 * MAX_SUBAGENTS)))
+    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(512)))
 }
 
 /// Drops memoised subagent reads belonging to any of the deleted `roots`.
@@ -106,20 +135,61 @@ pub(crate) fn forget_subagents_under(roots: &[PathBuf]) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn read_claude_subagent_cached(path: &Path) -> Option<ClaudeSubagentEntry> {
     let (len, modified) = crate::usage_ledger::live_file_mark(path)?;
+    let meta_path = path.with_extension("meta.json");
+    let meta_mark = super::meta_disk_cache::fast_file_mark(&meta_path, None).unwrap_or((0, 0));
+    let empty = super::meta_disk_cache::CachedMetaMap::new();
+    let mut dirty = Vec::new();
+    read_claude_subagent_with_disk_cache(path, len, modified, meta_mark, &empty, &mut dirty)
+}
+
+fn read_claude_subagent_with_disk_cache(
+    path: &Path,
+    len: u64,
+    modified: i64,
+    meta_mark: (u64, i64),
+    disk_cache: &super::meta_disk_cache::CachedMetaMap,
+    dirty: &mut Vec<(String, u64, i64, String)>,
+) -> Option<ClaudeSubagentEntry> {
+    let path_key = path.to_string_lossy();
+    if let Some((c_len, c_mod, payload)) = disk_cache.get(path_key.as_ref())
+        && *c_len == len
+        && *c_mod == modified
+        && let Ok(cached) = serde_json::from_str::<CachedSubagentDisk>(payload)
+        && cached.meta_mark == meta_mark
+    {
+        return cached.entry;
+    }
     if let Ok(guard) = subagent_cache().read()
-        && let Some((cached_len, cached_modified, entry)) = guard.get(path)
+        && let Some((cached_len, cached_modified, cached_meta_mark, entry)) = guard.get(path)
         && *cached_len == len
         && *cached_modified == modified
+        && *cached_meta_mark == meta_mark
     {
+        let disk_val = CachedSubagentDisk {
+            meta_mark,
+            entry: entry.clone(),
+        };
+        if let Ok(serialized) = serde_json::to_string(&disk_val) {
+            dirty.push((path_key.into_owned(), len, modified, serialized));
+        }
         return entry.clone();
     }
     let entry = read_claude_subagent(path);
+    let disk_val = CachedSubagentDisk {
+        meta_mark,
+        entry: entry.clone(),
+    };
+    if let Ok(serialized) = serde_json::to_string(&disk_val) {
+        dirty.push((path_key.into_owned(), len, modified, serialized));
+    }
     if let Ok(mut guard) = subagent_cache().write() {
-        // a store the reader keeps for years: the map holds one small record
-        // per agent, never a transcript
-        guard.insert(path.to_path_buf(), (len, modified, entry.clone()));
+        guard.insert(
+            path.to_path_buf(),
+            (len, modified, meta_mark, entry.clone()),
+        );
     }
     entry
 }
@@ -137,20 +207,17 @@ struct SubagentMeta<'a> {
 }
 
 #[derive(Default, Deserialize)]
-struct SubagentMessage<'a> {
-    #[serde(borrow)]
-    id: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    model: Option<Cow<'a, str>>,
+struct SubagentMessageOwned {
+    id: Option<String>,
+    model: Option<String>,
     usage: Option<ClaudeUsageFields>,
 }
 
 #[derive(Default, Deserialize)]
-struct SubagentLine<'a> {
-    #[serde(borrow, rename = "type")]
-    record_type: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    message: Option<SubagentMessage<'a>>,
+struct SubagentLineOwned {
+    #[serde(rename = "type")]
+    record_type: Option<String>,
+    message: Option<SubagentMessageOwned>,
 }
 
 /// One subagent's transcript: its meta file's own words, and the usage of
@@ -188,20 +255,16 @@ pub(crate) fn read_claude_subagent(path: &Path) -> Option<ClaudeSubagentEntry> {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0);
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(8 * 1024, file);
+    let mut scratch = Vec::with_capacity(8 * 1024);
     let mut model: Option<String> = None;
     let mut usage_acc = BoundedMessageUsage::default();
-    loop {
-        let line = match read_bounded_line(&mut reader) {
-            BoundedLine::Line(line) => line,
-            BoundedLine::Eof => break,
-            BoundedLine::TooLarge => continue,
-            BoundedLine::Io(_) => break,
-        };
-        if !line.contains("\"usage\"") {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<SubagentLine<'_>>(&line) else {
+    while let Ok(Some(parsed_res)) = super::meta_disk_cache::read_jsonl_line_owned::<
+        SubagentLineOwned,
+        _,
+    >(&mut reader, &mut scratch, MAX_PROTOCOL_LINE_BYTES)
+    {
+        let Ok(record) = parsed_res else {
             continue;
         };
         if record.record_type.as_deref() != Some("assistant") {
@@ -217,13 +280,12 @@ pub(crate) fn read_claude_subagent(path: &Path) -> Option<ClaudeSubagentEntry> {
         let output = usage.output_tokens.unwrap_or(0);
         let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
         let cache_write = usage.effective_cache_write();
-        let key = msg
-            .id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("line-{}", usage_acc.request_count));
-        usage_acc.record(key, (input, output, cache_read, cache_write));
+        if let Some(id) = msg.id.as_deref().filter(|id| !id.is_empty()) {
+            usage_acc.record(id, (input, output, cache_read, cache_write));
+        } else {
+            let fallback = format!("line-{}", usage_acc.request_count);
+            usage_acc.record(&fallback, (input, output, cache_read, cache_write));
+        }
         if model.is_none() {
             model = msg
                 .model
@@ -252,4 +314,238 @@ pub(crate) fn read_claude_subagent(path: &Path) -> Option<ClaudeSubagentEntry> {
         cache_write_tokens,
         request_count: usage_acc.request_count,
     })
+}
+/// Max age (30 min) for inferring that an unfinished background task or subagent
+/// without a live process registration is still running, preventing stale crashed
+/// historical transcripts from sticking in `running`.
+pub(crate) const CLAUDE_BG_MAX_STALE_MS: i64 = 30 * 60 * 1_000;
+
+/// Checks whether any recently updated subagent transcript beside `session_file`
+/// (`<session>/subagents/agent-*.jsonl` or `workflows/<run>/agent-*.jsonl`) still
+/// has an unfinished turn.
+pub(crate) fn has_running_claude_subagent(session_file: &Path) -> bool {
+    let Some(stem) = session_file.file_stem().and_then(|v| v.to_str()) else {
+        return false;
+    };
+    let Some(project) = session_file.parent() else {
+        return false;
+    };
+    let subagents = project.join(stem).join("subagents");
+    if !subagents.is_dir() {
+        return false;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut files: Vec<(i64, PathBuf)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&subagents) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
+            if name.starts_with("agent-")
+                && path.extension().and_then(|v| v.to_str()) == Some("jsonl")
+                && let Some((_, modified)) =
+                    super::meta_disk_cache::fast_file_mark(&path, entry.metadata().ok().as_ref())
+            {
+                files.push((modified, path));
+            }
+        }
+    }
+    if let Ok(runs) = fs::read_dir(subagents.join("workflows")) {
+        for run in runs.flatten() {
+            let Ok(agents) = fs::read_dir(run.path()) else {
+                continue;
+            };
+            for agent in agents.flatten() {
+                let path = agent.path();
+                let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
+                if name.starts_with("agent-")
+                    && path.extension().and_then(|v| v.to_str()) == Some("jsonl")
+                    && let Some((_, modified)) = super::meta_disk_cache::fast_file_mark(
+                        &path,
+                        agent.metadata().ok().as_ref(),
+                    )
+                {
+                    files.push((modified, path));
+                }
+            }
+        }
+    }
+    files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (modified_ms, path) in files.into_iter().take(16) {
+        if now_ms.saturating_sub(modified_ms) > CLAUDE_BG_MAX_STALE_MS {
+            break;
+        }
+        if super::claude::is_claude_jsonl_running(&path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scans a Claude JSONL tail buffer in chronological order to determine whether any
+/// background shell or async subagent launched in the window has not yet received
+/// its completion `<task-notification>` (or interruption/stop).
+pub(crate) fn claude_tail_has_active_background_task(
+    tail: &[u8],
+    starts_at_beginning: bool,
+) -> bool {
+    let mut lines = tail.split(|byte| *byte == b'\n');
+    if !starts_at_beginning {
+        let _ = lines.next();
+    }
+    let mut open_bg: Vec<(String, Option<String>)> = Vec::new();
+    for line in lines {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        let kind = val
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if kind == "assistant" {
+            if let Some(blocks) = val
+                .pointer("/message/content")
+                .and_then(serde_json::Value::as_array)
+            {
+                for block in blocks {
+                    if block.get("type").and_then(serde_json::Value::as_str) == Some("tool_use")
+                        && block
+                            .pointer("/input/run_in_background")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true)
+                    {
+                        let id = block
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        if !id.is_empty() && !open_bg.iter().any(|(tid, _)| tid == &id) {
+                            open_bg.push((id, None));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if kind == "system" {
+            let subtype = val
+                .get("subtype")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if matches!(
+                subtype,
+                "task_notification"
+                    | "task_completed"
+                    | "task_failed"
+                    | "task_stopped"
+                    | "background_task_completed"
+            ) {
+                let tid = val
+                    .get("task_id")
+                    .or_else(|| val.get("taskId"))
+                    .or_else(|| val.get("agent_id"))
+                    .or_else(|| val.get("shell_id"))
+                    .and_then(serde_json::Value::as_str);
+                close_open_bg_entry(&mut open_bg, tid);
+            }
+            continue;
+        }
+        if kind != "user" {
+            continue;
+        }
+        if val
+            .pointer("/message/content")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    block["type"] == "text"
+                        && matches!(
+                            block["text"].as_str(),
+                            Some(
+                                "[Request interrupted by user]"
+                                    | "[Request interrupted by user for tool use]"
+                            )
+                        )
+                })
+            })
+        {
+            open_bg.clear();
+            continue;
+        }
+        if let Some(notif) = crate::conversation::claude::claude_task_notification_text(&val)
+            && let Some((task_id, _, _)) =
+                crate::conversation::claude::extract_claude_task_notification(&notif)
+        {
+            close_open_bg_entry(&mut open_bg, task_id.as_deref());
+            continue;
+        }
+        if let Some(blocks) = val
+            .pointer("/message/content")
+            .and_then(serde_json::Value::as_array)
+        {
+            for block in blocks {
+                if block.get("type").and_then(serde_json::Value::as_str) != Some("tool_result") {
+                    continue;
+                }
+                let tool_use_id = block
+                    .get("tool_use_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let failed = block
+                    .get("is_error")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let text = block
+                    .get("content")
+                    .or_else(|| block.get("output"))
+                    .map(crate::conversation::parser::extract_local_text)
+                    .unwrap_or_default();
+                if failed {
+                    open_bg.retain(|(id, _)| id != tool_use_id);
+                    continue;
+                }
+                if let Some(entry) = open_bg.iter_mut().find(|(id, _)| id == tool_use_id) {
+                    if let Some(tid) = crate::conversation::claude::extract_claude_bg_task_id(&text)
+                    {
+                        entry.1 = Some(tid);
+                    }
+                    continue;
+                }
+                if crate::conversation::claude::looks_like_claude_bg_output(&text) {
+                    let tid = crate::conversation::claude::extract_claude_bg_task_id(&text);
+                    open_bg.push((tool_use_id.to_owned(), tid));
+                    continue;
+                }
+                let lower = text.to_ascii_lowercase();
+                if (lower.contains("stopped")
+                    || lower.contains("killed")
+                    || lower.contains("status: completed")
+                    || lower.contains("\"status\":\"completed\"")
+                    || lower.contains("process exited with code"))
+                    && let Some(tid) = crate::conversation::claude::extract_claude_bg_task_id(&text)
+                {
+                    close_open_bg_entry(&mut open_bg, Some(&tid));
+                }
+            }
+        }
+    }
+    !open_bg.is_empty()
+}
+
+fn close_open_bg_entry(open_bg: &mut Vec<(String, Option<String>)>, task_id: Option<&str>) {
+    if let Some(tid) = task_id {
+        let before = open_bg.len();
+        open_bg.retain(|(use_id, bg_id)| use_id != tid && bg_id.as_deref() != Some(tid));
+        if open_bg.len() < before {
+            return;
+        }
+    }
+    if open_bg.len() == 1 {
+        open_bg.clear();
+    }
 }

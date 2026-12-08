@@ -282,27 +282,19 @@ internal fun SessionSettingsSheet(
     }
 }
 
-private data class AccessoryKey(val label: String, val danger: Boolean = false)
-
-private val ACCESSORY_KEYS =
-    listOf(
-        AccessoryKey("Esc"),
-        AccessoryKey("Tab"),
-        AccessoryKey("Ctrl+C", danger = true),
-    )
-
 private val ACCESSORY_MACROS =
     listOf(
         "继续",
-        "git status",
         "运行测试",
-        "git diff",
+        "查看 git diff",
+        "总结本次改动",
+        "修复报错",
     )
 
 @Composable
 internal fun TerminalAccessoryBar(
     enabled: Boolean,
-    onKey: (String) -> Unit,
+    onKey: (String) -> Unit = {},
     onMacro: (String) -> Unit,
 ) {
     Column {
@@ -312,19 +304,6 @@ internal fun TerminalAccessoryBar(
             horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(ACCESSORY_KEYS) { key ->
-                KeyCap(label = key.label, enabled = enabled, danger = key.danger) {
-                    onKey(key.label)
-                }
-            }
-            item {
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(MaterialTheme.colorScheme.outline),
-                )
-            }
             items(ACCESSORY_MACROS) { macro ->
                 Surface(
                     onClick = { onMacro(macro) },

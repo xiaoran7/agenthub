@@ -17,6 +17,8 @@ import {
   getDeviceLabel,
   getProviderInfo,
   groupPendingApprovals,
+  groupPendingQuestions,
+  workingSessionEntries,
   type ProviderKind,
 } from "../../lib/session-tree";
 import { filterDeviceGroups, sessionKey } from "./remote-model-options";
@@ -42,6 +44,7 @@ export interface UseRemoteSidebarStateParams {
   closeMobileDrawer: (restoreFocus?: boolean) => void;
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
+  onOpenCommandPalette?: (() => void) | undefined;
 }
 
 export function useRemoteSidebarState({
@@ -57,6 +60,7 @@ export function useRemoteSidebarState({
   closeMobileDrawer,
   settingsOpen,
   setSettingsOpen,
+  onOpenCommandPalette,
 }: UseRemoteSidebarStateParams) {
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     if (typeof window !== "undefined") {
@@ -217,6 +221,10 @@ export function useRemoteSidebarState({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (settingsOpen) setSettingsOpen(false);
+        if (onOpenCommandPalette) {
+          onOpenCommandPalette();
+          return;
+        }
         if (!isMobile && sidebarCollapsed) toggleSidebar();
         if (isMobile && !mobileDrawerOpen) {
           openMobileDrawer();
@@ -256,6 +264,7 @@ export function useRemoteSidebarState({
     mobileDrawerOpen,
     openMobileDrawer,
     setSettingsOpen,
+    onOpenCommandPalette,
   ]);
 
   const handleCopySessionId = (id: string, e: React.MouseEvent) => {
@@ -301,9 +310,11 @@ export function useRemoteSidebarState({
           hub_session_id: item.binding.hub_session_id,
           provider_session_id: item.binding.provider_session_id,
           workspace_path: item.binding.workspace_path,
-          title: discovered.get(
-            `${item.runner_id}/${item.binding.provider_session_id}`,
-          )?.title,
+          title:
+            ((item.binding as { title?: string }).title?.trim() || undefined) ??
+            discovered.get(
+              `${item.runner_id}/${item.binding.provider_session_id}`,
+            )?.title,
           provider: item.provider,
           online: item.online,
           control_connected: item.binding.control_connected,
@@ -319,6 +330,7 @@ export function useRemoteSidebarState({
               title: candidate.title,
               provider: candidate.provider,
               resumable: candidate.resumable,
+              execution_state: candidate.execution_state,
               model: candidate.model,
               input_tokens: candidate.input_tokens,
               completion_tokens: candidate.completion_tokens,
@@ -641,6 +653,11 @@ export function useRemoteSidebarState({
     [runners],
   );
 
+  const pendingQuestionsBySessionKey = useMemo(
+    () => groupPendingQuestions(runners),
+    [runners],
+  );
+
   const pendingApprovalCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const [k, list] of pendingApprovalsBySessionKey) {
@@ -650,8 +667,22 @@ export function useRemoteSidebarState({
   }, [pendingApprovalsBySessionKey]);
 
   const attention = useMemo(
-    () => attentionEntries(allDeviceGroups, pendingApprovalsBySessionKey),
-    [allDeviceGroups, pendingApprovalsBySessionKey],
+    () =>
+      attentionEntries(
+        allDeviceGroups,
+        pendingApprovalsBySessionKey,
+        pendingQuestionsBySessionKey,
+      ),
+    [
+      allDeviceGroups,
+      pendingApprovalsBySessionKey,
+      pendingQuestionsBySessionKey,
+    ],
+  );
+
+  const workingSessions = useMemo(
+    () => workingSessionEntries(allDeviceGroups, attention),
+    [allDeviceGroups, attention],
   );
 
   const selectedSessionPath = useMemo<SessionBreadcrumb[] | undefined>(() => {
@@ -717,6 +748,7 @@ export function useRemoteSidebarState({
     handleCopySessionId,
     visibleSessionCount,
     showMoreSessions,
+    allDeviceGroups,
     deviceList,
     activeRunnerId,
     activeDevice,
@@ -728,6 +760,7 @@ export function useRemoteSidebarState({
     pendingApprovalsBySessionKey,
     pendingApprovalCounts,
     attention,
+    workingSessions,
     selectedSessionPath,
   };
 }

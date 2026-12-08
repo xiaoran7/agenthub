@@ -1,0 +1,705 @@
+/* ================= Orca-Grade Web UX Overhaul (v2.8.41) ================= */
+
+/* Utility: screen-reader only accessible label */
+.remote-console .sr-only,
+.remote-palette-dialog .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 1. Single-host decluttered sidebar header strip */
+.remote-single-host-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--cds-surface-1, var(--remote-surface));
+  border: 1px solid var(--cds-border, var(--remote-line));
+  font-size: 12.5px;
+  min-height: 32px;
+}
+.remote-single-host-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+.remote-single-host-state {
+  font-size: 11px;
+  color: var(--cds-text-muted, var(--remote-muted));
+  flex-shrink: 0;
+}
+
+/* 2. Header Command Palette trigger & compact overflow menu */
+.remote-header-title-block {
+  min-width: 0;
+}
+.remote-console .remote-palette-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, var(--remote-surface));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+.remote-console .remote-palette-trigger:hover {
+  background: var(--cds-alpha-1, var(--remote-hover));
+  border-color: var(--cds-border-strong, var(--remote-line-strong));
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+.remote-palette-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-0, var(--remote-bg));
+  color: var(--cds-text-muted, var(--remote-muted));
+}
+.remote-header-overflow-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.remote-console .remote-header-overflow-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, var(--remote-surface));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  cursor: pointer;
+}
+.remote-console .remote-header-overflow-btn:hover,
+.remote-console .remote-header-overflow-btn.open {
+  background: var(--cds-alpha-1, var(--remote-hover));
+  border-color: var(--cds-border-strong, var(--remote-line-strong));
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+.remote-header-overflow-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 80;
+  min-width: 196px;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-popover, var(--remote-surface));
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.16),
+    0 2px 6px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.remote-console .remote-header-overflow-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--cds-text-primary, var(--remote-ink));
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.remote-console .remote-header-overflow-item:hover:not(:disabled) {
+  background: var(--cds-alpha-1, var(--remote-hover));
+}
+.remote-console .remote-header-overflow-item.danger {
+  color: var(--remote-red, #dc2626);
+}
+.remote-console .remote-header-overflow-item.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.1);
+}
+.remote-header-overflow-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.remote-header-overflow-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--cds-border, var(--remote-line));
+}
+
+/* 3. Slim single-notice budget bar */
+.remote-slim-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(var(--remote-measure), calc(100% - 64px));
+  max-width: var(--remote-measure);
+  margin: 10px auto 0;
+  padding: 7px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  flex-shrink: 0;
+  background: var(--cds-surface-1, var(--remote-surface));
+  border: 1px solid var(--cds-border, var(--remote-line));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+}
+.remote-slim-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cds-text-muted, var(--remote-muted));
+  flex-shrink: 0;
+}
+.remote-slim-status-bar.tone-info .remote-slim-status-dot {
+  background: var(--remote-blue, #3b82f6);
+}
+
+/* 4. Docked intervention rail above composer + collapsible pills + feedback decline */
+.remote-intervention-dock {
+  flex-shrink: 0;
+  max-height: min(44vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 32px 0;
+  position: relative;
+  z-index: 6;
+}
+.remote-intervention-dock-inner {
+  width: 100%;
+  max-width: var(--remote-measure);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.remote-intervention-dock .remote-approval,
+.remote-intervention-dock .remote-question {
+  margin: 0;
+}
+.remote-intervention-collapsed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid
+    color-mix(in srgb, var(--remote-terracotta) 36%, transparent);
+  background: var(--cds-surface-2, var(--remote-surface));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  font-size: 13px;
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+.remote-intervention-collapsed.question {
+  border-color: rgba(59, 130, 246, 0.36);
+}
+.remote-intervention-collapsed-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-console .remote-intervention-collapse-btn,
+.remote-console .remote-intervention-expand-btn {
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, transparent);
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.remote-console .remote-intervention-expand-btn {
+  color: var(--cds-clay, #d97757);
+  border-color: color-mix(in srgb, var(--remote-terracotta) 38%, transparent);
+}
+.remote-console .remote-approval-btn-feedback {
+  padding: 8px 14px;
+  min-height: 38px;
+  border-radius: var(--radius-lg, 10px);
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: transparent;
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-size: 13px;
+  font-weight: 500;
+  margin-right: auto;
+  cursor: pointer;
+}
+.remote-console .remote-approval-btn-feedback:hover:not(:disabled) {
+  background: var(--cds-alpha-1, var(--remote-hover));
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+.remote-approval-feedback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+.remote-approval-feedback-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cds-border-strong, var(--remote-line-strong));
+  background: var(--cds-surface-0, var(--remote-bg));
+  color: var(--cds-text-primary, var(--remote-ink));
+  font: inherit;
+  font-size: 13.5px;
+}
+.remote-approval-feedback-input:focus {
+  outline: none;
+  border-color: var(--cds-clay, #d97757);
+  box-shadow: 0 0 0 2px var(--cds-clay-soft, rgba(217, 119, 87, 0.18));
+}
+.remote-approval-feedback-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* 5. Composer wrapper & Continue Interrupted chip */
+.remote-composer-region {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+.remote-continue-chip-row {
+  width: min(var(--remote-measure), calc(100% - 64px));
+  max-width: var(--remote-measure);
+  margin: 8px auto -12px;
+  display: flex;
+  align-items: center;
+  position: relative;
+  z-index: 4;
+}
+.remote-console .remote-continue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid
+    color-mix(in srgb, var(--remote-terracotta) 40%, transparent);
+  background: var(--cds-surface-2, var(--remote-surface));
+  color: var(--cds-clay, #d97757);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+}
+.remote-console .remote-continue-chip:hover:not(:disabled) {
+  background: var(--cds-clay-soft, rgba(217, 119, 87, 0.12));
+  border-color: var(--cds-clay, #d97757);
+}
+
+/* 6. Quiet collapsed tool group + Turn Diff Rollup */
+.remote-activity-cluster {
+  width: 100%;
+  max-width: var(--remote-measure);
+  margin: 0 auto 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.remote-activity-cluster .remote-activity-group {
+  margin: 0;
+}
+.remote-activity-group.remote-activity-quiet {
+  background: transparent;
+  border-color: color-mix(
+    in srgb,
+    var(--cds-border, var(--remote-line)) 75%,
+    transparent
+  );
+  box-shadow: none;
+}
+.remote-activity-group.remote-activity-quiet[open] {
+  background: var(--cds-surface-1, var(--remote-surface));
+  border-color: var(--cds-border, var(--remote-line));
+}
+.remote-diff-rollup {
+  border: 1px solid var(--cds-border, var(--remote-line));
+  border-radius: 10px;
+  background: var(--cds-surface-1, var(--remote-surface));
+  overflow: hidden;
+}
+.remote-console .remote-diff-rollup-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--cds-text-primary, var(--remote-ink));
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  text-align: left;
+}
+.remote-console .remote-diff-rollup-bar:hover {
+  background: var(--cds-alpha-1, var(--remote-hover));
+}
+.remote-diff-rollup-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.remote-diff-rollup-chevron {
+  color: var(--cds-text-muted, var(--remote-muted));
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+.remote-diff-rollup-chevron.open {
+  transform: rotate(90deg);
+}
+.remote-diff-rollup-list {
+  border-top: 1px solid var(--cds-border, var(--remote-line));
+  display: flex;
+  flex-direction: column;
+}
+.remote-diff-rollup-file + .remote-diff-rollup-file {
+  border-top: 1px solid var(--cds-border, var(--remote-line));
+}
+.remote-diff-rollup-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 12px;
+}
+.remote-console .remote-diff-rollup-file-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 4px;
+  border: none;
+  background: transparent;
+  color: var(--cds-text-primary, var(--remote-ink));
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.remote-diff-rollup-fname {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.remote-diff-rollup-fpath {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--cds-text-muted, var(--remote-muted));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.remote-diff-rollup-edits {
+  font-size: 11px;
+  color: var(--cds-text-muted, var(--remote-muted));
+  flex-shrink: 0;
+}
+.remote-diff-rollup-body {
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-0, var(--remote-bg));
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+/* 7. Launch Modal Atomic Prompt + Single Host Header */
+.remote-launch-header-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.remote-launch-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, var(--remote-surface));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.remote-launch-row-1 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.remote-launch-prompt-input {
+  width: 100%;
+  min-height: 76px;
+  max-height: 180px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, var(--remote-surface));
+  color: var(--cds-text-primary, var(--remote-ink));
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.remote-launch-prompt-input:focus {
+  outline: none;
+  border-color: var(--cds-clay, #d97757);
+  box-shadow: 0 0 0 2px var(--cds-clay-soft, rgba(217, 119, 87, 0.18));
+}
+.remote-launch-prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.remote-launch .remote-launch-prompt-chip {
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, var(--remote-surface));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.remote-launch .remote-launch-prompt-chip:hover:not(:disabled) {
+  border-color: var(--cds-clay, #d97757);
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+
+/* 8. Native <dialog> Command Palette (Ctrl/Cmd+K) */
+dialog.remote-palette-dialog {
+  padding: 0;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  border-radius: 16px;
+  background: var(--cds-surface-popover, var(--remote-surface));
+  color: var(--cds-text-primary, var(--remote-ink));
+  width: min(580px, calc(100vw - 28px));
+  max-height: min(72vh, 560px);
+  margin: min(12vh, 88px) auto auto;
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.28),
+    0 4px 16px rgba(0, 0, 0, 0.12);
+  overflow: hidden;
+}
+dialog.remote-palette-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog.remote-palette-dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog.remote-palette-dialog::backdrop {
+  background: rgba(15, 17, 21, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.remote-palette-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(72vh, 560px);
+}
+.remote-palette-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--cds-border, var(--remote-line));
+  color: var(--cds-text-muted, var(--remote-muted));
+}
+.remote-palette-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--cds-text-primary, var(--remote-ink));
+  font: inherit;
+  font-size: 14.5px;
+  outline: none;
+}
+.remote-console .remote-palette-close-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, transparent);
+  color: var(--cds-text-muted, var(--remote-muted));
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+.remote-palette-results {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.remote-palette-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--cds-text-muted, var(--remote-muted));
+}
+.remote-palette-section-title {
+  padding: 2px 10px 4px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--cds-text-muted, var(--remote-muted));
+}
+.remote-console .remote-palette-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--cds-text-primary, var(--remote-ink));
+  text-align: left;
+  cursor: pointer;
+}
+.remote-console .remote-palette-row.selected,
+.remote-console .remote-palette-row:hover {
+  background: var(--cds-alpha-1, var(--remote-hover));
+  border-color: var(--cds-border, var(--remote-line));
+}
+.remote-palette-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.remote-palette-row-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-palette-row-sub {
+  font-size: 11.5px;
+  color: var(--cds-text-muted, var(--remote-muted));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-palette-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.remote-palette-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--cds-alpha-1, rgba(0, 0, 0, 0.06));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+}
+.remote-palette-tag.warn {
+  background: color-mix(in srgb, var(--remote-terracotta) 16%, transparent);
+  color: var(--cds-clay, #d97757);
+}
+.remote-palette-tag.live {
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--remote-green, #16a34a);
+}
+.remote-palette-tag.current {
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--remote-blue, #2563eb);
+}
+
+@media (max-width: 700px) {
+  .remote-intervention-dock {
+    padding: 6px 12px 0;
+    max-height: 46vh;
+  }
+  .remote-slim-status-bar,
+  .remote-continue-chip-row {
+    width: calc(100% - 24px);
+  }
+  .remote-console .remote-palette-trigger {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .remote-console .remote-header-overflow-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .remote-approval-actions {
+    flex-wrap: wrap;
+  }
+  .remote-console .remote-approval-btn-feedback {
+    width: 100%;
+    order: 3;
+    margin-right: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-diff-rollup-chevron,
+  .remote-palette-trigger,
+  .remote-continue-chip {
+    transition: none !important;
+  }
+}

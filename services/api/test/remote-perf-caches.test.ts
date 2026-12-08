@@ -1,0 +1,432 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { FastifyRequest } from "fastify";
+import type { RemoteCommand, RemoteUsageDigest } from "@agent-pulse/contracts";
+import { InMemoryAccountStore, type SessionIdentity } from "../src/accounts.js";
+import { BearerTokenAuthenticator } from "../src/auth.js";
+import { RemoteAuthCache } from "../src/remote-auth-cache.js";
+import { SingleFlightCoalescer } from "../src/remote-insights-cache.js";
+import { RemoteContentStore } from "../src/remote-store.js";
+import {
+  InMemoryGatewayStore,
+  type DeviceView,
+  type RegisteredDevice,
+} from "../src/store.js";
+
+function makeTempDb(prefix: string): { dir: string; dbPath: string } {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  return { dir, dbPath: join(dir, "remote.db") };
+}
+
+function snapshotEvent(hub: string, id: string, text: string) {
+  return {
+    type: "event",
+    event: {
+      event_id: id,
+      host_generation: "gen-1",
+      hub_session_id: hub,
+      provider_session_id: "prov-1",
+      kind: "history/snapshot",
+      binding: null,
+      approval_id: null,
+      raw: { params: { items: [{ role: "user", text }] } },
+    },
+  };
+}
+
+function sampleConnectCommand(id: string, hub: string): RemoteCommand {
+  return {
+    client_cmd_id: id,
+    hub_session_id: hub,
+    host_generation: "gen-1",
+    command: {
+      action: "connect",
+      mode: "create",
+      workspace_path: "ws-demo-0123456789abcdef",
+      agent_type: "codex",
+      permission_mode: "bypassPermissions",
+    },
+  } as unknown as RemoteCommand;
+}
+
+function sampleUsageDigest(calls: number): RemoteUsageDigest {
+  return {
+    period: "7d",
+    from: "2026-11-30",
+    to: "2026-12-06",
+    heat_from: "2025-12-01",
+    heat_to: "2026-12-06",
+    calls,
+    sessions: 1,
+    input: calls * 100,
+    output: calls * 25,
+    cache_read: 0,
+    cache_write: 0,
+    tokens: calls * 125,
+    cost: calls * 0.01,
+    errors: 0,
+    recovered: 0,
+    retried: 0,
+    floor_out: 0,
+    floor_ms: 0,
+    floor_n: 0,
+    series: [],
+    by: { model: [], agent: [], provider: [] },
+    heat: [],
+    session_rows: [],
+  };
+}
+
+test("OwnerEventRing prunes only expired events without wiping hot tail on retention trim", () => {
+  const { dir, dbPath } = makeTempDb("agenthub-ring-prune-");
+  try {
+    const store = new RemoteContentStore(dbPath, {
+      eventRetention: 2000,
+      eventRetentionBytes: 4096,
+    });
+    const big = "x".repeat(600);
+    let lastCursor = 0;
+    for (let seq = 1; seq <= 20; seq += 1) {
+      lastCursor = store.receive(
+        "owner-a",
+        "runner-1",
+        seq,
+        snapshotEvent("hub-1", `ev-${seq}`, big),
+      );
+    }
+    const min = store.minCursor("owner-a", "runner-1");
+    assert.ok(
+      min !== null && min > 1,
+      `expected retention pruning, min=${min}`,
+    );
+    const raw = store.eventsRawJson(
+      "owner-a",
+      lastCursor - 2,
+      "runner-1",
+      "hub-1",
+      10,
+    );
+    const parsed = JSON.parse(`[${raw}]`) as Array<{ cursor: number }>;
+    const sqlRows = store.events(
+      "owner-a",
+      lastCursor - 2,
+      "runner-1",
+      "hub-1",
+      10,
+    );
+    assert.equal(parsed.length, sqlRows.length);
+    assert.deepEqual(
+      parsed.map((e) => e.cursor),
+      sqlRows.map((e) => e.cursor),
+    );
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RemoteStoreQueryCache keeps watermarks, sessionCursor, commandHistory, privileged, and eventPages consistent", () => {
+  const { dir, dbPath } = makeTempDb("agenthub-qcache-");
+  try {
+    const store = new RemoteContentStore(dbPath);
+    store.register("owner-a", "runner-1");
+    store.recordDeviceName("owner-a", "runner-1", "Mac-Studio");
+    assert.equal(store.runnerDeviceName("owner-a", "runner-1"), "Mac-Studio");
+
+    const cmd1 = sampleConnectCommand("cmd-1", "hub-1");
+    const submitted = store.submit("owner-a", "runner-1", cmd1);
+    assert.equal(submitted.seq, 1);
+    assert.equal(store.watermarks("runner-1").command_seq, 1);
+    assert.equal(
+      store.commandHistory("owner-a", "runner-1", "hub-1").length,
+      1,
+    );
+    assert.equal(
+      store.commandHistory("owner-a", "runner-1", "hub-1")[0]?.receipt,
+      null,
+    );
+
+    const c1 = store.receive("owner-a", "runner-1", 1, {
+      type: "receipt",
+      receipt: {
+        client_cmd_id: "cmd-1",
+        hub_session_id: "hub-1",
+        status: "accepted",
+        code: null,
+        result: {
+          binding: {
+            hub_session_id: "hub-1",
+            provider_session_id: "prov-1",
+            workspace_path: "ws-demo-0123456789abcdef",
+            host_generation: "gen-1",
+            control_connected: true,
+            execution_state: "idle",
+            current_turn_id: null,
+          },
+        },
+      },
+    });
+    assert.equal(store.watermarks("runner-1").received, 1);
+    assert.equal(store.sessionCursor("owner-a", "runner-1", "hub-1"), c1);
+    assert.equal(
+      store.isPrivilegedSession("owner-a", "runner-1", "hub-1"),
+      true,
+    );
+    assert.equal(
+      store.isPrivilegedSession("owner-a", "runner-1", "hub-1", "prov-1"),
+      true,
+    );
+    assert.equal(
+      store.isPrivilegedSession("owner-a", "runner-1", "hub-other"),
+      false,
+    );
+
+    const hist = store.commandHistory("owner-a", "runner-1", "hub-1");
+    assert.equal(hist.length, 1);
+    assert.equal((hist[0]?.receipt as { status?: string })?.status, "accepted");
+
+    const page1 = store.eventsRawJson("owner-a", 0, "runner-1", "hub-1", 50);
+    assert.equal(
+      store.eventsRawJson("owner-a", 0, "runner-1", "hub-1", 50),
+      page1,
+    );
+    const c2 = store.receive(
+      "owner-a",
+      "runner-1",
+      2,
+      snapshotEvent("hub-1", "ev-2", "second"),
+    );
+    assert.equal(store.sessionCursor("owner-a", "runner-1", "hub-1"), c2);
+    const page2 = store.eventsRawJson("owner-a", 0, "runner-1", "hub-1", 50);
+    assert.notEqual(page2, page1);
+    assert.equal(JSON.parse(`[${page2}]`).length, 2);
+
+    store.acknowledgeCommands("runner-1", 1);
+    assert.equal(store.watermarks("runner-1").command_ack, 1);
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RemoteAuthCache caches device lookups within TTL, bypasses when TTL=0, and invalidates immediately", async () => {
+  let nowMs = 10_000;
+  let devCalls = 0;
+  let listCalls = 0;
+  const fakeDevice: RegisteredDevice = {
+    device_id: "runner-1",
+    owner_id: "owner-a",
+    public_key: "00".repeat(32),
+    created_at: "2026-01-01T00:00:00.000Z",
+    last_seen_at: "2026-01-01T00:00:00.000Z",
+  };
+  const fakeView: DeviceView = {
+    device_id: "runner-1",
+    created_at: "2026-01-01T00:00:00.000Z",
+    last_seen_at: "2026-01-01T00:00:00.000Z",
+    online: true,
+    revoked: false,
+  };
+  const baseStore = new InMemoryGatewayStore();
+  const wrappedStore = Object.assign(Object.create(baseStore), {
+    async getRegisteredDevice(id: string) {
+      devCalls += 1;
+      return id === "runner-1" ? fakeDevice : undefined;
+    },
+    async listDevices() {
+      listCalls += 1;
+      return [fakeView];
+    },
+  }) as InMemoryGatewayStore;
+
+  const auth = new BearerTokenAuthenticator(
+    "owner-a",
+    "0123456789abcdef0123456789abcdef",
+  );
+  const accounts = new InMemoryAccountStore();
+  let webCalls = 0;
+  const wrappedAccounts = Object.assign(Object.create(accounts), {
+    async findWebSession(): Promise<SessionIdentity | undefined> {
+      webCalls += 1;
+      return {
+        actor_user_id: "owner-a",
+        workspace_owner_id: "owner-a",
+        role: "owner",
+      };
+    },
+  }) as InMemoryAccountStore;
+
+  const cache = new RemoteAuthCache(
+    wrappedAccounts,
+    wrappedStore,
+    auth,
+    () => new Date(nowMs),
+    false,
+    5000,
+    5000,
+  );
+  const req = {
+    headers: {
+      cookie: "agent_pulse_session=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno01",
+    },
+  } as unknown as FastifyRequest;
+
+  await cache.resolveActor(req);
+  await cache.resolveActor(req);
+  assert.equal(webCalls, 1);
+
+  await cache.getRegisteredDevice("runner-1");
+  await cache.getRegisteredDevice("runner-1");
+  assert.equal(devCalls, 1);
+
+  await cache.listDevices("owner-a");
+  await cache.listDevices("owner-a");
+  assert.equal(listCalls, 1);
+
+  cache.invalidateSessions();
+  cache.invalidateDevice("runner-1", "owner-a");
+  await cache.resolveActor(req);
+  await cache.getRegisteredDevice("runner-1");
+  await cache.listDevices("owner-a");
+  assert.equal(webCalls, 2);
+  assert.equal(devCalls, 2);
+  assert.equal(listCalls, 2);
+
+  nowMs += 6000;
+  await cache.resolveActor(req);
+  assert.equal(webCalls, 3);
+
+  const uncached = new RemoteAuthCache(
+    wrappedAccounts,
+    wrappedStore,
+    auth,
+    () => new Date(nowMs),
+    false,
+    0,
+    0,
+  );
+  await uncached.resolveActor(req);
+  await uncached.resolveActor(req);
+  assert.equal(webCalls, 5);
+});
+
+test("RunnerInsightsCache serves RAM hits, invalidates summary memo on save, and SingleFlightCoalescer dedupes RPCs", async () => {
+  const { dir, dbPath } = makeTempDb("agenthub-insights-ram-");
+  try {
+    const store = new RemoteContentStore(dbPath);
+    const cache = store.insightsCache();
+
+    const d1 = sampleUsageDigest(12);
+    cache.save(
+      "owner-a",
+      "runner-1",
+      "usage",
+      "7d",
+      d1,
+      "2026-12-06T00:00:00.000Z",
+    );
+    const hit1 = cache.get("owner-a", "runner-1", "usage", "7d");
+    assert.ok(hit1);
+    assert.equal(hit1.sanitized_usage?.calls, 12);
+    assert.equal(hit1.summary_usage?.calls, 12);
+    const hit2 = cache.get("owner-a", "runner-1", "usage", "7d");
+    assert.equal(hit2, hit1);
+
+    const summaryResp = {
+      ok: true as const,
+      period: "7d" as const,
+      runners: [],
+      aggregate: d1,
+    };
+    cache.putSummaryMemo("owner-a", "7d", "runner-1:1", summaryResp, 100_000);
+    assert.equal(
+      cache.getSummaryMemo("owner-a", "7d", "runner-1:1", 50_000),
+      summaryResp,
+    );
+    assert.equal(
+      cache.getSummaryMemo("owner-a", "7d", "runner-1:1", 100_001),
+      undefined,
+    );
+    cache.putSummaryMemo("owner-a", "7d", "runner-1:1", summaryResp, 200_000);
+    cache.save(
+      "owner-a",
+      "runner-1",
+      "usage",
+      "7d",
+      sampleUsageDigest(15),
+      "2026-12-06T00:01:00.000Z",
+    );
+    assert.equal(
+      cache.getSummaryMemo("owner-a", "7d", "runner-1:1", 150_000),
+      undefined,
+    );
+
+    const sf = new SingleFlightCoalescer<number>();
+    let runs = 0;
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        sf.run("owner-a:runner-1:7d", async () => {
+          runs += 1;
+          await new Promise((r) => setTimeout(r, 15));
+          return 42;
+        }),
+      ),
+    );
+    assert.equal(runs, 1);
+    assert.deepEqual(results, Array(8).fill(42));
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("superseded large history/snapshot rows collapse in ring + sqlite and compact on SSE", () => {
+  const { dir, dbPath } = makeTempDb("agenthub-snapshot-collapse-");
+  try {
+    const store = new RemoteContentStore(dbPath);
+    store.register("owner-a", "runner-1");
+    const bigA = "A".repeat(40 * 1024);
+    const bigB = "B".repeat(40 * 1024);
+    const bigC = "C".repeat(40 * 1024);
+
+    store.receive("owner-a", "runner-1", 1, snapshotEvent("hub-big", "e1", bigA));
+    store.receive("owner-a", "runner-1", 2, snapshotEvent("hub-big", "e2", bigB));
+    store.receive("owner-a", "runner-1", 3, snapshotEvent("hub-big", "e3", bigC));
+
+    // Hot ring page returns only the newest large snapshot.
+    const ringPage = store.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-big", 100);
+    const ringParsed = JSON.parse(`[${ringPage.rawJson}]`) as Array<{
+      cursor: number;
+      payload: { event?: { event_id?: string; raw?: { params?: { items?: Array<{ text: string }> } } } };
+    }>;
+    assert.equal(ringParsed.length, 1);
+    assert.equal(ringParsed[0]?.payload.event?.event_id, "e3");
+    assert.equal(ringParsed[0]?.payload.event?.raw?.params?.items?.[0]?.text, bigC);
+
+    // Oversized snapshots on /v3/remote/stream SSE are compacted into lightweight notices.
+    const sseFrames = store.streamFrames("owner-a", 0, 10);
+    assert.equal(sseFrames.length, 3);
+    for (const frame of sseFrames) {
+      assert.ok(frame.sseFrame.length < 1024, `expected compact SSE frame, got ${frame.sseFrame.length}`);
+      assert.ok(frame.sseFrame.includes('"history/snapshot_updated"'));
+      assert.ok(frame.sseFrame.includes('"hub-big"'));
+    }
+
+    store.close();
+
+    // Cold reopen (SQLite query path) also collapses superseded large snapshots.
+    const reopened = new RemoteContentStore(dbPath);
+    const sqlPage = reopened.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-big", 100);
+    const sqlParsed = JSON.parse(`[${sqlPage.rawJson}]`) as Array<{
+      payload: { event?: { event_id?: string } };
+    }>;
+    assert.equal(sqlParsed.length, 1);
+    assert.equal(sqlParsed[0]?.payload.event?.event_id, "e3");
+    reopened.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

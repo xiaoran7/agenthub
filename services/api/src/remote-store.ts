@@ -16,21 +16,19 @@ import {
   createRunnerInsightsCache,
   type RunnerInsightsCache,
 } from "./remote-insights.js";
+import { RemoteFcmTokenStore } from "./remote-fcm-store.js";
 import {
   BoundedHelloCache,
   MAX_HELLO_CACHE_BYTES,
   MAX_HELLO_CACHE_ENTRIES,
   MAX_RECEIPTED_COMMANDS_PER_RUNNER,
   assertNativeIdentityMatch,
-  isPrivilegedSessionInSqlite,
   loadRunnerHelloFromSqlite,
-  queryCommandHistoryInSqlite,
   queryExistingCommandInSqlite,
   queryDeviceNamesInSqlite,
   queryPendingCommandsInSqlite,
   queryRemoteEventsInSqlite,
   queryRunnerBindingsInSqlite,
-  querySessionCursorInSqlite,
   resetRunnerOwnerInSqlite,
   runSqliteImmediateTransaction,
   submitRemoteCommandInSqlite,
@@ -59,7 +57,6 @@ import {
 } from "./remote-store-validation.js";
 import {
   RemoteStoreHotCache,
-  readEventsRawJsonCached,
   readMinCursorCached,
   readOwnerCursorCached,
   readSessionCached,
@@ -68,35 +65,30 @@ import {
   resolveResumePointCached,
   type StreamFrameEntry,
 } from "./remote-store-cache.js";
+import {
+  RemoteStoreQueryCache,
+  deleteBindingInSqlite,
+  readEventsRawJsonPageWithCaches,
+  type ContentEvent,
+  type RemoteChangeListener,
+  type RemoteContentStoreOptions,
+  type RemotePluginChangeListener,
+  type RemoteSession,
+} from "./remote-store-query-cache.js";
 
 export { RUNNER_HELLO_LIST_FIELDS, RemoteStoreError, projectRunnerHello };
 
-export interface RemoteSession {
-  runner_id: string;
-  binding: RemoteBinding;
-}
-export interface ContentEvent {
-  cursor: number;
-  runner_id: string;
-  payload: Record<string, unknown>;
-}
-export interface RemoteContentStoreOptions {
-  eventRetention?: number;
-  eventRetentionBytes?: number;
-  maxHelloCacheEntries?: number;
-  maxHelloCacheBytes?: number;
-  maxReceiptedCommands?: number;
-}
+export type {
+  ContentEvent,
+  RemoteChangeListener,
+  RemoteContentStoreOptions,
+  RemotePluginChangeListener,
+  RemoteSession,
+};
 
 const SNAPSHOT_LOOKBACK = 2000;
 const EVENT_RETENTION = 20_000;
 const EVENT_RETENTION_BYTES = 256 * 1024 * 1024;
-
-export type RemoteChangeListener = (owner: string) => void;
-export type RemotePluginChangeListener = (
-  owner: string,
-  runner: string,
-) => void;
 
 export class RemoteContentStore {
   readonly replayEpoch = randomUUID();
@@ -111,10 +103,13 @@ export class RemoteContentStore {
   private readonly runnerEventSizes = new Map<string, RunnerEventSize>();
   private readonly helloCache: BoundedHelloCache;
   private readonly hotCache = new RemoteStoreHotCache();
+  private readonly queryCache = new RemoteStoreQueryCache();
   private readonly dynamicWorkspaces = new Map<
     string,
     DynamicWorkspaceOverlay
   >();
+  private cachedInsights: RunnerInsightsCache | undefined;
+  private cachedFcm: RemoteFcmTokenStore | undefined;
 
   constructor(
     path: string,
@@ -188,14 +183,17 @@ export class RemoteContentStore {
   }
 
   insightsCache(): RunnerInsightsCache {
-    return createRunnerInsightsCache((sql) => this.stmt(sql));
+    return (this.cachedInsights ??= createRunnerInsightsCache((sql) =>
+      this.stmt(sql),
+    ));
   }
 
   runnerDeviceName(owner: string, runner: string): string | undefined {
-    const row = this.stmt(
-      "SELECT device_name FROM remote_runners WHERE owner=? AND runner=?",
-    ).get(owner, runner) as { device_name?: string | null } | undefined;
-    return row?.device_name ?? undefined;
+    return this.queryCache.getRunnerDeviceName(
+      (sql) => this.stmt(sql),
+      owner,
+      runner,
+    );
   }
 
   runnerOwner(runner: string): string | undefined {
@@ -262,7 +260,9 @@ export class RemoteContentStore {
     this.runnerEventSizes.clear();
     this.helloCache.clear();
     this.hotCache.clear();
+    this.queryCache.clear();
     this.dynamicWorkspaces.clear();
+    this.cachedInsights = undefined;
     this.db.close();
   }
 
@@ -279,7 +279,9 @@ export class RemoteContentStore {
       this.runnerEventSizes.delete(runner);
       this.helloCache.delete(runner);
       this.dynamicWorkspaces.delete(runner);
+      this.cachedInsights?.deleteForRunner(runner);
       this.hotCache.invalidateRunnerOwnerChange(previousOwner, owner, runner);
+      this.queryCache.invalidateRunnerOwnerChange(previousOwner, owner, runner);
       this.notify(previousOwner);
       this.notify(owner);
       return;
@@ -290,6 +292,7 @@ export class RemoteContentStore {
       ).run(runner, owner);
       this.helloCache.delete(runner);
       this.hotCache.ownerRunnerIds.delete(owner);
+      this.queryCache.invalidateWatermarks(runner);
     }
     this.hotCache.runnerOwners.set(runner, owner);
   }
@@ -299,15 +302,9 @@ export class RemoteContentStore {
     command_seq: number;
     command_ack: number;
   } {
-    const row = this.stmt(
-      "SELECT received,command_seq,command_ack FROM remote_runners WHERE runner=?",
-    ).get(runner);
-    if (!row) throw new RemoteStoreError("runner_not_found");
-    return {
-      received: Number(row.received),
-      command_seq: Number(row.command_seq),
-      command_ack: Number(row.command_ack),
-    };
+    const wm = this.queryCache.getWatermarks((sql) => this.stmt(sql), runner);
+    if (!wm) throw new RemoteStoreError("runner_not_found");
+    return wm;
   }
 
   private cacheRunnerHello(runner: string, entry: CachedRunnerHello): void {
@@ -385,6 +382,7 @@ export class RemoteContentStore {
       trimmed,
     );
     this.helloCache.delete(runner);
+    this.queryCache.setRunnerDeviceName(owner, runner, trimmed);
   }
 
   sessions(owner: string): RemoteSession[] {
@@ -411,7 +409,7 @@ export class RemoteContentStore {
     hub: string,
     providerSessionId?: string,
   ): boolean {
-    return isPrivilegedSessionInSqlite(
+    return this.queryCache.isPrivilegedSession(
       (sql) => this.stmt(sql),
       owner,
       runner,
@@ -485,7 +483,7 @@ export class RemoteContentStore {
     runner: string,
     generation: string,
   ): { commandSeq: number; dropped: number } {
-    return this.transaction(() =>
+    const res = this.transaction(() =>
       supersedeStaleCommandsInSqlite(
         this.db,
         (sql) => this.stmt(sql),
@@ -493,6 +491,10 @@ export class RemoteContentStore {
         generation,
       ),
     );
+    this.queryCache.invalidateWatermarks(runner);
+    if (res.dropped > 0)
+      this.queryCache.invalidateCommandHistoryForRunner(runner);
+    return res;
   }
 
   submit(
@@ -501,7 +503,7 @@ export class RemoteContentStore {
     command: RemoteCommand,
   ): { seq: number; command: RemoteCommand } {
     this.register(owner, runner);
-    return this.transaction(() =>
+    const queued = this.transaction(() =>
       submitRemoteCommandInSqlite(
         (sql) => this.stmt(sql),
         () => this.watermarks(runner).command_seq + 1,
@@ -510,6 +512,8 @@ export class RemoteContentStore {
         command,
       ),
     );
+    this.queryCache.onCommandSubmitted(owner, runner, command, queued.seq);
+    return queued;
   }
 
   commands(
@@ -539,21 +543,17 @@ export class RemoteContentStore {
     );
   }
 
-  existingCommand(
-    owner: string,
-    runner: string,
-    command: RemoteCommand,
-  ): number | undefined {
-    return this.existingCommandInfo(owner, runner, command)?.seq;
-  }
-
   commandHistory(
     owner: string,
     runner: string,
     hub: string,
   ): Array<{ command: RemoteCommand; receipt: unknown }> {
     if (!this.ownerRunnersList(owner).includes(runner)) return [];
-    return queryCommandHistoryInSqlite((sql) => this.stmt(sql), runner, hub);
+    return this.queryCache.getCommandHistory(
+      (sql) => this.stmt(sql),
+      runner,
+      hub,
+    );
   }
 
   acknowledgeCommands(runner: string, seq: number, force = false): void {
@@ -568,6 +568,7 @@ export class RemoteContentStore {
       seq,
       runner,
     );
+    this.queryCache.setWatermarkCommandAck(runner, seq);
   }
 
   receive(
@@ -590,12 +591,15 @@ export class RemoteContentStore {
       transaction: (work) => this.transaction(work),
       runnerBindings: (o, r) => this.runnerBindings(o, r),
       assertNativeIdentity: (existing, incoming) =>
-        this.assertNativeIdentity(existing, incoming),
+        assertNativeIdentityMatch(existing, incoming),
       writeBindings: (o, r, bindings) => this.writeBindings(o, r, bindings),
       saveBinding: (o, r, binding) => this.saveBinding(o, r, binding),
       deleteBinding: (o, r, hub) => this.deleteBinding(o, r, hub),
       cacheRunnerHello: (r, entry) => this.cacheRunnerHello(r, entry),
-      onFrameCommitted: (info) => this.hotCache.onFrameCommitted(info),
+      onFrameCommitted: (info) => {
+        this.hotCache.onFrameCommitted(info);
+        this.queryCache.onFrameCommitted(info);
+      },
       notify: (o) => this.notify(o),
       notifyPlugins: (o, r) => this.notifyPlugins(o, r),
     };
@@ -609,6 +613,7 @@ export class RemoteContentStore {
         activeGeneration,
       );
     } catch (error) {
+      this.queryCache.invalidateWatermarks(runner);
       this.hotCache.invalidateSessionsForOwner(owner);
       if (!this.helloCache.map.has(runner)) {
         this.helloCache.delete(runner);
@@ -644,15 +649,16 @@ export class RemoteContentStore {
     );
   }
 
-  eventsRawJson(
+  eventsRawJsonPage(
     owner: string,
     after: number,
     runner?: string,
     hub?: string,
     limit = 256,
-  ): string {
-    return readEventsRawJsonCached(
+  ): { rawJson: string; hasMore: boolean } {
+    return readEventsRawJsonPageWithCaches(
       this.hotCache,
+      this.queryCache,
       (sql) => this.stmt(sql),
       owner,
       after,
@@ -660,6 +666,16 @@ export class RemoteContentStore {
       hub,
       limit,
     );
+  }
+
+  eventsRawJson(
+    owner: string,
+    after: number,
+    runner?: string,
+    hub?: string,
+    limit = 256,
+  ): string {
+    return this.eventsRawJsonPage(owner, after, runner, hub, limit).rawJson;
   }
 
   minCursor(owner: string, runner?: string): number | null {
@@ -672,7 +688,7 @@ export class RemoteContentStore {
   }
 
   sessionCursor(owner: string, runner: string, hub: string): number {
-    return querySessionCursorInSqlite(
+    return this.queryCache.getSessionCursor(
       (sql) => this.stmt(sql),
       owner,
       runner,
@@ -731,13 +747,6 @@ export class RemoteContentStore {
     return queryRunnerBindingsInSqlite((sql) => this.stmt(sql), owner, runner);
   }
 
-  private assertNativeIdentity(
-    existing: ReadonlyMap<string, RemoteBinding>,
-    incoming: RemoteBinding,
-  ): void {
-    assertNativeIdentityMatch(existing, incoming);
-  }
-
   private writeBindings(
     owner: string,
     runner: string,
@@ -750,23 +759,21 @@ export class RemoteContentStore {
       runner,
       bindings,
     );
+    this.queryCache.onBindingsWritten(owner, runner, bindings);
     if (bindings.length > 0) {
       this.hotCache.invalidateSessionsForOwner(owner);
     }
   }
 
   private deleteBinding(owner: string, runner: string, hub: string): void {
-    this.stmt(
-      "DELETE FROM remote_sessions WHERE owner=? AND runner=? AND hub=?",
-    ).run(owner, runner, hub);
-    this.stmt(
-      "DELETE FROM remote_privileged_sessions WHERE owner=? AND runner=? AND hub=?",
-    ).run(owner, runner, hub);
-    this.stmt(
-      "DELETE FROM remote_resume_points WHERE owner=? AND runner=? AND hub=?",
-    ).run(owner, runner, hub);
-    this.hotCache.invalidateSession(owner, runner, hub);
-    this.hotCache.deleteResumeForSession(owner, runner, hub);
+    deleteBindingInSqlite(
+      (sql) => this.stmt(sql),
+      this.hotCache,
+      this.queryCache,
+      owner,
+      runner,
+      hub,
+    );
   }
 
   private saveBinding(
@@ -776,9 +783,13 @@ export class RemoteContentStore {
   ): void {
     const old = this.session(owner, runner, binding.hub_session_id);
     if (old) {
-      this.assertNativeIdentity(new Map([[old.hub_session_id, old]]), binding);
+      assertNativeIdentityMatch(new Map([[old.hub_session_id, old]]), binding);
     }
     this.writeBindings(owner, runner, [binding]);
+  }
+
+  fcmTokens(): RemoteFcmTokenStore {
+    return (this.cachedFcm ??= new RemoteFcmTokenStore(this.db));
   }
 
   private transaction<T>(work: () => T): T {

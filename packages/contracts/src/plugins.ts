@@ -77,11 +77,6 @@ export interface PluginActionRequest {
   registry_url?: string;
 }
 
-export interface PluginCommandPayload extends PluginActionRequest {
-  type: "plugin_command";
-  request_id?: string;
-}
-
 export interface PluginStatePayload {
   type: "plugin_state";
   request_id?: string;
@@ -100,15 +95,4 @@ export interface RemotePluginsResponse {
     updated_at: string;
     plugins: AgentPlugin[];
   }>;
-}
-
-export interface PluginToggleRequest {
-  enabled?: boolean;
-  runner?: string;
-}
-
-export interface PluginStatusReport {
-  plugin_id: string;
-  runtime_status: PluginRuntimeStatus;
-  error?: string | undefined;
 }

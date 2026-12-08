@@ -181,19 +181,31 @@ class MobilePolishTest {
 
     @Test
     fun `routeTransitionDirection guarantees forward push and backward pop for all paths`() {
+        // Bottom-bar tabs left -> right: 会话(0) < 工作(1) < 电脑(2) < 用量(3) < 设置(4)
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_SESSIONS, DEST_ACTIVE))
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_ACTIVE, DEST_HOSTS))
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_HOSTS, DEST_USAGE))
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_USAGE, DEST_SETTINGS))
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_HOSTS, DEST_SETTINGS))
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_SESSIONS, DEST_SETTINGS))
+
+        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_SETTINGS, DEST_USAGE))
+        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_USAGE, DEST_HOSTS))
+        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_SETTINGS, DEST_HOSTS))
+        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_HOSTS, DEST_ACTIVE))
+        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_SETTINGS, DEST_SESSIONS))
+
+        // Deeper subpages push forward from any tab and pop backward
         assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_SESSIONS, "session"))
         assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_SESSIONS, "launch"))
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_HOSTS, "host_detail"))
         assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection("launch", "session"))
-        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_SESSIONS, DEST_SETTINGS))
-        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_SETTINGS, DEST_HOSTS))
         assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_HOSTS, "launch"))
-        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_HOSTS, "session"))
+        assertEquals(RouteTransitionDirection.FORWARD, routeTransitionDirection(DEST_SETTINGS, "session"))
 
         assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection("session", DEST_SESSIONS))
         assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection("launch", DEST_SESSIONS))
-        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_HOSTS, DEST_SETTINGS))
-        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_HOSTS, DEST_SESSIONS))
-        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection(DEST_SETTINGS, DEST_SESSIONS))
+        assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection("host_detail", DEST_HOSTS))
         assertEquals(RouteTransitionDirection.BACKWARD, routeTransitionDirection("launch", DEST_HOSTS))
 
         assertEquals(
@@ -204,8 +216,11 @@ class MobilePolishTest {
         assertEquals(RouteTransitionDirection.CROSSFADE, routeTransitionDirection(DEST_SESSIONS, "gate"))
 
         assertTrue(routeLayerRank("session") > routeLayerRank("launch"))
-        assertTrue(routeLayerRank("launch") > routeLayerRank(DEST_HOSTS))
-        assertTrue(routeLayerRank(DEST_HOSTS) > routeLayerRank(DEST_SETTINGS))
-        assertTrue(routeLayerRank(DEST_SETTINGS) > routeLayerRank(DEST_SESSIONS))
+        assertTrue(routeLayerRank("launch") > routeLayerRank("host_detail"))
+        assertTrue(routeLayerRank("host_detail") > routeLayerRank(DEST_SETTINGS))
+        assertTrue(routeLayerRank(DEST_SETTINGS) > routeLayerRank(DEST_USAGE))
+        assertTrue(routeLayerRank(DEST_USAGE) > routeLayerRank(DEST_HOSTS))
+        assertTrue(routeLayerRank(DEST_HOSTS) > routeLayerRank(DEST_ACTIVE))
+        assertTrue(routeLayerRank(DEST_ACTIVE) > routeLayerRank(DEST_SESSIONS))
     }
 }

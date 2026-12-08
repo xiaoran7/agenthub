@@ -81,31 +81,6 @@ fun StatusPill(
 }
 
 @Composable
-fun Metric(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-    color: Color? = null,
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(OrcaSpace.xxs)) {
-        Text(
-            text = value,
-            style = OrcaType.numeral,
-            color = color ?: MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = label,
-            style = OrcaType.mono,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 fun SkeletonRow(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "skeleton")
     val shift by
@@ -359,64 +334,3 @@ fun <T> FilterRow(
     }
 }
 
-@Composable
-fun KeyCap(
-    label: String,
-    enabled: Boolean,
-    danger: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val tint = if (danger) OrcaColors.accentRed else MaterialTheme.colorScheme.onSurface
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.minimumInteractiveComponentSize(),
-        shape = RoundedCornerShape(OrcaRadius.button),
-        color =
-            if (danger) OrcaColors.accentRed.copy(alpha = 0.10f)
-            else MaterialTheme.colorScheme.surfaceVariant,
-        border =
-            BorderStroke(
-                1.dp,
-                if (danger) OrcaColors.accentRed.copy(alpha = 0.45f)
-                else MaterialTheme.colorScheme.outline,
-            ),
-    ) {
-        Row(
-            modifier = Modifier.heightIn(min = 38.dp).padding(horizontal = OrcaSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text = label, style = OrcaType.mono, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-fun MetricStrip(
-    metrics: List<Triple<String, String, Color?>>,
-    modifier: Modifier = Modifier,
-) {
-    OrcaCard(modifier) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = OrcaSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            metrics.forEachIndexed { index, (value, label, color) ->
-                if (index > 0) {
-                    Box(
-                        Modifier
-                            .width(1.dp)
-                            .height(28.dp)
-                            .background(MaterialTheme.colorScheme.outline),
-                    )
-                }
-                Metric(
-                    value = value,
-                    label = label,
-                    modifier = Modifier.weight(1f).padding(horizontal = OrcaSpace.md),
-                    color = color,
-                )
-            }
-        }
-    }
-}

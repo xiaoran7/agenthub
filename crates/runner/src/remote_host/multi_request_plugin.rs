@@ -238,6 +238,15 @@ impl MultiProviderTransport {
                 }))
             }
             "turn/interrupt" => {
+                let requested_turn = params.get("turnId").and_then(Value::as_str);
+                let active_turn = self
+                    .acp_active_turns
+                    .get(session_id_param)
+                    .map(String::as_str);
+                if let Some(skip) = should_skip_stale_plugin_interrupt(requested_turn, active_turn)
+                {
+                    return Ok(skip);
+                }
                 let raw_id = session_id_param
                     .strip_prefix(&prefix)
                     .unwrap_or(session_id_param);
@@ -251,7 +260,7 @@ impl MultiProviderTransport {
                 if !has_server {
                     self.acp_active_turns.remove(session_id_param);
                 }
-                Ok(json!({ "ok": true }))
+                Ok(json!({ "ok": true, "interrupted": has_server }))
             }
             "thread/unsubscribe" => {
                 self.acp_servers.remove(session_id_param);
@@ -324,5 +333,45 @@ impl MultiProviderTransport {
             return dunce::canonicalize(&p).unwrap_or(p);
         }
         PathBuf::from(".")
+    }
+}
+
+fn should_skip_stale_plugin_interrupt(
+    requested_turn: Option<&str>,
+    active_turn: Option<&str>,
+) -> Option<Value> {
+    let req_id = requested_turn.filter(|s| !s.is_empty())?;
+    if active_turn != Some(req_id) {
+        return Some(json!({
+            "ok": true,
+            "interrupted": false,
+            "already_completed": active_turn.is_none(),
+            "stale_turn": active_turn.is_some(),
+        }));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_plugin_interrupt_guard_protects_newer_or_completed_turns() {
+        assert!(should_skip_stale_plugin_interrupt(None, Some("turn-2")).is_none());
+        assert!(should_skip_stale_plugin_interrupt(Some(""), Some("turn-2")).is_none());
+        assert!(should_skip_stale_plugin_interrupt(Some("turn-2"), Some("turn-2")).is_none());
+
+        let stale = should_skip_stale_plugin_interrupt(Some("turn-1"), Some("turn-2"))
+            .expect("stale turn must skip cancel");
+        assert_eq!(stale["interrupted"], false);
+        assert_eq!(stale["already_completed"], false);
+        assert_eq!(stale["stale_turn"], true);
+
+        let completed = should_skip_stale_plugin_interrupt(Some("turn-1"), None)
+            .expect("completed turn must skip cancel");
+        assert_eq!(completed["interrupted"], false);
+        assert_eq!(completed["already_completed"], true);
+        assert_eq!(completed["stale_turn"], false);
     }
 }

@@ -7,6 +7,7 @@ WORKDIR /app
 # ships raw TypeScript entrypoints.
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/remote-core/package.json packages/remote-core/package.json
 COPY services/api/package.json services/api/package.json
 COPY apps/web/package.json apps/web/package.json
 RUN npm ci --omit=dev --workspace @agent-pulse/api --workspace @agent-pulse/contracts --include-workspace-root \

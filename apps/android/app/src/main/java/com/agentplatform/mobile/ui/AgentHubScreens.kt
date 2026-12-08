@@ -140,7 +140,7 @@ fun SessionsScreen(
             SessionFeedSearch(query = searchQuery, onQueryChange = { searchQuery = it })
         }
 
-        if (hosts.isNotEmpty()) {
+        if (hosts.size > 1) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth().selectableGroup(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),

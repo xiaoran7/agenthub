@@ -1,12 +1,5 @@
 export type UsagePeriod = "today" | "7d" | "30d" | "all";
 
-export const USAGE_PERIODS: readonly UsagePeriod[] = [
-  "today",
-  "7d",
-  "30d",
-  "all",
-] as const;
-
 export function isUsagePeriod(value: unknown): value is UsagePeriod {
   return (
     value === "today" || value === "7d" || value === "30d" || value === "all"
@@ -158,15 +151,6 @@ export interface RemoteAgentStatusItem {
 }
 
 export type InsightsCommandAction = "usage" | "capabilities";
-
-export interface InsightsCommandPayload {
-  type: "insights_command";
-  request_id: string;
-  action: InsightsCommandAction;
-  period?: UsagePeriod;
-  force?: boolean;
-  summary_only?: boolean;
-}
 
 export interface InsightsResultPayload {
   type: "insights_result";

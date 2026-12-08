@@ -38,7 +38,7 @@ pub(crate) fn resolve_brain_session_transcript(
     resolve_brain_transcript_path(&ag_home.join("brain").join(session_id))
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AntigravityTranscriptMetrics {
     pub started_at_ms: Option<i64>,
     pub last_activity_ms: Option<i64>,
@@ -56,12 +56,12 @@ type CachedMetricsMap = BoundedLruCache<PathBuf, (u64, i64, AntigravityTranscrip
 
 fn antigravity_metrics_cache() -> &'static RwLock<CachedMetricsMap> {
     static CACHE: OnceLock<RwLock<CachedMetricsMap>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(2_048)))
+    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(512)))
 }
 
 pub(crate) fn clear_antigravity_transcript_cache() {
     if let Ok(mut guard) = antigravity_metrics_cache().write() {
-        guard.clear();
+        guard.clear_and_shrink();
     }
 }
 
@@ -518,15 +518,50 @@ impl<'de> DeserializeSeed<'de> for AntigravityLineSeed {
 }
 
 /// Reads and caches token, request, model, title, and CWD metrics from one `transcript*.jsonl` file.
+pub(crate) fn read_antigravity_transcript_metrics_with_disk_cache(
+    path: &Path,
+    force_live: bool,
+    disk_cache: &super::super::meta_disk_cache::CachedMetaMap,
+    dirty: &mut Vec<(String, u64, i64, String)>,
+) -> Result<AntigravityTranscriptMetrics, CollectorError> {
+    let (len, mtime_ms) =
+        super::super::meta_disk_cache::fast_file_mark_with_live(path, None, force_live)
+            .ok_or_else(|| CollectorError::Io {
+                program: "Antigravity transcript metrics".to_owned(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing transcript"),
+            })?;
+    let path_key = path.to_string_lossy();
+    if let Some((c_len, c_mtime, payload)) = disk_cache.get(path_key.as_ref())
+        && *c_len == len
+        && *c_mtime == mtime_ms
+        && let Ok(parsed) = serde_json::from_str::<AntigravityTranscriptMetrics>(payload)
+    {
+        return Ok(parsed);
+    }
+    let metrics = read_antigravity_transcript_metrics_inner(path, force_live)?;
+    if let Ok(serialized) = serde_json::to_string(&metrics) {
+        dirty.push((path_key.into_owned(), len, mtime_ms, serialized));
+    }
+    Ok(metrics)
+}
+
+/// Parses an Antigravity transcript using zero-allocation streaming line reads.
 pub(crate) fn read_antigravity_transcript_metrics(
     path: &Path,
 ) -> Result<AntigravityTranscriptMetrics, CollectorError> {
-    let meta = fs::metadata(path).map_err(|source| CollectorError::Io {
-        program: "Antigravity transcript metrics".to_owned(),
-        source,
-    })?;
-    let len = meta.len();
-    let mtime_ms = file_modified_millis(path).unwrap_or(0);
+    read_antigravity_transcript_metrics_inner(path, false)
+}
+
+fn read_antigravity_transcript_metrics_inner(
+    path: &Path,
+    force_live: bool,
+) -> Result<AntigravityTranscriptMetrics, CollectorError> {
+    let (len, mtime_ms) =
+        super::super::meta_disk_cache::fast_file_mark_with_live(path, None, force_live)
+            .ok_or_else(|| CollectorError::Io {
+                program: "Antigravity transcript metrics".to_owned(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing transcript"),
+            })?;
 
     if let Ok(guard) = antigravity_metrics_cache().read()
         && let Some((c_len, c_mtime, metrics)) = guard.get(path)
@@ -540,7 +575,8 @@ pub(crate) fn read_antigravity_transcript_metrics(
         program: "Antigravity transcript metrics".to_owned(),
         source,
     })?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(8 * 1024, file);
+    let mut scratch = Vec::with_capacity(8 * 1024);
     let mut metrics = AntigravityTranscriptMetrics::default();
     let mut by_step: BTreeMap<i64, (u64, u64, u64)> = BTreeMap::new();
     let mut fallback_step_counter = 0_i64;
@@ -551,23 +587,40 @@ pub(crate) fn read_antigravity_transcript_metrics(
             break;
         }
         line_no += 1;
-        let line = match read_bounded_line(&mut reader) {
-            BoundedLine::Line(line) => line,
-            BoundedLine::Eof => break,
-            BoundedLine::TooLarge => continue,
-            BoundedLine::Io(source) => {
-                return Err(CollectorError::Io {
-                    program: "Antigravity transcript metrics".to_owned(),
-                    source,
-                });
-            }
-        };
-        let mut de = serde_json::Deserializer::from_str(&line);
-        let Ok(parsed) = (AntigravityLineSeed {
+        use super::super::meta_disk_cache::{JsonlLine, LineSliceReader, read_jsonl_line_bounded};
+        use std::io::Read as _;
+        let seed = AntigravityLineSeed {
             need_cwd: metrics.cwd.is_none(),
             need_title: metrics.title.is_none(),
-        })
-        .deserialize(&mut de) else {
+        };
+        let parsed_res =
+            match read_jsonl_line_bounded(&mut reader, &mut scratch).map_err(|source| {
+                CollectorError::Io {
+                    program: "Antigravity transcript metrics".to_owned(),
+                    source,
+                }
+            })? {
+                JsonlLine::Eof => break,
+                JsonlLine::Slice { .. } => {
+                    let mut de = serde_json::Deserializer::from_slice(&scratch);
+                    seed.deserialize(&mut de)
+                }
+                JsonlLine::Overflow { .. } => {
+                    let mut tail = LineSliceReader::new(
+                        &mut reader,
+                        MAX_PROTOCOL_LINE_BYTES.saturating_sub(scratch.len()),
+                    );
+                    let mut chained = std::io::Cursor::new(&scratch[..]).chain(&mut tail);
+                    let mut de = serde_json::Deserializer::from_reader(&mut chained);
+                    let res = seed.deserialize(&mut de);
+                    tail.finish_line().map_err(|source| CollectorError::Io {
+                        program: "Antigravity transcript metrics".to_owned(),
+                        source,
+                    })?;
+                    res
+                }
+            };
+        let Ok(parsed) = parsed_res else {
             continue;
         };
 

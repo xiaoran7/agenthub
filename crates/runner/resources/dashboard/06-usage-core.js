@@ -29,8 +29,18 @@ const LED_HEAT = [
   ["cost", "费用"],
 ];
 // the ranking's colours: as many as the chart can tell apart; the rest are
-// "其他" in grey, as magpie's LED_SHOWN
-const LED_SHOWN = 7;
+// "其他" in grey, as magpie's LED_SHOWN. Explicit --c1..--c7 entries
+// keep static analyzers aware of every token and prevent SVG #000 fallbacks.
+const LED_PALETTE = [
+  "var(--c1, #4f46e5)",
+  "var(--c2, #0ea5e9)",
+  "var(--c3, #10b981)",
+  "var(--c4, #f59e0b)",
+  "var(--c5, #ec4899)",
+  "var(--c6, #8b5cf6)",
+  "var(--c7, #64748b)",
+];
+const LED_SHOWN = LED_PALETTE.length;
 const LED_STATUSES = {
   "": "全部",
   ok: "成功",
@@ -480,15 +490,6 @@ function fmtMoney(v) {
   return "$" + n.toFixed(2);
 }
 
-function fmtDuration(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s} 秒`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} 分 ${s % 60} 秒`;
-  const h = Math.floor(m / 60);
-  return `${h} 小时 ${m % 60} 分`;
-}
-
 function fmtWhen(ms, withDate) {
   const d = new Date(ms);
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -611,7 +612,7 @@ function ledCategories(split, metric) {
   );
   const top = rows.slice(0, LED_SHOWN).map((x, i) => ({
     ...x,
-    color: `var(--c${i + 1})`,
+    color: LED_PALETTE[i % LED_PALETTE.length],
   }));
   return { top, rest: rows.slice(LED_SHOWN), list: rows };
 }

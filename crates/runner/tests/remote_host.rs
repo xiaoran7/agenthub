@@ -113,6 +113,7 @@ fn connect(dir: &tempfile::TempDir, hub: &str, generation: &str) -> RemoteComman
             approval_policy: CodexApprovalPolicy::Untrusted,
             agent_type: None,
             permission_mode: None,
+            initial_prompt: None,
         },
     }
 }

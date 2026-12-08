@@ -30,7 +30,7 @@ export {
   type RemoteReceipt,
 };
 
-export const REMOTE_STORE_SCHEMA = `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA mmap_size=268435456; PRAGMA foreign_keys=ON;
+export const REMOTE_STORE_SCHEMA = `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-65536; PRAGMA mmap_size=536870912; PRAGMA foreign_keys=ON;
   CREATE TABLE IF NOT EXISTS remote_runners (runner TEXT PRIMARY KEY, owner TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0, command_seq INTEGER NOT NULL DEFAULT 0, command_ack INTEGER NOT NULL DEFAULT 0, hello TEXT, device_name TEXT);
   CREATE INDEX IF NOT EXISTS remote_runner_owner ON remote_runners(owner,runner);
   CREATE TABLE IF NOT EXISTS remote_commands (runner TEXT NOT NULL, cmd_id TEXT NOT NULL, seq INTEGER NOT NULL, hub TEXT, cmd_digest TEXT, body TEXT NOT NULL, receipt TEXT, PRIMARY KEY(runner,cmd_id), UNIQUE(runner,seq));
@@ -41,6 +41,7 @@ export const REMOTE_STORE_SCHEMA = `PRAGMA busy_timeout=5000; PRAGMA journal_mod
   CREATE TABLE IF NOT EXISTS remote_events (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, runner TEXT NOT NULL, runner_seq INTEGER NOT NULL, hub TEXT, payload TEXT NOT NULL, payload_bytes INTEGER, UNIQUE(runner,runner_seq));
   CREATE INDEX IF NOT EXISTS remote_event_owner ON remote_events(owner,id);
   CREATE INDEX IF NOT EXISTS remote_event_owner_runner_id ON remote_events(owner,runner,id);
+  CREATE INDEX IF NOT EXISTS remote_event_owner_runner_hub_id ON remote_events(owner,runner,hub,id);
   CREATE INDEX IF NOT EXISTS remote_event_session ON remote_events(owner,runner,hub,id);
   CREATE INDEX IF NOT EXISTS remote_event_runner_id ON remote_events(runner,id);
   CREATE TABLE IF NOT EXISTS remote_resume_points (owner TEXT NOT NULL, runner TEXT NOT NULL, hub TEXT NOT NULL, transcript_cursor INTEGER, PRIMARY KEY(owner,runner,hub));
@@ -87,6 +88,7 @@ export const RUNNER_HELLO_LIST_FIELDS = [
   "workspaces",
   "workspace_labels",
   "pending_approvals",
+  "pending_questions",
   "provider",
   "plugins",
   "available_agents",
@@ -149,6 +151,9 @@ export function storableFrame(
     models: _models,
     plugins: _plugins,
     available_agents: _availableAgents,
+    sessions: _sessions,
+    workspaces: _workspaces,
+    workspace_labels: _workspaceLabels,
     ...rest
   } = payload;
   return rest;
@@ -179,24 +184,52 @@ export function commandDigest(command: RemoteCommand): string {
     .digest("hex");
 }
 
-export function dehydrateRemoteCommandBody(rawBody: string): string {
-  try {
-    const parsed = JSON.parse(rawBody) as RemoteCommand;
-    if (
-      parsed.command.action === "send_prompt" &&
-      Array.isArray(parsed.command.attachments) &&
-      parsed.command.attachments.some((att) => att.data.length > 0)
-    ) {
-      return JSON.stringify({
-        ...parsed,
-        command: {
-          ...parsed.command,
-          attachments: parsed.command.attachments.map((att) => ({
+export function dehydrateRemoteCommand(parsed: RemoteCommand): RemoteCommand {
+  if (
+    parsed.command.action === "send_prompt" &&
+    Array.isArray(parsed.command.attachments) &&
+    parsed.command.attachments.some((att) => att.data.length > 0)
+  ) {
+    return {
+      ...parsed,
+      command: {
+        ...parsed.command,
+        attachments: parsed.command.attachments.map((att) => ({
+          ...att,
+          data: "",
+        })),
+      },
+    };
+  }
+  if (
+    parsed.command.action === "connect" &&
+    parsed.command.initial_prompt &&
+    Array.isArray(parsed.command.initial_prompt.attachments) &&
+    parsed.command.initial_prompt.attachments.some((att) => att.data.length > 0)
+  ) {
+    return {
+      ...parsed,
+      command: {
+        ...parsed.command,
+        initial_prompt: {
+          ...parsed.command.initial_prompt,
+          attachments: parsed.command.initial_prompt.attachments.map((att) => ({
             ...att,
             data: "",
           })),
         },
-      });
+      },
+    };
+  }
+  return parsed;
+}
+
+export function dehydrateRemoteCommandBody(rawBody: string): string {
+  try {
+    const parsed = JSON.parse(rawBody) as RemoteCommand;
+    const dehydrated = dehydrateRemoteCommand(parsed);
+    if (dehydrated !== parsed) {
+      return JSON.stringify(dehydrated);
     }
   } catch {
     // Keep original body if unparseable.

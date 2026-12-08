@@ -26,8 +26,6 @@
     button:not(
       .remote-session-action-btn,
       .remote-session-main,
-      .remote-workspace-title-btn,
-      .remote-workspace-quick-add,
       .remote-workspace-more-btn,
       .remote-header-icon-btn,
       .cds-select-trigger,
@@ -35,6 +33,7 @@
       .remote-primary,
       .cds-confirm-btn,
       .remote-msg-copy-btn,
+      .remote-msg-image-btn,
       .remote-queued-prompt-btn,
       .remote-queue-btn,
       .remote-header-copy-id,
@@ -68,8 +67,6 @@
     button:not(
       .remote-session-action-btn,
       .remote-session-main,
-      .remote-workspace-title-btn,
-      .remote-workspace-quick-add,
       .remote-workspace-more-btn,
       .remote-header-icon-btn,
       .cds-select-trigger,
@@ -77,6 +74,7 @@
       .remote-primary,
       .cds-confirm-btn,
       .remote-msg-copy-btn,
+      .remote-msg-image-btn,
       .remote-queued-prompt-btn,
       .remote-queue-btn,
       .remote-header-copy-id,
@@ -248,23 +246,24 @@
 }
 .remote-brand {
   font-family: var(--font-serif);
-  font-size: 18px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--cds-text-primary, var(--remote-ink));
   display: flex;
   align-items: center;
 }
 .remote-brand span {
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
   color: var(--cds-text-muted, var(--remote-muted));
   border: 1px solid var(--cds-border, var(--remote-line));
   background: var(--cds-surface-1, transparent);
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
   margin-left: 6px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 /* CDS 紧凑搜索框 */
 .remote-sidebar-search-compact {
@@ -418,7 +417,7 @@
   background: var(--cds-clay-soft, rgba(217, 119, 87, 0.12));
   color: var(--cds-clay, #d97757);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   font-family: var(--font-mono);
   line-height: 1;
 }
@@ -474,7 +473,7 @@
   justify-content: space-between;
   padding: 6px 10px 7px;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--cds-text-muted, var(--remote-muted));
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -550,7 +549,11 @@
 }
 .remote-popover-item.selected {
   background: var(--cds-clay-soft, rgba(217, 119, 87, 0.08)) !important;
-  border-color: rgba(217, 119, 87, 0.2) !important;
+  border-color: color-mix(
+    in srgb,
+    var(--remote-terracotta) 20%,
+    transparent
+  ) !important;
   color: var(--cds-clay, #d97757) !important;
   font-weight: 600 !important;
 }
@@ -574,39 +577,12 @@
 .remote-popover-item-badge.active-count {
   background: var(--cds-clay-soft, rgba(217, 119, 87, 0.12));
   color: var(--cds-clay, #d97757);
-  font-weight: 700;
+  font-weight: 600;
 }
 .remote-popover-check {
   color: var(--cds-clay, #d97757);
   margin-left: 2px;
   flex-shrink: 0;
-}
-.remote-popover-agent-indicator {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: var(--cds-text-muted, #94a3b8);
-}
-.remote-popover-agent-indicator[data-agent="claude"] {
-  background: #d97757;
-}
-/* Desktop shares the clay family with the CLI but sits a shade deeper and
-   browner, so the two Anthropic entry points stay apart at a glance. */
-.remote-popover-agent-indicator[data-agent="claude_desktop"] {
-  background: #9a6a3f;
-}
-.remote-popover-agent-indicator[data-agent="codex"] {
-  background: #10a37f;
-}
-.remote-popover-agent-indicator[data-agent="antigravity"] {
-  background: #6366f1;
-}
-.remote-popover-agent-indicator[data-agent="zcode"] {
-  background: #3b82f6;
-}
-.remote-popover-agent-indicator[data-agent="other"] {
-  background: #8b5cf6;
 }
 .remote-session-badge {
   font-size: 10px;
@@ -623,7 +599,8 @@
 .remote-session-badge.claude {
   background: var(--cds-clay-soft, rgba(217, 119, 87, 0.12));
   color: var(--cds-clay, #d97757);
-  border: 1px solid rgba(217, 119, 87, 0.3);
+  border: 1px solid
+    color-mix(in srgb, var(--remote-terracotta) 30%, transparent);
 }
 .remote-session-badge.codex {
   background: rgba(59, 138, 90, 0.14);

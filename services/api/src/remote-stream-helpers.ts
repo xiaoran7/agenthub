@@ -208,6 +208,7 @@ export function registerRemoteStreamEndpoint(
       }
       reply.hijack();
       const raw = reply.raw;
+      raw.socket?.setNoDelay?.(true);
       raw.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-store",

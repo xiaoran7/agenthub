@@ -6,7 +6,6 @@ import {
   AccountError,
   subscriptionPlans,
   subscriptionStatuses,
-  type AccountView,
   type SubscriptionPlan,
   type SubscriptionEvent,
 } from "./accounts.js";
@@ -36,14 +35,6 @@ export interface BillingProvider {
     signature: string | undefined,
     now: Date,
   ): SubscriptionEvent | undefined;
-}
-
-export interface BillingStatus {
-  available: boolean;
-  provider?: string;
-  checkout: boolean;
-  portal: boolean;
-  subscription: AccountView["subscription"];
 }
 
 export class BillingEventVerifier {

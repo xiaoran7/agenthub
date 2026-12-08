@@ -160,6 +160,23 @@ data class RemoteAttachment(
  * `model` is sent only when the caller picked one; a blank string would make
  * the Host select a model literally named "".
  */
+/**
+ * Extracts strictly the contract-allowed `connect.initial_prompt` fields from
+ * a `send_prompt` (or raw prompt) body, stripping `action` and
+ * `acquire_control` so Gateway's strict allowlist always accepts it.
+ */
+internal fun toInitialPromptPayload(source: JSONObject): JSONObject {
+    val payload = JSONObject()
+    payload.put("text", source.optStringOrEmpty("text"))
+    source.optNullableString("effort")?.let { payload.put("effort", it) }
+    source.optNullableString("model")?.let { payload.put("model", it) }
+    source.optNullableString("permission_mode")?.let { payload.put("permission_mode", it) }
+    source.optJSONArray("attachments")?.takeIf { it.length() > 0 }?.let {
+        payload.put("attachments", it)
+    }
+    return payload
+}
+
 fun connectCommand(
     mode: ConnectMode,
     workspacePath: String,
@@ -169,6 +186,7 @@ fun connectCommand(
     permissionMode: PermissionMode = PermissionMode.DEFAULT,
     sandbox: SandboxMode = SandboxMode.WORKSPACE_WRITE,
     agentTypeWire: String? = null,
+    initialPrompt: JSONObject? = null,
 ): JSONObject {
     val body = JSONObject()
     body.put("action", "connect")
@@ -192,6 +210,12 @@ fun connectCommand(
     body.put("permission_mode", permissionMode.wire)
     val chosen = model?.trim().orEmpty()
     if (chosen.isNotEmpty()) body.put("model", chosen)
+    if (initialPrompt != null) {
+        require(mode != ConnectMode.PREVIEW && mode != ConnectMode.ATTACH) {
+            "initial_prompt is only valid for create/resume/take_control connect commands"
+        }
+        body.put("initial_prompt", toInitialPromptPayload(initialPrompt))
+    }
     return body
 }
 

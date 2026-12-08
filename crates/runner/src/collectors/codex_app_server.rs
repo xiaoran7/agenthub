@@ -527,6 +527,7 @@ pub(crate) fn read_protocol(stdout: impl Read, sender: mpsc::Sender<ProtocolRead
                     if sender.send(ProtocolRead::Message(message)).is_err() {
                         return;
                     }
+                    crate::remote_host::wake::notify();
                 }
                 Err(error) => {
                     let _ = sender.send(ProtocolRead::InvalidJson(error));

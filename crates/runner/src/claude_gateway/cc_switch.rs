@@ -26,13 +26,6 @@ pub struct ClientRouteSummary {
     pub is_routed: bool,
 }
 
-impl ClientRouteSummary {
-    pub fn subtitle(&self) -> String {
-        let mode = if self.is_routed { "路由" } else { "直连" };
-        format!("{} · {mode}", self.provider_name)
-    }
-}
-
 /// Discovered active gateway configuration for OpenAI Codex CLI (`codex`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexGatewayProfile {

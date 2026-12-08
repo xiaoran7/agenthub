@@ -45,27 +45,63 @@ function heatLevel(value: number, max: number): number {
   return 1;
 }
 
+export type UsageMetric = "cost" | "tokens" | "calls";
+
+export function usageMetricNumber(
+  row: { cost: number; tokens: number; calls: number },
+  metric: UsageMetric,
+): number {
+  if (metric === "cost") return row.cost;
+  if (metric === "tokens") return row.tokens;
+  return row.calls;
+}
+
+export function sortUsageRowsByMetric<
+  T extends { cost: number; tokens: number; calls: number },
+>(rows: ReadonlyArray<T>, metric: UsageMetric): T[] {
+  return [...rows].sort((a, b) => {
+    if (metric === "tokens") {
+      return b.tokens - a.tokens || b.cost - a.cost || b.calls - a.calls;
+    }
+    if (metric === "calls") {
+      return b.calls - a.calls || b.tokens - a.tokens || b.cost - a.cost;
+    }
+    return b.cost - a.cost || b.tokens - a.tokens || b.calls - a.calls;
+  });
+}
+
+export function formatUsageMetricPair(
+  row: { cost: number; tokens: number; calls: number },
+  metric: UsageMetric,
+): string {
+  if (metric === "tokens") {
+    return `${formatCompactTokens(row.tokens)} · ${formatUsd(row.cost)}`;
+  }
+  if (metric === "calls") {
+    return `${row.calls} 次 · ${formatCompactTokens(row.tokens)}`;
+  }
+  return `${formatUsd(row.cost)} · ${formatCompactTokens(row.tokens)}`;
+}
+
 function RankCard({
   title,
   rows,
   totalCost,
+  metric,
 }: {
   title: string;
   rows: RemoteUsageRankRow[];
   totalCost: number;
+  metric: UsageMetric;
 }) {
-  const byCost = totalCost > 0;
+  const effectiveMetric: UsageMetric =
+    metric === "cost" && totalCost <= 0 ? "tokens" : metric;
   const sortedRows = useMemo(
-    () =>
-      [...rows].sort((a, b) =>
-        byCost
-          ? b.cost - a.cost || b.tokens - a.tokens || b.calls - a.calls
-          : b.tokens - a.tokens || b.cost - a.cost || b.calls - a.calls,
-      ),
-    [rows, byCost],
+    () => sortUsageRowsByMetric(rows, effectiveMetric),
+    [rows, effectiveMetric],
   );
   const maxVal = Math.max(
-    ...sortedRows.map((r) => (byCost ? r.cost : r.tokens)),
+    ...sortedRows.map((r) => usageMetricNumber(r, effectiveMetric)),
     1e-6,
   );
   return (
@@ -79,11 +115,9 @@ function RankCard({
       ) : (
         <div className="ri-rank-list">
           {sortedRows.slice(0, 10).map((row) => {
-            const metric = byCost ? row.cost : row.tokens;
+            const val = usageMetricNumber(row, effectiveMetric);
             const pct =
-              metric <= 0
-                ? 0
-                : Math.min(100, Math.max(1.5, (metric / maxVal) * 100));
+              val <= 0 ? 0 : Math.min(100, Math.max(1.5, (val / maxVal) * 100));
             return (
               <div className="ri-rank-item" key={row.id}>
                 <div className="ri-rank-top">
@@ -91,7 +125,7 @@ function RankCard({
                     {row.name}
                   </span>
                   <span className="ri-rank-val ri-num">
-                    {formatUsd(row.cost)} · {formatCompactTokens(row.tokens)}
+                    {formatUsageMetricPair(row, effectiveMetric)}
                   </span>
                 </div>
                 <div className="ri-bar-track">
@@ -189,12 +223,14 @@ export function RunnerInsightsUsageTab({
 
   const runnerShares = useMemo(() => {
     if (selectedRunnerId !== "all" || !summaryRunners) return [];
-    return [...summaryRunners].sort(
-      (a, b) =>
-        (b.usage?.cost ?? 0) - (a.usage?.cost ?? 0) ||
-        (b.usage?.tokens ?? 0) - (a.usage?.tokens ?? 0),
-    );
-  }, [selectedRunnerId, summaryRunners]);
+    const effectiveMetric: UsageMetric =
+      metric === "cost" && (digest?.cost ?? 0) <= 0 ? "tokens" : metric;
+    return [...summaryRunners].sort((a, b) => {
+      const av = a.usage ? usageMetricNumber(a.usage, effectiveMetric) : -1;
+      const bv = b.usage ? usageMetricNumber(b.usage, effectiveMetric) : -1;
+      return bv - av || (b.usage?.tokens ?? 0) - (a.usage?.tokens ?? 0);
+    });
+  }, [selectedRunnerId, summaryRunners, metric, digest?.cost]);
 
   return (
     <div className="ri-stack">
@@ -306,14 +342,18 @@ export function RunnerInsightsUsageTab({
               </div>
               <div className="ri-runner-share-list">
                 {runnerShares.map((item) => {
-                  const totalCost = Math.max(digest.cost, 1e-6);
-                  const cost = item.usage?.cost ?? 0;
+                  const shareMetric: UsageMetric =
+                    metric === "cost" && digest.cost <= 0 ? "tokens" : metric;
+                  const totalVal = Math.max(
+                    usageMetricNumber(digest, shareMetric),
+                    1e-6,
+                  );
+                  const rowVal = item.usage
+                    ? usageMetricNumber(item.usage, shareMetric)
+                    : 0;
                   const pct =
-                    digest.cost > 0
-                      ? Math.max(
-                          cost > 0 ? 4 : 0,
-                          Math.round((cost / totalCost) * 100),
-                        )
+                    rowVal > 0
+                      ? Math.max(4, Math.round((rowVal / totalVal) * 100))
                       : 0;
                   return (
                     <button
@@ -339,7 +379,12 @@ export function RunnerInsightsUsageTab({
                         </span>
                         <span className="ri-rank-val ri-num">
                           {item.usage
-                            ? `${formatUsd(item.usage.cost)} · ${formatCompactTokens(item.usage.tokens)}`
+                            ? formatUsageMetricPair(
+                                item.usage,
+                                metric === "cost" && digest.cost <= 0
+                                  ? "tokens"
+                                  : metric,
+                              )
                             : "暂无数据"}
                         </span>
                       </div>
@@ -428,11 +473,13 @@ export function RunnerInsightsUsageTab({
               title="模型消耗排行"
               rows={digest.by.model}
               totalCost={digest.cost}
+              metric={metric}
             />
             <RankCard
               title="智能体分布"
               rows={digest.by.agent}
               totalCost={digest.cost}
+              metric={metric}
             />
           </div>
 
@@ -514,44 +561,72 @@ export function RunnerInsightsUsageTab({
             </div>
           </section>
 
-          {digest.session_rows.length > 0 && (
-            <section className="ri-card">
-              <div className="ri-card-head">
-                <h3>
-                  高消耗会话 Top {Math.min(12, digest.session_rows.length)}
-                </h3>
-                <span className="ri-muted">按费用排序</span>
-              </div>
-              <div className="ri-session-list">
-                {digest.session_rows.slice(0, 12).map((s, idx) => (
-                  <div className="ri-session-row" key={`${s.id}-${idx}`}>
-                    <div className="ri-session-main">
-                      <span className="ri-session-label" title={s.label}>
-                        {s.label}
-                      </span>
-                      <div className="ri-session-meta">
-                        <span className="ri-pill">
-                          {s.agent_name || s.agent}
-                        </span>
-                        {s.workspace && s.workspace !== s.label && (
-                          <span className="ri-muted">{s.workspace}</span>
-                        )}
-                        {s.model && (
-                          <span className="ri-muted ri-mono">{s.model}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="ri-session-stats ri-num">
-                      <strong>{formatUsd(s.cost)}</strong>
-                      <span className="ri-muted">
-                        {formatCompactTokens(s.tokens)} · {s.calls} 次
-                      </span>
-                    </div>
+          {digest.session_rows.length > 0 &&
+            (() => {
+              const effectiveSessionMetric: UsageMetric =
+                metric === "cost" && digest.cost <= 0 ? "tokens" : metric;
+              return (
+                <section className="ri-card">
+                  <div className="ri-card-head">
+                    <h3>
+                      高消耗会话 Top {Math.min(12, digest.session_rows.length)}
+                    </h3>
+                    <span className="ri-muted">
+                      {effectiveSessionMetric === "tokens"
+                        ? "按 Tokens 排序"
+                        : effectiveSessionMetric === "calls"
+                          ? "按调用排序"
+                          : "按费用排序"}
+                    </span>
                   </div>
-                ))}
-              </div>
-            </section>
-          )}
+                  <div className="ri-session-list">
+                    {sortUsageRowsByMetric(
+                      digest.session_rows,
+                      effectiveSessionMetric,
+                    )
+                      .slice(0, 12)
+                      .map((s, idx) => (
+                        <div className="ri-session-row" key={`${s.id}-${idx}`}>
+                          <div className="ri-session-main">
+                            <span className="ri-session-label" title={s.label}>
+                              {s.label}
+                            </span>
+                            <div className="ri-session-meta">
+                              <span className="ri-pill">
+                                {s.agent_name || s.agent}
+                              </span>
+                              {s.workspace && s.workspace !== s.label && (
+                                <span className="ri-muted">{s.workspace}</span>
+                              )}
+                              {s.model && (
+                                <span className="ri-muted ri-mono">
+                                  {s.model}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="ri-session-stats ri-num">
+                            <strong>
+                              {effectiveSessionMetric === "tokens"
+                                ? formatCompactTokens(s.tokens)
+                                : effectiveSessionMetric === "calls"
+                                  ? `${s.calls} 次`
+                                  : formatUsd(s.cost)}
+                            </strong>
+                            <span className="ri-muted">
+                              {effectiveSessionMetric === "tokens"
+                                ? `${formatUsd(s.cost)} · ${s.calls} 次`
+                                : effectiveSessionMetric === "calls"
+                                  ? `${formatCompactTokens(s.tokens)} · ${formatUsd(s.cost)}`
+                                  : `${formatCompactTokens(s.tokens)} · ${s.calls} 次`}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </section>
+              );
+            })()}
         </>
       ) : summaryRunners && summaryRunners.length > 0 ? (
         (() => {

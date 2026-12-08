@@ -70,6 +70,9 @@
   line-height: 1;
   color: var(--cds-clay-ink, var(--remote-terracotta));
 }
+.remote-attention-count.is-running {
+  color: var(--remote-terracotta);
+}
 .remote-attention-count::before {
   content: "·";
   font-weight: 400;
@@ -207,6 +210,12 @@
    * saturated fill that would fight the title next to it. */
   box-shadow: 0 0 0 2.5px var(--cds-alpha-1, var(--remote-hover));
 }
+.remote-attention-dot[data-state="running"],
+.remote-attention-dot[data-state="desktop_running"] {
+  background: var(--remote-terracotta);
+  box-shadow: 0 0 0 2.5px var(--remote-terracotta-soft);
+  animation: remote-bullet-pulse 1.8s ease-in-out infinite;
+}
 .remote-attention-dot[data-state="awaiting_permission"] {
   background: var(--cds-clay, var(--remote-terracotta));
   box-shadow: 0 0 0 2.5px var(--cds-clay-soft, var(--remote-terracotta-soft));
@@ -329,7 +338,12 @@
     transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .remote-attention-approve {
-  border: 1px solid rgba(217, 119, 87, 0.45) !important;
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--cds-clay, var(--remote-terracotta)) 45%,
+      transparent
+    ) !important;
   background: transparent !important;
   color: var(--cds-clay-ink, var(--remote-terracotta-hover)) !important;
 }

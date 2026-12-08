@@ -68,7 +68,7 @@ internal fun SettingsGatewaySubScreen(
         }
 
         item(key = "gateway_form") {
-            OrcaSectionHeader("服务端地址配置")
+            OrcaSectionHeader("服务端地址", helpText = "优先走局域网或 Tailnet 直连，主地址不可达时自动切换至 HTTPS 备用地址；切换主地址后需重新登录。")
             OrcaListGroup {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(OrcaSpace.rowH),
@@ -80,7 +80,7 @@ internal fun SettingsGatewaySubScreen(
                             draft = it
                             savedNotice = null
                         },
-                        label = "主 Gateway 地址",
+                        label = "主地址",
                         placeholder = "https://gateway.example.com",
                     )
                     GatewayField(
@@ -89,13 +89,8 @@ internal fun SettingsGatewaySubScreen(
                             fallbackDraft = it
                             savedNotice = null
                         },
-                        label = "备用 Gateway 地址（可选，自动容灾）",
-                        placeholder = "https://fallback.example.com",
-                    )
-                    Text(
-                        text = "支持 Tailnet / 局域网直连优先、主路径不可达自动切换备用地址；使用账号会话登录时仅自动容灾至 HTTPS 备用地址，切换主地址后需重新登录。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = "备用地址",
+                        placeholder = "可选，主地址不可达时自动切换",
                     )
                     val asyncError = controller.state.error
                     val effectiveError = saveError ?: asyncError
@@ -333,7 +328,7 @@ internal fun SettingsPrivacySubScreen() {
                     title = "客户端版本",
                     trailing = {
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            text = "v${BuildConfig.VERSION_NAME} · ${BuildConfig.VERSION_CODE}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

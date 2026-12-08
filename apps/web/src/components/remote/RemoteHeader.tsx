@@ -7,10 +7,8 @@ import {
   type PluginTreeHint,
   type ProviderKind,
 } from "../../lib/session-tree";
-import {
-  MobileAttentionBanner,
-  MobileHeaderActions,
-} from "../MobileHeaderAccessories";
+import { MobileAttentionBanner } from "../MobileHeaderAccessories";
+import { RemoteHeaderMenu } from "./RemoteHeaderMenu";
 import type { SessionBreadcrumb } from "./useRemoteSidebarState";
 
 export interface RemoteHeaderProps {
@@ -19,6 +17,8 @@ export interface RemoteHeaderProps {
   sidebarCollapsed: boolean;
   mobileMenuBtnRef: RefObject<HTMLButtonElement | null>;
   attention: AttentionEntry[];
+  workingCount?: number | undefined;
+  isTurnExecuting?: boolean | undefined;
   selected: string;
   selectedSessionPath?: SessionBreadcrumb[] | undefined;
   session?: RemoteSession | undefined;
@@ -28,6 +28,12 @@ export interface RemoteHeaderProps {
   sessionLoading: boolean;
   itemsCount: number;
   connected: boolean;
+  codexSession: boolean;
+  canTakeControl: boolean;
+  isReadOnlyExternal: boolean;
+  canReleaseControl: boolean;
+  canDetachSession: boolean;
+  busy: boolean;
   copiedSessionId: string | null;
   onOpenMobileDrawer: () => void;
   onToggleSidebar: () => void;
@@ -40,6 +46,10 @@ export interface RemoteHeaderProps {
   onCopySessionId: (id: string, e: React.MouseEvent) => void;
   onNewSession: (workspacePath?: string) => void;
   onOpenAttentionSingle: (entry: AttentionEntry) => void;
+  onOpenCommandPalette: () => void;
+  onReconnect: (session: RemoteSession) => void;
+  onReleaseControl: () => void;
+  onDetachSession: () => void;
 }
 
 export function RemoteHeader({
@@ -48,6 +58,8 @@ export function RemoteHeader({
   sidebarCollapsed,
   mobileMenuBtnRef,
   attention,
+  workingCount = 0,
+  isTurnExecuting = false,
   selected,
   selectedSessionPath,
   session,
@@ -57,6 +69,12 @@ export function RemoteHeader({
   sessionLoading,
   itemsCount,
   connected,
+  codexSession,
+  canTakeControl,
+  isReadOnlyExternal,
+  canReleaseControl,
+  canDetachSession,
+  busy,
   copiedSessionId,
   onOpenMobileDrawer,
   onToggleSidebar,
@@ -66,24 +84,71 @@ export function RemoteHeader({
   onCopySessionId,
   onNewSession,
   onOpenAttentionSingle,
+  onOpenCommandPalette,
+  onReconnect,
+  onReleaseControl,
+  onDetachSession,
 }: RemoteHeaderProps) {
-  const subtitle = session
-    ? (() => {
-        const providerName = getProviderInfo(
-          session.binding.provider_session_id,
-          discovered.get(
-            `${session.runner_id}/${session.binding.provider_session_id}`,
-          )?.provider ?? session.provider,
-          allKnownPlugins,
-        ).name;
-        if (!session.online) return `${providerName} · 电脑离线`;
-        if (releasingControl) return `${providerName} · 正在归还控制`;
-        if (sessionLoading && itemsCount === 0)
-          return `${providerName} · 正在同步历史`;
-        if (!connected) return `${providerName} · 只读`;
-        return providerName;
-      })()
-    : "电脑执行，随处继续。";
+  const headerMeta = (() => {
+    if (!session) {
+      return {
+        base: "电脑执行，随处继续。",
+        liveStatus: null as null | {
+          kind: "shimmer" | "waiting";
+          label: string;
+        },
+      };
+    }
+    const providerName = getProviderInfo(
+      session.binding.provider_session_id,
+      discovered.get(
+        `${session.runner_id}/${session.binding.provider_session_id}`,
+      )?.provider ?? session.provider,
+      allKnownPlugins,
+    ).name;
+    if (!session.online) {
+      return { base: `${providerName} · 电脑离线`, liveStatus: null };
+    }
+    if (releasingControl) {
+      return { base: `${providerName} · 正在归还控制`, liveStatus: null };
+    }
+    if (sessionLoading && itemsCount === 0) {
+      return { base: `${providerName} · 正在同步历史`, liveStatus: null };
+    }
+    const execState = session.binding.execution_state;
+    if (execState === "awaiting_permission") {
+      return {
+        base: providerName,
+        liveStatus: { kind: "waiting" as const, label: "等待授权" },
+      };
+    }
+    if (execState === "awaiting_input") {
+      return {
+        base: providerName,
+        liveStatus: { kind: "waiting" as const, label: "等待输入" },
+      };
+    }
+    if (!connected && isReadOnlyExternal) {
+      return {
+        base: providerName,
+        liveStatus: { kind: "shimmer" as const, label: "电脑端运行中" },
+      };
+    }
+    if (execState === "running" || isTurnExecuting) {
+      return {
+        base: providerName,
+        liveStatus: { kind: "shimmer" as const, label: "正在工作" },
+      };
+    }
+    if (!connected && canTakeControl) {
+      return { base: `${providerName} · 发消息自动接管`, liveStatus: null };
+    }
+    if (!connected) {
+      return { base: `${providerName} · 只读`, liveStatus: null };
+    }
+    return { base: providerName, liveStatus: null };
+  })();
+  const liveBadgeTotal = attention.length + workingCount;
 
   return (
     <>
@@ -97,12 +162,16 @@ export function RemoteHeader({
               title={
                 attention.length > 0
                   ? `打开菜单（${attention.length} 项待处理）`
-                  : "打开菜单"
+                  : workingCount > 0
+                    ? `打开菜单（${workingCount} 个会话正在工作）`
+                    : "打开菜单"
               }
               aria-label={
                 attention.length > 0
                   ? `打开菜单，有 ${attention.length} 项待处理`
-                  : "打开菜单"
+                  : workingCount > 0
+                    ? `打开菜单，有 ${workingCount} 个会话正在工作`
+                    : "打开菜单"
               }
               aria-expanded={mobileDrawerOpen}
               onClick={onOpenMobileDrawer}
@@ -119,9 +188,9 @@ export function RemoteHeader({
                 <line x1="3" y1="6" x2="21" y2="6" />
                 <line x1="3" y1="18" x2="21" y2="18" />
               </svg>
-              {attention.length > 0 && (
+              {liveBadgeTotal > 0 && (
                 <span className="remote-mobile-menu-badge" aria-hidden="true">
-                  {attention.length > 9 ? "9+" : attention.length}
+                  {liveBadgeTotal > 9 ? "9+" : liveBadgeTotal}
                 </span>
               )}
             </button>
@@ -130,7 +199,7 @@ export function RemoteHeader({
               <button
                 type="button"
                 className="remote-icon-btn expand-btn"
-                title="展开侧边栏"
+                title="展开侧边栏 (Ctrl+B)"
                 aria-label="展开侧边栏"
                 onClick={onToggleSidebar}
               >
@@ -141,15 +210,25 @@ export function RemoteHeader({
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  data-icon="sidebar-expand"
+                  aria-hidden="true"
                 >
                   <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                  <line x1="9" y1="3" x2="9" y2="21" />
-                  <path d="M13 15l3-3-3-3" />
+                  <line
+                    className="ah-p ah-sb-rail"
+                    x1="9"
+                    y1="3"
+                    x2="9"
+                    y2="21"
+                  />
+                  <path className="ah-p ah-sb-chev" d="M13 15l3-3-3-3" />
                 </svg>
               </button>
             )
           )}
-          <div>
+          <div className="remote-header-title-block">
             {selectedSessionPath && selectedSessionPath.length > 0 && (
               <nav className="remote-main-breadcrumb" aria-label="会话层级位置">
                 <button
@@ -203,18 +282,106 @@ export function RemoteHeader({
             <h1>
               {session
                 ? workspaceLabel(session.binding.workspace_path)
-                : "随时接着做"}
+                : "新建任务"}
             </h1>
-            <p>{subtitle}</p>
+            <p className="remote-header-subtitle-row">
+              <span>{headerMeta.base}</span>
+              {headerMeta.liveStatus && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  {headerMeta.liveStatus.kind === "shimmer" ? (
+                    <span className="remote-session-shimmer-label is-header">
+                      {headerMeta.liveStatus.label}
+                    </span>
+                  ) : (
+                    <span className="remote-header-status-waiting">
+                      {headerMeta.liveStatus.label}
+                    </span>
+                  )}
+                </>
+              )}
+            </p>
           </div>
         </div>
-        <MobileHeaderActions
-          isMobile={isMobile}
-          selectedSessionKey={selected}
-          copiedSessionId={copiedSessionId}
-          onCopySessionId={onCopySessionId}
-          onNewSession={() => onNewSession(session?.binding.workspace_path)}
-        />
+
+        <div className="remote-main-header-actions">
+          <button
+            type="button"
+            className="remote-palette-trigger"
+            title="快速切换会话或操作 (Ctrl+K)"
+            aria-label="快速切换会话或操作"
+            onClick={onOpenCommandPalette}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              data-icon="search"
+              aria-hidden="true"
+            >
+              <g className="ah-p ah-search-lens">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </g>
+            </svg>
+            {!isMobile && (
+              <>
+                <span className="remote-palette-trigger-label">快速切换</span>
+                <kbd className="remote-palette-kbd">Ctrl+K</kbd>
+              </>
+            )}
+          </button>
+
+          {isMobile && Boolean(selected) && (
+            <button
+              type="button"
+              className="remote-icon-btn mobile-new-btn"
+              title="新建任务"
+              aria-label="新建任务"
+              onClick={() => onNewSession(session?.binding.workspace_path)}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                data-icon="plus"
+                aria-hidden="true"
+              >
+                <g className="ah-p ah-plus-mark">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </g>
+              </svg>
+            </button>
+          )}
+
+          <RemoteHeaderMenu
+            selectedSessionKey={selected}
+            session={session}
+            connected={connected}
+            codexSession={codexSession}
+            canTakeControl={canTakeControl}
+            canReleaseControl={canReleaseControl}
+            canDetachSession={canDetachSession}
+            releasingControl={releasingControl}
+            busy={busy}
+            copiedSessionId={copiedSessionId}
+            onCopySessionId={onCopySessionId}
+            onReconnect={onReconnect}
+            onReleaseControl={onReleaseControl}
+            onDetachSession={onDetachSession}
+          />
+        </div>
       </header>
       {isMobile && !mobileDrawerOpen && (
         <MobileAttentionBanner

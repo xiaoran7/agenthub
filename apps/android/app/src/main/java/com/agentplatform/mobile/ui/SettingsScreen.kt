@@ -37,7 +37,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.agentplatform.mobile.notify.AgentNotifications
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -99,6 +105,18 @@ fun SettingsScreen(
 
     val pluginActions = remember(controller) { SettingsPluginActions(controller) }
     val prefs = controller.state.appearancePrefs
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var osNotifEnabled by remember { mutableStateOf(AgentNotifications.hasNotificationPermission(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                osNotifEnabled = AgentNotifications.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val notifSettings = controller.state.notificationSettings
     val hosts = controller.state.snapshot.hosts
     val visibleHosts = hosts.count { !it.revoked }
@@ -154,8 +172,10 @@ fun SettingsScreen(
                         themeSwatch = { OrcaThemeIcon(MaterialTheme.colorScheme.onSurface, 20.dp) },
                         notifSummary =
                             when {
+                                !osNotifEnabled -> "未获系统权限"
                                 notifSettings.quietHoursEnabled ->
                                     "免打扰 ${formatMinuteOfDay(notifSettings.quietFromMinute)}–${formatMinuteOfDay(notifSettings.quietUntilMinute)}"
+                                BuildConfig.FCM_CONFIGURED && notifSettings.fcmPushEnabled && !notifSettings.backgroundMonitor -> "系统推送"
                                 notifSettings.backgroundMonitor -> "后台守护"
                                 notifSettings.notifyApprovals || notifSettings.notifyReplies -> "已开启"
                                 else -> "已静默"
@@ -491,7 +511,7 @@ private fun SettingsRootIndex(
 
             item(key = "version") {
                 Text(
-                    text = "AgentHub Android v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    text = "AgentHub v${BuildConfig.VERSION_NAME} · ${BuildConfig.VERSION_CODE}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -551,7 +571,7 @@ private fun SettingsSearchBar(
             Box(Modifier.weight(1f)) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "搜索设置项（网关、纯黑、壁纸、图标、通知、插件…）",
+                        text = "搜索设置",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         maxLines = 1,

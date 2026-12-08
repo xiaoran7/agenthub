@@ -29,8 +29,41 @@ const contractsAlias = [
     replacement: contractsSource("avatar-rules"),
   },
   {
+    find: /^@agent-pulse\/contracts\/insights$/,
+    replacement: contractsSource("insights"),
+  },
+  {
     find: /^@agent-pulse\/contracts$/,
     replacement: contractsSource("index"),
+  },
+  {
+    find: /^@xiaoran7\/agenthub-remote-core\/styles\/primitives\.css$/,
+    replacement: fileURLToPath(
+      new URL(
+        "../../packages/remote-core/src/styles/primitives.css",
+        import.meta.url,
+      ),
+    ),
+  },
+  ...[
+    "protocol",
+    "transport",
+    "fold",
+    "live-progress",
+    "cache",
+    "chat-ux",
+    "acp",
+  ].map((sub) => ({
+    find: new RegExp(`^@xiaoran7\\/agenthub-remote-core\\/${sub}$`),
+    replacement: fileURLToPath(
+      new URL(`../../packages/remote-core/src/${sub}.ts`, import.meta.url),
+    ),
+  })),
+  {
+    find: /^@xiaoran7\/agenthub-remote-core$/,
+    replacement: fileURLToPath(
+      new URL("../../packages/remote-core/src/index.ts", import.meta.url),
+    ),
   },
 ];
 
@@ -111,6 +144,8 @@ export default defineConfig({
           if (
             id.includes("react-markdown") ||
             id.includes("remark-") ||
+            id.includes("rehype-") ||
+            id.includes("katex") ||
             id.includes("micromark") ||
             id.includes("mdast-") ||
             id.includes("hast-") ||

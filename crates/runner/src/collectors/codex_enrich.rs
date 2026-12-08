@@ -617,6 +617,7 @@ pub(crate) fn enrich_codex_thread_items_with_index(
         }
     }
 
+    let active_sub_roots = super::codex::collect_active_subagent_roots(items, &subs_by_root);
     // Remove child subagent rows from top-level items and enrich every root Codex thread
     items.retain(|item| {
         item.get("id")
@@ -644,8 +645,9 @@ pub(crate) fn enrich_codex_thread_items_with_index(
             item["workspace_path"] = json!(clean);
         }
 
-        // Normalize notLoaded / persisted status to idle for UI consistency
-        if matches!(
+        if active_sub_roots.contains(&id) {
+            item["status"] = json!({ "type": "active" });
+        } else if matches!(
             item.pointer("/status/type").and_then(Value::as_str),
             Some("notLoaded" | "persisted")
         ) {

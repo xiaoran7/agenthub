@@ -7,7 +7,8 @@
   font-weight: 600;
   color: var(--cds-clay, #d97757);
   background: var(--cds-clay-light, rgba(217, 119, 87, 0.1));
-  border: 1px solid rgba(217, 119, 87, 0.3);
+  border: 1px solid
+    color-mix(in srgb, var(--remote-terracotta) 30%, transparent);
   padding: 2px 9px;
   border-radius: var(--df-radius-pill, 999px);
   white-space: nowrap;
@@ -266,7 +267,8 @@
   background: var(--cds-clay, #d97757);
   color: var(--cds-on-clay, #ffffff);
   cursor: pointer;
-  box-shadow: 0 1px 3px rgba(217, 119, 87, 0.3);
+  box-shadow: 0 1px 3px
+    color-mix(in srgb, var(--remote-terracotta) 30%, transparent);
   transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   display: inline-flex;
   align-items: center;
@@ -274,7 +276,8 @@
 }
 .remote-approval-btn-approve:hover:not(:disabled) {
   background: var(--cds-clay-hover, #cc5a36);
-  box-shadow: 0 4px 12px rgba(217, 119, 87, 0.4);
+  box-shadow: 0 4px 12px
+    color-mix(in srgb, var(--remote-terracotta) 40%, transparent);
   transform: translateY(-1.5px);
 }
 .remote-approval-btn-approve:active:not(:disabled) {

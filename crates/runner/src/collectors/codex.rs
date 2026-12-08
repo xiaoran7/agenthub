@@ -194,23 +194,28 @@ pub fn collect_codex_local_threads_shared_from(
             let has_db_title = row.get::<_, i64>(13).unwrap_or(0) != 0;
             let mut last_activity_at_ms = r_ms.max(u_ms).max(c_ms);
 
-            let rollout_summary = super::codex_rollout::resolve_codex_rollout_path(
+            let resolved_rollout = super::codex_rollout::resolve_codex_rollout_path(
                 root,
                 rollout_opt.as_deref(),
                 &id,
                 &rollout_index,
-            )
-            .filter(|p| {
-                !super::codex_rollout::should_defer_large_zst_rollout(
-                    p,
-                    !cwd.is_empty(),
-                    model.as_deref().is_some_and(|s| !s.trim().is_empty()),
-                    session_titles.contains_key(&id) || has_db_title,
-                    tokens_used > 0,
-                    archived,
-                )
-            })
-            .and_then(|p| super::codex_rollout::read_codex_rollout_summary_cached(&p));
+            );
+            let rollout_running = !archived
+                && resolved_rollout
+                    .as_deref()
+                    .is_some_and(super::codex_rollout::is_codex_rollout_running);
+            let rollout_summary = resolved_rollout
+                .filter(|p| {
+                    !super::codex_rollout::should_defer_large_zst_rollout(
+                        p,
+                        !cwd.is_empty(),
+                        model.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                        session_titles.contains_key(&id) || has_db_title,
+                        tokens_used > 0,
+                        archived,
+                    )
+                })
+                .and_then(|p| super::codex_rollout::read_codex_rollout_summary_cached(&p));
 
             let base_reqs = history_counts.get(&id).copied().unwrap_or(1).max(1);
             let (in_tok, pt, ct, cr, cw, net_tt, reqs) = if let Some(ref sum) = rollout_summary {
@@ -252,7 +257,7 @@ pub fn collect_codex_local_threads_shared_from(
                 "last_activity_at_ms": last_activity_at_ms,
                 "source": source,
                 "archived": archived,
-                "status": { "type": "persisted" },
+                "status": { "type": if rollout_running { "active" } else { "persisted" } },
                 "request_count": reqs,
                 "calls": reqs
             });
@@ -523,4 +528,31 @@ pub(crate) fn discover_codex_state_database_in(
     }
     let legacy = root.join("state.sqlite");
     Ok(legacy.is_file().then_some(legacy))
+}
+/// Returns root thread IDs that have at least one active/running child subagent item
+/// before child rows are collapsed into their parent's `subagents` list.
+pub(crate) fn collect_active_subagent_roots(
+    items: &[Value],
+    subs_by_root: &HashMap<String, Vec<super::codex_enrich::CodexSubagentEntry>>,
+) -> HashSet<String> {
+    let mut active_children: HashSet<&str> = HashSet::new();
+    for item in items {
+        let is_running = matches!(
+            item.pointer("/status/type").and_then(Value::as_str),
+            Some("active" | "running" | "inProgress" | "in_progress")
+        );
+        if is_running && let Some(id) = item.get("id").and_then(Value::as_str) {
+            active_children.insert(id);
+        }
+    }
+    let mut active_roots = HashSet::new();
+    if active_children.is_empty() {
+        return active_roots;
+    }
+    for (root_id, subs) in subs_by_root {
+        if subs.iter().any(|s| active_children.contains(s.id.as_str())) {
+            active_roots.insert(root_id.clone());
+        }
+    }
+    active_roots
 }

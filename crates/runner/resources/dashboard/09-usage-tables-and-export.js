@@ -305,7 +305,7 @@ async function exportLedgerCsv() {
       .join(",");
   });
   const filename = `agenthub-usage-${usagePeriod}-${heatISO(new Date())}.csv`;
-  const csv = "﻿" + [head.join(","), ...body].join("\r\n");
+  const csv = "\uFEFF" + [head.join(","), ...body].join("\r\n");
 
   try {
     const resp = await localApiPost("/api/usage/export-csv", { filename, csv });

@@ -47,6 +47,16 @@ pub(crate) fn invalidate_dashboard_summary_cache() {
     }
 }
 
+pub(crate) fn clear_dashboard_idle_cache(idle_for: Duration) {
+    if let Ok(mut guard) = dashboard_summary_cache().write()
+        && guard
+            .as_ref()
+            .is_some_and(|entry| entry.cached_at.elapsed() >= idle_for)
+    {
+        *guard = None;
+    }
+}
+
 /// Returns pre-serialized `(json_bytes, etag)` for `/api/dashboard` without cloning multi-MB JSON values.
 pub(crate) fn build_cached_dashboard_payload(
     handler: &Arc<dyn DaemonRequestHandler>,

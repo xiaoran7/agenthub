@@ -10,7 +10,6 @@ import {
   observationSources,
   presences,
   waitingReasons,
-  type ProjectRef,
   type SessionState,
   type SyncBatch,
   type SyncEvent,
@@ -18,15 +17,11 @@ import {
 } from "./sync-types.js";
 import {
   compareCodeUnits,
-  expectBoolean,
   expectDetailKey,
   expectDeviceId,
   expectEnum,
   expectHex,
-  expectIdempotencyKey,
   expectInteger,
-  expectProtocolVersion,
-  expectSafeCode,
   expectSchemaVersion,
   expectString,
   expectTimestamp,

@@ -2,6 +2,7 @@ package com.agentplatform.mobile.notify
 
 import android.content.Context
 import com.agentplatform.mobile.AgentHubApplication
+import com.agentplatform.mobile.BuildConfig
 import com.agentplatform.mobile.data.SecureConfigStore
 import java.net.URI
 import java.util.Calendar
@@ -13,7 +14,8 @@ data class NotificationSettings(
     val notifyReplies: Boolean = true,
     val notifyErrors: Boolean = true,
     val inAppBanner: Boolean = true,
-    val backgroundMonitor: Boolean = false,
+    val fcmPushEnabled: Boolean = true,
+    val backgroundMonitor: Boolean = !BuildConfig.FCM_CONFIGURED,
     val quietHoursEnabled: Boolean = false,
     val quietFromMinute: Int = 22 * 60,
     val quietUntilMinute: Int = 7 * 60,
@@ -137,7 +139,14 @@ class NotificationPrefsStore(context: Context) {
             notifyReplies = prefs.getBoolean(KEY_REPLIES, true),
             notifyErrors = prefs.getBoolean(KEY_ERRORS, true),
             inAppBanner = prefs.getBoolean(KEY_IN_APP_BANNER, true),
-            backgroundMonitor = prefs.getBoolean(KEY_BG_MONITOR, false),
+            fcmPushEnabled = prefs.getBoolean(KEY_FCM_ENABLED, true),
+            backgroundMonitor =
+                if (BuildConfig.FCM_CONFIGURED && prefs.getBoolean(KEY_FCM_ENABLED, true) && !prefs.getBoolean(KEY_FCM_BG_MIGRATED, false)) {
+                    prefs.edit().putBoolean(KEY_BG_MONITOR, false).putBoolean(KEY_FCM_BG_MIGRATED, true).apply()
+                    false
+                } else {
+                    prefs.getBoolean(KEY_BG_MONITOR, !BuildConfig.FCM_CONFIGURED)
+                },
             quietHoursEnabled = prefs.getBoolean(KEY_QUIET_ENABLED, false),
             quietFromMinute = prefs.getInt(KEY_QUIET_FROM, 22 * 60),
             quietUntilMinute = prefs.getInt(KEY_QUIET_UNTIL, 7 * 60),
@@ -160,7 +169,9 @@ class NotificationPrefsStore(context: Context) {
             .putBoolean(KEY_REPLIES, settings.notifyReplies)
             .putBoolean(KEY_ERRORS, settings.notifyErrors)
             .putBoolean(KEY_IN_APP_BANNER, settings.inAppBanner)
+            .putBoolean(KEY_FCM_ENABLED, settings.fcmPushEnabled)
             .putBoolean(KEY_BG_MONITOR, settings.backgroundMonitor)
+            .putBoolean(KEY_FCM_BG_MIGRATED, true)
             .putBoolean(KEY_QUIET_ENABLED, settings.quietHoursEnabled)
             .putInt(KEY_QUIET_FROM, settings.quietFromMinute)
             .putInt(KEY_QUIET_UNTIL, settings.quietUntilMinute)
@@ -171,13 +182,23 @@ class NotificationPrefsStore(context: Context) {
             .apply()
     }
 
+    fun hasPromptedNotificationPermission(): Boolean =
+        prefs.getBoolean(KEY_PERMISSION_PROMPTED, false)
+
+    fun markNotificationPermissionPrompted() {
+        prefs.edit().putBoolean(KEY_PERMISSION_PROMPTED, true).apply()
+    }
+
     private companion object {
         const val STORE_NAME = "agent_platform_notifications"
+        const val KEY_PERMISSION_PROMPTED = "notification_permission_prompted"
         const val AUX_NTFY_TOKEN = "ntfy_token"
         const val KEY_APPROVALS = "notify_approvals"
         const val KEY_REPLIES = "notify_replies"
         const val KEY_ERRORS = "notify_errors"
         const val KEY_IN_APP_BANNER = "in_app_banner"
+        const val KEY_FCM_ENABLED = "fcm_push_enabled"
+        const val KEY_FCM_BG_MIGRATED = "fcm_bg_monitor_migrated"
         const val KEY_BG_MONITOR = "background_monitor"
         const val KEY_QUIET_ENABLED = "quiet_hours_enabled"
         const val KEY_QUIET_FROM = "quiet_from_minute"

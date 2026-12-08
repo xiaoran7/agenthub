@@ -8,15 +8,15 @@ use super::*;
 /// are spilled cleanly from RAM into `~/.agenthub/usage_index.db`.
 pub(crate) const COLD_AGE_MS: i64 = 35 * 86_400_000;
 /// Maximum number of recently touched files kept hot in RAM per source.
-pub(crate) const HOT_FILE_KEEP_PER_SOURCE: usize = 256;
-/// Excess files beyond [`HOT_FILE_KEEP_PER_SOURCE`] must also be idle for >= 24h before spilling.
-pub(crate) const IDLE_SPILL_AGE_MS: i64 = 86_400_000;
-/// Active transcripts idle for >= 1h drop their per-message `index` map to free heap strings.
-pub(crate) const INDEX_PRUNE_AGE_MS: i64 = 3_600_000;
+pub(crate) const HOT_FILE_KEEP_PER_SOURCE: usize = 16;
+/// Excess files beyond [`HOT_FILE_KEEP_PER_SOURCE`] must also be idle for >= 10m before spilling.
+pub(crate) const IDLE_SPILL_AGE_MS: i64 = 10 * 60_000;
+/// Active transcripts idle for >= 5m drop their per-message `index` map to free heap strings.
+pub(crate) const INDEX_PRUNE_AGE_MS: i64 = 5 * 60_000;
 
 const FREELIST_VACUUM_THRESHOLD: i64 = 64;
 const INCREMENTAL_VACUUM_PAGES: usize = 64;
-const USAGE_INDEX_SCHEMA_VERSION: i64 = 3;
+const USAGE_INDEX_SCHEMA_VERSION: i64 = 4;
 
 #[cfg(test)]
 static TEST_INDEX_DB_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -140,6 +140,12 @@ pub(crate) struct UsageIndexDb {
     connection: Connection,
 }
 
+impl Drop for UsageIndexDb {
+    fn drop(&mut self) {
+        let _ = self.connection.execute_batch("PRAGMA shrink_memory;");
+    }
+}
+
 impl UsageIndexDb {
     /// Opens an existing `usage_index.db` strictly read-only without running DDL,
     /// `BEGIN IMMEDIATE`, or `VACUUM`, avoiding write-lock contention during queries.
@@ -149,6 +155,11 @@ impl UsageIndexDb {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         connection.busy_timeout(Duration::from_millis(3000))?;
+        let _ = connection.execute_batch(
+            "PRAGMA temp_store = FILE;
+             PRAGMA cache_size = -256;
+             PRAGMA mmap_size = 0;",
+        );
         Ok(Self { connection })
     }
 
@@ -161,7 +172,9 @@ impl UsageIndexDb {
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA temp_store = MEMORY;",
+             PRAGMA temp_store = FILE;
+             PRAGMA cache_size = -256;
+             PRAGMA mmap_size = 0;",
         )?;
         // SQLite requires `PRAGMA auto_vacuum = INCREMENTAL` to be followed by a one-time
         // `VACUUM` when migrating a database that was created with `NONE` (`0`).
@@ -204,23 +217,63 @@ impl UsageIndexDb {
              CREATE INDEX IF NOT EXISTS idx_usage_records_t ON usage_records(t);
              COMMIT;",
         )?;
+        let mut connection = connection;
+        connection.execute_batch(ROLLUP_SCHEMA_SQL)?;
         let user_version: i64 = connection.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
-        if user_version < USAGE_INDEX_SCHEMA_VERSION {
+        if user_version < 3 {
             connection.execute_batch(&format!(
                 "BEGIN IMMEDIATE;
                  DELETE FROM usage_records;
                  DELETE FROM indexed_files;
+                 DELETE FROM cold_hour_rollups;
+                 DELETE FROM cold_session_rollups;
                  PRAGMA user_version = {USAGE_INDEX_SCHEMA_VERSION};
                  COMMIT;"
+            ))?;
+        } else if user_version < USAGE_INDEX_SCHEMA_VERSION {
+            // Lossless v3 -> v4 upgrade: populate rollup tables in-place from existing `usage_records`.
+            backfill_rollups_from_v3(&mut connection)?;
+            connection.execute_batch(&format!(
+                "PRAGMA user_version = {USAGE_INDEX_SCHEMA_VERSION};"
             ))?;
         }
         Ok(Self { connection })
     }
 
-    fn is_current_schema(&self) -> bool {
+    fn schema_version(&self) -> i64 {
         self.connection
             .query_row("PRAGMA user_version;", [], |r| r.get::<_, i64>(0))
-            .is_ok_and(|v| v >= USAGE_INDEX_SCHEMA_VERSION)
+            .unwrap_or(0)
+    }
+
+    fn is_current_schema(&self) -> bool {
+        self.schema_version() >= 3
+    }
+
+    pub(crate) fn has_rollups(&self) -> bool {
+        self.schema_version() >= USAGE_INDEX_SCHEMA_VERSION
+    }
+
+    pub(crate) fn load_cold_rollup(
+        &self,
+        exclude_hot: &HashSet<PathBuf>,
+    ) -> rusqlite::Result<Option<ColdRollupSnapshot>> {
+        if !self.has_rollups() {
+            return Ok(None);
+        }
+        load_cold_rollup_snapshot(&self.connection, exclude_hot).map(Some)
+    }
+
+    pub(crate) fn query_recent_since(
+        &self,
+        since_ms: i64,
+        limit: usize,
+        exclude_hot: &HashSet<PathBuf>,
+    ) -> rusqlite::Result<Vec<LedgerRecord>> {
+        if !self.is_current_schema() {
+            return Ok(Vec::new());
+        }
+        query_recent_cold_records(&self.connection, since_ms, limit, exclude_hot)
     }
 
     pub(crate) fn load_manifest(&self) -> rusqlite::Result<HashMap<PathBuf, IndexedFileMeta>> {
@@ -315,6 +368,7 @@ impl UsageIndexDb {
                     max_t,
                     now_ms,
                 ])?;
+                upsert_file_rollups(&tx, path_key.as_ref(), &item.records)?;
             }
         }
         tx.commit()?;
@@ -335,6 +389,7 @@ impl UsageIndexDb {
                 let key = p.to_string_lossy();
                 del_rec.execute(params![key.as_ref()])?;
                 del_file.execute(params![key.as_ref()])?;
+                delete_file_rollups(&tx, key.as_ref())?;
             }
         }
         tx.commit()?;
@@ -358,45 +413,44 @@ impl UsageIndexDb {
                FROM usage_records
               WHERE t >= ?1",
         )?;
-        let rows = stmt.query_map([min_since_ms], |row| {
-            let file_path = row.get::<_, String>(0)?;
-            let agent = row.get::<_, String>(3)?;
-            let provider = row.get::<_, String>(4)?;
-            let model = row.get::<_, String>(5)?;
-            let session = row.get::<_, String>(6)?;
-            let cwd = row.get::<_, String>(7)?;
-            let duration_ms = row.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u64);
-            let error = row.get::<_, Option<String>>(13)?;
-            Ok((
-                file_path,
-                LedgerRecord {
-                    t: row.get(1)?,
-                    asked: row.get(2)?,
-                    agent: agent_static(&agent),
-                    provider: intern(&provider),
-                    model: intern(&model),
-                    session: intern(&session),
-                    cwd: intern(&cwd),
-                    input: row.get::<_, i64>(8)?.max(0) as u64,
-                    output: row.get::<_, i64>(9)?.max(0) as u64,
-                    cache_read: row.get::<_, i64>(10)?.max(0) as u64,
-                    cache_write: row.get::<_, i64>(11)?.max(0) as u64,
-                    duration_ms,
-                    error: error.map(|e| intern(&e)),
-                    cost: row.get(14)?,
-                    retried: row.get::<_, i64>(15)? != 0,
-                    recovered: row.get::<_, i64>(16)? != 0,
-                },
-            ))
-        })?;
+        let mut local_intern: HashMap<String, Arc<str>> = HashMap::new();
+        let mut intern_local = |s: String| -> Arc<str> {
+            if let Some(hit) = local_intern.get(&s) {
+                return Arc::clone(hit);
+            }
+            let arc = intern(&s);
+            local_intern.insert(s, Arc::clone(&arc));
+            arc
+        };
+        let mut rows = stmt.query([min_since_ms])?;
         let mut out = Vec::new();
-        for item in rows.flatten() {
-            if !exclude_hot.is_empty() && exclude_hot.contains(Path::new(&item.0)) {
+        while let Some(row) = rows.next()? {
+            let file_path = row.get::<_, String>(0)?;
+            if !exclude_hot.is_empty() && exclude_hot.contains(Path::new(&file_path)) {
                 continue;
             }
-            out.push(item.1);
+            let agent = row.get::<_, String>(3)?;
+            let duration_ms = row.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u64);
+            let error = row.get::<_, Option<String>>(13)?;
+            out.push(LedgerRecord {
+                t: row.get(1)?,
+                asked: row.get(2)?,
+                agent: agent_static(&agent),
+                provider: intern_local(row.get::<_, String>(4)?),
+                model: intern_local(row.get::<_, String>(5)?),
+                session: intern_local(row.get::<_, String>(6)?),
+                cwd: intern_local(row.get::<_, String>(7)?),
+                input: row.get::<_, i64>(8)?.max(0) as u64,
+                output: row.get::<_, i64>(9)?.max(0) as u64,
+                cache_read: row.get::<_, i64>(10)?.max(0) as u64,
+                cache_write: row.get::<_, i64>(11)?.max(0) as u64,
+                duration_ms,
+                error: error.map(&mut intern_local),
+                cost: row.get(14)?,
+                retried: row.get::<_, i64>(15)? != 0,
+                recovered: row.get::<_, i64>(16)? != 0,
+            });
         }
-        let _ = self.connection.execute_batch("PRAGMA shrink_memory;");
         Ok(out)
     }
 
@@ -623,6 +677,7 @@ pub(crate) fn compact_and_spill_cold() {
     }
 
     if let Ok(mut guard) = ledger_cache().write() {
+        guard.cold_rollup = None;
         for item in spill_batch {
             let min_t = item.records.iter().map(|r| r.t).min();
             let max_t = item.records.iter().map(|r| r.t).max();

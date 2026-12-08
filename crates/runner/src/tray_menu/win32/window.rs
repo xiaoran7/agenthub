@@ -27,6 +27,7 @@ pub(crate) const WM_APP_TRAY_MENU_READY: u32 = WM_APP + 0x41;
 const SETTLE: Duration = Duration::from_millis(150);
 
 static REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
 static PENDING_MENU: Mutex<Option<(TrayUsagePeriod, Menu)>> = Mutex::new(None);
 
 pub(crate) fn colorref(c: (u8, u8, u8)) -> COLORREF {
@@ -91,11 +92,7 @@ pub fn shown_within(window: Duration) -> bool {
 }
 
 pub fn is_visible() -> bool {
-    STATE.with(|s| {
-        s.try_borrow()
-            .ok()
-            .is_some_and(|g| g.as_ref().is_some_and(|st| st.visible))
-    })
+    POPUP_VISIBLE.load(Ordering::Acquire)
 }
 
 fn dpi_at(pt: POINT, hwnd: HWND) -> u32 {
@@ -166,14 +163,25 @@ pub unsafe fn show(hinstance: HINSTANCE, mut menu: Menu, choice: fn(usize)) {
         let (tab, period) = STATE
             .with(|s| s.borrow().as_ref().map(|st| (st.tab, st.period)))
             .unwrap_or((TrayTab::Config, TrayUsagePeriod::Today));
+        let needs_async_load = menu.is_loading;
+        let refresh_host = menu.host.clone();
         if menu.period != period {
-            menu.usage_rows = build_usage_rows_for_period(period, menu.is_loading);
+            menu.usage_rows = if menu.is_loading {
+                build_usage_rows_from_digest(
+                    period,
+                    &crate::usage_ledger::LedgerDigest::default(),
+                    true,
+                )
+            } else {
+                build_usage_rows_for_period(period, false)
+            };
             menu.period = period;
         }
         let view = TrayView::Home;
-        let layout = CardLayout::compute(&menu, view, tab, period, dpi);
+        let layout = CardLayout::compute(&menu, view, tab, dpi);
         let placement = place_near_anchor(cursor, &layout);
 
+        POPUP_VISIBLE.store(true, Ordering::Release);
         STATE.with(|s| {
             let Ok(mut guard) = s.try_borrow_mut() else {
                 return;
@@ -217,6 +225,9 @@ pub unsafe fn show(hinstance: HINSTANCE, mut menu: Menu, choice: fn(usize)) {
         );
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(hwnd, TIMER_HOVER_WATCH, 50, None);
+        if needs_async_load {
+            request_async_refresh(hwnd, refresh_host, period);
+        }
     }
 }
 
@@ -365,7 +376,7 @@ pub(crate) unsafe fn apply_pending_refresh(hwnd: HWND) {
             st.view = TrayView::Home;
             st.focus = None;
         }
-        st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.period, st.dpi);
+        st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.dpi);
         st.last_refreshed_at = Instant::now();
         st.session = st.session.wrapping_add(1);
         Some(place_near_anchor(st.anchor, &st.layout))
@@ -376,6 +387,7 @@ pub(crate) unsafe fn apply_pending_refresh(hwnd: HWND) {
 }
 
 pub fn hide() {
+    POPUP_VISIBLE.store(false, Ordering::Release);
     let hwnd = STATE.with(|s| {
         s.try_borrow()
             .ok()

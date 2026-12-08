@@ -6,6 +6,7 @@ import android.os.PowerManager
 import com.agentplatform.mobile.AgentHubApplication
 import com.agentplatform.mobile.data.AppConfig
 import com.agentplatform.mobile.data.ExecutionState
+import com.agentplatform.mobile.data.ParsedRemotePayload
 import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.RemoteEvent
 import com.agentplatform.mobile.data.Snapshot
@@ -52,6 +53,7 @@ class SessionNotificationMonitor(private val context: Context) {
     private val primedQuestionRunners = HashSet<String>()
     private val recentDoneAtMs = HashMap<String, Long>()
     private val recentErrorAtMs = HashMap<String, Long>()
+    private val turnTracker = SessionTurnTrackingState()
     private var primedSnapshot = false
     private var sessionGeneration = 0L
 
@@ -69,8 +71,10 @@ class SessionNotificationMonitor(private val context: Context) {
                 primedQuestionRunners.clear()
                 recentDoneAtMs.clear()
                 recentErrorAtMs.clear()
+                turnTracker.clearAll()
                 primedSnapshot = false
             }
+            NotificationDedupRegistry.clear()
             AgentNotifications.clearSessionNotifications(context)
         }
     }
@@ -153,12 +157,19 @@ class SessionNotificationMonitor(private val context: Context) {
                 if (prev == ExecutionState.RUNNING &&
                     (curr == ExecutionState.IDLE || curr == ExecutionState.COMPLETED)
                 ) {
+                    if (turnTracker.hasActiveBgTools(session.key)) {
+                        lastStates[session.key] = ExecutionState.RUNNING
+                        continue
+                    }
                     if (!shouldNotifyRecentLocked(recentDoneAtMs, session.key, nowMs, DONE_COOLDOWN_MS)) {
                         continue
                     }
                     val title = session.binding.title.ifBlank { workspaceLabel(session.binding.workspacePath) }.ifBlank { "会话" }
                     val key = "done:${session.key}:${nowMs / DONE_COOLDOWN_MS}"
                     if (markSeenLocked(key)) {
+                        val preview = turnTracker.consumeReplyPreview(session.key, null)
+                        val bannerBody = formatCompletionNotificationBody(preview, "本轮任务已执行完成，点击查看结果。")
+                        val osBody = formatCompletionNotificationBody(preview, "本轮任务已执行完成，点击查看结果或直接回复。")
                         scheduleDispatchLocked(
                             pendingEffects = pendingEffects,
                             settings = settings,
@@ -167,7 +178,7 @@ class SessionNotificationMonitor(private val context: Context) {
                             kind = InAppAlertKind.REPLY,
                             alertId = key,
                             title = "$title 已完成",
-                            body = "本轮任务已执行完成，点击查看结果。",
+                            body = bannerBody,
                             postOs = {
                                 AgentNotifications.postReply(
                                     context = context,
@@ -175,7 +186,7 @@ class SessionNotificationMonitor(private val context: Context) {
                                     hubSessionId = session.binding.hubSessionId,
                                     hostGeneration = session.binding.hostGeneration,
                                     title = "$title 已完成",
-                                    body = "本轮任务已执行完成，点击查看结果或直接回复。",
+                                    body = osBody,
                                     allowQuickReply = session.binding.controlConnected,
                                 )
                             },
@@ -216,6 +227,60 @@ class SessionNotificationMonitor(private val context: Context) {
     }
 
     internal fun onRemoteEvent(event: RemoteEvent, sourceConfig: AppConfig) {
+        val parsed = event.parsed
+        if (parsed is ParsedRemotePayload.TokenUsage) {
+            return
+        }
+        if (parsed is ParsedRemotePayload.Delta) {
+            val hubId = parsed.eventHubSessionId.orEmpty()
+            if (hubId.isNotBlank()) {
+                synchronized(lock) {
+                    if (isCurrentConfig(sourceConfig)) {
+                        val sessionKey = "${event.runnerId}/$hubId"
+                        lastStates[sessionKey] = ExecutionState.RUNNING
+                        if (parsed.eventKind == "item/agentMessage/delta") {
+                            turnTracker.appendStreamingReply(sessionKey, event.cursor, parsed.delta)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if (parsed is ParsedRemotePayload.HistorySnapshot) {
+            val hubId = parsed.eventHubSessionId.orEmpty()
+            if (hubId.isNotBlank()) {
+                synchronized(lock) {
+                    if (isCurrentConfig(sourceConfig)) {
+                        val sessionKey = "${event.runnerId}/$hubId"
+                        if (turnTracker.trackSnapshotBgTasks(sessionKey, parsed.items)) {
+                            lastStates[sessionKey] = ExecutionState.RUNNING
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if (parsed is ParsedRemotePayload.ItemLifecycle) {
+            val hubId = parsed.eventHubSessionId.orEmpty()
+            if (hubId.isNotBlank()) {
+                synchronized(lock) {
+                    if (isCurrentConfig(sourceConfig)) {
+                        val sessionKey = "${event.runnerId}/$hubId"
+                        parsed.binding?.let { b ->
+                            val label = b.title.ifBlank { workspaceLabel(b.workspacePath) }.trim()
+                            if (label.isNotEmpty()) sessionTitles[sessionKey] = label
+                            if (b.executionState == ExecutionState.RUNNING) {
+                                lastStates[sessionKey] = ExecutionState.RUNNING
+                            }
+                        }
+                        if (turnTracker.trackLifecycleItem(sessionKey, parsed)) {
+                            lastStates[sessionKey] = ExecutionState.RUNNING
+                        }
+                    }
+                }
+            }
+            return
+        }
         val settings = prefsStore.load()
         val pendingEffects = mutableListOf<() -> Unit>()
         val nowMs = System.currentTimeMillis()
@@ -273,8 +338,30 @@ class SessionNotificationMonitor(private val context: Context) {
             } else if (event.payloadType == "receipt") {
                 val receipt = event.receipt ?: return
                 val result = receipt.optJSONObject("result") ?: return
-                if (receipt.optStringOrEmpty("status") == "accepted" && result.optBoolean("response_sent")) {
-                    resolveApprovalLocked(pendingEffects, result.optStringOrEmpty("approval_id"))
+                if (receipt.optStringOrEmpty("status") == "accepted") {
+                    if (result.optBoolean("response_sent")) {
+                        resolveApprovalLocked(pendingEffects, result.optStringOrEmpty("approval_id"))
+                        val qId = result.optStringOrEmpty("question_id")
+                        if (qId.isNotBlank()) pendingEffects.add { AgentNotifications.cancelQuestion(context, qId) }
+                    }
+                    result.optJSONObject("binding")?.let { binding ->
+                        val hubId = binding.optStringOrEmpty("hub_session_id")
+                            .ifBlank { receipt.optStringOrEmpty("hub_session_id") }
+                        if (hubId.isNotBlank()) {
+                            updateTitleFromBindingLocked("${event.runnerId}/$hubId", binding)
+                            val nextState = ExecutionState.fromWire(binding.optStringOrEmpty("execution_state"))
+                            recordStateTransitionLocked(
+                                pendingEffects = pendingEffects,
+                                settings = settings,
+                                runnerId = event.runnerId,
+                                hubSessionId = hubId,
+                                hostGeneration = binding.optStringOrEmpty("host_generation"),
+                                controlConnected = binding.optBoolean("control_connected", false),
+                                nextState = nextState,
+                                nowMs = nowMs,
+                            )
+                        }
+                    }
                 }
             } else {
                 val ev = event.event ?: return
@@ -300,7 +387,7 @@ class SessionNotificationMonitor(private val context: Context) {
                         val qId = q.optStringOrEmpty("question_id").ifBlank { ev.optStringOrEmpty("question_id") }
                         if (qId.isBlank() || !markSeenLocked("q:$qId")) return
                         val title = q.optNullableString("header") ?: "Agent 等待你的回答"
-                        val body = q.optNullableString("prompt") ?: "请打开会话回答 Agent 的问题"
+                        val body = sanitizeNotificationText(q.optNullableString("prompt") ?: "请打开会话回答 Agent 的问题")
                         scheduleDispatchLocked(
                             pendingEffects = pendingEffects,
                             settings = settings,
@@ -330,7 +417,25 @@ class SessionNotificationMonitor(private val context: Context) {
                             pendingEffects.add { AgentNotifications.cancelQuestion(context, qId) }
                         }
                     }
+                    "session_bound" -> {
+                        ev.optJSONObject("binding")?.let { binding ->
+                            updateTitleFromBindingLocked(sessionKey, binding)
+                            val nextState = ExecutionState.fromWire(binding.optStringOrEmpty("execution_state"))
+                            recordStateTransitionLocked(
+                                pendingEffects = pendingEffects,
+                                settings = settings,
+                                runnerId = event.runnerId,
+                                hubSessionId = hubId,
+                                hostGeneration = hostGen.ifBlank { binding.optStringOrEmpty("host_generation") },
+                                controlConnected = controlConnected,
+                                nextState = nextState,
+                                nowMs = nowMs,
+                            )
+                        }
+                    }
                     "turn/started" -> {
+                        ev.optJSONObject("binding")?.let { updateTitleFromBindingLocked(sessionKey, it) }
+                        turnTracker.onTurnStarted(sessionKey)
                         lastStates[sessionKey] = ExecutionState.RUNNING
                     }
                     "thread/status/changed" -> {
@@ -393,13 +498,21 @@ class SessionNotificationMonitor(private val context: Context) {
                                 },
                             )
                         } else {
+                            if (turnTracker.hasActiveBgTools(sessionKey)) {
+                                lastStates[sessionKey] = ExecutionState.RUNNING
+                                return
+                            }
                             if (!shouldNotifyRecentLocked(recentDoneAtMs, sessionKey, nowMs, DONE_COOLDOWN_MS)) {
                                 return
                             }
                             val key = "turn_done:$sessionKey:${turnId.ifBlank { event.cursor.toString() }}"
                             if (!markSeenLocked(key)) return
+                            ev.optJSONObject("binding")?.let { updateTitleFromBindingLocked(sessionKey, it) }
                             val sessionLabel = sessionTitles[sessionKey]?.takeIf { it.isNotBlank() }
                             val doneTitle = if (sessionLabel != null) "$sessionLabel 已完成" else "Agent 回复已完成"
+                            val preview = turnTracker.consumeReplyPreview(sessionKey, turn?.optNullableString("output"))
+                            val bannerBody = formatCompletionNotificationBody(preview, "本轮任务已结束，点击查看完整输出。")
+                            val osBody = formatCompletionNotificationBody(preview, "本轮任务已结束，点击查看完整输出或快速回复。")
                             scheduleDispatchLocked(
                                 pendingEffects = pendingEffects,
                                 settings = settings,
@@ -408,7 +521,7 @@ class SessionNotificationMonitor(private val context: Context) {
                                 kind = InAppAlertKind.REPLY,
                                 alertId = key,
                                 title = doneTitle,
-                                body = "本轮任务已结束，点击查看完整输出。",
+                                body = bannerBody,
                                 postOs = {
                                     AgentNotifications.postReply(
                                         context = context,
@@ -416,7 +529,7 @@ class SessionNotificationMonitor(private val context: Context) {
                                         hubSessionId = hubId,
                                         hostGeneration = hostGen,
                                         title = doneTitle,
-                                        body = "本轮任务已结束，点击查看完整输出或快速回复。",
+                                        body = osBody,
                                         allowQuickReply = controlConnected,
                                     )
                                 },
@@ -435,7 +548,7 @@ class SessionNotificationMonitor(private val context: Context) {
                         }
                         val key = "ev_err:$sessionKey:${event.cursor}"
                         if (!markSeenLocked(key)) return
-                        val msg = extractErrorMessage(params) ?: "执行过程中出现错误"
+                        val msg = sanitizeNotificationText(extractErrorMessage(params) ?: "执行过程中出现错误")
                         scheduleDispatchLocked(
                             pendingEffects = pendingEffects,
                             settings = settings,
@@ -479,7 +592,7 @@ class SessionNotificationMonitor(private val context: Context) {
             approval.approvalId.isBlank() || !markSeenLocked("appr:${approval.approvalId}")
         ) return
         val title = approval.toolName?.takeIf { it.isNotBlank() }?.let { "等待授权 · $it" } ?: "等待授权放行"
-        val body = approval.summary
+        val body = sanitizeNotificationText(approval.summary)
         scheduleDispatchLocked(
             pendingEffects = effects,
             settings = settings,
@@ -525,10 +638,17 @@ class SessionNotificationMonitor(private val context: Context) {
         if (prev == ExecutionState.RUNNING &&
             (nextState == ExecutionState.IDLE || nextState == ExecutionState.COMPLETED)
         ) {
+            if (turnTracker.hasActiveBgTools(sessionKey)) {
+                lastStates[sessionKey] = ExecutionState.RUNNING
+                return
+            }
             if (!shouldNotifyRecentLocked(recentDoneAtMs, sessionKey, nowMs, DONE_COOLDOWN_MS)) return
             val key = "done:$sessionKey:${nowMs / DONE_COOLDOWN_MS}"
             if (!markSeenLocked(key)) return
             val title = "$label 已完成"
+            val preview = turnTracker.consumeReplyPreview(sessionKey, null)
+            val bannerBody = formatCompletionNotificationBody(preview, "本轮任务已执行完成，点击查看结果。")
+            val osBody = formatCompletionNotificationBody(preview, "本轮任务已执行完成，点击查看结果或直接回复。")
             scheduleDispatchLocked(
                 pendingEffects = pendingEffects,
                 settings = settings,
@@ -537,7 +657,7 @@ class SessionNotificationMonitor(private val context: Context) {
                 kind = InAppAlertKind.REPLY,
                 alertId = key,
                 title = title,
-                body = "本轮任务已执行完成，点击查看结果。",
+                body = bannerBody,
                 postOs = {
                     AgentNotifications.postReply(
                         context = context,
@@ -545,7 +665,7 @@ class SessionNotificationMonitor(private val context: Context) {
                         hubSessionId = hubSessionId,
                         hostGeneration = hostGeneration,
                         title = title,
-                        body = "本轮任务已执行完成，点击查看结果或直接回复。",
+                        body = osBody,
                         allowQuickReply = controlConnected,
                     )
                 },
@@ -574,6 +694,14 @@ class SessionNotificationMonitor(private val context: Context) {
                 },
             )
         }
+    }
+
+    private fun updateTitleFromBindingLocked(sessionKey: String, binding: JSONObject) {
+        val title =
+            binding.optStringOrEmpty("title")
+                .ifBlank { workspaceLabel(binding.optStringOrEmpty("workspace_path")) }
+                .trim()
+        if (title.isNotEmpty()) sessionTitles[sessionKey] = title
     }
 
     private fun resolveApprovalLocked(effects: MutableList<() -> Unit>, id: String) {
@@ -632,7 +760,8 @@ class SessionNotificationMonitor(private val context: Context) {
         return true
     }
 
-    private fun markSeenLocked(id: String): Boolean = rememberLocked(seenIds, id)
+    private fun markSeenLocked(id: String): Boolean =
+        rememberLocked(seenIds, id) && NotificationDedupRegistry.markIfNew(id)
 
     private fun rememberLocked(ids: LinkedHashSet<String>, id: String): Boolean {
         if (!ids.add(id)) return false
@@ -648,44 +777,19 @@ class SessionNotificationMonitor(private val context: Context) {
         private const val DONE_COOLDOWN_MS = 8_000L
         private const val ERROR_COOLDOWN_MS = 10_000L
 
-        internal fun extractThreadStatusState(ev: JSONObject?): ExecutionState {
-            if (ev == null) return ExecutionState.UNKNOWN
-            val bindingState = ev.optJSONObject("binding")?.optStringOrEmpty("execution_state").orEmpty()
-            if (bindingState.isNotBlank()) return ExecutionState.fromWire(bindingState)
-            val params = ev.optJSONObject("raw")?.optJSONObject("params")
-            val rawStatus =
-                params?.optJSONObject("status")?.optStringOrEmpty("type").orEmpty()
-                    .ifBlank { params?.optStringOrEmpty("status").orEmpty() }
-                    .lowercase()
-            return when (rawStatus) {
-                "active", "running", "in_progress", "inprogress" -> ExecutionState.RUNNING
-                "idle", "ready" -> ExecutionState.IDLE
-                "completed", "done" -> ExecutionState.COMPLETED
-                "failed", "error", "systemerror" -> ExecutionState.ERROR
-                else -> ExecutionState.fromWire(rawStatus)
-            }
-        }
+        internal fun extractThreadStatusState(ev: JSONObject?): ExecutionState =
+            extractThreadStatusStateFromEvent(ev)
 
-        internal fun extractTurnStatus(turn: JSONObject?): String {
-            if (turn == null) return ""
-            val objStatus = turn.optJSONObject("status")?.optStringOrEmpty("type").orEmpty()
-            if (objStatus.isNotBlank()) return objStatus.lowercase()
-            return turn.optStringOrEmpty("status").lowercase()
-        }
+        internal fun extractTurnStatus(turn: JSONObject?): String =
+            extractTurnStatusFromObj(turn)
 
-        internal fun extractTurnErrorMessage(turn: JSONObject?): String? {
-            if (turn == null) return null
-            return extractErrorMessage(turn)
-        }
+        internal fun extractTurnErrorMessage(turn: JSONObject?): String? =
+            extractErrorMessageFromObj(turn)
 
-        internal fun extractErrorMessage(container: JSONObject?): String? {
-            if (container == null) return null
-            val obj = container.optJSONObject("error")
-            if (obj != null) {
-                return obj.optNullableString("message") ?: obj.optNullableString("code")
-            }
-            val raw = container.opt("error")
-            return if (raw is String && raw.isNotBlank()) raw.trim() else null
-        }
+        internal fun extractErrorMessage(container: JSONObject?): String? =
+            extractErrorMessageFromObj(container)
+
+        internal fun sanitizeNotificationText(raw: String): String =
+            sanitizeNotificationTextValue(raw)
     }
 }

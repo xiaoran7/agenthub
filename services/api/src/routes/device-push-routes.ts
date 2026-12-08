@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import {
   ContractError,
   activityStatuses,
@@ -28,7 +26,6 @@ import {
   parsePushSubscriptionPayload,
 } from "../security-guards.js";
 import {
-  GatewayStoreError,
   bindingCodeDigest,
   type AuthFilters,
   type SessionFilters,
@@ -39,7 +36,6 @@ const DEFAULT_SESSION_EVENT_LIMIT = 100;
 const MAX_SESSION_EVENT_LIMIT = 500;
 const MAX_PUSH_SUBSCRIPTIONS_PER_OWNER = 16;
 const DEVICE_ID_PATTERN = /^dev_[0-9a-f]{32}$/;
-const MAX_DEVICE_CLOCK_SKEW_MS = 5 * 60_000;
 
 export function registerDevicePushRoutes(ctx: GatewayRouteContext): void {
   const {
@@ -176,6 +172,10 @@ export function registerDevicePushRoutes(ctx: GatewayRouteContext): void {
         registration.device_name,
       );
     }
+    getRemoteHooks()?.invalidateDevices?.(
+      result.device.owner_id,
+      result.device.device_id,
+    );
     return reply.status(result.created ? 201 : 200).send({
       device_id: result.device.device_id,
       owner_id: result.device.owner_id,

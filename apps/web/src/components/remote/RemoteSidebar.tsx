@@ -6,6 +6,7 @@ import type {
   AttentionEntry,
   ProviderKind,
   TreeSessionItem,
+  WorkingSessionEntry,
 } from "../../lib/session-tree";
 import { AttentionQueue } from "../AttentionQueue";
 import { SettingsIcon } from "../remote-console-constants";
@@ -39,9 +40,11 @@ export interface RemoteSidebarProps {
   sessionSearchQuery: string;
   setSessionSearchQuery: (q: string) => void;
   attention: AttentionEntry[];
+  workingSessions: WorkingSessionEntry[];
   pendingApprovalsBySessionKey: Map<string, RemotePendingApproval[]>;
   submittingApproval: { id: string; action: "approve" | "decline" } | null;
   onOpenAttention: (entry: AttentionEntry) => void;
+  onOpenWorking: (entry: WorkingSessionEntry) => void;
   onResolveAttentionApproval: (
     entry: AttentionEntry,
     approval: RemotePendingApproval,
@@ -110,9 +113,11 @@ export function RemoteSidebar({
   sessionSearchQuery,
   setSessionSearchQuery,
   attention,
+  workingSessions,
   pendingApprovalsBySessionKey,
   submittingApproval,
   onOpenAttention,
+  onOpenWorking,
   onResolveAttentionApproval,
   deviceList,
   activeRunnerId,
@@ -211,10 +216,13 @@ export function RemoteSidebar({
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                data-icon="search"
                 aria-hidden="true"
               >
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                <g className="ah-p ah-search-lens">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </g>
               </svg>
             </button>
 
@@ -234,10 +242,13 @@ export function RemoteSidebar({
                 strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                data-icon="plus"
                 aria-hidden="true"
               >
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+                <g className="ah-p ah-plus-mark">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </g>
               </svg>
             </button>
 
@@ -281,11 +292,18 @@ export function RemoteSidebar({
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
+                  data-icon="sidebar-collapse"
                   aria-hidden="true"
                 >
                   <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                  <line x1="9" y1="3" x2="9" y2="21" />
-                  <path d="M15 9l-3 3 3 3" />
+                  <line
+                    className="ah-p ah-sb-rail"
+                    x1="9"
+                    y1="3"
+                    x2="9"
+                    y2="21"
+                  />
+                  <path className="ah-p ah-sb-chev" d="M15 9l-3 3 3 3" />
                 </svg>
               </button>
             )}
@@ -345,9 +363,11 @@ export function RemoteSidebar({
 
         <AttentionQueue
           entries={attention}
+          workingSessions={workingSessions}
           approvalsBySession={pendingApprovalsBySessionKey}
           submitting={submittingApproval}
           onOpen={onOpenAttention}
+          onOpenWorking={onOpenWorking}
           onResolve={onResolveAttentionApproval}
         />
 

@@ -6,7 +6,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -141,46 +146,64 @@ internal fun LaunchFloatingComposer(
                         )
                     }
                 }
-                LazyRow(
+                Box(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    item(key = "chip_ws") {
-                        LaunchDockChip(
-                            label = "目录",
-                            value =
-                                workspace.ifBlank { "选择" }.let {
-                                    if (workspace.isBlank()) it else workspaceLabel(it)
-                                },
-                            highlighted = workspace.isBlank(),
-                            onClick = onOpenWorkspace,
-                        )
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(end = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item(key = "chip_ws") {
+                            LaunchDockChip(
+                                label = "目录",
+                                value =
+                                    workspace.ifBlank { "选择" }.let {
+                                        if (workspace.isBlank()) it else workspaceLabel(it)
+                                    },
+                                highlighted = workspace.isBlank(),
+                                onClick = onOpenWorkspace,
+                            )
+                        }
+                        item(key = "chip_model") {
+                            LaunchDockChip(
+                                label = "模型",
+                                value = modelDisplay,
+                                highlighted = modelSelected,
+                                onClick = onOpenModel,
+                            )
+                        }
+                        item(key = "chip_effort") {
+                            LaunchDockChip(
+                                label = "思考",
+                                value = effort.label,
+                                highlighted = effort != EffortLevel.DEFAULT,
+                                onClick = onOpenEffort,
+                            )
+                        }
+                        item(key = "chip_perm") {
+                            LaunchDockChip(
+                                label = "权限",
+                                value = permissionMode.label,
+                                highlighted = permissionMode != PermissionMode.DEFAULT,
+                                onClick = onOpenPermission,
+                            )
+                        }
                     }
-                    item(key = "chip_model") {
-                        LaunchDockChip(
-                            label = "模型",
-                            value = modelDisplay,
-                            highlighted = modelSelected,
-                            onClick = onOpenModel,
-                        )
-                    }
-                    item(key = "chip_effort") {
-                        LaunchDockChip(
-                            label = "思考",
-                            value = effort.label,
-                            highlighted = effort != EffortLevel.DEFAULT,
-                            onClick = onOpenEffort,
-                        )
-                    }
-                    item(key = "chip_perm") {
-                        LaunchDockChip(
-                            label = "权限",
-                            value = permissionMode.label,
-                            highlighted = permissionMode != PermissionMode.DEFAULT,
-                            onClick = onOpenPermission,
-                        )
-                    }
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(16.dp)
+                                .height(34.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color.Transparent, OrcaColors.bgPanel),
+                                    ),
+                                ),
+                    )
                 }
                 Box(
                     modifier =

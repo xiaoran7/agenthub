@@ -1,5 +1,187 @@
 use super::*;
 
+#[derive(Debug, Clone)]
+pub(crate) struct CodexBgProcess {
+    pub(crate) session_id_digits: String,
+    pub(crate) item_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) item_snapshot: Value,
+}
+
+pub(crate) fn normalize_codex_live_bg_events(
+    bg_map: &mut HashMap<String, Vec<CodexBgProcess>>,
+    active_turns: &HashMap<String, String>,
+    batch: &mut Vec<Value>,
+) {
+    let mut extras: Vec<Value> = Vec::new();
+    for msg in batch.iter_mut() {
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let tid = msg
+            .pointer("/params/threadId")
+            .or_else(|| msg.pointer("/params/thread/id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some(tid) = tid else {
+            continue;
+        };
+        match method {
+            "thread/closed" => {
+                bg_map.remove(&tid);
+            }
+            "turn/completed" => {
+                let turn_status = msg
+                    .pointer("/params/turn/status")
+                    .and_then(|v| v.as_str().or_else(|| v.get("type").and_then(Value::as_str)))
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(
+                    turn_status.as_str(),
+                    "interrupted" | "cancelled" | "canceled"
+                ) {
+                    if let Some(list) = bg_map.remove(&tid) {
+                        for bg in list {
+                            let mut closed_item = bg.item_snapshot;
+                            closed_item["status"] = json!("failed");
+                            closed_item["background"] = json!(false);
+                            if let Some(obj) = closed_item.as_object_mut() {
+                                obj.remove("aggregatedOutput");
+                                obj.insert("output".into(), json!("任务已中断"));
+                            }
+                            extras.push(json!({
+                                "method": "item/completed",
+                                "params": {
+                                    "threadId": &tid,
+                                    "turnId": bg.turn_id,
+                                    "itemId": bg.item_id,
+                                    "item": closed_item
+                                }
+                            }));
+                        }
+                    }
+                } else if turn_status != "failed"
+                    && turn_status != "error"
+                    && bg_map.get(&tid).is_some_and(|v| !v.is_empty())
+                {
+                    extras.push(json!({
+                        "method": "thread/status/changed",
+                        "params": { "threadId": tid, "status": { "type": "active" } }
+                    }));
+                }
+            }
+            "item/completed" => {
+                let fallback_item_id = msg
+                    .pointer("/params/itemId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let turn_id = msg
+                    .pointer("/params/turnId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let Some(item) = msg.pointer_mut("/params/item") else {
+                    continue;
+                };
+                let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if !matches!(
+                    item_type,
+                    "commandExecution" | "toolCall" | "functionCall" | "customToolCall"
+                ) {
+                    continue;
+                }
+                let output = item
+                    .get("aggregatedOutput")
+                    .or_else(|| item.get("output"))
+                    .and_then(crate::remote_journal::projection::extract_text_from_value)
+                    .unwrap_or_default();
+                let failed = item.get("status").and_then(Value::as_str) == Some("failed");
+                if !failed
+                    && output.contains("Process running with session ID ")
+                    && !output.contains("Process exited with code ")
+                    && let Some(digits) =
+                        crate::conversation::codex::extract_codex_bg_session_id(&output)
+                {
+                    if matches!(item_type, "functionCall" | "customToolCall") {
+                        item["type"] = json!("toolCall");
+                    }
+                    item["status"] = json!("running");
+                    item["background"] = json!(true);
+                    let item_id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or(fallback_item_id);
+                    let snapshot = item.clone();
+                    msg["method"] = json!("item/started");
+                    if !item_id.is_empty() {
+                        let list = bg_map.entry(tid).or_default();
+                        if !list.iter().any(|p| p.item_id == item_id) {
+                            list.push(CodexBgProcess {
+                                session_id_digits: digits,
+                                item_id,
+                                turn_id,
+                                item_snapshot: snapshot,
+                            });
+                        }
+                    }
+                } else if output.contains("Process exited with code ") {
+                    let hint = item
+                        .get("command")
+                        .or_else(|| item.get("input"))
+                        .or_else(|| item.get("arguments"))
+                        .map(|v| {
+                            v.as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| v.to_string())
+                        })
+                        .unwrap_or_default();
+                    let digits = crate::conversation::codex::extract_codex_bg_session_id(&hint)
+                        .or_else(|| {
+                            crate::conversation::codex::extract_codex_bg_session_id(&output)
+                        });
+                    if let Some(digits) = digits
+                        && let Some(list) = bg_map.get_mut(&tid)
+                        && let Some(pos) = list.iter().position(|p| p.session_id_digits == digits)
+                    {
+                        let bg = list.remove(pos);
+                        let empty_now = list.is_empty();
+                        if empty_now {
+                            bg_map.remove(&tid);
+                        }
+                        let exit_failed = failed || !output.contains("Process exited with code 0");
+                        let mut closed_item = bg.item_snapshot;
+                        closed_item["status"] =
+                            json!(if exit_failed { "failed" } else { "completed" });
+                        closed_item["background"] = json!(false);
+                        if let Some(obj) = closed_item.as_object_mut() {
+                            obj.remove("aggregatedOutput");
+                            obj.insert("output".into(), json!(output));
+                        }
+                        extras.push(json!({
+                            "method": "item/completed",
+                            "params": {
+                                "threadId": &tid,
+                                "turnId": bg.turn_id,
+                                "itemId": bg.item_id,
+                                "item": closed_item
+                            }
+                        }));
+                        if empty_now && !active_turns.contains_key(&tid) {
+                            extras.push(json!({
+                                "method": "thread/status/changed",
+                                "params": { "threadId": &tid, "status": { "type": "idle" } }
+                            }));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    batch.extend(extras);
+}
+
 impl MultiProviderTransport {
     pub(crate) fn drain_codex_messages(
         &mut self,
@@ -8,9 +190,9 @@ impl MultiProviderTransport {
         let Some(codex) = self.codex.as_mut() else {
             return Ok(());
         };
-        let first = messages.len();
-        let result = codex.drain_messages_into(messages);
-        for msg in &messages[first..] {
+        let mut batch = Vec::new();
+        let result = codex.drain_messages_into(&mut batch);
+        for msg in &batch {
             let method = msg.get("method").and_then(Value::as_str);
             let thread_id = msg
                 .pointer("/params/threadId")
@@ -56,6 +238,12 @@ impl MultiProviderTransport {
                 _ => {}
             }
         }
+        normalize_codex_live_bg_events(
+            &mut self.codex_bg_processes,
+            &self.codex_active_turns,
+            &mut batch,
+        );
+        messages.extend(batch);
         result
     }
 
@@ -152,7 +340,24 @@ impl MultiProviderTransport {
             }
         }
         for (sid, err_msg) in dead_acp_sessions {
-            self.acp_servers.remove(&sid);
+            let mut had_acp_bg = false;
+            if let Some(mut dead_server) = self.acp_servers.remove(&sid) {
+                let raw_sid = sid.strip_prefix("acp_").unwrap_or(&sid);
+                had_acp_bg = dead_server
+                    .active_tools
+                    .values()
+                    .any(|t| (t.session_id == raw_sid || t.session_id == sid) && t.background);
+                for mut evt in crate::collectors::acp_app_server::flush_acp_session_tools(
+                    &mut dead_server.active_tools,
+                    raw_sid,
+                    true,
+                ) {
+                    if let Some(params) = evt.get_mut("params") {
+                        params["threadId"] = json!(&sid);
+                    }
+                    messages.push(evt);
+                }
+            }
             self.acp_session_plugins.remove(&sid);
             let orphaned_reqs: Vec<String> = self
                 .acp_pending_requests
@@ -190,6 +395,11 @@ impl MultiProviderTransport {
                             "error": err_msg
                         }
                     }
+                }));
+            } else if had_acp_bg {
+                messages.push(json!({
+                    "method": "thread/status/changed",
+                    "params": { "threadId": sid, "status": { "type": "idle" } }
                 }));
             }
         }

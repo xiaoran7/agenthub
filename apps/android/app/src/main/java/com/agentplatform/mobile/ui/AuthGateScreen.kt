@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.data.AppConfig
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun AuthGate(controller: AppController) {
@@ -105,6 +107,12 @@ internal fun AuthGate(controller: AppController) {
             }
 
             if (ui.restoringSession) {
+                var slowRestore by remember { mutableStateOf(false) }
+                LaunchedEffect(ui.restoringSession) {
+                    slowRestore = false
+                    delay(3_500L)
+                    slowRestore = true
+                }
                 OrcaCard {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(OrcaSpace.xl),
@@ -117,7 +125,7 @@ internal fun AuthGate(controller: AppController) {
                             color = OrcaColors.accentBlue,
                         )
                         Text(
-                            text = "正在恢复登录状态…",
+                            text = if (slowRestore) "连接较慢，正在重试恢复登录…" else "正在恢复登录状态…",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -130,6 +138,11 @@ internal fun AuthGate(controller: AppController) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (slowRestore) {
+                            OrcaTextAction(label = "重新连接") {
+                                controller.signInWithSavedCredential()
+                            }
                         }
                         OrcaTextAction(label = "切换账号或重新输入") {
                             controller.logout()
@@ -303,53 +316,3 @@ internal fun GatewayField(
     )
 }
 
-@Composable
-internal fun ScreenHeader(
-    title: String,
-    subtitle: String,
-    statusColor: Color,
-    onBack: (() -> Unit)? = null,
-    actions: @Composable () -> Unit = {},
-) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = OrcaSpace.sm, vertical = OrcaSpace.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) {
-            OrcaIconButton(onClick = onBack) {
-                OrcaBackChevron(MaterialTheme.colorScheme.onSurface)
-            }
-        } else {
-            Spacer(Modifier.width(OrcaSpace.sm))
-        }
-        Column(
-            modifier = Modifier.weight(1f).padding(start = OrcaSpace.xs),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-            ) {
-                OrcaStatusDot(statusColor, 5.dp)
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        actions()
-    }
-}

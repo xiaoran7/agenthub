@@ -96,6 +96,24 @@ impl<K: Eq + Hash, V> BoundedLruCache<K, V> {
         }
     }
 
+    pub(crate) fn clear_and_shrink(&mut self) {
+        self.map = HashMap::new();
+    }
+
+    pub(crate) fn purge_expired(&mut self) {
+        let Some(ttl) = self.ttl else {
+            return;
+        };
+        let now = Instant::now();
+        self.map
+            .retain(|_, entry| now.saturating_duration_since(entry.inserted_at) < ttl);
+        if self.map.is_empty() {
+            self.map = HashMap::new();
+        } else if self.map.capacity() > self.map.len().saturating_mul(4).max(16) {
+            self.map.shrink_to_fit();
+        }
+    }
+
     pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
@@ -109,6 +127,18 @@ impl<K: Eq + Hash, V> BoundedLruCache<K, V> {
         F: FnMut(&K) -> bool,
     {
         self.map.retain(|k, _| keep(k));
+    }
+
+    pub(crate) fn retain_entries<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&K, &V) -> bool,
+    {
+        self.map.retain(|k, entry| keep(k, &entry.value));
+        if self.map.is_empty() {
+            self.map = HashMap::new();
+        } else if self.map.capacity() > self.map.len().saturating_mul(4).max(16) {
+            self.map.shrink_to_fit();
+        }
     }
 
     pub(crate) fn insert(&mut self, key: K, value: V) {

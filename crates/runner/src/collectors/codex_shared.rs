@@ -380,6 +380,7 @@ fn read_ws_protocol(
                         if sender.send(ProtocolRead::Message(msg)).is_err() {
                             return;
                         }
+                        crate::remote_host::wake::notify();
                     }
                     Err(err) => {
                         let _ = sender.send(ProtocolRead::InvalidJson(err));
@@ -397,6 +398,7 @@ fn read_ws_protocol(
                         if sender.send(ProtocolRead::Message(msg)).is_err() {
                             return;
                         }
+                        crate::remote_host::wake::notify();
                     }
                     Err(err) => {
                         let _ = sender.send(ProtocolRead::InvalidJson(err));

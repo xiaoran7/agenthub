@@ -1,5 +1,27 @@
 use super::*;
 
+/// Builds a non-blocking tray card for immediate UI presentation: uses live
+/// data directly when both caches are already warm, or returns a lightweight
+/// loading placeholder so the Win32 UI thread never stalls on cold disk walks.
+pub fn build_instant_menu(host: String) -> Menu {
+    if crate::usage_ledger::is_ledger_warm() && crate::claude_gateway::is_route_summaries_warm() {
+        return build_live_menu(host);
+    }
+    let dark = crate::tray::is_dark_theme();
+    let period = TrayUsagePeriod::Today;
+    let usage_rows =
+        build_usage_rows_from_digest(period, &crate::usage_ledger::LedgerDigest::default(), true);
+    Menu {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        host,
+        dark,
+        is_loading: true,
+        period,
+        agents: Vec::new(),
+        usage_rows,
+    }
+}
+
 /// Builds live tray card data for the default `Today` usage period.
 pub fn build_live_menu(host: String) -> Menu {
     build_live_menu_for_period(host, TrayUsagePeriod::Today)
@@ -8,8 +30,6 @@ pub fn build_live_menu(host: String) -> Menu {
 /// Builds live tray card data from local route discovery, cached usage ledger for `period`, and theme.
 pub fn build_live_menu_for_period(host: String, period: TrayUsagePeriod) -> Menu {
     let dark = crate::tray::is_dark_theme();
-    let is_warm =
-        crate::usage_ledger::is_ledger_warm() && crate::claude_gateway::is_route_summaries_warm();
     let summaries = crate::claude_gateway::discover_all_client_route_summaries();
     let mut agents = Vec::with_capacity(summaries.len());
     for s in &summaries {
@@ -45,7 +65,8 @@ pub fn build_live_menu_for_period(host: String, period: TrayUsagePeriod) -> Menu
         });
     }
 
-    let is_loading = !is_warm;
+    // Both discovery and usage digest have now been materialized synchronously.
+    let is_loading = false;
 
     let usage_rows = build_usage_rows_for_period(period, is_loading);
 

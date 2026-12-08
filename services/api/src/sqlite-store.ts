@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ActivityStatus,
@@ -54,6 +54,7 @@ export class SqliteGatewayStore implements GatewayStore {
   private db: DatabaseSync;
   private now: () => Date;
   private closed = false;
+  private getDeviceStmt: StatementSync | undefined;
   private auditRecorder:
     | (Pick<AccountStore, "recordAuditEvent"> &
         Partial<Pick<AccountStore, "accountView">>)
@@ -117,9 +118,10 @@ export class SqliteGatewayStore implements GatewayStore {
   private getRegisteredDeviceSync(
     deviceId: string,
   ): RegisteredDevice | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM registered_devices WHERE device_id = ?")
-      .get(deviceId) as
+    this.getDeviceStmt ??= this.db.prepare(
+      "SELECT * FROM registered_devices WHERE device_id = ?",
+    );
+    const row = this.getDeviceStmt.get(deviceId) as
       | {
           device_id: string;
           public_key: string;

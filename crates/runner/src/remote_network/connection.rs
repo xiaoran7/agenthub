@@ -172,11 +172,41 @@ pub(crate) fn set_timeouts(socket: &mut Socket, read: Duration) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn underlying_tcp(socket: &Socket) -> Option<&TcpStream> {
+    match socket.get_ref() {
+        MaybeTlsStream::Plain(stream) => Some(stream),
+        MaybeTlsStream::Rustls(stream) => Some(&stream.sock),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_nonblocking(socket: &mut Socket, nonblocking: bool) -> Result<()> {
+    let stream = match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => stream,
+        MaybeTlsStream::Rustls(stream) => &mut stream.sock,
+        _ => bail!("unsupported_remote_tls"),
+    };
+    stream.set_nonblocking(nonblocking)?;
+    Ok(())
+}
+
 pub(crate) fn send(socket: &mut Socket, value: Value) -> Result<usize> {
     let text = value.to_string();
     let len = text.len();
     socket.send(Message::Text(text.into()))?;
     Ok(len)
+}
+
+pub(crate) fn queue_write(socket: &mut Socket, value: Value) -> Result<usize> {
+    let text = value.to_string();
+    let len = text.len();
+    socket.write(Message::Text(text.into()))?;
+    Ok(len)
+}
+
+pub(crate) fn flush_socket(socket: &mut Socket) -> Result<()> {
+    socket.flush()?;
+    Ok(())
 }
 
 /// Enables OS-level TCP keepalive probes (20s idle, 5s interval) so half-open

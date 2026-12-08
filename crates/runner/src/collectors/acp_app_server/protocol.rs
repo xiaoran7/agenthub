@@ -81,6 +81,25 @@ pub fn normalize_acp_message_with_tools(
     active_turns: &mut HashMap<String, String>,
     active_tools: &mut HashMap<String, AcpPendingTool>,
 ) -> Vec<Value> {
+    let mut scratch_segments = HashMap::new();
+    normalize_acp_message_full(
+        msg,
+        pending_prompts,
+        pending_permissions,
+        active_turns,
+        active_tools,
+        &mut scratch_segments,
+    )
+}
+
+pub fn normalize_acp_message_full(
+    msg: Value,
+    pending_prompts: &mut HashMap<u64, PendingPromptInfo>,
+    pending_permissions: &mut HashMap<String, PendingPermissionRequest>,
+    active_turns: &mut HashMap<String, String>,
+    active_tools: &mut HashMap<String, AcpPendingTool>,
+    turn_segments: &mut HashMap<String, AcpTurnSegment>,
+) -> Vec<Value> {
     let mut normalized = Vec::new();
     if msg.get("method").is_none() {
         if let Some(id) = msg.get("id").and_then(Value::as_u64) {
@@ -106,10 +125,11 @@ pub fn normalize_acp_message_with_tools(
                     "completed"
                 };
 
+                let flush_failed = is_err || status_type == "interrupted";
                 normalized.extend(flush_acp_session_tools(
                     active_tools,
                     &prompt_info.session_id,
-                    is_err,
+                    flush_failed,
                 ));
 
                 if is_err {
@@ -142,7 +162,21 @@ pub fn normalize_acp_message_with_tools(
                         "turn": turn_obj
                     }
                 }));
+                if !flush_failed
+                    && active_tools
+                        .values()
+                        .any(|t| t.session_id == prompt_info.session_id && t.background)
+                {
+                    normalized.push(json!({
+                        "method": "thread/status/changed",
+                        "params": {
+                            "threadId": prompt_info.session_id,
+                            "status": { "type": "active" }
+                        }
+                    }));
+                }
                 active_turns.remove(&prompt_info.session_id);
+                turn_segments.remove(&prompt_info.session_id);
                 pending_permissions.retain(|_, req| {
                     req.session_id.is_empty() || req.session_id != prompt_info.session_id
                 });
@@ -171,12 +205,14 @@ pub fn normalize_acp_message_with_tools(
                     "agent_message_chunk" => {
                         let text = extract_acp_content_text(update.get("content"));
                         if !text.is_empty() {
+                            let seg = turn_segments.entry(session_id.clone()).or_default();
+                            seg.seg_has_text = true;
                             normalized.push(json!({
                                 "method": "item/agentMessage/delta",
                                 "params": {
                                     "threadId": session_id,
                                     "turnId": active_turn_id,
-                                    "itemId": format!("acp_msg:{active_turn_id}"),
+                                    "itemId": acp_segmented_item_id("acp_msg", &active_turn_id, seg.msg_seq),
                                     "delta": text
                                 }
                             }));
@@ -185,13 +221,27 @@ pub fn normalize_acp_message_with_tools(
                     "agent_thought_chunk" => {
                         let text = extract_acp_content_text(update.get("content"));
                         if !text.is_empty() {
+                            let seg = turn_segments.entry(session_id.clone()).or_default();
+                            seg.seg_has_thought = true;
                             normalized.push(json!({
                                 "method": "item/reasoning/delta",
                                 "params": {
                                     "threadId": session_id,
                                     "turnId": active_turn_id,
-                                    "itemId": format!("acp_thinking:{active_turn_id}"),
+                                    "itemId": acp_segmented_item_id("acp_thinking", &active_turn_id, seg.think_seq),
                                     "delta": text
+                                }
+                            }));
+                        }
+                    }
+                    "plan" => {
+                        if let Some(plan) = extract_acp_plan_entries(update) {
+                            normalized.push(json!({
+                                "method": "turn/plan/updated",
+                                "params": {
+                                    "threadId": session_id,
+                                    "turnId": active_turn_id,
+                                    "plan": plan
                                 }
                             }));
                         }
@@ -226,6 +276,17 @@ pub fn normalize_acp_message_with_tools(
                             None
                         };
                         let input = summarize_acp_raw_input(raw_input);
+                        let background = acp_tool_is_background(raw_input, None);
+                        if let Some(seg) = turn_segments.get_mut(&session_id) {
+                            if seg.seg_has_text {
+                                seg.msg_seq += 1;
+                                seg.seg_has_text = false;
+                            }
+                            if seg.seg_has_thought {
+                                seg.think_seq += 1;
+                                seg.seg_has_thought = false;
+                            }
+                        }
                         let tool = AcpPendingTool {
                             id: tool_call_id.clone(),
                             session_id: session_id.clone(),
@@ -235,6 +296,7 @@ pub fn normalize_acp_message_with_tools(
                             command,
                             path,
                             input,
+                            background,
                         };
                         let item = build_acp_started_item(&tool);
                         if active_tools.len() >= MAX_ACTIVE_TOOLS
@@ -301,6 +363,9 @@ pub fn normalize_acp_message_with_tools(
                                 if let Some(inp) = summarize_acp_raw_input(raw_input) {
                                     existing.input = Some(inp);
                                 }
+                                if acp_tool_is_background(raw_input, output.as_deref()) {
+                                    existing.background = true;
+                                }
                                 existing.clone()
                             } else {
                                 let item_type =
@@ -327,6 +392,10 @@ pub fn normalize_acp_message_with_tools(
                                         None
                                     },
                                     input: summarize_acp_raw_input(raw_input),
+                                    background: acp_tool_is_background(
+                                        raw_input,
+                                        output.as_deref(),
+                                    ),
                                 };
                                 active_tools.insert(tool_call_id.clone(), created.clone());
                                 created
@@ -368,6 +437,10 @@ pub fn normalize_acp_message_with_tools(
                                             None
                                         },
                                         input: summarize_acp_raw_input(raw_input),
+                                        background: acp_tool_is_background(
+                                            raw_input,
+                                            output.as_deref(),
+                                        ),
                                     }
                                 });
                             if let Some(t) = title {
@@ -388,17 +461,70 @@ pub fn normalize_acp_message_with_tools(
                                 }
                                 _ => "completed",
                             };
-                            let item =
-                                build_acp_completed_item(&tool, final_status, output.as_deref());
-                            normalized.push(json!({
-                                "method": "item/completed",
-                                "params": {
-                                    "threadId": session_id,
-                                    "turnId": active_turn_id,
-                                    "itemId": tool_call_id,
-                                    "item": item
+                            // On a terminal `completed` tool_call_update, only keep a command/subagent
+                            // tool running as a background launch if its output explicitly starts with
+                            // a background launch notice — never hijack completed file/search tools
+                            // whose output merely quotes prose like "running in the background".
+                            let bg_eligible = tool.item_type == "commandExecution"
+                                || tool.background
+                                || raw_input.is_some_and(|inp| {
+                                    inp.get("run_in_background")
+                                        .or_else(|| inp.get("background"))
+                                        .and_then(Value::as_bool)
+                                        == Some(true)
+                                });
+                            let bg_launch = final_status != "failed"
+                                && bg_eligible
+                                && acp_output_indicates_background(output.as_deref());
+                            if bg_launch {
+                                tool.background = true;
+                                let mut item = build_acp_started_item(&tool);
+                                if let Some(out) = output.as_deref() {
+                                    item["output"] = json!(out);
                                 }
-                            }));
+                                active_tools.insert(tool_call_id.clone(), tool);
+                                normalized.push(json!({
+                                    "method": "item/started",
+                                    "params": {
+                                        "threadId": session_id,
+                                        "turnId": active_turn_id,
+                                        "itemId": tool_call_id,
+                                        "item": item
+                                    }
+                                }));
+                            } else {
+                                let mut item = build_acp_completed_item(
+                                    &tool,
+                                    final_status,
+                                    output.as_deref(),
+                                );
+                                if tool.background {
+                                    item["background"] = json!(false);
+                                }
+                                normalized.push(json!({
+                                    "method": "item/completed",
+                                    "params": {
+                                        "threadId": session_id,
+                                        "turnId": active_turn_id,
+                                        "itemId": tool_call_id,
+                                        "item": item
+                                    }
+                                }));
+                                if tool.background
+                                    && !active_turns.contains_key(&session_id)
+                                    && !active_tools
+                                        .values()
+                                        .any(|t| t.session_id == session_id && t.background)
+                                {
+                                    normalized.push(json!({
+                                        "method": "thread/status/changed",
+                                        "params": {
+                                            "threadId": session_id,
+                                            "status": { "type": "idle" }
+                                        }
+                                    }));
+                                }
+                            }
                         }
                     }
                     "usage_update" => {

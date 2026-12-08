@@ -7,7 +7,6 @@ const MAX_SCAN_ENTRIES: usize = 10_000;
 const MAX_FS_PATH_UTF16: usize = 1024;
 const MAX_FS_NAME_UTF16: usize = 256;
 const MAX_FS_ERROR_UTF16: usize = 200;
-const FS_WORKER_THREADS: usize = 3;
 const FS_WORKER_QUEUE_CAP: usize = 16;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
@@ -39,49 +38,43 @@ struct FsWorkItem {
     cmd: RemoteFsCommand,
 }
 
-/// Bounded worker pool for blocking filesystem operations (`list`, `mkdir`, `select`
-/// canonicalization) so slow disks or bursts can neither spawn unbounded OS threads
-/// nor stall the Runner heartbeat loop.
+const WORKER_IDLE_EXIT: Duration = Duration::from_secs(60);
+
+/// Bounded lazy worker pool for blocking filesystem operations (`list`, `mkdir`, `select`
+/// canonicalization) that spawns its worker on first request and exits when idle so
+/// idle daemons hold zero extra OS threads.
 pub(crate) struct FsWorkerPool {
-    tx: SyncSender<FsWorkItem>,
+    worker: LazySingleWorker<FsWorkItem>,
+    result_tx: mpsc::Sender<FsCommandTaskResult>,
 }
 
 impl FsWorkerPool {
     pub(crate) fn start(result_tx: mpsc::Sender<FsCommandTaskResult>) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<FsWorkItem>(FS_WORKER_QUEUE_CAP);
-        let shared_rx = Arc::new(Mutex::new(rx));
-        for idx in 0..FS_WORKER_THREADS {
-            let rx_clone = shared_rx.clone();
-            let res_tx = result_tx.clone();
-            let _ = thread::Builder::new()
-                .name(format!("runner-fs-{idx}"))
-                .spawn(move || {
-                    loop {
-                        let next = {
-                            let Ok(guard) = rx_clone.lock() else {
-                                break;
-                            };
-                            guard.recv()
-                        };
-                        let Ok(item) = next else {
-                            break;
-                        };
-                        let task_result = execute_fs_work_item(item.epoch, &item.cmd);
-                        if res_tx.send(task_result).is_err() {
-                            break;
-                        }
-                    }
-                });
+        Self {
+            worker: LazySingleWorker::new(
+                "runner-fs-0",
+                FS_WORKER_QUEUE_CAP,
+                WORKER_IDLE_EXIT,
+                1024 * 1024,
+            ),
+            result_tx,
         }
-        Self { tx }
     }
 
     pub(crate) fn submit(&self, epoch: u64, cmd: RemoteFsCommand) -> Result<(), RemoteFsCommand> {
-        self.tx
-            .try_send(FsWorkItem { epoch, cmd })
-            .map_err(|err| match err {
-                mpsc::TrySendError::Full(item) | mpsc::TrySendError::Disconnected(item) => item.cmd,
+        let res_tx = self.result_tx.clone();
+        self.worker
+            .submit(FsWorkItem { epoch, cmd }, move || {
+                move |item: FsWorkItem| {
+                    let task_result = execute_fs_work_item(item.epoch, &item.cmd);
+                    if res_tx.send(task_result).is_err() {
+                        return false;
+                    }
+                    crate::remote_host::wake::notify();
+                    true
+                }
             })
+            .map_err(|item| item.cmd)
     }
 }
 
@@ -526,8 +519,8 @@ pub(crate) fn handle_fs_command_frame<T: NativeTransport>(
     send_control: &mut impl FnMut(NetworkSend),
     fs_pool: Option<&FsWorkerPool>,
     codex_binary: Option<&Path>,
-    cached_models: Option<&Value>,
-    cached_discovery: Option<&Value>,
+    cached_models: Option<&CompressedJsonCache>,
+    cached_discovery: Option<&CompressedJsonCache>,
     device_name: &crate::device_name::DeviceNameSource,
 ) -> Result<()> {
     let cmd = match serde_json::from_value::<RemoteFsCommand>(frame.clone()) {
@@ -563,11 +556,13 @@ pub(crate) fn handle_fs_command_frame<T: NativeTransport>(
         let (payload, authorized) =
             finalize_select_workspace(durable, &result.request_id, canonical);
         if authorized {
+            let models_val = cached_models.and_then(CompressedJsonCache::inflate);
+            let discovery_val = cached_discovery.and_then(CompressedJsonCache::inflate);
             let ready = remote_ready_payload(
                 durable,
                 codex_binary,
-                cached_models,
-                cached_discovery,
+                models_val.as_ref(),
+                discovery_val.as_ref(),
                 device_name,
             );
             if let Err(err) = durable.journal.enqueue_remote(&ready) {

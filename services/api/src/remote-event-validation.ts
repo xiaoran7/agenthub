@@ -24,6 +24,31 @@ function withinUtf8Bytes(value: unknown, maxBytes: number): value is string {
   );
 }
 
+const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/i;
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function isValidMessageImages(value: unknown, budget?: { remaining: number }): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length > 6) return false;
+  let totalB64 = 0;
+  return value.every((img) => {
+    if (!img || typeof img !== "object" || Array.isArray(img)) return false;
+    const m = img as Record<string, unknown>;
+    const ok =
+      Object.keys(m).every((k) => k === "media_type" || k === "data" || k === "name") &&
+      typeof m.media_type === "string" && RASTER_IMAGE_MIME_RE.test(m.media_type) && m.media_type.length <= 64 &&
+      typeof m.data === "string" && m.data.length > 0 && m.data.length <= 262_144 &&
+      m.data.length % 4 === 0 && STRICT_BASE64_RE.test(m.data) &&
+      (m.name === undefined || (typeof m.name === "string" && m.name.length <= 128));
+    if (!ok) return false;
+    const len = (m.data as string).length;
+    totalB64 += len;
+    if (totalB64 > 1_048_576) return false;
+    if (budget && (len > budget.remaining || ((budget.remaining -= len), false))) return false;
+    return true;
+  });
+}
+
 export function requireOnlyKeys(
   value: Record<string, unknown>,
   keys: string[],
@@ -33,45 +58,21 @@ export function requireOnlyKeys(
     throw new RemoteStoreError(code);
 }
 
-export function isSameProviderRebind(
-  previous: unknown,
-  next: unknown,
-): boolean {
+export function isSameProviderRebind(previous: unknown, next: unknown): boolean {
   if (typeof previous !== "string" || typeof next !== "string") return false;
-  for (const prefix of [
-    "claude_",
-    "antigravity_",
-    "deepseek_",
-    "zcode_",
-    "gemini_",
-    "grok_",
-    "sess_",
-    "acp_",
-  ]) {
+  for (const prefix of ["claude_", "antigravity_", "deepseek_", "zcode_", "gemini_", "grok_", "sess_", "acp_"]) {
     if (previous.startsWith(prefix) && next.startsWith(prefix)) return true;
   }
   const prevMatch = /^([a-z][a-z0-9_-]{1,47}_)[^_]+$/u.exec(previous);
   const nextMatch = /^([a-z][a-z0-9_-]{1,47}_)[^_]+$/u.exec(next);
-  if (prevMatch && nextMatch && prevMatch[1] === nextMatch[1]) return true;
-  return false;
+  return Boolean(prevMatch && nextMatch && prevMatch[1] === nextMatch[1]);
 }
 
-export function validateRemoteEventFields(
-  event: Record<string, unknown>,
-): void {
+export function validateRemoteEventFields(event: Record<string, unknown>): void {
   for (const key of ["event_id", "host_generation", "kind"])
-    if (
-      typeof event[key] !== "string" ||
-      !(event[key] as string).trim() ||
-      (event[key] as string).length > 256
-    )
+    if (typeof event[key] !== "string" || !(event[key] as string).trim() || (event[key] as string).length > 256)
       throw new RemoteStoreError("invalid_event");
-  for (const key of [
-    "hub_session_id",
-    "provider_session_id",
-    "approval_id",
-    "question_id",
-  ])
+  for (const key of ["hub_session_id", "provider_session_id", "approval_id", "question_id"])
     if (
       event[key] !== null &&
       event[key] !== undefined &&
@@ -370,6 +371,27 @@ export function validateRemoteEventRaw(
       throw new RemoteStoreError("unsafe_provider_event");
     return;
   }
+  if (kind === "turn/plan/updated") {
+    const plan = params.plan;
+    if (!only(["plan"]) || !Array.isArray(plan) || plan.length > 64)
+      throw new RemoteStoreError("unsafe_provider_event");
+    for (const entry of plan) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry))
+        throw new RemoteStoreError("unsafe_provider_event");
+      const rec = entry as Record<string, unknown>;
+      if (
+        Object.keys(rec).some((k) => !["step", "status"].includes(k)) ||
+        typeof rec.step !== "string" ||
+        rec.step.length === 0 ||
+        rec.step.length > 1024 ||
+        typeof rec.status !== "string" ||
+        rec.status.length === 0 ||
+        rec.status.length > 64
+      )
+        throw new RemoteStoreError("unsafe_provider_event");
+    }
+    return;
+  }
   if (kind === "thread/tokenUsage/updated") {
     const usage = params.tokenUsage;
     if (
@@ -404,13 +426,17 @@ export function validateRemoteEventRaw(
         MAX_REMOTE_HISTORY_SNAPSHOT_BYTES
     )
       throw new RemoteStoreError("unsafe_provider_event");
+    const historyImageBudget = { remaining: 1_200_000 };
     for (const item of params.items) {
       if (!item || typeof item !== "object" || Array.isArray(item))
         throw new RemoteStoreError("unsafe_provider_event");
       const entry = item as Record<string, unknown>;
       if (
         Object.keys(entry).some(
-          (k) => !["role", "kind", "label", "status", "text"].includes(k),
+          (k) =>
+            !["role", "kind", "label", "status", "text", "background", "images"].includes(
+              k,
+            ),
         ) ||
         (entry.role !== undefined &&
           (typeof entry.role !== "string" || entry.role.length > 64)) ||
@@ -421,7 +447,10 @@ export function validateRemoteEventRaw(
         (entry.label !== undefined &&
           (typeof entry.label !== "string" || entry.label.length > 1024)) ||
         (entry.status !== undefined &&
-          (typeof entry.status !== "string" || entry.status.length > 128))
+          (typeof entry.status !== "string" || entry.status.length > 128)) ||
+        (entry.background !== undefined &&
+          typeof entry.background !== "boolean") ||
+        !isValidMessageImages(entry.images, historyImageBudget)
       )
         throw new RemoteStoreError("unsafe_provider_event");
     }
@@ -442,6 +471,8 @@ export function validateRemoteEventRaw(
       value === undefined ||
       value === null ||
       (typeof value === "string" && value.length <= maxLen);
+    const optBool = (value: unknown): boolean =>
+      value === undefined || value === null || typeof value === "boolean";
     if (
       typeof typed.id !== "string" ||
       typed.id.length === 0 ||
@@ -459,6 +490,9 @@ export function validateRemoteEventRaw(
             "server",
             "name",
             "path",
+            "description",
+            "background",
+            "output",
             "status",
             "text",
           ].includes(key),
@@ -481,6 +515,9 @@ export function validateRemoteEventRaw(
       !optStr(typed.server, 256) ||
       !optStr(typed.name, 256) ||
       !optStr(typed.path, 1024) ||
+      !optStr(typed.description, 1024) ||
+      !optBool(typed.background) ||
+      !optStr(typed.output, 4096) ||
       !optStr(typed.status, 256) ||
       !optStr(typed.text, 65536)
     )
@@ -490,7 +527,10 @@ export function validateRemoteEventRaw(
   if (kind === "item/completed") {
     const item = params.item;
     if (
-      !only(["item"]) ||
+      !only(["item", "turnId"]) ||
+      (params.turnId !== undefined &&
+        params.turnId !== null &&
+        (typeof params.turnId !== "string" || params.turnId.length > 256)) ||
       !item ||
       typeof item !== "object" ||
       Array.isArray(item)
@@ -504,6 +544,8 @@ export function validateRemoteEventRaw(
       value === undefined ||
       value === null ||
       (typeof value === "string" && value.length <= maxLen);
+    const optBool = (value: unknown): boolean =>
+      value === undefined || value === null || typeof value === "boolean";
     if (
       typeof typed.id !== "string" ||
       typed.id.length > 256 ||
@@ -518,6 +560,8 @@ export function validateRemoteEventRaw(
               "type",
               "command",
               "output",
+              "description",
+              "background",
               "status",
               "exitCode",
               "toolName",
@@ -525,6 +569,8 @@ export function validateRemoteEventRaw(
         ) ||
           !optShort(typed.command, 65536) ||
           !optText(typed.output, MAX_REMOTE_EVENT_TEXT_BYTES) ||
+          !optShort(typed.description, 1024) ||
+          !optBool(typed.background) ||
           !optShort(typed.status, 256) ||
           !optShort(typed.toolName, 256) ||
           (typed.exitCode !== undefined &&
@@ -544,12 +590,16 @@ export function validateRemoteEventRaw(
               "diff",
               "patch",
               "output",
+              "description",
+              "background",
               "status",
               "name",
             ].includes(key),
         ) ||
           !optShort(typed.path, 1024) ||
           !optShort(typed.name, 256) ||
+          !optShort(typed.description, 1024) ||
+          !optBool(typed.background) ||
           !optShort(typed.status, 256) ||
           !optText(typed.diff, MAX_REMOTE_EVENT_TEXT_BYTES) ||
           !optText(typed.patch, MAX_REMOTE_EVENT_TEXT_BYTES) ||
@@ -565,23 +615,24 @@ export function validateRemoteEventRaw(
               "server",
               "input",
               "output",
+              "description",
+              "background",
               "status",
             ].includes(key),
         ) ||
           !optShort(typed.name, 256) ||
           !optShort(typed.tool, 256) ||
           !optShort(typed.server, 256) ||
+          !optShort(typed.description, 1024) ||
+          !optBool(typed.background) ||
           !optShort(typed.status, 256) ||
           !optShort(typed.input, 65536) ||
           !optText(typed.output, MAX_REMOTE_EVENT_TEXT_BYTES))) ||
       (typed.type === "userMessage" &&
-        (itemKeys.some(
-          (key) => !["id", "type", "text", "content"].includes(key),
-        ) ||
+        (itemKeys.some((k) => !["id", "type", "text", "content", "images"].includes(k)) ||
           !optText(typed.text, MAX_REMOTE_EVENT_TEXT_BYTES) ||
-          (typed.content !== undefined &&
-            typed.content !== null &&
-            JSON.stringify(typed.content).length > 65536))) ||
+          (typed.content !== undefined && typed.content !== null && JSON.stringify(typed.content).length > 65536) ||
+          !isValidMessageImages(typed.images))) ||
       ![
         "agentMessage",
         "commandExecution",
@@ -608,8 +659,13 @@ export interface RemoteReceipt {
     binding?: RemoteBinding;
     turn?: { id: string };
     approval_id?: string;
+    question_id?: string;
     response_sent?: boolean;
     detached?: boolean;
+    ok?: boolean;
+    interrupted?: boolean;
+    already_completed?: boolean;
+    stale_turn?: boolean;
   } | null;
 }
 
@@ -657,8 +713,13 @@ export function parseRemoteReceipt(value: unknown): RemoteReceipt {
             "binding",
             "turn",
             "approval_id",
+            "question_id",
             "response_sent",
             "detached",
+            "ok",
+            "interrupted",
+            "already_completed",
+            "stale_turn",
           ].includes(key),
       )
     )
@@ -698,10 +759,26 @@ export function parseRemoteReceipt(value: unknown): RemoteReceipt {
         throw new RemoteStoreError("invalid_receipt");
       result.response_sent = rawResult.response_sent;
     }
-    if (rawResult.detached !== undefined) {
-      if (typeof rawResult.detached !== "boolean")
+    if (rawResult.question_id !== undefined) {
+      if (
+        typeof rawResult.question_id !== "string" ||
+        !/^[A-Za-z0-9._:-]{1,128}$/u.test(rawResult.question_id)
+      )
         throw new RemoteStoreError("invalid_receipt");
-      result.detached = rawResult.detached;
+      result.question_id = rawResult.question_id;
+    }
+    for (const boolKey of [
+      "detached",
+      "ok",
+      "interrupted",
+      "already_completed",
+      "stale_turn",
+    ] as const) {
+      if (rawResult[boolKey] !== undefined) {
+        if (typeof rawResult[boolKey] !== "boolean")
+          throw new RemoteStoreError("invalid_receipt");
+        result[boolKey] = rawResult[boolKey];
+      }
     }
   }
   return {

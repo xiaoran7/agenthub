@@ -7,8 +7,6 @@ import {
   deviceBindingsUrl,
   deviceUrl,
   devicesUrl,
-  sessionEventsUrl,
-  sessionsUrl,
 } from "../src/lib/api";
 
 test("read URLs work same-origin and against an explicit base", () => {
@@ -17,31 +15,6 @@ test("read URLs work same-origin and against an explicit base", () => {
   assert.equal(
     deviceUrl("", "dev_56475aa75463474c0285df5dbf2bcab7"),
     "/v1/devices/dev_56475aa75463474c0285df5dbf2bcab7",
-  );
-  assert.equal(
-    sessionsUrl("http://127.0.0.1:3001"),
-    "http://127.0.0.1:3001/v1/sessions",
-  );
-  assert.equal(
-    sessionsUrl("", "claude_code"),
-    "/v1/sessions?agent_type=claude_code",
-  );
-});
-
-test("timeline URLs escape session identifiers", () => {
-  const url = sessionEventsUrl(
-    "",
-    {
-      device_id: "dev_56475aa75463474c0285df5dbf2bcab7",
-      agent_type: "codex",
-      agent_session_id: "thread #1&2",
-    },
-    100,
-  );
-  assert.equal(
-    url,
-    "/v1/sessions/events?device_id=dev_56475aa75463474c0285df5dbf2bcab7" +
-      "&agent_type=codex&agent_session_id=thread+%231%262&limit=100",
   );
 });
 

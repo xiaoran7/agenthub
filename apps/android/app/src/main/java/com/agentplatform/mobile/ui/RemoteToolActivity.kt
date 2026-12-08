@@ -77,8 +77,21 @@ internal fun ConversationActivity(
     onExpandThought: () -> Unit,
 ) {
     val tools = remember(items) { items.filter { it.kind == TranscriptKind.TOOL } }
+    val activityKey = items.firstOrNull()?.displayKey ?: ""
+    val turnDiff = remember(tools) { buildTurnDiffRollup(tools) }
+    var showDiffSheet by remember(activityKey) { mutableStateOf(false) }
+
+    if (showDiffSheet && turnDiff != null) {
+        TurnDiffSheet(summary = turnDiff, onDismiss = { showDiffSheet = false })
+    }
+
     if (tools.size == items.size) {
-        ToolActivitySummary(items = tools, onOpen = onOpenTools)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            ToolActivitySummary(items = tools, onOpen = onOpenTools)
+            if (turnDiff != null) {
+                TurnDiffRollupBar(summary = turnDiff, onOpen = { showDiffSheet = true })
+            }
+        }
         return
     }
 
@@ -92,58 +105,57 @@ internal fun ConversationActivity(
             else -> OrcaColors.textMuted
         }
     val summary =
-        buildString {
-            append(
-                when {
-                    thinkingLive -> "思考中…"
-                    tools.isNotEmpty() -> "会话活动"
-                    else -> "思考摘要"
-                },
-            )
-            if (tools.isNotEmpty()) append(" · ${tools.size} 次工具调用")
-            if (toolRunning) append(" · 执行中")
-            if (failed > 0) append(" · ${failed} 项失败")
+        remember(items, thinkingLive, tools.size) {
+            if (tools.isEmpty()) {
+                if (thinkingLive) "正在思考…" else "思考摘要"
+            } else {
+                val lead = if (thinkingLive) "思考中 · " else ""
+                lead + summarizeActivitySentence(tools)
+            }
         }
-    val activityKey = items.firstOrNull()?.displayKey ?: ""
     var expanded by rememberSaveable(activityKey) { mutableStateOf(false) }
     val summaryColor = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = OrcaColors.bgRaised.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, OrcaColors.borderSubtle),
-    ) {
-        Column {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button) {
-                            if (!expanded) onExpandThought()
-                            expanded = !expanded
-                        }
-                        .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OrcaStatusDot(dotColor, 6.dp)
-                Text(
-                    text = summary,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                )
-                OrcaChevronDown(tint = summaryColor, size = 13.dp, expanded = expanded)
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .heightIn(min = 38.dp)
+                    .clickable(role = Role.Button) {
+                        if (!expanded) onExpandThought()
+                        expanded = !expanded
+                    }
+                    .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OrcaStatusDot(dotColor, 5.5.dp)
+            Text(
+                text = summary,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = if (thinkingLive || toolRunning) MaterialTheme.colorScheme.onSurface else summaryColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            OrcaChevronDown(tint = summaryColor, size = 13.dp, expanded = expanded)
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = OrcaColors.bgRaised.copy(alpha = 0.48f),
+                border = BorderStroke(1.dp, OrcaColors.borderSubtle),
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
                 ) {
                     for (item in items) {
@@ -168,6 +180,9 @@ internal fun ConversationActivity(
                 }
             }
         }
+        if (turnDiff != null) {
+            TurnDiffRollupBar(summary = turnDiff, onOpen = { showDiffSheet = true })
+        }
     }
 }
 
@@ -175,7 +190,7 @@ internal fun ConversationActivity(
 private fun ToolActivitySummary(items: List<TranscriptItem>, onOpen: () -> Unit) {
     val running = items.count { it.state == ToolState.RUNNING }
     val failed = items.count { it.state == ToolState.FAILED }
-    val summary = remember(items) { summarizeToolGroup(items) }
+    val summary = remember(items) { summarizeActivitySentence(items) }
     val dotColor =
         when {
             failed > 0 -> OrcaColors.accentRed
@@ -183,31 +198,27 @@ private fun ToolActivitySummary(items: List<TranscriptItem>, onOpen: () -> Unit)
             else -> OrcaColors.accentGreen
         }
     val summaryColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(
-        onClick = onOpen,
-        shape = RoundedCornerShape(14.dp),
-        color = OrcaColors.bgRaised.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, OrcaColors.borderSubtle),
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClick = onOpen)
+                .heightIn(min = 38.dp)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier =
-                Modifier
-                    .heightIn(min = 42.dp)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OrcaStatusDot(dotColor, 6.dp)
-            Text(
-                text = summary,
-                modifier = Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            OrcaChevronRight(summaryColor, 13.dp)
-        }
+        OrcaStatusDot(dotColor, 5.5.dp)
+        Text(
+            text = summary,
+            modifier = Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = if (running > 0) MaterialTheme.colorScheme.onSurface else summaryColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        OrcaChevronRight(summaryColor, 13.dp)
     }
 }
 

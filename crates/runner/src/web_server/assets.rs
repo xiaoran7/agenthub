@@ -91,8 +91,9 @@ pub(crate) const DASHBOARD_JS_PARTS: &[(&str, &str)] = &[
     ),
 ];
 
-fn join_embedded_parts(parts: &[(&str, &str)]) -> String {
-    let mut out = String::new();
+pub(crate) fn join_embedded_parts(parts: &[(&str, &str)]) -> String {
+    let total_len: usize = parts.iter().map(|(_, c)| c.len() + 1).sum();
+    let mut out = String::with_capacity(total_len);
     for (idx, (_, content)) in parts.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
@@ -102,11 +103,13 @@ fn join_embedded_parts(parts: &[(&str, &str)]) -> String {
     out
 }
 
+#[cfg(test)]
 pub(crate) fn dashboard_css_embedded() -> &'static str {
     static BUNDLE: OnceLock<String> = OnceLock::new();
     BUNDLE.get_or_init(|| join_embedded_parts(DASHBOARD_CSS_PARTS))
 }
 
+#[cfg(test)]
 pub(crate) fn dashboard_js_embedded() -> &'static str {
     static BUNDLE: OnceLock<String> = OnceLock::new();
     BUNDLE.get_or_init(|| join_embedded_parts(DASHBOARD_JS_PARTS))
@@ -146,7 +149,7 @@ pub(crate) fn asset_text(embedded: &'static str, name: &str) -> String {
     embedded.to_owned()
 }
 
-pub(crate) fn asset_bundle_text(parts: &[(&str, &str)], embedded: &'static str) -> String {
+pub(crate) fn asset_bundle_text(parts: &[(&str, &str)]) -> String {
     if dev_assets() {
         let base = assets_dir();
         let mut out = String::new();
@@ -161,7 +164,7 @@ pub(crate) fn asset_bundle_text(parts: &[(&str, &str)], embedded: &'static str) 
         }
         return out;
     }
-    embedded.to_owned()
+    join_embedded_parts(parts)
 }
 
 pub(crate) fn assets_dir() -> std::path::PathBuf {

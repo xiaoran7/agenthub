@@ -9,11 +9,11 @@
 
 ## Security Model
 
-1. **Outbound-Only Connections**: `agenthub-runner` initiates outbound TLS/WSS connections to the Gateway; zero public inbound ports are opened on the workstation.
-2. **Credential Isolation**: AgentHub never proxies or stores LLM provider API keys; authentication remains inside official CLI runtimes.
-3. **Path & Payload Redaction**: Workstation paths are hashed into `ws-*` IDs, diffs are capped at 64 KiB with `[local_path_redacted]`, and raw tool payloads stay local.
-4. **Single-Writer Fencing**: Each native session enforces single-writer ownership and `host_generation` fencing.
+1. **Zero Inbound Ports**: `agenthub-runner` dials outbound TLS/WSS only.
+2. **Credential Isolation**: LLM API keys never leave official local CLI runtimes.
+3. **Redaction & Fencing**: Paths map to `ws-*` IDs, diffs cap at `64 KiB` (`[local_path_redacted]`), remote folder browsing is fenced by `fs_guard`, and MCP secrets scrub to key names.
+4. **Generation Fencing**: Single-writer ownership enforced via `host_generation` and Ed25519 device signatures.
 
 ## Reporting a Vulnerability
 
-Do **NOT** open a public issue. Report vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/xiaoran7/agenthub/security/advisories/new) with reproduction steps and affected components (Runner, Gateway, Web, or Android). Receipt is acknowledged within 48 hours.
+Do **not** open a public issue. Report privately via [GitHub Private Vulnerability Reporting](https://github.com/xiaoran7/agenthub/security/advisories/new) with reproduction steps and affected components. Receipt is acknowledged within 48 hours.

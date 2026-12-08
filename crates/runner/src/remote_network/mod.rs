@@ -38,6 +38,9 @@ pub(crate) use connection::*;
 pub(crate) mod endpoints;
 pub(crate) use endpoints::*;
 
+mod net_wake;
+use net_wake::*;
+
 pub(crate) mod network_loop;
 pub(crate) use network_loop::*;
 mod outbound_lanes;
@@ -46,6 +49,8 @@ mod agent_probe;
 use agent_probe::*;
 pub(crate) mod fs_guard;
 pub(crate) use fs_guard::*;
+mod lazy_worker;
+use lazy_worker::LazySingleWorker;
 mod fs_commands;
 use fs_commands::*;
 mod insights_commands;

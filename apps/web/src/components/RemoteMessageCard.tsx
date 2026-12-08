@@ -7,6 +7,7 @@ import {
 } from "../lib/remote";
 import { splitThinkingContent } from "../lib/thinking-content";
 import { MarkdownView } from "./MarkdownView";
+import { RemoteMessageImages } from "./RemoteMessageImages";
 import { ThinkingAccordion } from "./ThinkingAccordion";
 
 export function CheckIcon({
@@ -52,10 +53,22 @@ export function CopyIcon({
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className}
+      data-icon="copy"
       aria-hidden="true"
     >
-      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+      <rect
+        className="ah-p ah-copy-front"
+        width="14"
+        height="14"
+        x="8"
+        y="8"
+        rx="2"
+        ry="2"
+      />
+      <path
+        className="ah-p ah-copy-back"
+        d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+      />
     </svg>
   );
 }
@@ -87,10 +100,11 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
   }, []);
 
   const text = answerText ?? item.text;
-  if (isRedactedPathOnly(text)) {
+  const hasImages = Boolean(item.images && item.images.length > 0);
+  if (isRedactedPathOnly(text) && !hasImages) {
     return null;
   }
-  const rawText = readableRemoteText(text);
+  const rawText = isRedactedPathOnly(text) ? "" : readableRemoteText(text);
   const { thinking, cleanText, isThinkingLive } =
     item.kind === "assistant"
       ? splitThinkingContent(rawText, isStreamingThis)
@@ -141,13 +155,14 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
         </div>
       )}
       <div className="remote-message-body">
+        {hasImages && <RemoteMessageImages images={item.images} />}
         {thinking && (
           <ThinkingAccordion
             thoughtText={thinking}
             isThinking={isThinkingLive}
           />
         )}
-        {(cleanText || !thinking) && (
+        {(cleanText || (!thinking && !hasImages)) && (
           <MarkdownView content={cleanText} streaming={isStreamingThis} />
         )}
         {isSending && (

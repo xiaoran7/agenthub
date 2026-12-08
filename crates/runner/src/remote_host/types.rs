@@ -96,6 +96,23 @@ pub struct PromptAttachment {
     pub encoding: Option<String>,
 }
 
+/// Optional initial prompt atomically dispatched as part of a `Connect`
+/// (`create`, `resume`, or `take_control`) command so clients never need a
+/// fragile two-step local draft queue after session launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialPrompt {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PromptAttachment>,
+}
+
 pub(crate) fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf = 0u32;
@@ -140,6 +157,8 @@ pub enum RemoteAction {
         agent_type: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initial_prompt: Option<Box<InitialPrompt>>,
     },
     SendPrompt {
         text: String,

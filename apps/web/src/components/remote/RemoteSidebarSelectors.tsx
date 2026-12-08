@@ -93,118 +93,138 @@ export function RemoteSidebarSelectors({
     isActiveRunnerHelloPending ||
     availableAgentsForCurrentDevice.length === 0;
 
+  const isSingleHost = deviceList.length === 1 && activeDevice !== undefined;
+
   return (
     <div className="remote-selectors-bar">
-      <div className="remote-selector-dropdown" ref={deviceMenuRef}>
-        <button
-          type="button"
-          className={`remote-selector-btn ${deviceMenuOpen ? "active" : ""}`}
-          ref={deviceMenuButtonRef}
-          onClick={() => {
-            setDeviceMenuOpen((prev) => !prev);
-            setAgentMenuOpen(false);
-          }}
-          aria-expanded={deviceMenuOpen}
-          aria-haspopup="menu"
-          title={`${activeDevice?.label ?? "未连接设备"} · 点击切换电脑`}
+      {isSingleHost ? (
+        <div
+          className="remote-single-host-strip"
+          title={`${activeDevice.label} · ${activeDevice.online ? "在线" : "离线"}`}
         >
-          <span className="remote-selector-btn-left">
-            <span className="remote-selector-btn-icon" aria-hidden="true">
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-                <line x1="8" y1="21" x2="16" y2="21" />
-                <line x1="12" y1="17" x2="12" y2="21" />
-              </svg>
-            </span>
-            <span className="remote-selector-btn-text">
-              {activeDevice?.label ??
-                (activeRunnerId
-                  ? `电脑 · ${activeRunnerId.slice(-6)}`
-                  : "选择电脑")}
-            </span>
+          <span
+            className={`remote-status-dot ${
+              activeDevice.online ? "online" : "offline"
+            }`}
+            aria-hidden="true"
+          />
+          <span className="remote-single-host-name">{activeDevice.label}</span>
+          <span className="remote-single-host-state">
+            {activeDevice.online ? "在线" : "离线"}
           </span>
-          <span className="remote-selector-btn-right">
-            <span
-              className={`remote-status-dot ${
-                activeDevice?.online ? "online" : "offline"
-              }`}
-              title={activeDevice?.online ? "电脑在线" : "电脑离线"}
-            />
-            <span
-              className={`remote-selector-arrow ${
-                deviceMenuOpen ? "open" : ""
-              }`}
-              aria-hidden="true"
-            >
-              <ChevronDownIcon size={13} />
-            </span>
-          </span>
-        </button>
-
-        {deviceMenuOpen && (
-          <div
-            className="remote-selector-popover remote-device-popover"
-            role="menu"
-            onKeyDown={handleMenuKeyDown}
+        </div>
+      ) : (
+        <div className="remote-selector-dropdown" ref={deviceMenuRef}>
+          <button
+            type="button"
+            className={`remote-selector-btn ${deviceMenuOpen ? "active" : ""}`}
+            ref={deviceMenuButtonRef}
+            onClick={() => {
+              setDeviceMenuOpen((prev) => !prev);
+              setAgentMenuOpen(false);
+            }}
+            aria-expanded={deviceMenuOpen}
+            aria-haspopup="menu"
+            title={`${activeDevice?.label ?? "未连接设备"} · 点击切换电脑`}
           >
-            <div className="remote-popover-header">选择电脑</div>
-            <div className="remote-popover-list">
-              {deviceList.length === 0 ? (
-                <div className="remote-popover-empty">暂无可用电脑</div>
-              ) : (
-                deviceList.map((dev) => (
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={dev.runnerId === activeRunnerId}
-                    className={`remote-popover-item ${
-                      dev.runnerId === activeRunnerId ? "selected" : ""
-                    }`}
-                    key={dev.runnerId}
-                    onClick={() => onSelectDevice(dev.runnerId)}
-                  >
-                    <span
-                      className={`remote-status-dot ${
-                        dev.online ? "online" : "offline"
+            <span className="remote-selector-btn-left">
+              <span className="remote-selector-btn-icon" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                  <line x1="8" y1="21" x2="16" y2="21" />
+                  <line x1="12" y1="17" x2="12" y2="21" />
+                </svg>
+              </span>
+              <span className="remote-selector-btn-text">
+                {activeDevice?.label ??
+                  (activeRunnerId
+                    ? `电脑 · ${activeRunnerId.slice(-6)}`
+                    : "选择电脑")}
+              </span>
+            </span>
+            <span className="remote-selector-btn-right">
+              <span
+                className={`remote-status-dot ${
+                  activeDevice?.online ? "online" : "offline"
+                }`}
+                title={activeDevice?.online ? "电脑在线" : "电脑离线"}
+              />
+              <span
+                className={`remote-selector-arrow ${
+                  deviceMenuOpen ? "open" : ""
+                }`}
+                aria-hidden="true"
+              >
+                <ChevronDownIcon size={13} />
+              </span>
+            </span>
+          </button>
+
+          {deviceMenuOpen && (
+            <div
+              className="remote-selector-popover remote-device-popover"
+              role="menu"
+              onKeyDown={handleMenuKeyDown}
+            >
+              <div className="remote-popover-header">选择电脑</div>
+              <div className="remote-popover-list">
+                {deviceList.length === 0 ? (
+                  <div className="remote-popover-empty">暂无可用电脑</div>
+                ) : (
+                  deviceList.map((dev) => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={dev.runnerId === activeRunnerId}
+                      className={`remote-popover-item ${
+                        dev.runnerId === activeRunnerId ? "selected" : ""
                       }`}
-                    />
-                    <span className="remote-popover-item-name">
-                      {dev.label}
-                    </span>
-                    <span className="remote-popover-item-badge">
-                      {dev.online ? "在线" : "离线"}
-                    </span>
-                    {dev.runnerId === activeRunnerId && (
-                      <svg
-                        className="remote-popover-check"
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                    )}
-                  </button>
-                ))
-              )}
+                      key={dev.runnerId}
+                      onClick={() => onSelectDevice(dev.runnerId)}
+                    >
+                      <span
+                        className={`remote-status-dot ${
+                          dev.online ? "online" : "offline"
+                        }`}
+                      />
+                      <span className="remote-popover-item-name">
+                        {dev.label}
+                      </span>
+                      <span className="remote-popover-item-badge">
+                        {dev.online ? "在线" : "离线"}
+                      </span>
+                      {dev.runnerId === activeRunnerId && (
+                        <svg
+                          className="remote-popover-check"
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       <div className="remote-selector-dropdown" ref={agentMenuRef}>
         <button

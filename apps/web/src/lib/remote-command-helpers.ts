@@ -287,6 +287,7 @@ export function computeEffectiveConversationItems(
     id: opt.id,
     kind: "user",
     text: opt.text,
+    ...(opt.images ? { images: opt.images } : {}),
     status: "running",
   }));
   return [...items, ...optItems];
@@ -353,12 +354,19 @@ export function deriveConsoleSessionFlags(
           (c) => c.provider_session_id === session.binding.provider_session_id,
         )
     : undefined;
+  const bindingState = session?.binding.execution_state;
+  const bindingSettled =
+    bindingState === "idle" ||
+    bindingState === "completed" ||
+    bindingState === "error" ||
+    bindingState === "terminated";
   const isReadOnlyExternal = Boolean(
     session &&
     !connected &&
-    (activeCandidate?.resumable === false ||
-      activeCandidate?.execution_state === "running" ||
-      session.binding.execution_state === "running"),
+    (bindingState === "running" ||
+      (!bindingSettled &&
+        (activeCandidate?.resumable === false ||
+          activeCandidate?.execution_state === "running"))),
   );
   const canTakeControl = Boolean(
     session?.online &&
@@ -368,7 +376,11 @@ export function deriveConsoleSessionFlags(
     (codexSession || supportsUniversalPreview(session.runner_id)),
   );
   const hasInFlightPrompt = commands.some(
-    (c) => c.command.command.action === "send_prompt" && c.receipt === null,
+    (c) =>
+      c.receipt === null &&
+      (c.command.command.action === "send_prompt" ||
+        (c.command.command.action === "connect" &&
+          c.command.command.initial_prompt !== undefined)),
   );
   const baseTurnExecuting = Boolean(
     session &&

@@ -4,6 +4,8 @@ const MAX_PROJECTED_TEXT_BYTES: usize = 512 * 1024;
 const MAX_PROJECTED_HISTORY_ITEM_BYTES: usize = 512 * 1024;
 const MAX_PROJECTED_HISTORY_TOTAL_BYTES: usize = 3 * 1024 * 1024;
 const MAX_PROJECTED_HISTORY_ITEMS: usize = 2000;
+const MAX_PROJECTED_HISTORY_IMAGE_BYTES: usize = 900 * 1024;
+const MAX_PROJECTED_LIVE_USER_IMAGE_BYTES: usize = 400 * 1024;
 const MAX_PROJECTED_USER_CONTENT_BYTES: usize = 65_536;
 pub(crate) const MAX_PROJECTED_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
@@ -73,7 +75,13 @@ fn bound_json_strings(value: &mut Value, max_per_string: usize, remaining_bytes:
             }
         }
         Value::Object(map) => {
-            for val in map.values_mut() {
+            // Never truncate schema-validated image objects in place (which would corrupt
+            // `media_type`/`data` and trigger Gateway `unsafe_provider_event`); drop `images` instead.
+            map.remove("images");
+            for (key, val) in map.iter_mut() {
+                if matches!(key.as_str(), "type" | "kind" | "role" | "status" | "media_type") {
+                    continue;
+                }
                 bound_json_strings(val, max_per_string, remaining_bytes);
             }
         }
@@ -87,6 +95,30 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
     }
     let is_history =
         frame.pointer("/event/kind").and_then(Value::as_str) == Some("history/snapshot");
+    // Strip oldest inline image previews first so frames shrink cleanly without
+    // losing text turns or corrupting schema-validated `images` objects.
+    let history_len = frame
+        .pointer("/event/raw/params/items")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    for idx in 0..history_len {
+        let removed = frame
+            .pointer_mut("/event/raw/params/items")
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| arr.get_mut(idx))
+            .and_then(Value::as_object_mut)
+            .is_some_and(|obj| obj.remove("images").is_some());
+        if removed && serde_json::to_vec(frame)?.len() <= max_bytes {
+            return Ok(());
+        }
+    }
+    let removed_live = frame
+        .pointer_mut("/event/raw/params/item")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|obj| obj.remove("images").is_some());
+    if removed_live && serde_json::to_vec(frame)?.len() <= max_bytes {
+        return Ok(());
+    }
     let mut trimmed_items = false;
     while serde_json::to_vec(frame)?.len() > max_bytes {
         let Some(items) = frame
@@ -152,7 +184,7 @@ pub(crate) fn projected_remote_receipt(receipt: &CommandReceipt) -> Value {
         if let Some(turn_id) = result.pointer("/turn/id").and_then(Value::as_str) {
             projected.insert("turn".into(), json!({"id":turn_id}));
         }
-        for key in ["approval_id", "response_sent", "detached"] {
+        for key in ["approval_id", "question_id", "response_sent", "detached", "ok", "interrupted", "already_completed", "stale_turn"] {
             if let Some(value) = result.get(key) {
                 projected.insert(key.into(), value.clone());
             }
@@ -249,13 +281,15 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
             // key the live item events use). Project one canonical shape so
             // a resumed session shows its history instead of an empty
             // transcript, and drop fields no client understands.
-            let mut remaining_budget = MAX_PROJECTED_HISTORY_TOTAL_BYTES;
+            let mut text_budget = MAX_PROJECTED_HISTORY_TOTAL_BYTES
+                .saturating_sub(MAX_PROJECTED_HISTORY_IMAGE_BYTES);
             let mut truncated = items.len() > MAX_PROJECTED_HISTORY_ITEMS;
             let start_idx = items.len().saturating_sub(MAX_PROJECTED_HISTORY_ITEMS);
             let window = &items[start_idx..];
-            let mut normalized: Vec<Value> = Vec::with_capacity(window.len());
-            for item in window {
-                if remaining_budget < 64 {
+            // Select newest-to-oldest so large histories always retain the latest turns and images.
+            let mut kept_rev: Vec<(usize, Value)> = Vec::with_capacity(window.len());
+            for (win_idx, item) in window.iter().enumerate().rev() {
+                if text_budget < 64 {
                     truncated = true;
                     break;
                 }
@@ -279,22 +313,42 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                         out.insert(key.into(), json!(bounded_meta));
                     }
                 }
-                remaining_budget = remaining_budget.saturating_sub(meta_bytes);
+                text_budget = text_budget.saturating_sub(meta_bytes);
                 let raw_text = item
                     .get("text")
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .or_else(|| item.get("content").and_then(extract_text_from_value))
                     .unwrap_or_default();
-                let cap = MAX_PROJECTED_HISTORY_ITEM_BYTES.min(remaining_budget);
+                let cap = MAX_PROJECTED_HISTORY_ITEM_BYTES.min(text_budget);
                 let (text, text_cut) = bound_utf8_json_escaped(raw_text, cap);
                 if text_cut {
                     truncated = true;
                 }
-                remaining_budget = remaining_budget.saturating_sub(json_escaped_byte_len(&text));
+                text_budget = text_budget.saturating_sub(json_escaped_byte_len(&text));
                 out.insert("text".into(), json!(text));
-                normalized.push(Value::Object(out));
+                if item.get("background").and_then(Value::as_bool) == Some(true) {
+                    out.insert("background".into(), Value::Bool(true));
+                }
+                kept_rev.push((win_idx, Value::Object(out)));
             }
+            kept_rev.reverse();
+            let mut image_budget = MAX_PROJECTED_HISTORY_IMAGE_BYTES;
+            for (win_idx, out_val) in kept_rev.iter_mut().rev() {
+                if image_budget < 256 {
+                    break;
+                }
+                let imgs = crate::conversation::images::sanitize_wire_images(
+                    window[*win_idx].get("images"),
+                    &mut image_budget,
+                );
+                if !imgs.is_empty()
+                    && let Some(obj) = out_val.as_object_mut()
+                {
+                    obj.insert("images".into(), Value::Array(imgs));
+                }
+            }
+            let normalized: Vec<Value> = kept_rev.into_iter().map(|(_, v)| v).collect();
             if truncated {
                 json!({"params":{"items": normalized, "truncated": true}})
             } else {
@@ -338,6 +392,32 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
         // Codex camelCase report and a normalised Claude/ACP report read the
         // same; the capacity stays optional because a provider may state
         // consumption without stating the window.
+        "turn/plan/updated" => {
+            let plan = params.get("plan").and_then(Value::as_array)?;
+            let mut projected = Vec::with_capacity(plan.len().min(64));
+            for entry in plan.iter().take(64) {
+                let Some(step) = entry
+                    .get("step")
+                    .or_else(|| entry.get("title"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let status = entry
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("pending");
+                projected.push(json!({
+                    "step": bound_chars(step, 512),
+                    "status": bound_chars(status, 32),
+                }));
+            }
+            (!projected.is_empty()).then(|| json!({"params":{"plan": projected}}))
+        }
         "thread/tokenUsage/updated" => {
             let usage = params.get("tokenUsage")?;
             let positive =
@@ -477,12 +557,36 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                 ("server", 256),
                 ("name", 256),
                 ("path", 1024),
+                ("description", 512),
                 ("status", 256),
                 ("text", 65536),
             ] {
                 if let Some(value) = item.get(key).and_then(Value::as_str) {
                     started[key] = json!(bound_chars(value, max_chars));
                 }
+            }
+            if started.get("command").is_none()
+                && let Some(parts) = item.get("command").and_then(Value::as_array)
+            {
+                let joined = parts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !joined.is_empty() {
+                    started["command"] = json!(bound_chars(&joined, 4096));
+                }
+            }
+            if let Some(bg) = item.get("background").and_then(Value::as_bool) {
+                started["background"] = json!(bg);
+            }
+            if let Some(text) = item
+                .get("output")
+                .or_else(|| item.get("aggregatedOutput"))
+                .and_then(extract_text_from_value)
+                .filter(|s| !s.is_empty())
+            {
+                started["output"] = json!(bound_utf8_string(text, 4096));
             }
             if matches!(item_type, "toolCall" | "mcpToolCall")
                 && let Some(value) = item.get("input").and_then(Value::as_str)
@@ -519,7 +623,24 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                         user_item["text"] =
                             json!(bound_utf8_string(text, MAX_PROJECTED_TEXT_BYTES));
                     }
-                    Some(json!({"params":{"item": user_item}}))
+                    let mut img_budget = MAX_PROJECTED_LIVE_USER_IMAGE_BYTES;
+                    let imgs = crate::conversation::images::sanitize_wire_images(
+                        item.get("images"),
+                        &mut img_budget,
+                    );
+                    if !imgs.is_empty() {
+                        user_item["images"] = Value::Array(imgs);
+                    }
+                    let mut out_params = serde_json::Map::new();
+                    if let Some(tid) = params
+                        .get("turnId")
+                        .or_else(|| params.get("turn_id"))
+                        .and_then(Value::as_str)
+                    {
+                        out_params.insert("turnId".into(), json!(bound_chars(tid, 256)));
+                    }
+                    out_params.insert("item".into(), user_item);
+                    Some(json!({"params": Value::Object(out_params)}))
                 }
                 "agentMessage" => {
                     let raw_text = item
@@ -587,6 +708,12 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                     {
                         cmd_item["toolName"] = json!(bound_chars(tool_name, 256));
                     }
+                    if let Some(desc) = item.get("description").and_then(Value::as_str) {
+                        cmd_item["description"] = json!(bound_chars(desc, 512));
+                    }
+                    if let Some(bg) = item.get("background").and_then(Value::as_bool) {
+                        cmd_item["background"] = json!(bg);
+                    }
                     if let Some(exit_code) = item.get("exitCode").and_then(Value::as_i64) {
                         cmd_item["exitCode"] = json!(exit_code);
                     }
@@ -610,10 +737,13 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                 }
                 "fileChange" => {
                     let mut file_item = json!({"id": id, "type": "fileChange"});
-                    for (key, max_chars) in [("path", 1024usize), ("name", 256), ("status", 256)] {
+                    for (key, max_chars) in [("path", 1024usize), ("name", 256), ("description", 512), ("status", 256)] {
                         if let Some(value) = item.get(key).and_then(Value::as_str) {
                             file_item[key] = json!(bound_chars(value, max_chars));
                         }
+                    }
+                    if let Some(bg) = item.get("background").and_then(Value::as_bool) {
+                        file_item["background"] = json!(bg);
                     }
                     for key in ["diff", "patch", "output"] {
                         if let Some(text) = item.get(key).and_then(extract_text_from_value) {
@@ -625,16 +755,13 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                 }
                 item_type @ ("toolCall" | "mcpToolCall") => {
                     let mut tool_item = json!({"id": id, "type": item_type});
-                    for (key, max_chars) in [
-                        ("name", 256usize),
-                        ("tool", 256),
-                        ("server", 256),
-                        ("status", 256),
-                        ("input", 65_536),
-                    ] {
+                    for (key, max_chars) in [("name", 256usize), ("tool", 256), ("server", 256), ("description", 512), ("status", 256), ("input", 65_536)] {
                         if let Some(value) = item.get(key).and_then(Value::as_str) {
                             tool_item[key] = json!(bound_chars(value, max_chars));
                         }
+                    }
+                    if let Some(bg) = item.get("background").and_then(Value::as_bool) {
+                        tool_item["background"] = json!(bg);
                     }
                     if let Some(text) = item
                         .get("output")

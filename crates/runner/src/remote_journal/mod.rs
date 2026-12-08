@@ -18,6 +18,9 @@ pub use types::*;
 pub mod projection;
 pub(crate) use projection::*;
 
+pub(crate) mod outbox_cache;
+pub(crate) use outbox_cache::*;
+
 pub mod journal;
 pub use journal::*;
 

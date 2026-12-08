@@ -598,3 +598,246 @@ fn codex_collab_agent_messages_drop_encrypted_and_secret_blobs_and_format_final_
     assert!(!crate::conversation::codex::is_opaque_encrypted_or_secret_payload(""));
     assert!(!crate::conversation::codex::is_opaque_encrypted_or_secret_payload("   \n  "));
 }
+
+#[test]
+fn claude_blocks_preserve_chronological_thinking_text_tool_order() {
+    let record = json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "Step 1 analysis"},
+                {"type": "text", "text": "Running check now."},
+                {"type": "tool_use", "id": "tu_1", "name": "Bash", "input": {"command": "cargo test"}},
+                {"type": "text", "text": "After launching check."}
+            ]
+        }
+    });
+    let items = normalize_local_conversation_items(&record);
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["kind"], "thinking");
+    assert_eq!(items[1]["kind"], "message");
+    assert_eq!(items[1]["content"], "Running check now.");
+    assert_eq!(items[2]["kind"], "tool");
+    assert_eq!(items[3]["kind"], "message");
+    assert_eq!(items[3]["content"], "After launching check.");
+}
+
+#[test]
+fn claude_background_tool_stays_running_until_task_notification_closes_it() {
+    let home = tempfile::tempdir().unwrap();
+    let claude_dir = home.path().join(".claude").join("projects").join("proj-bg");
+    fs::create_dir_all(&claude_dir).unwrap();
+
+    let launch_lines = [
+        r#"{"type":"user","message":{"role":"user","content":"Run benchmark in background"}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"Starting background bench."},{"type":"tool_use","id":"toolu_bg1","name":"Bash","input":{"command":"./bench.sh","run_in_background":true}}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bg1","content":"Command running in background with ID: bg_42"}]}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Benchmark is running in background."}]}}"#,
+    ];
+    let path = claude_dir.join("sess-bg.jsonl");
+    fs::write(&path, launch_lines.join("\n") + "\n").unwrap();
+
+    let items = load_session_conversation(home.path(), AgentType::ClaudeCode, "sess-bg");
+    let bg_tool = items
+        .iter()
+        .find(|i| i["kind"] == "tool" && i["label"].as_str().is_some_and(|l| l.contains("Bash")))
+        .expect("background Bash tool present");
+    assert_eq!(bg_tool["status"], "running");
+    assert_eq!(bg_tool["background"], true);
+
+    // Still running on disk even after main turn ended with end_turn!
+    assert!(crate::collectors::claude::is_claude_jsonl_running(&path));
+
+    // Append array-wrapped <task-notification> closing bg_42
+    let mut completed_lines = launch_lines.join("\n") + "\n";
+    completed_lines.push_str(
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<task-notification><task-id>bg_42</task-id><status>completed</status><summary>Bench passed in 42s</summary></task-notification>"}]}}"#,
+    );
+    completed_lines.push('\n');
+    completed_lines.push_str(
+        r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"All done!"}]}}"#,
+    );
+    completed_lines.push('\n');
+    fs::write(&path, completed_lines).unwrap();
+
+    let after = load_session_conversation(home.path(), AgentType::ClaudeCode, "sess-bg");
+    let closed_tool = after
+        .iter()
+        .find(|i| i["kind"] == "tool" && i["label"].as_str().is_some_and(|l| l.contains("Bash")))
+        .expect("closed Bash tool present");
+    assert_eq!(closed_tool["status"], "completed");
+    assert_eq!(closed_tool["background"], false);
+    assert!(!crate::collectors::claude::is_claude_jsonl_running(&path));
+}
+
+#[test]
+fn claude_active_subagent_keeps_parent_session_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let parent_path = tmp.path().join("sess-parent.jsonl");
+    let sub_dir = tmp.path().join("sess-parent").join("subagents");
+    fs::create_dir_all(&sub_dir).unwrap();
+
+    // Parent already ended its turn
+    fs::write(
+        &parent_path,
+        "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"Delegated.\"}]}}\n",
+    )
+    .unwrap();
+    // Subagent is mid-turn (stop_reason: tool_use)
+    let sub_path = sub_dir.join("agent-a1.jsonl");
+    fs::write(
+        &sub_path,
+        "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{}}]}}\n",
+    )
+    .unwrap();
+
+    assert!(
+        crate::collectors::claude::is_claude_transcript_path_running(&parent_path, "sess-parent")
+    );
+
+    // Once subagent finishes, parent becomes idle
+    fs::write(
+        &sub_path,
+        "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"Subagent done.\"}]}}\n",
+    )
+    .unwrap();
+    assert!(
+        !crate::collectors::claude::is_claude_transcript_path_running(&parent_path, "sess-parent")
+    );
+}
+
+#[test]
+fn codex_background_exec_closes_beyond_32_items_and_spawn_agent_tracks_lifecycle() {
+    let home = tempfile::tempdir().unwrap();
+    let sess_dir = home.path().join(".codex").join("sessions");
+    fs::create_dir_all(&sess_dir).unwrap();
+
+    let mut lines = vec![
+        r#"{"type":"session_meta","payload":{"id":"cx-bg-long"}}"#.to_string(),
+        r#"{"type":"event_msg","payload":{"type":"task_started"}}"#.to_string(),
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"bg_1","name":"exec_command","arguments":"{\"cmd\":\"long_bench\"}"}}"#.to_string(),
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"bg_1","output":"Process running with session ID 7788"}}"#.to_string(),
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"sp_1","name":"spawn_agent","arguments":"{\"message\":\"audit\"}"}}"#.to_string(),
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"sp_1","output":"{\"agent_id\":\"worker_9\"}"}}"#.to_string(),
+    ];
+    // Insert 40 intervening tool calls (> old 32-item lookback cap)
+    for i in 0..40 {
+        lines.push(format!(
+            r#"{{"type":"response_item","payload":{{"type":"function_call","call_id":"mid_{i}","name":"read_file","arguments":"{{\"path\":\"f{i}.rs\"}}"}}}}"#
+        ));
+        lines.push(format!(
+            r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"mid_{i}","output":"ok"}}}}"#
+        ));
+    }
+    let path = sess_dir.join("rollout-2026-12-07-cx-bg-long.jsonl");
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+    let mid_items = load_session_conversation(home.path(), AgentType::Codex, "cx-bg-long");
+    assert!(mid_items.iter().any(|i| {
+        i["background"] == true
+            && i["status"] == "running"
+            && i["label"]
+                .as_str()
+                .is_some_and(|l| l.contains("exec_command"))
+    }));
+    assert!(mid_items.iter().any(|i| {
+        i["background"] == true
+            && i["status"] == "running"
+            && i["label"]
+                .as_str()
+                .is_some_and(|l| l.starts_with("spawn_agent"))
+    }));
+    assert!(crate::collectors::codex_rollout::is_codex_rollout_running(
+        &path
+    ));
+
+    // Close exec_command via write_stdin and subagent via FINAL_ANSWER + task_complete
+    lines.push(
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"ws_1","name":"write_stdin","arguments":"{\"session_id\":7788,\"chars\":\"\"}"}}"#.to_string(),
+    );
+    lines.push(
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"ws_1","output":"Process exited with code 0"}}"#.to_string(),
+    );
+    lines.push(
+        r#"{"type":"response_item","payload":{"type":"agent_message","author":"/root/worker_9","recipient":"/root","content":[{"type":"input_text","text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker_9\nPayload:\nAudit clean."}]}}"#.to_string(),
+    );
+    lines.push(r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#.to_string());
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+    let done_items = load_session_conversation(home.path(), AgentType::Codex, "cx-bg-long");
+    assert!(
+        !done_items
+            .iter()
+            .any(|i| i["background"] == true && i["status"] == "running")
+    );
+    assert!(!crate::collectors::codex_rollout::is_codex_rollout_running(
+        &path
+    ));
+}
+
+#[test]
+fn claude_bg_id_respects_word_boundaries_and_empty_tool_result_alignment() {
+    assert_eq!(
+        super::claude::extract_claude_bg_task_id("valid: true, pid: 1234, grid: 2x2"),
+        None
+    );
+    assert_eq!(
+        super::claude::extract_claude_bg_task_id("Command running in background with ID: bg_42"),
+        Some("bg_42".to_string())
+    );
+
+    let home = tempfile::tempdir().unwrap();
+    let project_dir = home.path().join(".claude/projects/review-proj");
+    fs::create_dir_all(&project_dir).unwrap();
+    let path = project_dir.join("sess-align.jsonl");
+    let lines = [
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t_empty","name":"Read","input":{"file_path":"a.txt"}},{"type":"tool_use","id":"t_bg","name":"Bash","input":{"command":"sleep 30","run_in_background":true}}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_empty","content":""},{"type":"tool_result","tool_use_id":"t_bg","content":"Command running in background with ID: bg_align_1"}]}}"#,
+    ];
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let items = load_session_conversation(home.path(), AgentType::ClaudeCode, "sess-align");
+    assert!(items.iter().any(|it| {
+        it["kind"] == "tool"
+            && it["background"] == true
+            && it["status"] == "running"
+            && it["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("bg_align_1"))
+    }));
+}
+
+#[test]
+fn codex_final_answer_does_not_close_unrelated_parallel_subagent() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions/2026/05/03");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rollout-2026-05-03T00-00-00-cx-par.jsonl");
+    let lines = [
+        r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"sp1","name":"spawn_agent","arguments":"{\"agent_type\":\"worker\",\"nickname\":\"alpha\"}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"sp1","output":"{\"agent_id\":\"agent_alpha\"}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"sp2","name":"spawn_agent","arguments":"{\"agent_type\":\"worker\",\"nickname\":\"beta\"}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"sp2","output":"{\"agent_id\":\"agent_beta\"}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"agent_message","author":"/root/alpha","recipient":"/root","content":[{"type":"input_text","text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/alpha\nPayload:\nDone alpha."}]}}"#,
+    ];
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let items = load_session_conversation(home.path(), AgentType::Codex, "cx-par");
+    let running_spawns: Vec<_> = items
+        .iter()
+        .filter(|i| {
+            i["background"] == true
+                && i["status"] == "running"
+                && i["label"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("spawn_agent"))
+        })
+        .collect();
+    assert_eq!(running_spawns.len(), 1);
+    assert!(
+        running_spawns[0]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("agent_beta")
+    );
+}

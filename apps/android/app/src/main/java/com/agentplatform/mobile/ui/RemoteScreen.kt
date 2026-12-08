@@ -15,9 +15,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.data.AgentGateway
 import com.agentplatform.mobile.data.ComposerMode
@@ -39,6 +36,9 @@ import com.agentplatform.mobile.data.connectCommand
 import com.agentplatform.mobile.data.detachSessionCommand
 import com.agentplatform.mobile.data.releaseControlCommand
 import com.agentplatform.mobile.data.describeGatewayError
+import com.agentplatform.mobile.data.formatPromptTextWithNonImageAttachments
+import com.agentplatform.mobile.data.isExternalReadOnlySession
+import com.agentplatform.mobile.data.shouldClearReadOnlyFallback
 import com.agentplatform.mobile.data.displayEngineLabel
 import com.agentplatform.mobile.data.engineOfSession
 import com.agentplatform.mobile.data.isCodexThreadId
@@ -48,6 +48,7 @@ import com.agentplatform.mobile.data.modelsForEngine
 import com.agentplatform.mobile.data.optStringOrEmpty
 import com.agentplatform.mobile.data.sendPromptCommand
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +67,10 @@ internal fun RemoteScreen(
     hostGeneration: String,
     onBack: () -> Unit,
     onSwitchSession: (String) -> Unit = {},
+    onOpenCandidate: ((TreeEntry.Candidate) -> Unit)? = null,
+    onResolveInlineApproval: ((TreeEntry.Active, com.agentplatform.mobile.data.PendingApproval, Boolean) -> Unit)? = null,
+    resolvingApprovalId: String? = null,
+    onLaunchNew: ((String) -> Unit)? = null,
     pendingReadOnly: Boolean = false,
     seedTurn: TurnSeed? = null,
     onSeedConsumed: () -> Unit = {},
@@ -73,7 +78,6 @@ internal fun RemoteScreen(
     BackHandler(enabled = true) { onBack() }
 
     val scope = rememberCoroutineScope()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val hapticsEnabled = LocalHapticsEnabled.current
@@ -82,20 +86,19 @@ internal fun RemoteScreen(
     val runnerId = session.runnerId
     val sessionKey = "$runnerId/$hubId"
 
-    val window = remember(gateway, runnerId, hubId) { EventWindow() }
+    val prefs = controller.state.appearancePrefs
+    val boot = rememberSessionBootstrap(controller, gateway, runnerId, hubId, prefs.showToolActivity)
+    val window = boot.window
+    val syncDetailCursorRef = remember(gateway, runnerId, hubId) { AtomicLong(boot.initialDetailCursor) }
     val wakeChannel = remember(gateway, runnerId, hubId) { Channel<Unit>(Channel.CONFLATED) }
-    val eventsFlow = remember(gateway, runnerId, hubId) { MutableStateFlow(emptyList<RemoteEvent>()) }
-    val commandsFlow = remember(gateway, runnerId, hubId) { MutableStateFlow(emptyList<RemoteCommandRecord>()) }
-    var commands by remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<RemoteCommandRecord>()) }
-    var seeded by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
-    var seedError by remember(gateway, runnerId, hubId) { mutableStateOf("") }
-    var actionError by remember(gateway, runnerId, hubId) { mutableStateOf("") }
-    var sending by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
-    var takeoverCommandId by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
-    var takeoverGeneration by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
-    var reconnecting by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
-    var autoReconnectKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }
-    var attaching by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
+    val eventsFlow = remember(gateway, runnerId, hubId) { MutableStateFlow(boot.initialEvents) }
+    val commandsFlow = remember(gateway, runnerId, hubId) { MutableStateFlow(boot.initialCommands) }
+    var commands by remember(gateway, runnerId, hubId) { mutableStateOf(boot.initialCommands) }
+    var seeded by remember(gateway, runnerId, hubId) { mutableStateOf(boot.initiallySeeded) }
+    var seedError by remember(gateway, runnerId, hubId) { mutableStateOf("") }; var actionError by remember(gateway, runnerId, hubId) { mutableStateOf("") }
+    var sending by remember(gateway, runnerId, hubId) { mutableStateOf(false) }; var reconnecting by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
+    var takeoverCommandId by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }; var takeoverGeneration by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
+    var autoReconnectKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }; var attaching by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var submittingQuestionIds by remember(gateway, runnerId, hubId) { mutableStateOf(emptySet<String>()) }
     var draft by rememberSaveable(runnerId, hubId) {
         mutableStateOf(controller.draftStore?.get(sessionKey).orEmpty())
@@ -104,32 +107,27 @@ internal fun RemoteScreen(
     val initialPromptKey = controller.initialPromptKey(sessionKey)
     val promptQueue = rememberRemotePromptQueue(initialPromptKey, controller.draftStore) { actionError = it }
     val queuedPrompt = promptQueue.current
-    var handledRejectedCommandIds by remember(runnerId, hubId) { mutableStateOf(emptySet<String>()) }
-    var failedQueueIds by remember(runnerId, hubId) { mutableStateOf(emptySet<String>()) }
-    var manualInterruptPending by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
-    var wasBusy by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
-    var optimisticPrompts by remember(runnerId, hubId) { mutableStateOf(emptyList<OptimisticPrompt>()) }
+    var handledRejectedCommandIds by remember(runnerId, hubId) { mutableStateOf(emptySet<String>()) }; var failedQueueIds by remember(runnerId, hubId) { mutableStateOf(emptySet<String>()) }
+    var manualInterruptPending by remember(gateway, runnerId, hubId) { mutableStateOf(false) }; var wasBusy by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
+    var optimisticPrompts by remember(runnerId, hubId) {
+        mutableStateOf(initialOptimisticPromptsForLaunch(matchingSeed, hubId, boot.initiallySeeded))
+    }
     var dismissedFailure by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
-    var showUsage by remember { mutableStateOf(false) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
-    var showQuickKeys by remember { mutableStateOf(false) }
-    var showFindBar by remember(runnerId, hubId) { mutableStateOf(false) }
-    var findQuery by remember(runnerId, hubId) { mutableStateOf("") }
-    var findMatchIndex by remember(runnerId, hubId) { mutableIntStateOf(0) }
+    var showUsage by remember { mutableStateOf(false) }; var showSettingsSheet by remember { mutableStateOf(false) }
+    var showQuickKeys by remember { mutableStateOf(false) }; var showFindBar by remember(runnerId, hubId) { mutableStateOf(false) }
+    var findQuery by remember(runnerId, hubId) { mutableStateOf("") }; var findMatchIndex by remember(runnerId, hubId) { mutableIntStateOf(0) }
 
     var effort by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.effort ?: EffortLevel.DEFAULT) }
     var model by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.model.orEmpty()) }
     var modelExplicitlyCleared by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var permissionMode by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.permissionMode ?: PermissionMode.DEFAULT) }
     var permissionModeTouched by rememberSaveable(runnerId, hubId) { mutableStateOf(matchingSeed?.permissionTouched == true) }
-    var attachments by remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<RemoteAttachment>()) }
-    var attachmentNotice by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
-    var detailBinding by remember(gateway, runnerId, hubId) { mutableStateOf<RemoteBinding?>(null) }
-    var detailProvider by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
-    var readOnlyFallback by remember(gateway, runnerId, hubId) { mutableStateOf(pendingReadOnly) }
-    var previewAttemptKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }
+    var attachments by remember(gateway, runnerId, hubId) { mutableStateOf(emptyList<RemoteAttachment>()) }; var attachmentNotice by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
+    var detailBinding by remember(gateway, runnerId, hubId) { mutableStateOf(boot.initialDetailBinding) }; var detailProvider by remember(gateway, runnerId, hubId) { mutableStateOf(boot.initialDetailProvider) }
+    var detailBindingUpdatedAtMs by remember(gateway, runnerId, hubId) { mutableStateOf(boot.initialDetailFetchedAtMs) }
+    var readOnlyFallback by remember(gateway, runnerId, hubId) { mutableStateOf(pendingReadOnly) }; var previewAttemptKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }
     var persistedDraft by remember(sessionKey) { mutableStateOf(draft) }
-    val transcriptScroll = rememberRemoteTranscriptScroll()
+    val transcriptScroll = rememberRemoteTranscriptScroll(sessionKey, boot.initialScrollIndex)
 
     fun clearDraftAndAttachments() {
         draft = ""
@@ -154,14 +152,21 @@ internal fun RemoteScreen(
     )
     LaunchedEffect(matchingSeed) { if (matchingSeed != null) onSeedConsumed() }
 
-    val prefs = controller.state.appearancePrefs
     val publishedSession = controller.state.snapshot.session(runnerId, hubId)
     val current = publishedSession ?: session
     val generation = hostGeneration.ifBlank { current.binding.hostGeneration }
     val queueRecoveryGeneration =
         generation.takeIf { it.isNotBlank() && queuedPrompt != null && queuedPrompt.hostGeneration != it }
     val authoritativeDetailBinding = detailBinding?.takeIf { it.hostGeneration == generation }
-    val liveBinding = authoritativeDetailBinding ?: current.binding
+    val snapshotUpdatedAtMs = controller.state.lastUpdatedAt?.toEpochMilli() ?: 0L
+    val liveBinding =
+        if (authoritativeDetailBinding != null && (publishedSession == null || detailBindingUpdatedAtMs >= snapshotUpdatedAtMs)) {
+            authoritativeDetailBinding
+        } else current.binding
+    LaunchedEffect(publishedSession?.binding) {
+        val sb = publishedSession?.binding ?: return@LaunchedEffect; val db = detailBinding ?: return@LaunchedEffect
+        if (sb.hostGeneration != db.hostGeneration || sb.controlConnected != db.controlConnected || sb.executionState != db.executionState || sb.currentTurnId != db.currentTurnId) wakeChannel.trySend(Unit)
+    }
     val commandBinding = publishedCommandBinding(generation, authoritativeDetailBinding, publishedSession?.binding)
     val state = liveBinding.executionState
     val effectiveControlConnected =
@@ -176,11 +181,9 @@ internal fun RemoteScreen(
         remember(host?.hello?.candidates, liveBinding.providerSessionId) {
             host?.hello?.candidates?.firstOrNull { it.providerSessionId == liveBinding.providerSessionId }
         }
-    val isReadOnlyExternal =
-        !effectiveControlConnected &&
-            (candidate?.resumable == false || readOnlyFallback || state == ExecutionState.RUNNING)
-    LaunchedEffect(authoritativeDetailBinding?.controlConnected, candidate?.resumable, state) {
-        if (readOnlyFallback && (authoritativeDetailBinding?.controlConnected == true || (candidate?.resumable == true && state != ExecutionState.RUNNING))) {
+    val isReadOnlyExternal = isExternalReadOnlySession(effectiveControlConnected, readOnlyFallback, state, candidate)
+    LaunchedEffect(authoritativeDetailBinding, candidate?.resumable, state) {
+        if (shouldClearReadOnlyFallback(readOnlyFallback, authoritativeDetailBinding, state, candidate)) {
             readOnlyFallback = false
         }
     }
@@ -215,62 +218,53 @@ internal fun RemoteScreen(
     }
     LaunchedEffect(runnerId, gateway) { controller.loadRunnerHello(runnerId, force = false) }
 
-    val otherAttention =
-        remember(controller.state.snapshot, controller.state.plugins, runnerId, hubId) {
-            buildAttentionQueue(controller.state.snapshot, controller.state.plugins.orEmpty()).filterNot {
-                it.entry.runnerId == runnerId && it.entry.hubSessionId == hubId
-            }
-        }
+    var showSwitcherSheet by remember(sessionKey) { mutableStateOf(false) }
+    var recentlyInterrupted by remember(sessionKey) { mutableStateOf(false) }
+    val switcher = remember(controller.state.snapshot, controller.state.plugins, runnerId, hubId) {
+        computeSwitcherSummary(controller.state.snapshot, controller.state.plugins.orEmpty(), runnerId, hubId)
+    }
+    val otherAttention = switcher.otherAttention
 
-    // Seed + follow with SSE wakeup and cursor short-circuiting.
-    LaunchedEffect(gateway, runnerId, hubId, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            runRemoteSessionStream(
-                gateway = gateway,
-                runnerId = runnerId,
-                hubId = hubId,
-                window = window,
-                wakeChannel = wakeChannel,
-                initiallySeeded = seeded,
-                currentFallbackBusy = { (detailBinding?.executionState ?: latestState).busy },
-                currentCommands = { commands },
-                onCommandsUpdated = { nextCommands ->
-                    commands = nextCommands
-                    commandsFlow.value = nextCommands
-                    val outcome =
-                        evaluateRejectedCommands(nextCommands, handledRejectedCommandIds, announceErrors = latestSeeded)
-                    if (outcome.newIds.isNotEmpty()) handledRejectedCommandIds += outcome.newIds
-                    if (isNonResumableConnectRejection(outcome) && !readOnlyFallback) {
-                        readOnlyFallback = true
-                        actionError = ""
-                        val curBinding = latestLiveBinding
-                        if (latestCanPreview && curBinding.providerSessionId.isNotBlank() && curBinding.workspacePath.isNotBlank()) {
-                            controller.dispatch(
-                                runnerId = runnerId,
-                                hubSessionId = hubId,
-                                hostGeneration = latestGeneration.ifBlank { null },
-                                action = connectCommand(ConnectMode.PREVIEW, curBinding.workspacePath, curBinding.providerSessionId),
-                            ) { wakeChannel.trySend(Unit) }
-                        }
-                    } else if (outcome.errorMessage != null) {
-                        actionError = outcome.errorMessage
+    // Seed + follow with continuous SSE streaming even while backgrounded so
+    // switching apps never pauses or drops in-flight assistant tokens.
+    LaunchedEffect(gateway, runnerId, hubId) {
+        runRemoteSessionStream(
+            gateway = gateway, runnerId = runnerId, hubId = hubId, window = window, wakeChannel = wakeChannel,
+            initiallySeeded = seeded, initialDetailCursor = syncDetailCursorRef.get(), initialDetailBinding = boot.initialDetailBinding,
+            onDetailCursorUpdated = { syncDetailCursorRef.set(it) },
+            currentFallbackBusy = { (detailBinding?.executionState ?: latestState).busy },
+            currentCommands = { commands },
+            onCommandsUpdated = { nextCommands ->
+                commands = nextCommands; commandsFlow.value = nextCommands
+                val outcome = evaluateRejectedCommands(nextCommands, handledRejectedCommandIds, announceErrors = latestSeeded)
+                if (outcome.newIds.isNotEmpty()) handledRejectedCommandIds += outcome.newIds
+                if (isNonResumableConnectRejection(outcome) && !readOnlyFallback) {
+                    readOnlyFallback = true; actionError = ""
+                    val curBinding = latestLiveBinding
+                    if (latestCanPreview && curBinding.providerSessionId.isNotBlank() && curBinding.workspacePath.isNotBlank()) {
+                        controller.dispatch(
+                            runnerId = runnerId, hubSessionId = hubId, hostGeneration = latestGeneration.ifBlank { null },
+                            action = connectCommand(ConnectMode.PREVIEW, curBinding.workspacePath, curBinding.providerSessionId),
+                        ) { wakeChannel.trySend(Unit) }
                     }
-                    if (outcome.prunedPrompts.isNotEmpty() && optimisticPrompts.isNotEmpty()) {
-                        optimisticPrompts = pruneRejectedOptimisticPrompts(optimisticPrompts, outcome)
-                    }
-                    if (outcome.newIds.isNotEmpty() && submittingQuestionIds.isNotEmpty()) {
-                        val failedQIds = extractFailedQuestionIds(nextCommands)
-                        if (failedQIds.isNotEmpty()) submittingQuestionIds = submittingQuestionIds - failedQIds
-                    }
-                },
-                onDetailBindingUpdated = { detailBinding = it },
-                onDetailProviderUpdated = { detailProvider = it },
-                onEventsUpdated = { eventsFlow.value = it },
-                onSeeded = { seeded = true },
-                onSeedError = { seedError = it },
-                onAuthExpired = { controller.handleSuspectedAuthExpired() },
-            )
-        }
+                } else if (outcome.errorMessage != null) {
+                    actionError = outcome.errorMessage
+                }
+                if (outcome.prunedPrompts.isNotEmpty() && optimisticPrompts.isNotEmpty()) {
+                    optimisticPrompts = pruneRejectedOptimisticPrompts(optimisticPrompts, outcome)
+                }
+                if (outcome.newIds.isNotEmpty() && submittingQuestionIds.isNotEmpty()) {
+                    val failedQIds = extractFailedQuestionIds(nextCommands)
+                    if (failedQIds.isNotEmpty()) submittingQuestionIds = submittingQuestionIds - failedQIds
+                }
+            },
+            onDetailBindingUpdated = { detailBinding = it; detailBindingUpdatedAtMs = if (it != null) System.currentTimeMillis() else 0L },
+            onDetailProviderUpdated = { detailProvider = it },
+            onEventsUpdated = { eventsFlow.value = it },
+            onSeeded = { seeded = true },
+            onSeedError = { seedError = it },
+            onAuthExpired = { controller.handleSuspectedAuthExpired() },
+        )
     }
 
     val live = current.online && (state == ExecutionState.RUNNING || optimisticPrompts.isNotEmpty() || takeoverCommandId != null)
@@ -287,7 +281,12 @@ internal fun RemoteScreen(
             candidate = candidate,
             showToolActivity = prefs.showToolActivity,
             hasOptimisticPrompts = optimisticPrompts.isNotEmpty(),
+            initialPrecomputed = boot.precomputed,
         )
+    RemoteSessionPreloadSyncEffect(
+        controller, current, window, commands, detailBinding, detailProvider, seeded,
+        syncDetailCursorRef, transcriptHolder, prefs.showToolActivity, live, liveBinding.currentTurnId, generation,
+    )
     val liveBlocksState = transcriptHolder.liveBlocksState
     val liveFlattenedState = transcriptHolder.liveFlattenedState
     val userRowCount = transcriptHolder.userRowCount
@@ -373,18 +372,13 @@ internal fun RemoteScreen(
         if (latestMode != ComposerMode.READY && !(acquireControl && latestMode == ComposerMode.TAKE_CONTROL)) return false
         if (sending || takeoverCommandId != null || queued.hostGeneration != latestGeneration) return false
         if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        manualInterruptPending = false
+        manualInterruptPending = false; recentlyInterrupted = false
         val optId = "optimistic-${queued.clientCmdId}"
         val neededUserRows = nextOptimisticPromptNeeded(pendingPrompts.map { it.neededUserRows }, userRowCount)
+        val (optText, optImages) = formatPromptTextWithNonImageAttachments(action.optStringOrEmpty("text"), queued.attachments)
         optimisticPrompts =
             optimisticPrompts.filterNot { it.id == optId } +
-                OptimisticPrompt(
-                    id = optId,
-                    text = action.optStringOrEmpty("text"),
-                    neededUserRows = neededUserRows,
-                    createdUnseeded = !seeded,
-                    clientCmdId = queued.clientCmdId,
-                )
+                OptimisticPrompt(optId, optText, neededUserRows, clientCmdId = queued.clientCmdId, createdUnseeded = !seeded, images = optImages)
         fun trackTakeover(id: String) {
             if (acquireControl) {
                 takeoverCommandId = id
@@ -467,8 +461,8 @@ internal fun RemoteScreen(
         val epoch = controller.currentSessionEpoch()
         val action = previousSubmission ?: promptCommand(queued.text, queued.attachments, canTakeControl)
         val prepared = if (generationChanged) {
-            val priorReceipt = commands.firstOrNull { it.command.optStringOrEmpty("client_cmd_id") == queued.clientCmdId }?.receipt
-            if (priorReceipt?.optStringOrEmpty("status") == "accepted") return
+            val priorCmd = commands.firstOrNull { it.clientCmdId == queued.clientCmdId }
+            if (priorCmd?.hasReceipt == true && priorCmd.receiptStatus == "accepted") return
             queued.copy(
                 hostGeneration = generation,
                 clientCmdId = UUID.randomUUID().toString(),
@@ -641,10 +635,11 @@ internal fun RemoteScreen(
         seeded = seeded,
         seedError = seedError,
         transcriptScroll = transcriptScroll,
-        blocksState = liveBlocksState,
+        blocksState = liveBlocksState, activityBlocksState = transcriptHolder.baseBlocksState,
         flattenedState = liveFlattenedState,
-        pendingPrompts = pendingPrompts,
-        isWaitingFirstAssistant = isWaitingFirstAssistant,
+        pendingPrompts = pendingPrompts, isWaitingFirstAssistant = isWaitingFirstAssistant,
+        activeTurnKey = liveBinding.currentTurnId ?: "u:$userRowCount",
+        eventPlanSteps = transcriptHolder.latestPlanSteps,
         queuedBubble = buildInlineQueuedBubble(queuedPrompt, queueRecoveryGeneration, failedQueueIds, mode),
         queueRecoveryGeneration = queueRecoveryGeneration,
         attachments = attachments,
@@ -656,6 +651,24 @@ internal fun RemoteScreen(
         modelSwitchable = !isReadOnlyExternal && current.online,
         permissionMode = permissionMode,
         showSettingsSheet = showSettingsSheet,
+        switcherBadgeCount = switcher.badgeCount,
+        switcherHasAttention = otherAttention.isNotEmpty(),
+        onOpenSwitcher = { showSwitcherSheet = true },
+        onRetryConnection = { scope.launch { controller.refresh() }; if (canReconnect) reconnectNow() },
+        showContinueChip = shouldShowContinueChip(
+            turnLive, state.waiting, current.online, isReadOnlyExternal,
+            turnFailure != null && !turnFailure.retrying, recentlyInterrupted,
+            draft.isBlank() && attachments.isEmpty(), queuedPrompt != null,
+        ),
+        onContinueInterrupted = { stageComposerPrompt("继续", emptyList(), clearComposer = false) },
+        onDeclineApprovalWithFeedback = { approval, words ->
+            if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            send(resolveApprovalCommand(approval.approvalId, false), targetGeneration = approval.hostGeneration)
+            val followUp = formatDeclineFeedbackPrompt(approval.toolName, words)
+            val merged = mergeQueuedPrompt(queuedPrompt, followUp, emptyList())
+            if (merged != null && generation.isNotBlank()) promptQueue.replace(merged.copy(hostGeneration = generation))
+            else if (draft.isBlank()) draft = followUp
+        },
         onBack = onBack,
         onSwitchSession = onSwitchSession,
         onToggleUsage = { showUsage = !showUsage },
@@ -700,10 +713,7 @@ internal fun RemoteScreen(
                 },
             )
         },
-        onDismissError = {
-            actionError = ""
-            seedError = ""
-        },
+        onDismissError = { actionError = ""; seedError = "" },
         onDismissFailure = { dismissedFailure = it },
         onResolveApproval = { approval, approved ->
             if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -712,14 +722,9 @@ internal fun RemoteScreen(
         onAnswerQuestion = { question, answer ->
             if (!sending && question.questionId !in submittingQuestionIds) {
                 submittingQuestionIds = submittingQuestionIds + question.questionId
-                send(
-                    answerQuestionCommand(question.questionId, answer),
-                    targetGeneration = question.hostGeneration,
-                    onFailure = {
-                        submittingQuestionIds = submittingQuestionIds - question.questionId
-                        actionError = describeGatewayError(it)
-                    },
-                )
+                send(answerQuestionCommand(question.questionId, answer), targetGeneration = question.hostGeneration, onFailure = {
+                    submittingQuestionIds = submittingQuestionIds - question.questionId; actionError = describeGatewayError(it)
+                })
             }
         },
         onEditQueue = { currentQueue ->
@@ -745,15 +750,14 @@ internal fun RemoteScreen(
         onEffortChange = { effort = it },
         onSend = { stageComposerPrompt(draft, attachments, clearComposer = true) },
         onQueue = {
-            val previous = queuedPrompt
-            if (previous?.submission != null || (previous != null && previous.hostGeneration != generation)) {
+            val prev = queuedPrompt
+            if (prev?.submission != null || (prev != null && prev.hostGeneration != generation)) {
                 actionError = "请先处理当前待发消息。"
             } else if (generation.isNotBlank()) {
-                val text = draft
-                val picked = attachments
-                val totalBefore = previous?.attachments.orEmpty().size + picked.size
-                val next = mergeQueuedPrompt(previous, text, picked)
-                if (next != null && next !== previous) {
+                val text = draft; val picked = attachments
+                val totalBefore = prev?.attachments.orEmpty().size + picked.size
+                val next = mergeQueuedPrompt(prev, text, picked)
+                if (next != null && next !== prev) {
                     val dropped = totalBefore - next.attachments.size
                     promptQueue.replace(next.copy(hostGeneration = generation)) {
                         if (draft == text && attachments == picked) clearDraftAndAttachments()
@@ -765,32 +769,22 @@ internal fun RemoteScreen(
         onAttach = { attachPicked(it) },
         onAttachmentError = { attachmentNotice = it },
         onInterrupt = {
-            manualInterruptPending = true
-            send(JSONObject().put("action", "interrupt"), onFailure = { manualInterruptPending = false; actionError = describeGatewayError(it) })
+            manualInterruptPending = true; recentlyInterrupted = true
+            send(JSONObject().put("action", "interrupt"), onFailure = { manualInterruptPending = false; recentlyInterrupted = false; actionError = describeGatewayError(it) })
         },
-        onKey = { key ->
-            when (key) {
-                "Esc" -> draft = ""
-                "Tab" -> draft = "$draft  "
-                "Ctrl+C" -> {
-                    manualInterruptPending = true
-                    send(JSONObject().put("action", "interrupt"), onFailure = { manualInterruptPending = false; actionError = describeGatewayError(it) })
-                }
-            }
-        },
-        onMacro = { macro ->
-            if (mode == ComposerMode.READY) stageComposerPrompt(macro, emptyList(), clearComposer = false)
-            else draft = macro
-        },
-        onModelChange = { nextModel ->
-            model = nextModel
-            modelExplicitlyCleared = nextModel.isEmpty()
-        },
-        onPermissionModeChange = { nextPerm ->
-            permissionMode = nextPerm
-            permissionModeTouched = true
-        },
+        onKey = {},
+        onMacro = { macro -> if (mode == ComposerMode.READY || canTakeControl) stageComposerPrompt(macro, emptyList(), clearComposer = false) else draft = macro },
+        onModelChange = { next -> model = next; modelExplicitlyCleared = next.isEmpty() },
+        onPermissionModeChange = { next -> permissionMode = next; permissionModeTouched = true },
         onRefreshModels = { scope.launch { controller.loadRunnerHello(runnerId, force = true) } },
         onDismissSettings = { showSettingsSheet = false },
     )
+    if (showSwitcherSheet) {
+        QuickSessionSwitcherSheet(
+            snapshot = controller.state.snapshot, attention = switcher.allAttention, plugins = controller.state.plugins.orEmpty(),
+            currentSessionKey = sessionKey, resolvingApprovalId = resolvingApprovalId, onSelectSession = onSwitchSession,
+            onOpenCandidate = onOpenCandidate, onResolveApproval = onResolveInlineApproval, onLaunchNew = onLaunchNew,
+            onDismiss = { showSwitcherSheet = false },
+        )
+    }
 }

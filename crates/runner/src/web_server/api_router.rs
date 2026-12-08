@@ -700,6 +700,11 @@ impl ApiRequest<'_> {
                             req.name.trim(),
                         ) {
                             Ok(()) => {
+                                invalidate_dashboard_summary_cache();
+                                if let Ok(mut guard) = device_info_cache().write() {
+                                    *guard = None;
+                                }
+                                crate::live::publish();
                                 let name = crate::device_name::resolve(None, Some(&identity_path));
                                 send_json_response(
                                     stream,

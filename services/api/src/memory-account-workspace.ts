@@ -1,11 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import {
   AccountError,
   cloneAuditEvent,
   compareAuditEvents,
-  normalizeEmail,
   roleOrder,
 } from "./account-helpers.js";
 import {
@@ -22,10 +20,8 @@ import type {
   SessionIdentity,
   SubscriptionEvent,
   SubscriptionEventResult,
-  TeamInvitationView,
   TeamWorkspaceView,
   WorkspaceMemberView,
-  WorkspaceRole,
   WorkspaceSummary,
 } from "./account-types.js";
 import type { MemoryAccountState } from "./memory-account-state.js";

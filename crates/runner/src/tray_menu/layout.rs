@@ -37,8 +37,6 @@ pub(crate) struct CardLayout {
     pub scale: f32,
     pub view: TrayView,
     pub tab: TrayTab,
-    #[allow(dead_code)]
-    pub period: TrayUsagePeriod,
     pub win_w: i32,
     pub win_h: i32,
     pub card_x: i32,
@@ -65,13 +63,7 @@ pub(crate) struct CardLayout {
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl CardLayout {
-    pub fn compute(
-        menu: &Menu,
-        view: TrayView,
-        tab: TrayTab,
-        period: TrayUsagePeriod,
-        dpi: u32,
-    ) -> Self {
+    pub fn compute(menu: &Menu, view: TrayView, tab: TrayTab, dpi: u32) -> Self {
         let scale = (dpi.max(96) as f32) / 96.0;
         let px = |v: i32| (v as f32 * scale).round() as i32;
 
@@ -305,7 +297,6 @@ impl CardLayout {
             scale,
             view,
             tab,
-            period,
             win_w: card_w + pad * 2,
             win_h: card_h + pad * 2,
             card_x,

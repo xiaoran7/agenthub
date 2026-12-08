@@ -1,8 +1,14 @@
 package com.agentplatform.mobile.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
@@ -45,6 +51,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -300,7 +307,8 @@ internal fun Composer(
     onDraftChange: (String) -> Unit,
     mode: ComposerMode,
     hint: String,
-    explicitTakeover: Boolean = true,
+    readOnlyExternal: Boolean = false,
+    explicitTakeover: Boolean = false,
     sending: Boolean,
     hasAttachments: Boolean,
     modelOptions: List<CatalogModel> = emptyList(),
@@ -319,12 +327,15 @@ internal fun Composer(
     onInterrupt: () -> Unit,
 ) {
     val canInput = mode != ComposerMode.BLOCKED && !sending
+    val canEditDraft = !readOnlyExternal && !sending
     val isQueueMode = mode == ComposerMode.BUSY
     val canSubmit = canInput && (draft.isNotBlank() || hasAttachments)
-    val submit = if (isQueueMode) onQueue else onSend
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val submit: () -> Unit = {
+        if (isQueueMode) onQueue() else onSend()
+        keyboardController?.hide()
+    }
     val colors = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
-    val hapticsEnabled = LocalHapticsEnabled.current
     var focused by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -395,175 +406,192 @@ internal fun Composer(
     }
 
     val acrylic = LocalAcrylicGlass.current
+    val compactIdle = !focused && draft.isEmpty() && !hasAttachments && !stoppable && !sending
     val composerBg =
         when {
-            acrylic && mode == ComposerMode.BLOCKED -> acrylicSurfaceColor(colors.surfaceVariant, lightAlpha = 0.56f, darkAlpha = 0.46f)
-            acrylic -> acrylicSurfaceColor(colors.surface, lightAlpha = 0.70f, darkAlpha = 0.56f)
-            mode == ComposerMode.BLOCKED -> colors.surfaceVariant
+            acrylic && readOnlyExternal -> acrylicSurfaceColor(colors.surfaceVariant, lightAlpha = 0.56f, darkAlpha = 0.46f)
+            acrylic -> acrylicSurfaceColor(colors.surface, lightAlpha = 0.72f, darkAlpha = 0.58f)
+            readOnlyExternal -> colors.surfaceVariant
             else -> colors.surface
         }
     val composerBorder =
         when {
-            focused && canInput -> colors.primary
+            focused && canEditDraft -> colors.primary
             acrylic -> acrylicBorderColor()
             else -> colors.outlineVariant
         }
+    val actionLabel =
+        when {
+            sending -> "发送中"
+            isQueueMode -> "加入排队发送"
+            else -> "发送消息"
+        }
+    val iconTint =
+        if (canSubmit || sending) colors.onPrimary
+        else colors.onSurfaceVariant.copy(alpha = 0.42f)
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.md, vertical = 6.dp),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(if (compactIdle) 24.dp else 22.dp),
         color = composerBg,
         border = BorderStroke(1.dp, composerBorder),
-        shadowElevation = if (mode == ComposerMode.BLOCKED || acrylic) 0.dp else 2.dp,
+        shadowElevation = if (readOnlyExternal || acrylic) 0.dp else 2.dp,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (compactIdle) 6.dp else 12.dp,
+                        end = 6.dp,
+                        top = if (compactIdle) 4.dp else 8.dp,
+                        bottom = if (compactIdle) 4.dp else 6.dp,
+                    ),
+            verticalArrangement = Arrangement.spacedBy(if (compactIdle) 0.dp else 6.dp),
         ) {
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { focused = it.isFocused },
-                enabled = canInput,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.primary),
-                maxLines = 6,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (canSubmit) submit() }),
-                decorationBox = { innerTextField ->
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 36.dp)
-                                .padding(horizontal = 2.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (draft.isEmpty()) {
-                            Text(
-                                text = hint.ifBlank { "输入消息…" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        innerTextField()
-                    }
-                },
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ComposerCircleAction(
-                    label = "添加附件",
-                    enabled = canInput,
-                    bgColor = if (hasAttachments) OrcaColors.accentBlue.copy(alpha = 0.14f) else OrcaColors.bgRaised,
-                    borderColor = if (hasAttachments) OrcaColors.accentBlue.copy(alpha = 0.45f) else OrcaColors.borderSubtle,
-                    onClick = { showAttachSheet = true },
-                ) {
-                    OrcaPlusIcon(
-                        tint =
-                            when {
-                                !canInput -> colors.onSurfaceVariant.copy(alpha = 0.42f)
-                                hasAttachments -> OrcaColors.accentBlue
-                                else -> colors.onSurface
-                            },
-                        size = 16.dp,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val compactTakeoverRow = mode == ComposerMode.TAKE_CONTROL && explicitTakeover
-                    if (onModelChange != null) {
-                        ComposerOptionChip(
-                            label = modelDisplay,
-                            active = model.isNotBlank(),
-                            enabled = canPickModel,
-                            contentDesc = if (canPickModel) "选择模型：$modelDisplay" else "模型已锁定：$modelDisplay",
-                            onClick = { showModelSheet = true },
-                            maxLabelWidth = if (compactTakeoverRow) 94.dp else 124.dp,
-                            horizontalPadding = if (compactTakeoverRow) 8.dp else 10.dp,
-                        )
-                    }
-                    if (onEffortChange != null) {
-                        val activeEffort = effort != EffortLevel.DEFAULT
-                        ComposerOptionChip(
-                            label = if (activeEffort) effort.label else "思考",
-                            active = activeEffort,
-                            enabled = canInput,
-                            contentDesc = if (canInput) "思考强度：${effort.label}" else "思考强度已锁定",
-                            onClick = { showEffortSheet = true },
-                            maxLabelWidth = 64.dp,
-                            horizontalPadding = if (compactTakeoverRow) 8.dp else 10.dp,
-                        )
-                    }
-                }
-
-                if (stoppable) {
-                    val stopEnabled = canInterrupt && !interrupting
+                if (compactIdle) {
                     ComposerCircleAction(
-                        label = if (interrupting) "正在停止" else "停止执行",
-                        enabled = stopEnabled,
-                        bgColor = OrcaColors.accentRed.copy(alpha = if (interrupting) 0.18f else 0.12f),
-                        borderColor = OrcaColors.accentRed.copy(alpha = if (interrupting) 0.55f else 0.36f),
-                        hapticType = HapticFeedbackType.LongPress,
-                        onClick = onInterrupt,
+                        label = "添加附件",
+                        enabled = canInput,
+                        bgColor = Color.Transparent,
+                        onClick = { showAttachSheet = true },
                     ) {
-                        if (interrupting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 1.8.dp,
-                                color = OrcaColors.accentRed,
+                        OrcaPlusIcon(
+                            tint = if (!canInput) colors.onSurfaceVariant.copy(alpha = 0.42f) else colors.onSurfaceVariant,
+                            size = 16.dp,
+                        )
+                    }
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .onFocusChanged { focused = it.isFocused },
+                    enabled = canEditDraft,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.primary),
+                    maxLines = 6,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (canSubmit) submit() }),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = hint.ifBlank { "输入消息…" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                )
+                if (compactIdle) {
+                    ComposerCircleAction(
+                        label = actionLabel,
+                        enabled = canSubmit,
+                        bgColor = if (canSubmit || sending) colors.primary else colors.surfaceVariant,
+                        onClick = submit,
+                    ) {
+                        OrcaSendIcon(tint = iconTint, size = 15.dp)
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = !compactIdle,
+                enter = expandVertically(tween(MotionTokens.Quick)) + fadeIn(tween(MotionTokens.Quick)),
+                exit = shrinkVertically(tween(MotionTokens.Quick)) + fadeOut(tween(MotionTokens.Quick)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ComposerCircleAction(
+                        label = "添加附件",
+                        enabled = canInput,
+                        bgColor = if (hasAttachments) OrcaColors.accentBlue.copy(alpha = 0.14f) else OrcaColors.bgRaised,
+                        borderColor = if (hasAttachments) OrcaColors.accentBlue.copy(alpha = 0.45f) else OrcaColors.borderSubtle,
+                        onClick = { showAttachSheet = true },
+                    ) {
+                        OrcaPlusIcon(
+                            tint =
+                                when {
+                                    !canInput -> colors.onSurfaceVariant.copy(alpha = 0.42f)
+                                    hasAttachments -> OrcaColors.accentBlue
+                                    else -> colors.onSurface
+                                },
+                            size = 16.dp,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (onModelChange != null) {
+                            ComposerOptionChip(
+                                label = modelDisplay,
+                                active = model.isNotBlank(),
+                                enabled = canPickModel,
+                                contentDesc = if (canPickModel) "选择模型：$modelDisplay" else "模型已锁定：$modelDisplay",
+                                onClick = { showModelSheet = true },
+                                maxLabelWidth = if (stoppable) 92.dp else 124.dp,
+                                horizontalPadding = if (stoppable) 8.dp else 10.dp,
                             )
-                        } else {
-                            OrcaStopIcon(OrcaColors.accentRed, 12.dp)
+                        }
+                        if (onEffortChange != null) {
+                            val activeEffort = effort != EffortLevel.DEFAULT
+                            ComposerOptionChip(
+                                label = if (activeEffort) effort.label else "思考",
+                                active = activeEffort,
+                                enabled = canInput,
+                                contentDesc = if (canInput) "思考强度：${effort.label}" else "思考强度已锁定",
+                                onClick = { showEffortSheet = true },
+                                maxLabelWidth = 64.dp,
+                                horizontalPadding = if (stoppable) 8.dp else 10.dp,
+                            )
                         }
                     }
-                }
 
-                if (mode == ComposerMode.TAKE_CONTROL && explicitTakeover) {
-                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                        Surface(
-                            onClick = {
-                                if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                submit()
-                            },
-                            enabled = canSubmit,
-                            shape = RoundedCornerShape(OrcaRadius.pill),
-                            color = if (canSubmit) colors.primary else colors.surfaceVariant,
-                            modifier = Modifier.heightIn(min = 34.dp),
+                    if (stoppable) {
+                        val stopEnabled = canInterrupt && !interrupting
+                        ComposerCircleAction(
+                            label = if (interrupting) "正在停止" else "停止执行",
+                            enabled = stopEnabled,
+                            bgColor = OrcaColors.accentRed.copy(alpha = if (interrupting) 0.18f else 0.12f),
+                            borderColor = OrcaColors.accentRed.copy(alpha = if (interrupting) 0.55f else 0.36f),
+                            hapticType = HapticFeedbackType.LongPress,
+                            onClick = onInterrupt,
                         ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "接管并发送",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (canSubmit) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.5f),
+                            if (interrupting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = OrcaColors.accentRed,
                                 )
+                            } else {
+                                OrcaStopIcon(OrcaColors.accentRed, 12.dp)
                             }
                         }
                     }
-                } else {
-                    val actionLabel =
-                        when {
-                            sending -> "发送中"
-                            isQueueMode -> "加入排队发送"
-                            else -> "发送消息"
-                        }
-                    val iconTint =
-                        if (canSubmit || sending) colors.onPrimary
-                        else colors.onSurfaceVariant.copy(alpha = 0.42f)
+
                     ComposerCircleAction(
                         label = actionLabel,
                         enabled = canSubmit,

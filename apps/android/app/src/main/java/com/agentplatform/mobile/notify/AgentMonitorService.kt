@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import com.agentplatform.mobile.AgentHubApplication
 import com.agentplatform.mobile.data.AgentGateway
 import com.agentplatform.mobile.data.AppConfig
+import com.agentplatform.mobile.data.AppIconManager
 import com.agentplatform.mobile.data.GatewayStreamHub
 import com.agentplatform.mobile.data.GatewayStreamSignal
 import com.agentplatform.mobile.data.SecureConfigStore
@@ -47,6 +48,7 @@ class AgentMonitorService : Service() {
     private var ntfyEverConnected = false
     private var lastNtfyFingerprint: String? = null
     private var lastRenderedStatusText: String? = null
+    private var lastRenderedIconId: String? = null
 
     private var sseJob: Job? = null
     private var ntfyJob: Job? = null
@@ -59,6 +61,9 @@ class AgentMonitorService : Service() {
                 ?: NotificationPrefsStore(applicationContext)
         val prefs = prefsStore.load()
         val isSyncOnly = intent?.action == ACTION_SYNC
+        val isRefreshIcon = intent?.action == ACTION_REFRESH_ICON
+        val requestedIconId = intent?.getStringExtra(EXTRA_ICON_PRESET_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        val activeIconId = AppIconManager.resolveActivePreset(applicationContext, requestedIconId).id
         val needForegroundPromote: Boolean
         val initialStatusText: String
         synchronized(stateLock) {
@@ -73,13 +78,13 @@ class AgentMonitorService : Service() {
             if (!ntfyEnabled) {
                 ntfyConnected = false
             }
-            needForegroundPromote = !inForeground || !isSyncOnly
+            needForegroundPromote = !inForeground || (!isSyncOnly && !isRefreshIcon)
             initialStatusText = currentStatusTextLocked()
         }
 
         val startedFg =
             if (needForegroundPromote) {
-                enterForegroundSafely(initialStatusText)
+                enterForegroundSafely(initialStatusText, activeIconId)
             } else {
                 true
             }
@@ -114,7 +119,10 @@ class AgentMonitorService : Service() {
             return START_NOT_STICKY
         }
         if (!needForegroundPromote) {
-            publishStatusNotificationIfChanged()
+            publishStatusNotificationIfChanged(
+                explicitIconId = activeIconId,
+                forceRefresh = isRefreshIcon,
+            )
         }
 
         if (sseJob?.isActive != true) {
@@ -155,8 +163,8 @@ class AgentMonitorService : Service() {
             ),
         )
 
-    private fun enterForegroundSafely(statusText: String): Boolean {
-        val notif = AgentNotifications.connectionNotification(this, statusText)
+    private fun enterForegroundSafely(statusText: String, iconPresetId: String): Boolean {
+        val notif = AgentNotifications.connectionNotification(this, statusText, iconPresetId)
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -170,6 +178,7 @@ class AgentMonitorService : Service() {
             synchronized(stateLock) {
                 inForeground = true
                 lastRenderedStatusText = statusText
+                lastRenderedIconId = iconPresetId
             }
             true
         } catch (_: SecurityException) {
@@ -189,6 +198,7 @@ class AgentMonitorService : Service() {
         synchronized(stateLock) {
             inForeground = false
             lastRenderedStatusText = null
+            lastRenderedIconId = null
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -201,7 +211,8 @@ class AgentMonitorService : Service() {
     }
 
     private fun updateGatewayState(enabled: Boolean, connected: Boolean, ntfyConfigured: Boolean? = null) {
-        val textToPublish =
+        val nextIconId = AppIconManager.resolveActivePreset(applicationContext).id
+        val publish =
             synchronized(stateLock) {
                 gatewayEnabled = enabled
                 gatewayConnected = enabled && connected
@@ -213,61 +224,77 @@ class AgentMonitorService : Service() {
                     if (!ntfyConfigured) ntfyConnected = false
                 }
                 val nextText = currentStatusTextLocked()
-                if (nextText == lastRenderedStatusText) {
+                if (!shouldRepublishForegroundNotification(lastRenderedStatusText, nextText, lastRenderedIconId, nextIconId)) {
                     null
                 } else {
                     lastRenderedStatusText = nextText
-                    nextText
+                    lastRenderedIconId = nextIconId
+                    nextText to nextIconId
                 }
             }
-        if (textToPublish != null) {
-            postForegroundNotification(textToPublish)
+        if (publish != null) {
+            postForegroundNotification(publish.first, publish.second)
         }
     }
 
     private fun updateNtfyState(connected: Boolean) {
-        val textToPublish =
+        val nextIconId = AppIconManager.resolveActivePreset(applicationContext).id
+        val publish =
             synchronized(stateLock) {
                 ntfyConnected = ntfyEnabled && connected
                 if (ntfyConnected) {
                     ntfyEverConnected = true
                 }
                 val nextText = currentStatusTextLocked()
-                if (nextText == lastRenderedStatusText) {
+                if (!shouldRepublishForegroundNotification(lastRenderedStatusText, nextText, lastRenderedIconId, nextIconId)) {
                     null
                 } else {
                     lastRenderedStatusText = nextText
-                    nextText
+                    lastRenderedIconId = nextIconId
+                    nextText to nextIconId
                 }
             }
-        if (textToPublish != null) {
-            postForegroundNotification(textToPublish)
+        if (publish != null) {
+            postForegroundNotification(publish.first, publish.second)
         }
     }
 
-    private fun publishStatusNotificationIfChanged() {
-        val textToPublish =
+    private fun publishStatusNotificationIfChanged(
+        explicitIconId: String? = null,
+        forceRefresh: Boolean = false,
+    ) {
+        val nextIconId = AppIconManager.resolveActivePreset(applicationContext, explicitIconId).id
+        val publish =
             synchronized(stateLock) {
                 val nextText = currentStatusTextLocked()
-                if (nextText == lastRenderedStatusText) {
+                if (
+                    !shouldRepublishForegroundNotification(
+                        lastText = lastRenderedStatusText,
+                        nextText = nextText,
+                        lastIconId = lastRenderedIconId,
+                        nextIconId = nextIconId,
+                        forceRefresh = forceRefresh,
+                    )
+                ) {
                     null
                 } else {
                     lastRenderedStatusText = nextText
-                    nextText
+                    lastRenderedIconId = nextIconId
+                    nextText to nextIconId
                 }
             }
-        if (textToPublish != null) {
-            postForegroundNotification(textToPublish)
+        if (publish != null) {
+            postForegroundNotification(publish.first, publish.second)
         }
     }
 
-    private fun postForegroundNotification(statusText: String) {
+    private fun postForegroundNotification(statusText: String, iconPresetId: String) {
         if (destroyed.get()) return
         val mgr = getSystemService(NotificationManager::class.java)
         runCatching {
             mgr?.notify(
                 AgentNotifications.FOREGROUND_NOTIFICATION_ID,
-                AgentNotifications.connectionNotification(applicationContext, statusText),
+                AgentNotifications.connectionNotification(applicationContext, statusText, iconPresetId),
             )
         }
     }
@@ -406,7 +433,34 @@ class AgentMonitorService : Service() {
     companion object {
         private const val ACTION_STOP = "com.agentplatform.mobile.notify.ACTION_STOP"
         private const val ACTION_SYNC = "com.agentplatform.mobile.notify.ACTION_SYNC"
+        private const val ACTION_REFRESH_ICON = "com.agentplatform.mobile.notify.ACTION_REFRESH_ICON"
+        private const val EXTRA_ICON_PRESET_ID = "icon_preset_id"
         private val lifecycleLock = Any()
+
+        internal fun shouldRepublishForegroundNotification(
+            lastText: String?,
+            nextText: String,
+            lastIconId: String?,
+            nextIconId: String,
+            forceRefresh: Boolean = false,
+        ): Boolean = forceRefresh || lastText != nextText || lastIconId != nextIconId
+
+        /** Refreshes the ongoing monitor notification icon immediately when the user switches app icons. */
+        fun refreshNotificationIcon(context: Context, presetId: String? = null) {
+            val appCtx = context.applicationContext
+            val active = synchronized(lifecycleLock) { isRunning || isStarting }
+            if (!active) return
+            runCatching {
+                val intent =
+                    Intent(appCtx, AgentMonitorService::class.java)
+                        .setAction(ACTION_REFRESH_ICON)
+                        .apply {
+                            val clean = presetId?.trim()?.takeIf { it.isNotEmpty() }
+                            if (clean != null) putExtra(EXTRA_ICON_PRESET_ID, clean)
+                        }
+                appCtx.startService(intent)
+            }
+        }
         private var isStarting = false
         private var isRunning = false
         private var stopRequested = false

@@ -188,6 +188,11 @@ pub(crate) fn read_antigravity_db(
         return HashMap::new();
     };
     let _ = conn.busy_timeout(Duration::from_millis(250));
+    let _ = conn.execute_batch(
+        "PRAGMA temp_store = FILE;
+         PRAGMA cache_size = -128;
+         PRAGMA mmap_size = 0;",
+    );
 
     let Ok(mut pragma_stmt) = conn.prepare("PRAGMA table_info(conversation_summaries)") else {
         return HashMap::new();
@@ -216,12 +221,30 @@ pub(crate) fn read_antigravity_db(
         "killed",
         "raw_summary",
     ];
-    let mut selected = Vec::new();
+    let mut selected: Vec<String> = Vec::new();
     let mut col_idx: HashMap<&'static str, usize> = HashMap::new();
+    let has_title = present_cols.contains("title");
+    let has_preview = present_cols.contains("preview");
+    let has_agent_name = present_cols.contains("agent_name");
     for &col in CANDIDATE_COLS {
         if present_cols.contains(col) {
             col_idx.insert(col, selected.len());
-            selected.push(col);
+            if col == "raw_summary" && has_title && has_preview {
+                // Skip loading multi-MB protobuf blobs unless both title and preview are blank
+                // (and agent_name is present, since raw_summary is only decoded for subagent roles).
+                let agent_guard = if has_agent_name {
+                    " AND agent_name IS NOT NULL AND TRIM(agent_name, ' ' || char(9, 10, 13)) != ''"
+                } else {
+                    ""
+                };
+                selected.push(format!(
+                    "CASE WHEN (title IS NULL OR TRIM(title, ' ' || char(9, 10, 13)) = '') \
+                     AND (preview IS NULL OR TRIM(preview, ' ' || char(9, 10, 13)) = ''){agent_guard} \
+                     THEN raw_summary ELSE NULL END"
+                ));
+            } else {
+                selected.push(col.to_owned());
+            }
         }
     }
 
@@ -334,12 +357,33 @@ pub(crate) fn read_antigravity_db(
         }
     }
 
-    // Reconcile running status against live daemon when reachable so crashed/stale SQLite flags do not stick.
+    drop(stmt);
+    drop(pragma_stmt);
+    let _ = conn.execute_batch("PRAGMA shrink_memory;");
+    drop(conn);
+
+    // Reconcile running status against live daemon when reachable so crashed/stale SQLite
+    // flags do not stick, while preserving sessions waiting on live background tasks or subagents.
     #[cfg(not(test))]
-    if let Some(live_map) = super::query_all_cascade_trajectories() {
+    if let Some(live_map) = super::query_all_cascade_trajectories_arc() {
+        let mut active_parents: Vec<String> = Vec::new();
         for (cid, rec) in &mut out {
+            let sqlite_not_fully_idle = rec.is_running;
             if let Some(live) = live_map.get(cid) {
-                rec.is_running = live.is_running;
+                let mut running = live.is_running;
+                if !running
+                    && sqlite_not_fully_idle
+                    && let Some(tp) = super::resolve_brain_session_transcript(ag_home, cid)
+                    && crate::conversation::antigravity::has_running_background_task_in_transcript(
+                        &tp,
+                    )
+                {
+                    running = true;
+                }
+                rec.is_running = running;
+                if running && let Some(ref pid) = rec.parent_conversation_id {
+                    active_parents.push(pid.clone());
+                }
                 if rec.workspace_uri.is_none() {
                     rec.workspace_uri = live.workspace_cwd.clone();
                 }
@@ -348,6 +392,11 @@ pub(crate) fn read_antigravity_db(
                 }
             } else if rec.is_running {
                 rec.is_running = false;
+            }
+        }
+        for pid in active_parents {
+            if let Some(parent) = out.get_mut(&pid) {
+                parent.is_running = true;
             }
         }
     }

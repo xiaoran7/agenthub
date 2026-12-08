@@ -4,10 +4,12 @@ import { mergeMonotonicEvents } from "../src/lib/remote-session-state";
 import {
   computeResumeStartCursor,
   createRafBatcher,
+  extractSnapshotBindingUpdates,
   fetchSessionEventsSince,
   parseDirectSseBatch,
+  upsertSnapshotSessions,
 } from "../src/lib/remote-sse-sync";
-import type { RemoteEvent } from "../src/lib/remote-types";
+import type { RemoteEvent, RemoteSnapshot } from "../src/lib/remote-types";
 
 describe("computeResumeStartCursor", () => {
   it("starts at the beginning when either checkpoint is missing", () => {
@@ -307,5 +309,160 @@ describe("createRafBatcher", () => {
     await new Promise((resolve) => setTimeout(resolve, 35));
     assert.deepEqual(flushes, [[1, 2, 3, 4, 5]]);
     batcher.cancel();
+  });
+});
+
+describe("receipt binding extraction and snapshot upsert", () => {
+  const binding = {
+    hub_session_id: "hub-new-1",
+    provider_session_id: "antigravity_abc123",
+    workspace_path: "ws-demo-0123456789abcdef",
+    host_generation: "gen-1",
+    control_connected: true,
+    execution_state: "running" as const,
+    current_turn_id: "turn-1",
+  };
+
+  it("extracts receipt.result.binding in parseDirectSseBatch", () => {
+    const res = parseDirectSseBatch(
+      [
+        {
+          event: "remote",
+          id: "42",
+          data: JSON.stringify({
+            cursor: 42,
+            runner_id: "runner-1",
+            payload: {
+              type: "receipt",
+              receipt: {
+                client_cmd_id: "cmd-1",
+                hub_session_id: "hub-new-1",
+                status: "accepted",
+                result: { binding, turn: { id: "turn-1" } },
+              },
+            },
+          }),
+        },
+      ],
+      "runner-1",
+      "hub-new-1",
+    );
+    assert.equal(res.relevant, true);
+    assert.deepEqual(res.latestBinding, binding);
+  });
+
+  it("extractSnapshotBindingUpdates + upsertSnapshotSessions inserts brand-new sessions and updates existing ones", () => {
+    const frames = [
+      {
+        event: "remote",
+        id: "50",
+        data: JSON.stringify({
+          cursor: 50,
+          runner_id: "runner-1",
+          payload: {
+            type: "receipt",
+            receipt: {
+              client_cmd_id: "cmd-atomic",
+              hub_session_id: "hub-new-1",
+              status: "accepted",
+              result: { binding },
+            },
+          },
+        }),
+      },
+    ];
+    const updates = extractSnapshotBindingUpdates(frames);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0]?.runnerId, "runner-1");
+    assert.equal(updates[0]?.binding.hub_session_id, "hub-new-1");
+
+    const emptySnap: RemoteSnapshot = {
+      cursor: 10,
+      runners: [
+        { runner_id: "runner-1", online: true, revoked: false, hello: null },
+      ],
+      sessions: [],
+    };
+    const afterInsert = upsertSnapshotSessions(emptySnap, updates);
+    assert.equal(afterInsert.sessions.length, 1);
+    assert.equal(afterInsert.sessions[0]?.binding.execution_state, "running");
+    assert.equal(afterInsert.sessions[0]?.online, true);
+
+    // Updating the same binding transitions execution_state in place without duplicating
+    const afterDone = upsertSnapshotSessions(afterInsert, [
+      {
+        runnerId: "runner-1",
+        binding: { ...binding, execution_state: "idle", current_turn_id: null },
+      },
+    ]);
+    assert.equal(afterDone.sessions.length, 1);
+    assert.equal(afterDone.sessions[0]?.binding.execution_state, "idle");
+  });
+});
+describe("createRafBatcher background flush", () => {
+  it("flushes via microtask immediately when document is hidden and on visibilitychange to hidden", async () => {
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+
+    const listeners = new Set<() => void>();
+    const fakeDoc = {
+      hidden: true,
+      addEventListener(type: string, fn: () => void) {
+        if (type === "visibilitychange") listeners.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        if (type === "visibilitychange") listeners.delete(fn);
+      },
+    };
+    const pendingRafs = new Map<number, () => void>();
+    let rafId = 0;
+
+    (globalThis as { document?: unknown }).document = fakeDoc;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafId += 1;
+      pendingRafs.set(rafId, () => cb(0));
+      return rafId;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      pendingRafs.delete(id);
+    }) as typeof cancelAnimationFrame;
+
+    try {
+      const flushed: string[][] = [];
+      const batcher = createRafBatcher<string>((items) => {
+        flushed.push(items);
+      });
+
+      // Hidden tab: coalesced microtask flush without waiting for setTimeout/rAF.
+      batcher.push(["delta-1"]);
+      batcher.push(["delta-2"]);
+      assert.equal(flushed.length, 0);
+      await Promise.resolve();
+      assert.deepEqual(flushed, [["delta-1", "delta-2"]]);
+
+      // Visible tab: scheduled on rAF, then immediately flushed when tab switches to hidden.
+      fakeDoc.hidden = false;
+      batcher.push(["delta-3"]);
+      assert.equal(pendingRafs.size, 1);
+      assert.equal(flushed.length, 1);
+
+      fakeDoc.hidden = true;
+      for (const fn of listeners) fn();
+      assert.equal(pendingRafs.size, 0);
+      await Promise.resolve();
+      assert.deepEqual(flushed, [["delta-1", "delta-2"], ["delta-3"]]);
+
+      batcher.cancel();
+      assert.equal(listeners.size, 0);
+    } finally {
+      if (origDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = origDocument;
+      }
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+    }
   });
 });

@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::Mutex;
 
-static LEDGER_WALK: Mutex<()> = Mutex::new(());
+pub(crate) static LEDGER_WALK: Mutex<()> = Mutex::new(());
 
 /// One file's calls, kept across walks: a store this size should not be
 /// re-read because one unrelated transcript grew.
@@ -33,6 +33,13 @@ pub(crate) struct LedgerCache {
     pub(crate) heat_cache: Option<(String, Vec<DayPoint>)>,
     /// Memoised digests keyed by `(period, limit, local_day)` for the current generation.
     pub(crate) digests: HashMap<(&'static str, usize, String), Arc<LedgerDigest>>,
+    /// Immutable RAM rollup of `usage_index.db` cold files (survives hot appends!).
+    pub(crate) cold_rollup: Option<Arc<ColdRollupSnapshot>>,
+    /// `live_watcher::fs_change_seq()` observed at the last full transcript walk.
+    pub(crate) last_walk_fs_seq: u64,
+    /// Monotonic counter incremented when idle eviction drops cold/gateway state,
+    /// preventing concurrent queries from persisting partial digests.
+    pub(crate) cache_epoch: u64,
 }
 
 impl LedgerCache {
@@ -43,6 +50,7 @@ impl LedgerCache {
     pub(crate) fn mark_cold_path_dirty(&mut self, path: &Path) {
         if self.cold_manifest.remove(path).is_some() {
             self.dirty_db_removals.insert(path.to_path_buf());
+            self.cold_rollup = None;
             self.recompute_cold_max_t();
         }
     }
@@ -63,6 +71,7 @@ impl LedgerCache {
                 self.cold_manifest.remove(&p);
                 self.dirty_db_removals.insert(p);
             }
+            self.cold_rollup = None;
             self.recompute_cold_max_t();
             return true;
         }
@@ -230,12 +239,40 @@ pub(crate) fn live_file_mark(path: &Path) -> Option<(u64, i64)> {
 /// digests, spills eligible cold files to SQLite, and returns `true` if data changed.
 pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
     let _walk = LEDGER_WALK.lock().unwrap_or_else(|err| err.into_inner());
+    let cur_fs_seq = crate::live_watcher::fs_change_seq();
     if !force
         && let Ok(guard) = ledger_cache().read()
         && let Some(at) = guard.walked_at
-        && at.elapsed() < LEDGER_TTL
     {
-        return false;
+        if at.elapsed() < LEDGER_TTL {
+            return false;
+        }
+        // When OS directory watchers are active and report zero changes inside
+        // provider session trees, avoid re-statting thousands of `.jsonl` files.
+        if cur_fs_seq > 0
+            && cur_fs_seq == guard.last_walk_fs_seq
+            && at.elapsed() < Duration::from_secs(30)
+            && guard.dirty_db_removals.is_empty()
+        {
+            drop(guard);
+            let magpie_changed = home_dir()
+                .map(|h| update_magpie_gateway_calls(&h, &active_routed_providers()))
+                .unwrap_or(false);
+            if !magpie_changed {
+                if let Ok(mut w) = ledger_cache().write() {
+                    w.walked_at = Some(Instant::now());
+                }
+                return false;
+            }
+            if let Ok(mut w) = ledger_cache().write() {
+                w.walked_at = Some(Instant::now());
+                w.generation = w.generation.wrapping_add(1).max(1);
+                w.heat_cache = None;
+                w.digests.clear();
+                w.records_weak = std::sync::Weak::new();
+            }
+            return true;
+        }
     }
 
     ensure_cold_manifest_loaded();
@@ -252,6 +289,7 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
     if !any_changed && !first_walk && !has_dirty_removals {
         if let Ok(mut guard) = ledger_cache().write() {
             guard.walked_at = Some(Instant::now());
+            guard.last_walk_fs_seq = cur_fs_seq;
         }
         return false;
     }
@@ -260,6 +298,7 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
 
     if let Ok(mut guard) = ledger_cache().write() {
         guard.walked_at = Some(Instant::now());
+        guard.last_walk_fs_seq = cur_fs_seq;
         if any_changed {
             guard.generation = guard.generation.wrapping_add(1).max(1);
             guard.heat_cache = None;
@@ -380,37 +419,24 @@ pub(crate) fn collect_windowed_records(min_since_ms: i64) -> (Vec<LedgerRecord>,
     (records, cold_ok)
 }
 
-/// Every call in the local stores, newest first.
-///
-/// Unchanged files are skipped without opening; appended `.jsonl` transcripts
-/// seek directly to their previous byte `offset` and parse only newly written
-/// lines.
-pub fn claude_records() -> Vec<LedgerRecord> {
-    claude_records_arc_inner(false).as_ref().clone()
-}
-
-pub(crate) fn claude_records_arc_inner(force: bool) -> Arc<Vec<LedgerRecord>> {
-    claude_records_arc_with_status(force).0
-}
-
 fn claude_records_arc_with_status(force: bool) -> (Arc<Vec<LedgerRecord>>, bool) {
+    let _query = ActiveQueryGuard::enter();
     walk_stores_if_needed(force);
-    let gen_before = if let Ok(guard) = ledger_cache().read() {
+    let (gen_before, epoch_before) = if let Ok(guard) = ledger_cache().read() {
         if let Some(hit) = guard.records_weak.upgrade() {
             return (hit, true);
         }
-        guard.generation
+        (guard.generation, guard.cache_epoch)
     } else {
-        0
+        (0, 0)
     };
 
     let (records, cold_ok) = collect_windowed_records(i64::MIN);
     let merged = Arc::new(records);
-    if cold_ok
-        && let Ok(mut guard) = ledger_cache().write()
-        && guard.generation == gen_before
-    {
-        guard.records_weak = Arc::downgrade(&merged);
+    if let Ok(mut guard) = ledger_cache().write() {
+        if cold_ok && guard.generation == gen_before && guard.cache_epoch == epoch_before {
+            guard.records_weak = Arc::downgrade(&merged);
+        }
     }
     prune_interner();
     (merged, cold_ok)
@@ -455,6 +481,7 @@ pub fn digest_cached_with_force(
     recent_limit: usize,
     force: bool,
 ) -> (u64, Arc<LedgerDigest>) {
+    let _query = ActiveQueryGuard::enter();
     walk_stores_if_needed(force);
     digest_cached_inner(period, recent_limit, false)
 }
@@ -464,32 +491,78 @@ pub(crate) fn digest_cached_inner(
     recent_limit: usize,
     walk_if_needed: bool,
 ) -> (u64, Arc<LedgerDigest>) {
-    if walk_if_needed {
+    let _query = ActiveQueryGuard::enter();
+    let needs_cold_rewalk =
+        walk_if_needed || ledger_cache().read().is_ok_and(|g| g.walked_at.is_none());
+    if needs_cold_rewalk {
         walk_stores_if_needed(false);
     }
     let now_ms = chrono::Local::now().timestamp_millis();
     let today = local_day(now_ms);
     let key = (period.key(), recent_limit, today.clone());
 
-    let (gen_before, cached_all, cached_heat) = if let Ok(guard) = ledger_cache().read() {
-        if let Some(hit) = guard.digests.get(&key) {
-            return (guard.generation.max(1), Arc::clone(hit));
-        }
-        let heat = guard
-            .heat_cache
-            .as_ref()
-            .filter(|(d, _)| d == &today)
-            .map(|(_, h)| h.clone());
-        (guard.generation, guard.records_weak.upgrade(), heat)
-    } else {
-        (0, None, None)
-    };
+    let (gen_before, epoch_before, cached_all, cached_heat, has_cold, cached_rollup) =
+        if let Ok(guard) = ledger_cache().read() {
+            if let Some(hit) = guard.digests.get(&key) {
+                return (guard.generation.max(1), Arc::clone(hit));
+            }
+            let heat = guard
+                .heat_cache
+                .as_ref()
+                .filter(|(d, _)| d == &today)
+                .map(|(_, h)| h.clone());
+            (
+                guard.generation,
+                guard.cache_epoch,
+                guard.records_weak.upgrade(),
+                heat,
+                !guard.cold_manifest.is_empty(),
+                guard.cold_rollup.clone(),
+            )
+        } else {
+            (0, 0, None, None, false, None)
+        };
 
     let (built, heat_to_store, cacheable) = if let Some(all_records) = cached_all {
         let need_heat = cached_heat.is_none();
         let d = digest::digest_with_heat(&all_records, period, recent_limit, cached_heat);
         let heat = need_heat.then(|| d.heat.clone());
         (Arc::new(d), heat, true)
+    } else if has_cold {
+        // Sub-millisecond cold rollup path: never re-scan 250k+ cold SQLite rows!
+        let (hot_records, exclude_hot, dirty_empty) = collect_hot_only_records();
+        let (cold_opt, cold_ok) = load_or_use_cold_rollup(cached_rollup, &exclude_hot, dirty_empty);
+        let cold_recent = if recent_limit > 0 && cold_ok {
+            let hot_in_period = hot_records
+                .iter()
+                .filter(|r| r.t >= period.since_ms(now_ms))
+                .count();
+            if hot_in_period < recent_limit {
+                active_index_db_path()
+                    .filter(|p| p.is_file())
+                    .and_then(|p| UsageIndexDb::open_read_only(&p).ok())
+                    .and_then(|db| {
+                        db.query_recent_since(period.since_ms(now_ms), recent_limit, &exclude_hot)
+                            .ok()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let need_heat = cached_heat.is_none();
+        let d = digest_with_cold_rollup(
+            &hot_records,
+            cold_opt.as_deref(),
+            cold_recent,
+            period,
+            recent_limit,
+            cached_heat,
+        );
+        let heat = need_heat.then(|| d.heat.clone());
+        (Arc::new(d), heat, cold_ok)
     } else if matches!(period, Period::All) {
         let (all_records, cold_ok) = claude_records_arc_with_status(false);
         let need_heat = cached_heat.is_none();
@@ -511,8 +584,6 @@ pub(crate) fn digest_cached_inner(
         prune_interner();
         (d, None, cold_ok)
     } else {
-        // Populate the 53-week heatmap alongside the requested period window so
-        // switching between Today / 7d / 30d / All keeps the full calendar intact.
         let heat_since = digest::heat_window_start(now_ms).saturating_sub(86_400_000);
         let window_since = period
             .since_ms(now_ms)
@@ -529,11 +600,11 @@ pub(crate) fn digest_cached_inner(
     let mut generation = gen_before.max(1);
     if let Ok(mut guard) = ledger_cache().write() {
         generation = guard.generation.max(1);
-        if cacheable && guard.generation == gen_before {
+        if cacheable && guard.generation == gen_before && guard.cache_epoch == epoch_before {
             if let Some(heat) = heat_to_store {
                 guard.heat_cache = Some((today, heat));
             }
-            if guard.digests.len() > 16 {
+            if guard.digests.len() > 4 {
                 guard.digests.clear();
             }
             guard.digests.insert(key, Arc::clone(&built));
@@ -679,47 +750,4 @@ pub(crate) fn update_other_agent_calls(routed: &HashMap<String, String>) -> bool
     let other_changed = update_extra_client_calls(&home, routed);
     let gw_changed = update_magpie_gateway_calls(&home, routed);
     cx_changed || other_changed || gw_changed
-}
-
-pub(crate) fn dedupe(records: &mut Vec<LedgerRecord>) {
-    // Records carry `t` to the millisecond; a resumed transcript can replay a
-    // message with a later timestamp, so identity is the message itself.
-    // `read_transcript` already keys a file's messages; across files, the
-    // same call is the same session, model and four token counts at the same
-    // moment, which is the closest thing to a portable identity.
-    let mut seen: std::collections::HashSet<(i64, &'static str, u64, u64, u64, u64)> =
-        std::collections::HashSet::new();
-    records.retain(|r| seen.insert((r.t, r.agent, r.input, r.output, r.cache_read, r.cache_write)));
-}
-
-/// How soon after a failure the next successful call counts as its retry.
-/// The CLI retries a rate limit or a server error within seconds to a few
-/// minutes; a call a day later is a new question, not a second try.
-const RETRY_WINDOW_MS: i64 = 10 * 60 * 1000;
-
-/// Marks the pairs a failed request and the call that answered it form: the
-/// failure reads as answered on a retry, and the success reads as a retry.
-/// Both keep their own record; the page's status filter tells them apart.
-pub(crate) fn mark_retries(records: &mut [LedgerRecord]) {
-    // oldest first, so the first success after a failure is the one that
-    // answers it
-    let mut order: Vec<usize> = (0..records.len()).collect();
-    order.sort_by_key(|&i| records[i].t);
-    let mut last_failure: HashMap<Arc<str>, usize> = HashMap::new();
-    for i in order {
-        let session = Arc::clone(&records[i].session);
-        if records[i].error.is_some() {
-            // a later failure replaces an earlier one: only the latest failure
-            // before a success is the one that success answers
-            last_failure.insert(session, i);
-            continue;
-        }
-        if let Some(failed_at) = last_failure.remove(&session) {
-            let gap = records[i].t.saturating_sub(records[failed_at].t);
-            if (0..=RETRY_WINDOW_MS).contains(&gap) {
-                records[failed_at].recovered = true;
-                records[i].retried = true;
-            }
-        }
-    }
 }

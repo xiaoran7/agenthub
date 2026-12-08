@@ -137,12 +137,91 @@ pub(crate) fn extract_acp_tool_output(update: &Value) -> Option<String> {
     None
 }
 
+pub(crate) fn acp_output_indicates_background(output: Option<&str>) -> bool {
+    let Some(out) = output else {
+        return false;
+    };
+    let trimmed = out.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("tool is running as a background task")
+        || lower.starts_with("command running in background")
+        || lower.starts_with("running in background")
+        || lower.starts_with("running in the background")
+        || lower.starts_with("background task started")
+        || lower.starts_with("async agent launched")
+        || (lower.starts_with("process running with session id ")
+            && !lower.contains("process exited with code "))
+}
+
+pub(crate) fn acp_tool_is_background(raw_input: Option<&Value>, output: Option<&str>) -> bool {
+    let input_bg = raw_input.is_some_and(|inp| {
+        inp.get("run_in_background")
+            .or_else(|| inp.get("background"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    });
+    if input_bg {
+        return true;
+    }
+    acp_output_indicates_background(output)
+}
+
+pub(crate) fn acp_segmented_item_id(prefix: &str, turn_id: &str, seq: u32) -> String {
+    if seq == 0 {
+        format!("{prefix}:{turn_id}")
+    } else {
+        format!("{prefix}:{turn_id}:{seq}")
+    }
+}
+
+pub(crate) fn extract_acp_plan_entries(update: &Value) -> Option<Vec<Value>> {
+    let raw_entries = update
+        .get("entries")
+        .or_else(|| update.get("steps"))
+        .or_else(|| update.get("plan"))
+        .and_then(Value::as_array)?;
+    let mut plan = Vec::new();
+    for entry in raw_entries {
+        let Some(step) = entry
+            .get("content")
+            .or_else(|| entry.get("step"))
+            .or_else(|| entry.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let raw_status = entry
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending")
+            .trim()
+            .to_ascii_lowercase();
+        let status = match raw_status.as_str() {
+            "completed" | "done" => "completed",
+            "in_progress" | "inprogress" | "running" => "in_progress",
+            "failed" | "error" => "failed",
+            "skipped" => "skipped",
+            _ => "pending",
+        };
+        plan.push(json!({ "step": step, "status": status }));
+    }
+    (!plan.is_empty()).then_some(plan)
+}
+
 pub(crate) fn build_acp_started_item(tool: &AcpPendingTool) -> Value {
     let mut item = json!({
         "id": tool.id,
         "type": tool.item_type,
         "status": "running",
     });
+    if tool.background {
+        item["background"] = json!(true);
+    }
     match tool.item_type.as_str() {
         "commandExecution" => {
             if let Some(ref cmd) = tool.command {
@@ -235,8 +314,14 @@ pub fn flush_acp_session_tools(
         .collect();
     let mut events = Vec::with_capacity(keys.len());
     for key in keys {
+        if !failed && active_tools.get(&key).is_some_and(|tool| tool.background) {
+            continue;
+        }
         if let Some(tool) = active_tools.remove(&key) {
-            let item = build_acp_completed_item(&tool, status, None);
+            let mut item = build_acp_completed_item(&tool, status, None);
+            if tool.background {
+                item["background"] = json!(false);
+            }
             events.push(json!({
                 "method": "item/completed",
                 "params": {

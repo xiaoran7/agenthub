@@ -8,6 +8,8 @@ pub struct RemoteJournal {
     pub(crate) cached_sent: Option<i64>,
     pub(crate) cached_acked: Option<i64>,
     pub(crate) cached_max_outbox: Option<i64>,
+    pub(crate) cached_inbound_received: Option<i64>,
+    pub(crate) outbox_cache: OutboxCache,
 }
 
 impl RemoteJournal {
@@ -43,9 +45,9 @@ impl RemoteJournal {
             "PRAGMA locking_mode=EXCLUSIVE;
              PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
-             PRAGMA temp_store=MEMORY;
-             PRAGMA cache_size=-8192;
-             PRAGMA mmap_size=67108864;",
+             PRAGMA temp_store=FILE;
+             PRAGMA cache_size=-256;
+             PRAGMA mmap_size=0;",
         )?;
         // Enable incremental auto-vacuum so trimmed events and acknowledged outbox
         // rows return freed SQLite pages without full-file `VACUUM` stalls.
@@ -100,6 +102,8 @@ impl RemoteJournal {
             cached_sent: None,
             cached_acked: None,
             cached_max_outbox: None,
+            cached_inbound_received: None,
+            outbox_cache: OutboxCache::default(),
         })
     }
 
@@ -213,6 +217,21 @@ impl RemoteJournal {
         self.cached_sent = None;
         self.cached_acked = None;
         self.cached_max_outbox = None;
+        self.cached_inbound_received = None;
+        self.clear_outbox_cache();
+    }
+
+    pub(crate) fn clear_outbox_cache(&mut self) {
+        self.outbox_cache.clear();
+    }
+
+    pub(crate) fn push_outbox_cache(&mut self, seq: i64, payload: Value, byte_len: usize) {
+        self.cached_max_outbox = Some(seq);
+        self.outbox_cache.push(seq, payload, byte_len);
+    }
+
+    pub(crate) fn prune_outbox_cache_through(&mut self, acked_seq: i64) {
+        self.outbox_cache.prune_through(acked_seq);
     }
 
     pub fn bindings(&self) -> Result<Vec<SessionBinding>> {
@@ -289,11 +308,23 @@ impl RemoteJournal {
     }
 
     pub fn pending(&self, after: i64, limit: usize) -> Result<Vec<(i64, Value)>> {
+        let capped = limit.min(256);
+        if capped == 0 {
+            return Ok(Vec::new());
+        }
+        if let Some(max_seq) = self.cached_max_outbox
+            && after >= max_seq
+        {
+            return Ok(Vec::new());
+        }
+        if let Some(cached) = self.outbox_cache.read_after(after, capped) {
+            return Ok(cached);
+        }
         let mut statement = self.connection.prepare_cached(
             "SELECT seq,payload_json FROM remote_outbox WHERE seq>?1 ORDER BY seq LIMIT ?2",
         )?;
         statement
-            .query_map(params![after, limit.min(256) as i64], |row| {
+            .query_map(params![after, capped as i64], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })?
             .map(|row| {
@@ -314,6 +345,9 @@ impl RemoteJournal {
     }
 
     pub fn received_command_seq(&self) -> Result<i64> {
+        if let Some(cached) = self.cached_inbound_received {
+            return Ok(cached);
+        }
         Ok(self
             .connection
             .prepare_cached("SELECT received FROM remote_inbound WHERE singleton=1")?
@@ -341,9 +375,7 @@ impl RemoteJournal {
             if seq <= cached_sent {
                 return Ok(());
             }
-            if seq == cached_sent + 1
-                && self.cached_max_outbox.is_some_and(|max_seq| seq <= max_seq)
-            {
+            if self.cached_max_outbox.is_some_and(|max_seq| seq <= max_seq) {
                 self.connection
                     .prepare_cached("UPDATE remote_watermarks SET sent=?1 WHERE singleton=1")?
                     .execute([seq])?;
@@ -407,6 +439,7 @@ impl RemoteJournal {
         transaction.commit()?;
         self.cached_sent = Some(sent);
         self.cached_acked = Some(seq);
+        self.prune_outbox_cache_through(seq);
         self.maybe_reclaim_freelist();
         Ok(())
     }
@@ -488,6 +521,7 @@ impl RemoteJournal {
             params![encoded, seq],
         )?;
         tx.commit()?;
+        self.clear_outbox_cache();
         Ok(true)
     }
 
@@ -544,6 +578,7 @@ impl RemoteJournal {
         )?;
         transaction.execute("DELETE FROM remote_inbound_commands WHERE seq>?1", [seq])?;
         transaction.commit()?;
+        self.cached_inbound_received = Some(seq);
         reclaim_freelist_if_needed(
             &self.connection,
             AUTO_VACUUM_FREELIST_THRESHOLD,
@@ -637,6 +672,12 @@ impl RemoteJournal {
         reclaim_incremental_pages(&self.connection, max_pages)
     }
 
+    /// Releases SQLite page-cache allocations and trims empty outbox ring buffers.
+    pub fn shrink_memory(&mut self) {
+        let _ = self.connection.execute_batch("PRAGMA shrink_memory;");
+        self.outbox_cache.shrink_if_empty();
+    }
+
     /// Persists a dynamically authorized workspace path (capped at 256 newest entries)
     /// so directories chosen from the remote folder browser survive Runner restarts.
     pub fn save_authorized_workspace(&mut self, path: &Path) -> Result<()> {
@@ -702,77 +743,4 @@ impl RemoteJournal {
         }
         Ok(valid)
     }
-}
-
-pub(crate) fn delete_binding(connection: &Connection, hub_id: &str) -> Result<()> {
-    connection.execute("DELETE FROM remote_sessions WHERE hub_id=?1", [hub_id])?;
-    connection.execute("DELETE FROM session_mirror_state WHERE hub_id=?1", [hub_id])?;
-    connection.execute(
-        "DELETE FROM local_snapshot_cursors WHERE hub_id=?1",
-        [hub_id],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn persist_binding(connection: &Connection, binding: &SessionBinding) -> Result<()> {
-    connection
-        .prepare_cached("DELETE FROM remote_sessions WHERE native_id=?1 AND hub_id!=?2")?
-        .execute(params![binding.provider_session_id, binding.hub_session_id])?;
-    connection
-        .prepare_cached(
-            "INSERT INTO remote_sessions(hub_id,native_id,binding_json) VALUES (?1,?2,?3)
-        ON CONFLICT(hub_id) DO UPDATE SET native_id=excluded.native_id,binding_json=excluded.binding_json",
-        )?
-        .execute(params![
-            binding.hub_session_id,
-            binding.provider_session_id,
-            serde_json::to_string(binding)?
-        ])?;
-    Ok(())
-}
-
-pub(crate) fn extract_snapshot_mirror_hash(local_payload: &Value) -> Option<(&str, [u8; 32])> {
-    if local_payload.get("type").and_then(Value::as_str) != Some("event") {
-        return None;
-    }
-    let event = local_payload.get("event")?;
-    if event.get("kind").and_then(Value::as_str) != Some("history/snapshot") {
-        return None;
-    }
-    let hub_id = event.get("hub_session_id").and_then(Value::as_str)?;
-    let items_val = event.pointer("/raw/params/items")?;
-    if items_val.as_array().is_none_or(|items| items.is_empty()) {
-        return None;
-    }
-    Some((hub_id, crate::collectors::json_sha256(items_val)))
-}
-
-pub(crate) fn persist_snapshot_mirror_hash(
-    connection: &Connection,
-    local_payload: &Value,
-) -> Result<()> {
-    if let Some((hub_id, hash)) = extract_snapshot_mirror_hash(local_payload) {
-        connection
-            .prepare_cached(
-                "INSERT INTO session_mirror_state(hub_id,items_hash) VALUES (?1,?2) ON CONFLICT(hub_id) DO UPDATE SET items_hash=excluded.items_hash",
-            )?
-            .execute(params![hub_id, hash.as_slice()])?;
-    }
-    Ok(())
-}
-
-pub(crate) fn append_local_event(
-    connection: &Connection,
-    payload: &Value,
-    max_local_events: i64,
-    max_local_event_bytes: i64,
-) -> Result<i64> {
-    let cursor = retention::insert_local_event_row(connection, payload)?;
-    retention::trim_local_events_retained(
-        connection,
-        cursor,
-        max_local_events,
-        max_local_event_bytes,
-    )?;
-    Ok(cursor)
 }

@@ -493,7 +493,7 @@ pub(crate) fn handle_connection(
             Some(v) if v == ASSETS_VERSION => "no-cache, must-revalidate",
             _ => "no-cache",
         };
-        let sheet = asset_bundle_text(DASHBOARD_CSS_PARTS, dashboard_css_embedded());
+        let sheet = asset_bundle_text(DASHBOARD_CSS_PARTS);
         send_response(
             &mut stream,
             200,
@@ -515,7 +515,7 @@ pub(crate) fn handle_connection(
             Some(v) if v == ASSETS_VERSION => "no-cache, must-revalidate",
             _ => "no-cache",
         };
-        let script = asset_bundle_text(DASHBOARD_JS_PARTS, dashboard_js_embedded());
+        let script = asset_bundle_text(DASHBOARD_JS_PARTS);
         send_response(
             &mut stream,
             200,

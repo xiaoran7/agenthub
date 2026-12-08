@@ -358,6 +358,112 @@ pub fn resolve_antigravity_context_window(model: &str) -> u64 {
     }
 }
 
+/// Encodes a local workspace path into a VS Code / Antigravity `file:///` URI.
+///
+/// Windows drive letters are lowercased with percent-encoded `:` (`file:///d%3A/ClaudeSpace`),
+/// matching `~/.gemini/config/projects/*.json` `folderUri` entries.
+pub fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut stripped = raw.strip_prefix("//?/").unwrap_or(&raw);
+    while stripped.len() > 1 && stripped.ends_with('/') {
+        let bytes = stripped.as_bytes();
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        stripped = &stripped[..stripped.len() - 1];
+    }
+
+    let bytes = stripped.as_bytes();
+    let is_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let mut encoded = String::with_capacity(stripped.len() + 16);
+    if !stripped.starts_with('/') {
+        encoded.push_str("file:///");
+    } else {
+        encoded.push_str("file://");
+    }
+    let tail = if is_windows_drive {
+        encoded.push((bytes[0] as char).to_ascii_lowercase());
+        encoded.push_str("%3A");
+        &stripped[2..]
+    } else {
+        stripped
+    };
+    for b in tail.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                encoded.push(b as char);
+            }
+            _ => encoded.push_str(&format!("%{b:02X}")),
+        }
+    }
+    encoded
+}
+
+/// Resolved Antigravity project match from `~/.gemini/config/projects/*.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntigravityProjectMatch {
+    pub project_id: String,
+    pub folder_uri: String,
+    pub is_exact: bool,
+}
+
+fn normalize_path_for_project_match(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return None;
+    }
+    let replaced = trimmed.replace('\\', "/");
+    let mut cleaned = replaced
+        .strip_prefix("//?/")
+        .unwrap_or(&replaced)
+        .to_owned();
+    while cleaned.len() > 1 && cleaned.ends_with('/') {
+        let bytes = cleaned.as_bytes();
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        cleaned.pop();
+    }
+    if cleaned.is_empty() {
+        return None;
+    }
+    let bytes = cleaned.as_bytes();
+    let is_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if is_windows_drive || cfg!(windows) {
+        cleaned = cleaned.to_lowercase();
+    }
+    Some(cleaned)
+}
+
+fn is_strict_path_ancestor(ancestor: &str, descendant: &str) -> bool {
+    if descendant.len() <= ancestor.len() || !descendant.starts_with(ancestor) {
+        return false;
+    }
+    if ancestor.ends_with('/') {
+        return true;
+    }
+    descendant.as_bytes().get(ancestor.len()) == Some(&b'/')
+}
+
+fn extract_project_folder_uris(val: &Value) -> Vec<String> {
+    val.pointer("/projectResources/resources")
+        .and_then(Value::as_array)
+        .map(|resources| {
+            resources
+                .iter()
+                .filter_map(|res| {
+                    res.get("folderUri")
+                        .and_then(Value::as_str)
+                        .or_else(|| res.pointer("/gitFolder/folderUri").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Discovers project UUID -> decoded workspace folder path mappings from `~/.gemini/config/projects/*.json`.
 pub fn discover_antigravity_projects_map(user_home: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
@@ -383,23 +489,121 @@ pub fn discover_antigravity_projects_map(user_home: &Path) -> HashMap<String, St
         let Some(id) = proj_id else {
             continue;
         };
-        let folder_uri = val
-            .pointer("/projectResources/resources")
-            .and_then(Value::as_array)
-            .and_then(|resources| {
-                resources.iter().find_map(|res| {
-                    res.get("folderUri")
-                        .and_then(Value::as_str)
-                        .or_else(|| res.pointer("/gitFolder/folderUri").and_then(Value::as_str))
-                })
-            });
-        if let Some(uri) = folder_uri
-            && let Some(decoded) = decode_file_uri_to_path(uri)
+        if let Some(decoded) = extract_project_folder_uris(&val)
+            .into_iter()
+            .find_map(|uri| decode_file_uri_to_path(&uri))
         {
             map.insert(id, decoded);
         }
     }
     map
+}
+
+/// Resolves the best Antigravity project in `~/.gemini/config/projects/*.json` for `workspace`.
+///
+/// Exact folder matches win over ancestor matches; among ancestors, the longest
+/// path-segment-aligned prefix wins so nested subdirectories map to their nearest project
+/// instead of falling into Antigravity's "Outside of Project" bucket.
+pub fn resolve_antigravity_project_for_workspace(
+    user_home: &Path,
+    workspace: &Path,
+) -> Option<AntigravityProjectMatch> {
+    let mut ws_norms: Vec<String> = Vec::with_capacity(2);
+    if let Ok(canon) = dunce::canonicalize(workspace)
+        && let Some(norm) = normalize_path_for_project_match(&canon.to_string_lossy())
+    {
+        ws_norms.push(norm);
+    }
+    if let Some(norm) = normalize_path_for_project_match(&workspace.to_string_lossy())
+        && !ws_norms.contains(&norm)
+    {
+        ws_norms.push(norm);
+    }
+    if ws_norms.is_empty() {
+        return None;
+    }
+
+    let projects_dir = user_home.join(".gemini").join("config").join("projects");
+    let entries = fs::read_dir(&projects_dir).ok()?;
+
+    let mut exact: Option<(String, String)> = None;
+    let mut ancestor: Option<(usize, String, String)> = None;
+
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") || !p.is_file() {
+            continue;
+        }
+        let Some(val) = read_json_bom_safe(&p) else {
+            continue;
+        };
+        if val.get("sidecar").is_some() {
+            continue;
+        }
+        let proj_id = val
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| p.file_stem().and_then(|s| s.to_str()).map(str::to_owned));
+        let Some(id) = proj_id else {
+            continue;
+        };
+        if matches!(id.as_str(), "default-cli-project" | "outside-of-project") {
+            continue;
+        }
+
+        for folder_uri in extract_project_folder_uris(&val) {
+            let Some(decoded) = decode_file_uri_to_path(&folder_uri) else {
+                continue;
+            };
+            let mut proj_norms: Vec<String> = Vec::with_capacity(2);
+            if let Some(norm) = normalize_path_for_project_match(&decoded) {
+                proj_norms.push(norm);
+            }
+            if let Ok(canon) = dunce::canonicalize(Path::new(&decoded))
+                && let Some(norm) = normalize_path_for_project_match(&canon.to_string_lossy())
+                && !proj_norms.contains(&norm)
+            {
+                proj_norms.push(norm);
+            }
+
+            for proj_norm in &proj_norms {
+                for ws_norm in &ws_norms {
+                    if proj_norm == ws_norm {
+                        let replace = exact
+                            .as_ref()
+                            .is_none_or(|(best_id, _)| id.as_str() < best_id.as_str());
+                        if replace {
+                            exact = Some((id.clone(), folder_uri.clone()));
+                        }
+                    } else if is_strict_path_ancestor(proj_norm, ws_norm) {
+                        let len = proj_norm.len();
+                        let replace = ancestor.as_ref().is_none_or(|(best_len, best_id, _)| {
+                            len > *best_len || (len == *best_len && id.as_str() < best_id.as_str())
+                        });
+                        if replace {
+                            ancestor = Some((len, id.clone(), folder_uri.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((project_id, folder_uri)) = exact {
+        return Some(AntigravityProjectMatch {
+            project_id,
+            folder_uri,
+            is_exact: true,
+        });
+    }
+    ancestor.map(|(_, project_id, folder_uri)| AntigravityProjectMatch {
+        project_id,
+        folder_uri,
+        is_exact: false,
+    })
 }
 
 /// Non-spawning installation check for Antigravity IDE / CLI / local runtime on Windows, macOS, and Linux.

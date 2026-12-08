@@ -47,30 +47,6 @@ import java.util.Base64
 // =========================================================================
 
 @Composable
-fun <T> ChoiceRow(
-    options: List<Pair<T, String>>,
-    selected: T,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        items(options, key = { it.second }) { (value, label) ->
-            OrcaFilterPill(
-                label = label,
-                active = value == selected,
-                onClick = { onSelect(value) },
-                enabled = enabled,
-            )
-        }
-    }
-}
-
-@Composable
 fun ModelChoiceRow(
     options: List<CatalogModel>,
     selected: String,
@@ -203,46 +179,6 @@ fun AttachmentChips(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun OrcaAttachIcon(
-    tint: Color,
-    modifier: Modifier = Modifier,
-    size: Dp = 16.dp,
-) {
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(size)) {
-            val w = this.size.width
-            val h = this.size.height
-            val stroke = 1.6.dp.toPx()
-            val path =
-                Path().apply {
-                    // Clean slanted paperclip (matches Lucide Paperclip silhouette)
-                    moveTo(w * 0.84f, h * 0.44f)
-                    lineTo(w * 0.46f, h * 0.82f)
-                    cubicTo(w * 0.34f, h * 0.94f, w * 0.16f, h * 0.94f, w * 0.08f, h * 0.82f)
-                    cubicTo(w * 0.02f, h * 0.72f, w * 0.04f, h * 0.57f, w * 0.14f, h * 0.47f)
-                    lineTo(w * 0.56f, h * 0.08f)
-                    cubicTo(w * 0.65f, h * 0.00f, w * 0.78f, h * 0.02f, w * 0.84f, h * 0.11f)
-                    cubicTo(w * 0.90f, h * 0.20f, w * 0.88f, h * 0.32f, w * 0.80f, h * 0.40f)
-                    lineTo(w * 0.42f, h * 0.76f)
-                    cubicTo(w * 0.36f, h * 0.81f, w * 0.27f, h * 0.80f, w * 0.23f, h * 0.74f)
-                    cubicTo(w * 0.19f, h * 0.68f, w * 0.21f, h * 0.59f, w * 0.27f, h * 0.54f)
-                    lineTo(w * 0.62f, h * 0.21f)
-                }
-            drawPath(
-                path,
-                color = tint,
-                style =
-                    Stroke(
-                        width = stroke,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-            )
         }
     }
 }

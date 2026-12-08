@@ -439,11 +439,6 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
     None
 }
 
-/// Discovers active Claude gateway configuration across desktop or CLI profiles.
-pub fn discover_claude_gateway() -> Option<ClaudeGatewayProfile> {
-    discover_claude_desktop_gateway().or_else(discover_claude_code_gateway)
-}
-
 /// Discovers gateway env vars directly from `~/.claude/settings.json`.
 pub fn discover_claude_settings_env() -> Option<(String, String, Vec<ClaudeGatewayModel>, String)> {
     let home = crate::collectors::home_dir()?;

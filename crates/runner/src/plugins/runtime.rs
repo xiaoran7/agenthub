@@ -352,13 +352,17 @@ pub fn query_plugin_history(
                     } else {
                         format!("{cmd}\n{output}")
                     };
-                    Some(crate::conversation::conversation_item(
+                    let mut out = crate::conversation::conversation_item(
                         "assistant",
                         "tool",
                         cmd,
                         &content,
                         status,
-                    ))
+                    );
+                    if item.get("background").and_then(Value::as_bool) == Some(true) {
+                        out["background"] = json!(true);
+                    }
+                    Some(out)
                 }
                 "fileChange" | "toolCall" | "functionCall" | "mcpToolCall" => {
                     let label = item
@@ -392,13 +396,17 @@ pub fn query_plugin_history(
                         (true, false) => output.to_string(),
                         (true, true) => label.to_string(),
                     };
-                    Some(crate::conversation::conversation_item(
+                    let mut out = crate::conversation::conversation_item(
                         "assistant",
                         "tool",
                         label,
                         &content,
                         status,
-                    ))
+                    );
+                    if item.get("background").and_then(Value::as_bool) == Some(true) {
+                        out["background"] = json!(true);
+                    }
+                    Some(out)
                 }
                 _ => None,
             }

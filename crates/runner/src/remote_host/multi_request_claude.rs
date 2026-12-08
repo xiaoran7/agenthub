@@ -94,6 +94,11 @@ impl MultiProviderTransport {
                 self.claude_cached_cwds
                     .insert(raw_id.to_string(), cwd.clone());
                 let is_running = self.claude_active_turns.contains_key(session_id)
+                    || super::claude_tool_normalize::has_active_claude_bg_tools(
+                        &self.claude_active_bg_tools,
+                        session_id,
+                        session_id,
+                    )
                     || crate::collectors::is_claude_session_running(raw_id);
                 let status = if is_running {
                     json!({ "type": "running" })
@@ -181,9 +186,14 @@ impl MultiProviderTransport {
                 let session_id = params["threadId"].as_str().unwrap_or("").to_string();
                 let raw_id = session_id.trim_start_matches("claude_").to_string();
                 let session_exists = params.get("sessionExists").and_then(Value::as_bool);
+                let owns_idle_claude = self
+                    .claude_sessions
+                    .get(&session_id)
+                    .is_some_and(|s| !s.is_dead() && !s.is_turn_in_progress());
                 if session_exists != Some(false)
                     && (self.claude_active_turns.contains_key(&session_id)
-                        || crate::collectors::is_claude_session_running(&raw_id))
+                        || (!owns_idle_claude
+                            && crate::collectors::is_claude_session_running(&raw_id)))
                 {
                     return Err(NativeError::rejected("external_session_not_resumable"));
                 }
@@ -195,6 +205,7 @@ impl MultiProviderTransport {
                 let turn_id = format!("turn_{}", uuid::Uuid::new_v4());
                 self.claude_turn_emitted_text.remove(&session_id);
                 self.claude_turn_streamed_deltas.remove(&session_id);
+                self.claude_turn_segments.remove(&session_id);
                 self.claude_active_turns
                     .insert(session_id.clone(), turn_id.clone());
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -214,6 +225,7 @@ impl MultiProviderTransport {
                         }
                     }));
                 }
+                crate::remote_host::wake::notify();
 
                 let cwd = self
                     .claude_cached_cwds
@@ -274,6 +286,7 @@ impl MultiProviderTransport {
                         effort.as_deref(),
                         permission_mode.as_deref(),
                         claude_desktop,
+                        session_exists,
                     ) {
                         Ok(session) => {
                             if session
@@ -376,7 +389,7 @@ impl MultiProviderTransport {
                                 session_exists,
                                 claude_desktop,
                             },
-                            Duration::from_secs(600),
+                            crate::collectors::NO_TURN_TIMEOUT,
                             &cancel,
                             on_update,
                         )
@@ -501,6 +514,8 @@ impl MultiProviderTransport {
                 self.claude_active_turns.remove(session_id);
                 self.claude_cancels.remove(session_id);
                 self.claude_pending_tools.remove(session_id);
+                self.claude_active_bg_tools.remove(session_id);
+                self.claude_turn_segments.remove(session_id);
                 self.claude_pending_requests
                     .retain_values(|pending| pending.session_id != session_id);
                 Ok(json!({ "status": "notLoaded" }))
@@ -509,6 +524,84 @@ impl MultiProviderTransport {
             _ => Err(NativeError::rejected(format!(
                 "unsupported_claude_method:{method}"
             ))),
+        }
+    }
+
+    pub(crate) fn promote_claude_real_session_id(&mut self, temp_sid: &str, real_sid: &str) {
+        let real = real_sid.trim();
+        if real.is_empty() {
+            return;
+        }
+        let real_raw = real.strip_prefix("claude_").unwrap_or(real);
+        self.claude_known_real_ids.insert(real.to_string());
+        if !real_raw.is_empty() {
+            self.claude_known_real_ids.insert(real_raw.to_string());
+        }
+        if temp_sid == real {
+            return;
+        }
+        let temp_raw = temp_sid.strip_prefix("claude_").unwrap_or(temp_sid);
+        if let Some(session) = self.claude_sessions.remove(temp_sid) {
+            self.claude_sessions.insert(real.to_string(), session);
+        }
+        if let Some(turn_id) = self.claude_active_turns.remove(temp_sid) {
+            self.claude_active_turns
+                .entry(real.to_string())
+                .or_insert(turn_id);
+        }
+        if let Some(cancel) = self.claude_cancels.remove(temp_sid) {
+            self.claude_cancels
+                .entry(real.to_string())
+                .or_insert(cancel);
+        }
+        if self.claude_turn_emitted_text.remove(temp_sid) {
+            self.claude_turn_emitted_text.insert(real.to_string());
+        }
+        if self.claude_turn_streamed_deltas.remove(temp_sid) {
+            self.claude_turn_streamed_deltas.insert(real.to_string());
+        }
+        if let Some(seg) = self.claude_turn_segments.remove(temp_sid) {
+            self.claude_turn_segments.insert(real.to_string(), seg);
+        }
+        if let Some(mut old_bg) = self.claude_active_bg_tools.remove(temp_sid) {
+            let entry = self
+                .claude_active_bg_tools
+                .entry(real.to_string())
+                .or_default();
+            old_bg.append(entry);
+            *entry = old_bg;
+        }
+        if let Some(cwd) = self.claude_cached_cwds.remove(temp_sid) {
+            self.claude_cached_cwds.insert(real.to_string(), cwd);
+        }
+        if let Some(model) = self.claude_cached_models.remove(temp_sid) {
+            self.claude_cached_models.insert(real.to_string(), model);
+        }
+        let was_desktop = self.claude_desktop_sessions.remove(temp_sid)
+            || (!temp_raw.is_empty() && self.claude_desktop_sessions.remove(temp_raw));
+        if was_desktop {
+            self.claude_desktop_sessions.insert(real.to_string());
+            if !real_raw.is_empty() {
+                self.claude_desktop_sessions.insert(real_raw.to_string());
+            }
+        }
+        if let Some(mut old_tools) = self.claude_pending_tools.remove(temp_sid) {
+            let entry = self
+                .claude_pending_tools
+                .entry(real.to_string())
+                .or_default();
+            old_tools.append(entry);
+            *entry = old_tools;
+        }
+        let pending_requests: Vec<_> = self
+            .claude_pending_requests
+            .iter()
+            .filter(|(_, pending)| pending.session_id == temp_sid)
+            .map(|(request_id, pending)| (request_id.clone(), pending.clone()))
+            .collect();
+        for (request_id, mut pending) in pending_requests {
+            pending.session_id = real.to_owned();
+            self.claude_pending_requests.insert(request_id, pending);
         }
     }
 }

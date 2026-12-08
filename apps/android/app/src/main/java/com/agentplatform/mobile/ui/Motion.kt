@@ -15,16 +15,11 @@ object MotionTokens {
 
     /** Emphasized duration for full-screen push/pop navigation transitions. */
     const val Emphasized = 280
-    const val StaggerStep = 45
-    const val MaxStagger = 270
 
     /** Smooth iOS/Material decelerating curve for screen pushes and pops. */
     val StandardEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
     val ExitEasing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
 }
-
-internal fun staggerDelayMillis(index: Int): Int =
-    (index.coerceAtLeast(0) * MotionTokens.StaggerStep).coerceAtMost(MotionTokens.MaxStagger)
 
 internal enum class RouteTransitionDirection {
     /** Entering a deeper screen: incoming slides in from right, previous shifts left. */
@@ -38,20 +33,22 @@ internal enum class RouteTransitionDirection {
 }
 
 /**
- * Total depth ordering for all screens so every push (`from < to`) and every
- * back navigation (`from > to`) resolves to a consistent direction and z-index:
- *
- *   sessions (0) < settings (1) < hosts (2) < launch (3) < session (4)
+ * Total ordering for all screens:
+ * - Top-level bottom bar tabs follow their exact left-to-right visual order:
+ *     sessions (0) < active (1) < hosts (2) < usage (3) < settings (4)
+ * - Hierarchical detail/flow screens sit above every top-level tab:
+ *     host_detail (5) < launch (6) < session (7)
  */
 internal fun routeLayerRank(route: String): Int =
     when (route) {
         DEST_SESSIONS -> 0
         DEST_ACTIVE -> 1
-        DEST_SETTINGS -> 2
-        DEST_HOSTS -> 3
+        DEST_HOSTS -> 2
         DEST_USAGE -> 3
-        "launch" -> 4
-        "session" -> 5
+        DEST_SETTINGS -> 4
+        "host_detail" -> 5
+        "launch" -> 6
+        "session" -> 7
         else -> -1
     }
 
@@ -62,8 +59,7 @@ internal fun routeTransitionDirection(
 ): RouteTransitionDirection {
     if (from == to) return RouteTransitionDirection.CROSSFADE
     if (from == "gate" || to == "gate") return RouteTransitionDirection.CROSSFADE
-    val topLevel = setOf(DEST_SESSIONS, DEST_ACTIVE, DEST_HOSTS, DEST_USAGE, DEST_SETTINGS)
-    if (useSideRail && from in topLevel && to in topLevel) {
+    if (useSideRail && from in TOP_LEVEL_DESTINATIONS && to in TOP_LEVEL_DESTINATIONS) {
         return RouteTransitionDirection.CROSSFADE
     }
     val fromRank = routeLayerRank(from)
@@ -83,6 +79,25 @@ internal fun screenTransitionSpec(
 ): ContentTransform {
     val direction = routeTransitionDirection(from, to, useSideRail)
     val targetZ = routeLayerRank(to).coerceAtLeast(0).toFloat()
+    val isTopLevelSibling = !useSideRail && from in TOP_LEVEL_DESTINATIONS && to in TOP_LEVEL_DESTINATIONS
+    if (isTopLevelSibling && (direction == RouteTransitionDirection.FORWARD || direction == RouteTransitionDirection.BACKWARD)) {
+        // Symmetric Shared-Axis-X glide matching bottom-tab physical order:
+        // tapping a tab to the right enters from right & exits left; tapping left reverses symmetrically.
+        val sign = if (direction == RouteTransitionDirection.FORWARD) 1 else -1
+        val tabSlideSpec = tween<androidx.compose.ui.unit.IntOffset>(MotionTokens.Standard, easing = MotionTokens.StandardEasing)
+        val enter =
+            slideInHorizontally(tabSlideSpec) { fullWidth -> sign * (fullWidth * 0.22f).toInt() } +
+                fadeIn(tween(MotionTokens.Standard, easing = MotionTokens.StandardEasing))
+        val exit =
+            slideOutHorizontally(tabSlideSpec) { fullWidth -> -sign * (fullWidth * 0.22f).toInt() } +
+                fadeOut(tween(MotionTokens.Quick, easing = MotionTokens.ExitEasing))
+        return ContentTransform(
+            targetContentEnter = enter,
+            initialContentExit = exit,
+            targetContentZIndex = targetZ,
+            sizeTransform = SizeTransform(clip = false),
+        )
+    }
     val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(MotionTokens.Emphasized, easing = MotionTokens.StandardEasing)
     val exitSpec = tween<androidx.compose.ui.unit.IntOffset>(MotionTokens.Emphasized, easing = MotionTokens.StandardEasing)
     return when (direction) {

@@ -1,6 +1,7 @@
 package com.agentplatform.mobile
 
 import android.app.Application
+import com.agentplatform.mobile.data.AppIconManager
 import com.agentplatform.mobile.data.AppearanceStore
 import com.agentplatform.mobile.data.DraftStore
 import com.agentplatform.mobile.data.SecureConfigStore
@@ -8,6 +9,7 @@ import com.agentplatform.mobile.data.ServerAddressStore
 import com.agentplatform.mobile.notify.AgentMonitorService
 import com.agentplatform.mobile.notify.AgentNotifications
 import com.agentplatform.mobile.notify.AppVisibility
+import com.agentplatform.mobile.notify.FcmPushManager
 import com.agentplatform.mobile.notify.NotificationPrefsStore
 import com.agentplatform.mobile.notify.SessionNotificationMonitor
 
@@ -32,12 +34,15 @@ class AgentHubApplication : Application() {
             onNotificationSettingsChanged = { settings ->
                 if (controller.state.signedIn) {
                     AgentMonitorService.sync(this, settings)
+                    FcmPushManager.syncRegistration(this, controller.state.config, settings)
                 } else {
                     AgentMonitorService.stop(this)
+                    FcmPushManager.unregisterCurrentDevice(this, controller.state.config)
                 }
             },
             onSessionReset = {
                 AgentMonitorService.stop(this)
+                FcmPushManager.unregisterCurrentDevice(this, secureConfigStore.load())
                 notificationMonitor.reset()
                 draftStore.clearAll()
             },
@@ -47,6 +52,7 @@ class AgentHubApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppVisibility.install(this)
+        AppVisibility.setOnEnterBackground { AppIconManager.applyPendingIconIfNeeded(this) }
         AgentNotifications.ensureChannels(this)
     }
 }

@@ -523,4 +523,133 @@ class ReviewFixesDataTest {
             assertFalse(everConnected)
         }
     }
+
+    @Test
+    fun logout_sendsJsonBodySoFastifyNeverRejectsWith415() {
+        ServerSocket(0).use { server ->
+            val port = server.localPort
+            var receivedContentType = ""
+            var receivedBody = ""
+            val worker =
+                Thread {
+                    runCatching {
+                        server.accept().use { sock ->
+                            val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream()))
+                            var contentLength = 0
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.startsWith("Content-Type:", ignoreCase = true)) {
+                                    receivedContentType = line.substringAfter(':').trim()
+                                }
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            if (contentLength > 0) {
+                                val chars = CharArray(contentLength)
+                                var read = 0
+                                while (read < contentLength) {
+                                    val n = reader.read(chars, read, contentLength - read)
+                                    if (n < 0) break
+                                    read += n
+                                }
+                                receivedBody = String(chars, 0, read)
+                            }
+                            val out = sock.getOutputStream()
+                            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
+                            out.flush()
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig("http://127.0.0.1:$port", sessionCookie = "agent_pulse_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+            gw.logout()
+            worker.join(3_000)
+            assertTrue("expected json content type, got: $receivedContentType", receivedContentType.startsWith("application/json"))
+            assertEquals("{}", receivedBody)
+        }
+    }
+
+    @Test
+    fun requestCancellation_abortsStalledAccountProbeWithoutZombieRetry() {
+        ServerSocket(0).use { server ->
+            val port = server.localPort
+            val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val accepted = java.util.concurrent.CountDownLatch(1)
+            val worker =
+                Thread {
+                    runCatching {
+                        server.soTimeout = 3_000
+                        server.accept().use { sock ->
+                            requestCount.incrementAndGet()
+                            accepted.countDown()
+                            Thread.sleep(2_500)
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig("http://127.0.0.1:$port", accessToken = "tok"))
+            val cancellation = RequestCancellation()
+            var cancelled = false
+            val caller =
+                Thread {
+                    try {
+                        gw.account(
+                            connectTimeoutMs = 5_000,
+                            readTimeoutMs = 5_000,
+                            firstAttemptReadTimeoutMs = 5_000,
+                            cancellation = cancellation,
+                        )
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                        cancelled = true
+                    } catch (_: Throwable) {
+                        cancelled = cancellation.isCancelled
+                    }
+                }
+            caller.start()
+            assertTrue(accepted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            val cancelAt = System.nanoTime()
+            cancellation.cancelAsync()
+            caller.join(2_000)
+            val elapsedMs = (System.nanoTime() - cancelAt) / 1_000_000L
+            assertTrue("expected prompt cancel, elapsed=${elapsedMs}ms", elapsedMs < 1_500L)
+            assertTrue(cancelled)
+            assertEquals(1, requestCount.get())
+            worker.join(3_000)
+        }
+    }
+
+    @Test
+    fun sseLineParser_accepts300KiBLineWithoutOverflowing() {
+        val parser = SseLineParser()
+        val bigText = "a".repeat(300 * 1024)
+        val payload = """{"cursor":99,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","kind":"history/snapshot","raw":{"params":{"items":[{"type":"agentMessage","id":"m1","text":"$bigText"}]}}}}}"""
+        assertNull(parser.feedLine("id: 99"))
+        assertNull(parser.feedLine("event: remote"))
+        assertNull(parser.feedLine("data: $payload"))
+        val frame = parser.feedLine("")
+        assertNotNull(frame)
+        assertFalse(frame!!.overflowed)
+        assertEquals(99L, frame.cursor)
+        assertEquals("r1", frame.runnerId)
+    }
+
+    @Test
+    fun tailFastScanner_handlesLongBindingBeforeSnapshotAndReadsHasMore() {
+        val pad = "w".repeat(620)
+        val body = "x".repeat(70_000)
+        val json =
+            """{"events":[{"cursor":10,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","kind":"item/completed","raw":{"params":{"item":{"id":"u1","type":"userMessage","text":"old"}}}}}},{"cursor":20,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","host_generation":"gen-1","binding":{"hub_session_id":"h1","provider_session_id":"p1","workspace_path":"/$pad","host_generation":"gen-1","control_connected":true,"execution_state":"idle","current_turn_id":null,"title":"t"},"kind":"history/snapshot","raw":{"params":{"items":[{"id":"a1","type":"agentMessage","text":"$body"}]}}}}}]}"""
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val tail = RemoteEventTailFastScanner.tryParseTail(bytes, bytes.size)
+        assertNotNull(tail)
+        assertEquals(1, tail!!.events.size)
+        assertEquals(20L, tail.events[0].cursor)
+        assertFalse(tail.mayHaveMore)
+    }
 }

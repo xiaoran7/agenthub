@@ -13,6 +13,7 @@ import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -59,17 +60,46 @@ class AgentGateway(
 
     // ---------------------------------------------------------------- remote
 
-    fun fetchSnapshot(): Snapshot =
-        Snapshot.parse(getJson("/v3/remote/sessions"))
+    fun fetchSnapshot(cancellation: RequestCancellation? = null): Snapshot =
+        getFast(
+            path = "/v3/remote/sessions",
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 20_000,
+            firstAttemptReadTimeoutMs = 12_000,
+            cancellation = cancellation,
+        ) { buf, len ->
+            if (len == 0) Snapshot.Empty else SessionWireFastParser.parseSnapshotBytes(buf, len)
+        }
 
-    fun fetchSession(runnerId: String, hubId: String): SessionDetail =
-        SessionDetail.parse(
-            getJson("/v3/remote/sessions/${encode(runnerId)}/${encode(hubId)}"),
-        )
+    fun fetchSession(
+        runnerId: String,
+        hubId: String,
+        cancellation: RequestCancellation? = null,
+    ): SessionDetail =
+        getFast(
+            path = "/v3/remote/sessions/${encode(runnerId)}/${encode(hubId)}",
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 15_000,
+            firstAttemptReadTimeoutMs = 10_000,
+            cancellation = cancellation,
+        ) { buf, len ->
+            if (len == 0) SessionDetail(null, 0L, null, null, emptyList())
+            else SessionDetailFastParser.parseSessionDetailBytes(buf, len)
+        }
 
-    fun fetchRunnerHello(runnerId: String): HostDevice? =
+    fun fetchRunnerHello(
+        runnerId: String,
+        cancellation: RequestCancellation? = null,
+    ): HostDevice? =
         runCatching {
-            HostDevice.parse(getJson("/v3/remote/runners/${encode(runnerId)}/hello"))
+            getFast(
+                path = "/v3/remote/runners/${encode(runnerId)}/hello",
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 20_000,
+                cancellation = cancellation,
+            ) { buf, len ->
+                if (len == 0) null else SessionWireFastParser.parseHostDeviceBytes(buf, len)
+            }
         }.getOrNull()
 
     fun fetchPluginsResponse(): RemotePluginsResponse =
@@ -100,9 +130,6 @@ class AgentGateway(
             getJson("/v3/remote/runners/${encode(runnerId)}/capabilities$suffix"),
         )
     }
-
-    fun fetchPlugins(): List<AgentPlugin> =
-        fetchPluginsResponse().plugins
 
     fun togglePlugin(pluginId: String, enabled: Boolean): AgentPlugin? {
         val reply =
@@ -193,24 +220,18 @@ class AgentGateway(
         after: Long,
         limit: Int = 256,
         replayEpoch: String? = null,
-    ): RemoteEventPage {
-        val reply =
-            getJson(
-                "/v3/remote/events?runner=${encode(runnerId)}&hub=${encode(hubId)}" +
-                    "&after=$after&limit=${limit.coerceIn(1, 1000)}" + replayEpochQuery(replayEpoch),
-            )
-        return RemoteEventPage(
-            events = reply.optJSONArray("events").objects().map(RemoteEvent::parse),
-            truncated = reply.optBoolean("truncated", false),
-        )
-    }
-
-    fun fetchEvents(
-        runnerId: String,
-        hubId: String,
-        after: Long,
-        limit: Int = 256,
-    ): List<RemoteEvent> = fetchEventsPage(runnerId, hubId, after, limit).events
+        cancellation: RequestCancellation? = null,
+    ): RemoteEventPage =
+        getFast(
+            path = "/v3/remote/events?runner=${encode(runnerId)}&hub=${encode(hubId)}" +
+                "&after=$after&limit=${limit.coerceIn(1, 1000)}" + replayEpochQuery(replayEpoch),
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 25_000,
+            cancellation = cancellation,
+        ) { buf, len ->
+            if (len == 0) RemoteEventPage(emptyList(), false)
+            else RemoteEventFastParser.parseEventsPageBytes(buf, len)
+        }
 
     /**
      * Submits one command.
@@ -257,7 +278,24 @@ class AgentGateway(
 
     // --------------------------------------------------------------- account
 
-    fun account(): AccountView = AccountView.parse(getJson("/v1/auth/me"))
+    fun account(
+        connectTimeoutMs: Int = 6_000,
+        readTimeoutMs: Int = 10_000,
+        firstAttemptReadTimeoutMs: Int = 5_500,
+        cancellation: RequestCancellation? = null,
+    ): AccountView =
+        AccountView.parse(
+            execute(
+                path = "/v1/auth/me",
+                method = "GET",
+                body = null,
+                credentials = Credentials.All,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                firstAttemptReadTimeoutMs = firstAttemptReadTimeoutMs,
+                cancellation = cancellation,
+            ).body,
+        )
 
     fun needsSetup(): Boolean = getJson("/v1/auth/status").optBoolean("needs_setup")
 
@@ -270,13 +308,20 @@ class AgentGateway(
      * attributes such as `Secure`/`Max-Age` are the browser's business, and
      * the expiry is already enforced server-side.
      */
-    fun login(email: String, password: String): LoginResult {
+    fun login(
+        email: String,
+        password: String,
+        cancellation: RequestCancellation? = null,
+    ): LoginResult {
         val response =
             execute(
                 path = "/v1/auth/login",
                 method = "POST",
                 body = JSONObject().put("email", email).put("password", password),
                 credentials = Credentials.None,
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 15_000,
+                cancellation = cancellation,
             )
         val cookie =
             response.setCookies
@@ -288,8 +333,18 @@ class AgentGateway(
 
     fun logout(): Unit {
         // A 401 here means the session was already gone, which is the same
-        // outcome as a successful logout.
-        runCatching { execute("/v1/auth/logout", "POST", null, Credentials.All) }
+        // outcome as a successful logout. Pass an empty JSON body so Android
+        // sends `application/json` instead of form-urlencoded (which Fastify rejects with 415).
+        runCatching {
+            execute(
+                path = "/v1/auth/logout",
+                method = "POST",
+                body = JSONObject(),
+                credentials = Credentials.All,
+                connectTimeoutMs = 5_000,
+                readTimeoutMs = 5_000,
+            )
+        }
     }
 
     /**
@@ -303,6 +358,7 @@ class AgentGateway(
         onFrame: suspend (SseFrame) -> Unit,
         onOpen: ((() -> Unit) -> Unit)? = null,
         shouldContinue: () -> Boolean = { true },
+        onActivity: (() -> Unit)? = null,
     ) {
         if (!shouldContinue()) return
         val normalized = normalized
@@ -348,6 +404,7 @@ class AgentGateway(
                     while (shouldContinue()) {
                         val line = boundedReader.readLine() ?: break
                         if (!shouldContinue()) break
+                        onActivity?.invoke()
                         if (firstLine) {
                             firstLine = false
                             receivedAnyLine = true
@@ -397,16 +454,40 @@ class AgentGateway(
         All,
     }
 
-    private class Response(
+    private class Response<T>(
         val status: Int,
-        val body: JSONObject,
+        val body: T,
         val setCookies: List<String>,
     )
 
     private fun getJson(path: String): JSONObject = execute(path, "GET", null, Credentials.All).body
 
+    private fun <T> getFast(
+        path: String,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 25_000,
+        firstAttemptReadTimeoutMs: Int? = null,
+        cancellation: RequestCancellation? = null,
+        decoder: (ByteArray, Int) -> T,
+    ): T =
+        executeParsed(
+            path = path,
+            method = "GET",
+            body = null,
+            credentials = Credentials.All,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+            firstAttemptReadTimeoutMs = firstAttemptReadTimeoutMs,
+            cancellation = cancellation,
+            decoder = decoder,
+        ).body
+
     private fun postJson(path: String, body: JSONObject): JSONObject =
         execute(path, "POST", body, Credentials.All).body
+
+    internal fun getJsonInternal(path: String): JSONObject = getJson(path)
+
+    internal fun postJsonInternal(path: String, body: JSONObject): JSONObject = postJson(path, body)
 
     private fun execute(
         path: String,
@@ -415,7 +496,34 @@ class AgentGateway(
         credentials: Credentials,
         connectTimeoutMs: Int = 15_000,
         readTimeoutMs: Int = 25_000,
-    ): Response {
+        firstAttemptReadTimeoutMs: Int? = null,
+        cancellation: RequestCancellation? = null,
+    ): Response<JSONObject> =
+        executeParsed(
+            path = path,
+            method = method,
+            body = body,
+            credentials = credentials,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+            firstAttemptReadTimeoutMs = firstAttemptReadTimeoutMs,
+            cancellation = cancellation,
+        ) { buf, len ->
+            val text = if (len == 0) "" else String(buf, 0, len, StandardCharsets.UTF_8)
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        }
+
+    private fun <T> executeParsed(
+        path: String,
+        method: String,
+        body: JSONObject?,
+        credentials: Credentials,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 25_000,
+        firstAttemptReadTimeoutMs: Int? = null,
+        cancellation: RequestCancellation? = null,
+        decoder: (ByteArray, Int) -> T,
+    ): Response<T> {
         val pathOnly = path.substringBefore('?')
         require(pathOnly.startsWith("/") && !pathOnly.contains("..") && !path.contains('#')) {
             "unsafe request path"
@@ -427,11 +535,16 @@ class AgentGateway(
                 body?.has("idempotency_key") == true
         var lastError: IOException? = null
         for ((pos, baseIdx) in order.withIndex()) {
+            if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
             val base = endpoints.candidateAt(baseIdx)
             val hasMore = pos < order.lastIndex
             val stepConnectTimeout = endpoints.connectTimeoutFor(base, connectTimeoutMs, hasMore)
             val maxAttempts = if (retryable) 2 else 1
             for (attempt in 0 until maxAttempts) {
+                if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
+                val attemptReadTimeout =
+                    if (attempt == 0 && firstAttemptReadTimeoutMs != null) firstAttemptReadTimeoutMs
+                    else readTimeoutMs
                 try {
                     val response =
                         executeSingle(
@@ -441,28 +554,34 @@ class AgentGateway(
                             body = body,
                             credentials = credentials,
                             connectTimeoutMs = stepConnectTimeout,
-                            readTimeoutMs = readTimeoutMs,
+                            readTimeoutMs = attemptReadTimeout,
                             forceFreshSocket = attempt > 0,
+                            cancellation = cancellation,
+                            decoder = decoder,
                         )
                     endpoints.recordSuccess(baseIdx)
                     return response
+                } catch (cancel: CancellationException) {
+                    throw cancel
                 } catch (failure: GatewayException) {
+                    if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
                     if (!isRetryableGatewayFailure(failure)) {
                         throw failure
                     }
                     lastError = failure
                     if (attempt + 1 < maxAttempts && !hasMore) {
-                        runCatching { Thread.sleep(350L) }
+                        sleepCancelable(350L, cancellation)
                         continue
                     }
                     if (!hasMore) throw failure
                     break
                 } catch (failure: IOException) {
+                    if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
                     lastError = failure
                     val shouldRetrySameEndpoint =
                         attempt + 1 < maxAttempts && (!hasMore || isStaleSocketReset(failure))
                     if (shouldRetrySameEndpoint) {
-                        runCatching { Thread.sleep(350L) }
+                        sleepCancelable(350L, cancellation)
                         continue
                     }
                     if (!hasMore) throw failure
@@ -473,7 +592,20 @@ class AgentGateway(
         throw lastError ?: IOException("gateway_unreachable")
     }
 
-    private fun executeSingle(
+    private fun sleepCancelable(delayMs: Long, cancellation: RequestCancellation?) {
+        if (cancellation == null) {
+            runCatching { Thread.sleep(delayMs) }
+            return
+        }
+        val deadline = System.nanoTime() + delayMs * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            if (cancellation.isCancelled) throw CancellationException("request_cancelled")
+            runCatching { Thread.sleep(50L) }
+        }
+        if (cancellation.isCancelled) throw CancellationException("request_cancelled")
+    }
+
+    private fun <T> executeSingle(
         base: String,
         path: String,
         method: String,
@@ -482,11 +614,16 @@ class AgentGateway(
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         forceFreshSocket: Boolean = false,
-    ): Response {
+        cancellation: RequestCancellation? = null,
+        decoder: (ByteArray, Int) -> T,
+    ): Response<T> {
+        if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
         val normalized = normalized
         val uri = URI(base + path)
         val connection = uri.toURL().openConnection() as HttpURLConnection
+        cancellation?.bind { connection.disconnect() }
         return try {
+            if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
             connection.connectTimeout = connectTimeoutMs
@@ -506,6 +643,7 @@ class AgentGateway(
                 }
             }
             val status = connection.responseCode
+            if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
             val rawStream = if (status in 200..299) connection.inputStream else connection.errorStream
             val stream =
                 if (
@@ -516,14 +654,20 @@ class AgentGateway(
                 } else {
                     rawStream
                 }
-            val text = readCappedText(stream, MAX_RESPONSE_BYTES)
+            val contentLenHint =
+                if (connection.contentEncoding?.equals("gzip", ignoreCase = true) == true) -1
+                else connection.contentLength
+            val rawBytes = readCappedBytes(stream, MAX_RESPONSE_BYTES, contentLenHint)
             if (status !in 200..299) {
-                throw GatewayException(status, errorCode(text, status))
+                val errText = String(rawBytes.rawBuffer(), 0, rawBytes.size(), StandardCharsets.UTF_8)
+                throw GatewayException(status, errorCode(errText, status))
             }
             val parsed =
                 try {
-                    if (text.isBlank()) JSONObject() else JSONObject(text)
+                    decoder(rawBytes.rawBuffer(), rawBytes.size())
                 } catch (_: JSONException) {
+                    throw GatewayException(status, "invalid_response")
+                } catch (_: FastJsonException) {
                     throw GatewayException(status, "invalid_response")
                 }
             val setCookies =
@@ -537,7 +681,10 @@ class AgentGateway(
             // returning it to the pool, so every poll paid a fresh TCP+TLS
             // handshake.
             connection.disconnect()
+            if (cancellation?.isCancelled == true) throw CancellationException("request_cancelled")
             throw failure
+        } finally {
+            cancellation?.unbind()
         }
     }
 
@@ -629,49 +776,4 @@ class AgentGateway(
         const val LOCAL_COOKIE = "agent_pulse_session"
         const val SECURE_COOKIE = "__Host-agent_pulse_session"
     }
-}
-
-data class LoginResult(
-    val account: AccountView,
-    val sessionCookie: String,
-)
-
-data class RemoteEventPage(
-    val events: List<RemoteEvent>,
-    val truncated: Boolean = false,
-)
-
-private val NON_RETRYABLE_GATEWAY_CODES =
-    setOf(
-        "runner_offline",
-        "connection_replaced",
-        "insights_action_timeout",
-        "fs_action_timeout",
-        "plugin_action_timeout",
-        "invalid_fs_result",
-        "invalid_insights_result",
-    )
-
-private fun isTransientGatewayStatus(status: Int): Boolean =
-    status == 502 || status == 503 || status == 504
-
-internal fun isRetryableGatewayFailure(failure: GatewayException): Boolean =
-    isTransientGatewayStatus(failure.status) && failure.code !in NON_RETRYABLE_GATEWAY_CODES
-
-private fun isStaleSocketReset(error: IOException): Boolean =
-    when (error) {
-        is SocketTimeoutException, is ConnectException -> false
-        is EOFException, is ProtocolException, is SocketException -> true
-        else -> false
-    }
-
-internal fun filterCompatibleGatewayBases(config: AppConfig): List<String> {
-    val all = config.candidateGatewayBases()
-    val requiresHttpsForCookie =
-        config.sessionCookie.startsWith(AgentGateway.SECURE_COOKIE) &&
-            config.accessToken.isBlank() &&
-            config.developmentUserId.isBlank()
-    if (!requiresHttpsForCookie) return all
-    val httpsOnly = all.filter { it.startsWith("https://", ignoreCase = true) }
-    return httpsOnly.ifEmpty { all }
 }

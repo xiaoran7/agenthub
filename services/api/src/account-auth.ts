@@ -6,7 +6,6 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 
-import { ContractError } from "@agent-pulse/contracts";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
 import { AuthenticationError, type OwnerAuthenticator } from "./auth.js";
@@ -18,9 +17,7 @@ import type {
   Entitlements,
   SessionIdentity,
   SubscriptionEvent,
-  SubscriptionPlan,
   SubscriptionRecord,
-  WorkspaceSummary,
 } from "./account-types.js";
 import {
   extractSessionToken,
@@ -36,7 +33,6 @@ const SESSION_BYTES = 32;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const LOCAL_COOKIE_NAME = "agent_pulse_session";
 const SECURE_COOKIE_NAME = "__Host-agent_pulse_session";
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
 export const DUMMY_PASSWORD_HASH = [
   "scrypt",
   SCRYPT_N,

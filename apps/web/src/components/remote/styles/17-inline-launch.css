@@ -1,0 +1,574 @@
+/* ================= Inline New-Task Composer Stage ================= */
+
+.remote-welcome.remote-launch-stage {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: clamp(20px, 5vh, 52px) 28px clamp(44px, 9vh, 88px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.remote-launch-stage-inner {
+  width: min(var(--remote-measure, 760px), 100%);
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 18px;
+}
+
+/* Hero */
+.remote-launch-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.remote-launch-brand-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--cds-surface-2, var(--remote-surface));
+  border: 1px solid var(--cds-border, var(--remote-line));
+  color: var(--cds-clay, var(--remote-terracotta));
+  box-shadow: var(--cds-shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.05));
+}
+
+.remote-launch-stage .remote-launch-hero h2 {
+  max-width: 100%;
+  margin: 4px 0 0;
+  font-family: var(--font-sans);
+  font-size: clamp(24px, 2.8vw, 32px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+
+.remote-launch-host-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 10px;
+}
+
+.remote-launch-stage-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-2, var(--remote-surface));
+  color: var(--cds-text-primary, var(--remote-ink));
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.remote-launch-stage-host-pill.offline {
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  border-color: rgba(198, 125, 40, 0.35);
+  background: rgba(198, 125, 40, 0.08);
+}
+
+.remote-launch-stage-host-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-2, var(--remote-surface));
+}
+
+.remote-launch-stage .remote-launch-hero-sub {
+  max-width: none;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--cds-text-secondary, var(--remote-secondary));
+}
+
+/* Engine selector pills */
+.remote-launch-engine-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.remote-console .remote-launch-engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 15px;
+  border-radius: 12px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-2, var(--remote-surface));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    transform 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.remote-console .remote-launch-engine-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--cds-border-strong, var(--remote-line-strong));
+  color: var(--cds-text-primary, var(--remote-ink));
+  box-shadow: var(--cds-shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.06));
+}
+
+.remote-console .remote-launch-engine-pill:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.remote-console .remote-launch-engine-pill.active {
+  border-color: var(--cds-clay, var(--remote-terracotta));
+  background: var(--cds-clay-light, rgba(38, 120, 97, 0.1));
+  color: var(--cds-clay-ink, var(--remote-terracotta));
+  font-weight: 600;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--cds-clay) 26%, transparent),
+    0 4px 14px color-mix(in srgb, var(--cds-clay) 12%, transparent);
+}
+
+.remote-launch-engine-pill-label {
+  line-height: 1.2;
+}
+
+/* Inline contextual banners */
+.remote-launch-inline-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--cds-text-primary, var(--remote-ink));
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-2, var(--remote-surface));
+}
+
+.remote-launch-inline-banner.info {
+  border-color: color-mix(in srgb, var(--cds-clay) 38%, transparent);
+  background: var(--cds-clay-light, rgba(38, 120, 97, 0.08));
+}
+
+.remote-launch-inline-banner.warn {
+  border-color: rgba(198, 125, 40, 0.36);
+  background: rgba(198, 125, 40, 0.08);
+}
+
+.remote-console .remote-launch-inline-banner-btn {
+  padding: 5px 12px;
+  min-height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--cds-border-strong, var(--remote-line-strong));
+  background: var(--cds-surface-2, var(--remote-surface));
+  color: var(--cds-clay-ink, var(--remote-terracotta));
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.remote-console .remote-launch-inline-banner-btn:hover:not(:disabled) {
+  border-color: var(--cds-clay, var(--remote-terracotta));
+  background: var(--cds-clay-soft, rgba(38, 120, 97, 0.12));
+}
+
+/* Unified Inline Launch Composer Card */
+.remote-composer-card.remote-launch-composer-card {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 14px 16px 12px 18px;
+  gap: 10px;
+}
+
+.remote-composer-card.remote-launch-composer-card::before {
+  display: none;
+}
+
+.remote-composer-card.remote-launch-composer-card.is-dragover {
+  box-shadow: var(--cds-shadow-composer-focus);
+}
+
+.remote-composer-input-wrapper textarea.remote-launch-composer-textarea,
+.remote-composer-input-wrapper textarea.remote-launch-composer-textarea:focus,
+.remote-composer-input-wrapper
+  textarea.remote-launch-composer-textarea:focus-visible {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-block-size: 3lh;
+  max-block-size: 9lh;
+  min-height: 54px;
+  max-height: 220px;
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-y: auto;
+}
+
+.remote-launch-composer-toolbar {
+  gap: 8px 10px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--cds-border) 65%, transparent);
+}
+
+.remote-launch-composer-left {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.remote-launch-composer-right {
+  gap: 6px 8px;
+}
+
+/* Workspace selector group inside composer dock */
+.remote-launch-ws-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 3px 0 8px;
+  border-radius: 9px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, var(--remote-bg));
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.remote-launch-ws-group:hover {
+  border-color: var(--cds-border-strong, var(--remote-line-strong));
+}
+
+.remote-launch-ws-group.needs-choice {
+  border-color: color-mix(in srgb, var(--cds-clay) 55%, transparent);
+}
+
+.remote-launch-ws-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--cds-text-muted, var(--remote-muted));
+  flex-shrink: 0;
+}
+
+.remote-launch-ws-group .cds-select-compact {
+  border: none !important;
+  background: transparent !important;
+  padding-left: 4px !important;
+  max-width: 180px;
+}
+
+.remote-console .remote-launch-browse-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cds-text-muted, var(--remote-muted));
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.remote-console .remote-launch-browse-icon-btn:hover:not(:disabled) {
+  background: var(--cds-alpha-1, var(--remote-hover));
+  color: var(--cds-clay-ink, var(--remote-terracotta));
+}
+
+/* Advanced toggle button in composer dock */
+.remote-console .remote-launch-more-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.remote-console .remote-launch-more-btn:hover,
+.remote-console .remote-launch-more-btn.open {
+  background: var(--cds-alpha-1, var(--remote-hover));
+  border-color: var(--cds-border, var(--remote-line));
+  color: var(--cds-text-primary, var(--remote-ink));
+}
+
+.remote-console .remote-launch-more-btn.has-custom {
+  color: var(--cds-clay-ink, var(--remote-terracotta));
+}
+
+.remote-launch-more-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cds-clay, var(--remote-terracotta));
+}
+
+/* Send spinner inside circular button */
+.remote-launch-send-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  animation: remote-launch-spin 0.7s linear infinite;
+}
+
+@keyframes remote-launch-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Inline collapsible advanced panel */
+.remote-launch-stage-advanced {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 16px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-2, var(--remote-surface));
+  box-shadow: var(--cds-shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.04));
+  animation: message-fade-up 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.remote-launch-stage-advanced-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.remote-launch-stage-advanced-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cds-text-secondary, var(--remote-secondary));
+}
+
+/* Starter chips & subtle settings footer */
+.remote-launch-stage-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.remote-launch-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.remote-console .remote-launch-starter-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-2, var(--remote-surface));
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    transform 0.15s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.remote-console .remote-launch-starter-chip:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--cds-clay, var(--remote-terracotta));
+  background: var(--cds-clay-light, rgba(38, 120, 97, 0.08));
+  color: var(--cds-clay-ink, var(--remote-terracotta));
+}
+
+.remote-console .remote-launch-settings-link {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--cds-text-muted, var(--remote-muted));
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.remote-console .remote-launch-settings-link:hover {
+  color: var(--cds-text-primary, var(--remote-ink));
+  background: var(--cds-alpha-1, var(--remote-hover));
+}
+
+/* Mobile responsiveness */
+@media (max-width: 700px) {
+  .remote-welcome.remote-launch-stage {
+    padding: 18px 16px 28px;
+    justify-content: flex-start;
+    scrollbar-gutter: auto;
+  }
+
+  .remote-launch-stage-inner {
+    margin: 0;
+    gap: 14px;
+  }
+
+  .remote-launch-brand-tile {
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+  }
+
+  .remote-launch-stage .remote-launch-hero h2 {
+    font-size: 22px;
+  }
+
+  .remote-console .remote-launch-engine-pill {
+    min-height: 40px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+
+  .remote-composer-card.remote-launch-composer-card {
+    padding: 12px 12px 10px 14px;
+  }
+
+  .remote-launch-composer-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding-top: 8px;
+  }
+
+  .remote-launch-composer-left,
+  .remote-launch-composer-right {
+    width: 100%;
+    flex-shrink: 1;
+    margin-left: 0;
+  }
+
+  .remote-launch-composer-left {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .remote-launch-composer-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .remote-launch-composer-right .remote-send-btn {
+    margin-left: auto;
+  }
+
+  .remote-launch-ws-group {
+    min-height: 36px;
+  }
+
+  .remote-launch-ws-group .cds-select-compact {
+    max-width: 150px;
+  }
+
+  .remote-console .remote-launch-browse-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .remote-launch-composer-card .remote-attach-btn {
+    width: 36px !important;
+    height: 36px !important;
+  }
+
+  .remote-console .remote-launch-more-btn {
+    min-height: 36px;
+    padding: 0 11px;
+  }
+
+  .remote-console .remote-launch-starter-chip {
+    min-height: 36px;
+    padding: 0 14px;
+  }
+
+  .remote-console .remote-launch-settings-link {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+
+  .remote-launch-stage-advanced {
+    grid-template-columns: 1fr;
+    padding: 12px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-console .remote-launch-engine-pill,
+  .remote-console .remote-launch-starter-chip,
+  .remote-launch-stage-advanced,
+  .remote-launch-send-spinner {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}

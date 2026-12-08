@@ -69,23 +69,77 @@ class AppearanceStore(context: Context) {
             .apply()
     }
 
-    private companion object {
-        const val STORE_NAME = "agent_platform_appearance"
-        const val KEY_THEME = "appearance"
-        const val KEY_PURE_BLACK = "pure_black"
-        const val KEY_ACRYLIC_GLASS = "acrylic_glass"
-        const val KEY_TEXT_SIZE = "text_size"
-        const val KEY_GLOW = "glow_enabled"
-        const val KEY_WALLPAPER_PRESET = "wallpaper_preset"
-        const val KEY_WALLPAPER_KIND = "wallpaper_kind"
-        const val KEY_WALLPAPER_STRENGTH = "wallpaper_strength"
-        const val KEY_WALLPAPER_BLUR = "wallpaper_blur"
-        const val KEY_WALLPAPER_VERSION = "wallpaper_version"
-        const val KEY_AVATAR_VERSION = "avatar_version"
-        const val KEY_ICON_ID = "app_icon_id"
-        const val KEY_SHOW_TOOLS = "show_tool_activity"
-        const val KEY_WRAP_CODE = "wrap_code_lines"
-        const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
-        const val KEY_HAPTICS = "haptics_enabled"
+    companion object {
+        private const val STORE_NAME = "agent_platform_appearance"
+        private const val KEY_THEME = "appearance"
+        private const val KEY_PURE_BLACK = "pure_black"
+        private const val KEY_ACRYLIC_GLASS = "acrylic_glass"
+        private const val KEY_TEXT_SIZE = "text_size"
+        private const val KEY_GLOW = "glow_enabled"
+        private const val KEY_WALLPAPER_PRESET = "wallpaper_preset"
+        private const val KEY_WALLPAPER_KIND = "wallpaper_kind"
+        private const val KEY_WALLPAPER_STRENGTH = "wallpaper_strength"
+        private const val KEY_WALLPAPER_BLUR = "wallpaper_blur"
+        private const val KEY_WALLPAPER_VERSION = "wallpaper_version"
+        private const val KEY_AVATAR_VERSION = "avatar_version"
+        private const val KEY_ICON_ID = "app_icon_id"
+        private const val KEY_PENDING_LAUNCHER_ICON_ID = "pending_launcher_icon_id"
+        private const val KEY_SHOW_TOOLS = "show_tool_activity"
+        private const val KEY_WRAP_CODE = "wrap_code_lines"
+        private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_HAPTICS = "haptics_enabled"
+
+        /** Lightweight SharedPreferences lookup for background notification styling without booting AppController. */
+        fun loadIconId(context: Context): String? =
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_ICON_ID, null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+
+        fun loadPendingLauncherIconId(context: Context): String? =
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_PENDING_LAUNCHER_ICON_ID, null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+
+        /**
+         * Commits the selected icon (and optional deferred desktop alias id) synchronously
+         * before any PackageManager alias switch so OS process teardown never drops it.
+         */
+        fun saveIconSelectionSync(
+            context: Context,
+            iconId: String,
+            pendingLauncherIconId: String?,
+        ) {
+            runCatching {
+                val editor =
+                    context.applicationContext
+                        .getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_ICON_ID, iconId)
+                if (pendingLauncherIconId.isNullOrBlank()) {
+                    editor.remove(KEY_PENDING_LAUNCHER_ICON_ID)
+                } else {
+                    editor.putString(KEY_PENDING_LAUNCHER_ICON_ID, pendingLauncherIconId.trim())
+                }
+                editor.commit()
+            }
+        }
+
+        fun clearPendingLauncherIconSync(context: Context) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_PENDING_LAUNCHER_ICON_ID)
+                    .commit()
+            }
+        }
     }
 }

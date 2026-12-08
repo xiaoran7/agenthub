@@ -1650,13 +1650,13 @@ fn oversized_claude_line_ignores_tool_use_fields_and_synthetic_model() {
 #[test]
 fn bounded_message_usage_preserves_nonzero_figures_when_zero_follows() {
     let mut usage = BoundedMessageUsage::default();
-    usage.record("msg_1".to_owned(), (300, 100, 200, 0));
-    usage.record("msg_1".to_owned(), (0, 0, 0, 0));
+    usage.record("msg_1", (300, 100, 200, 0));
+    usage.record("msg_1", (0, 0, 0, 0));
     assert_eq!(usage.detailed_totals(), (300, 500, 100, 200, 0));
     assert_eq!(usage.request_count, 1);
 
-    usage.record("msg_2".to_owned(), (0, 0, 0, 0));
-    usage.record("msg_2".to_owned(), (290, 40, 10, 0));
+    usage.record("msg_2", (0, 0, 0, 0));
+    usage.record("msg_2", (290, 40, 10, 0));
     assert_eq!(usage.detailed_totals(), (590, 800, 140, 210, 0));
     assert_eq!(usage.request_count, 2);
 }

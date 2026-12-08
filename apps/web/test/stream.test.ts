@@ -7,7 +7,7 @@ import {
   followContentStream,
   openContentStream,
   parseCursorComment,
-  streamBatchAffectsSession,
+  reviveContentStreams,
   streamBatchAffectsSnapshot,
 } from "../src/lib/stream";
 
@@ -116,69 +116,6 @@ test("streamBatchAffectsSnapshot skips pure streaming text deltas without bindin
     }),
   };
   assert.equal(streamBatchAffectsSnapshot([readyFrame]), true);
-});
-
-test("streamBatchAffectsSession isolates open session polling from other runners and hubs", () => {
-  const otherRunner = {
-    event: "remote",
-    id: "20",
-    data: JSON.stringify({
-      cursor: 20,
-      runner_id: "dev_other",
-      payload: { type: "ready" },
-    }),
-  };
-  const otherHub = {
-    event: "remote",
-    id: "21",
-    data: JSON.stringify({
-      cursor: 21,
-      runner_id: "dev_target",
-      payload: {
-        type: "event",
-        event: { kind: "item/agentMessage/delta", hub_session_id: "hub-other" },
-      },
-    }),
-  };
-  assert.equal(
-    streamBatchAffectsSession(
-      [otherRunner, otherHub],
-      "dev_target",
-      "hub-open",
-    ),
-    false,
-  );
-
-  const sameHub = {
-    event: "remote",
-    id: "22",
-    data: JSON.stringify({
-      cursor: 22,
-      runner_id: "dev_target",
-      payload: {
-        type: "event",
-        event: { kind: "item/agentMessage/delta", hub_session_id: "hub-open" },
-      },
-    }),
-  };
-  assert.equal(
-    streamBatchAffectsSession([otherHub, sameHub], "dev_target", "hub-open"),
-    true,
-  );
-
-  const runnerBroadcast = {
-    event: "remote",
-    id: "23",
-    data: JSON.stringify({
-      cursor: 23,
-      runner_id: "dev_target",
-      payload: { type: "ready" },
-    }),
-  };
-  assert.equal(
-    streamBatchAffectsSession([runnerBroadcast], "dev_target", "hub-open"),
-    true,
-  );
 });
 
 test("followContentStream ignores duplicate unsubscribe calls without tearing down sibling listeners", (t) => {
@@ -327,4 +264,221 @@ test("openContentStream initializes after from : cursor <n>, resets on rollback/
     batches.some((b) => b.length === 1 && b[0]?.id === "90"),
     true,
   );
+});
+test("openContentStream idle watchdog aborts stalled reads and reconnects automatically", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const encoder = new TextEncoder();
+  let attempts = 0;
+  const batches: Array<
+    readonly { event: string; data: string; id?: string }[]
+  > = [];
+  let secondOpenResolve: (() => void) | undefined;
+  const secondOpened = new Promise<void>((resolve) => {
+    secondOpenResolve = resolve;
+  });
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    attempts += 1;
+    const currentAttempt = attempts;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (currentAttempt === 1) {
+          controller.enqueue(encoder.encode(": cursor 10\n\n"));
+          // Stay silent beyond idleTimeoutMs to simulate a half-open socket.
+        } else {
+          controller.enqueue(
+            encoder.encode('id: 11\nevent: remote\ndata: {"cursor":11}\n\n'),
+          );
+          secondOpenResolve?.();
+        }
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // stream already closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  const handle = openContentStream({
+    gatewayBase: "http://127.0.0.1:49997",
+    event: "remote",
+    idleTimeoutMs: 40,
+    onChange: (frames) => {
+      batches.push(frames);
+    },
+  });
+  t.after(() => handle.close());
+
+  await secondOpened;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(
+    attempts >= 2,
+    `expected reconnect after idle timeout, got ${attempts}`,
+  );
+  assert.equal(
+    batches.some((b) => b.length === 0),
+    true,
+    "expected compensating empty-frame resync on reconnect",
+  );
+  assert.equal(
+    batches.some((b) => b.length === 1 && b[0]?.id === "11"),
+    true,
+    "expected live frame on reconnected stream",
+  );
+});
+
+test("openContentStream.revive keeps healthy connections intact and recycles stale or disconnected ones", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const encoder = new TextEncoder();
+  let fakeNow = 1_000;
+  let attempts = 0;
+  const openResolvers: Array<() => void> = [];
+  const waitForAttempt = (n: number) =>
+    new Promise<void>((resolve) => {
+      if (attempts >= n) {
+        resolve();
+        return;
+      }
+      openResolvers[n] = resolve;
+    });
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    attempts += 1;
+    const currentAttempt = attempts;
+    if (currentAttempt === 1) {
+      openResolvers[1]?.();
+      throw new Error("initial offline");
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // already closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    openResolvers[currentAttempt]?.();
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  const handle = openContentStream({
+    gatewayBase: "http://127.0.0.1:49996",
+    event: "remote",
+    idleTimeoutMs: 0,
+    now: () => fakeNow,
+    onChange: () => {},
+  });
+  t.after(() => handle.close());
+
+  await waitForAttempt(1);
+  await new Promise((r) => setTimeout(r, 20));
+  // Currently parked in backoff -> revive should wake immediately.
+  assert.equal(handle.revive({ force: false, staleThresholdMs: 20_000 }), true);
+  await waitForAttempt(2);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(handle.isConnected(), true);
+
+  // Healthy stream with recent activity (5s ago < 20s threshold) must NOT recycle.
+  fakeNow += 5_000;
+  assert.equal(
+    handle.revive({ force: false, staleThresholdMs: 20_000 }),
+    false,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(attempts, 2);
+
+  // Once silence reaches staleThresholdMs, revive recycles immediately without backoff.
+  fakeNow += 20_000;
+  assert.equal(handle.revive({ force: false, staleThresholdMs: 20_000 }), true);
+  await waitForAttempt(3);
+  assert.equal(attempts, 3);
+});
+
+test("reviveContentStreams reaches shared followContentStream handles", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const encoder = new TextEncoder();
+  let attempts = 0;
+  let secondOpen: (() => void) | undefined;
+  const secondOpened = new Promise<void>((resolve) => {
+    secondOpen = resolve;
+  });
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    attempts += 1;
+    const n = attempts;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        if (n === 2) secondOpen?.();
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  const stop = followContentStream({
+    gatewayBase: "http://127.0.0.1:49995",
+    event: "remote",
+    onChange: () => {},
+  });
+  t.after(() => stop());
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(attempts, 1);
+  // Healthy shared stream is preserved when force=false.
+  assert.equal(
+    reviveContentStreams({ force: false, staleThresholdMs: 20_000 }),
+    false,
+  );
+  // Force revive (e.g. browser online event) recycles the shared stream.
+  assert.equal(reviveContentStreams({ force: true }), true);
+  await secondOpened;
+  assert.equal(attempts, 2);
 });

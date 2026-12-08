@@ -35,7 +35,7 @@ unsafe fn apply_outcome(hwnd: HWND, outcome: TargetOutcome, next_focus: Option<H
                 let st = guard.as_mut()?;
                 st.view = TrayView::Home;
                 st.tab = new_tab;
-                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.period, st.dpi);
+                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.dpi);
                 st.hover = None;
                 st.pressed = None;
                 st.focus = next_focus;
@@ -61,7 +61,7 @@ unsafe fn apply_outcome(hwnd: HWND, outcome: TargetOutcome, next_focus: Option<H
                 st.period = new_period;
                 st.menu.period = new_period;
                 st.menu.usage_rows = usage_rows;
-                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.period, st.dpi);
+                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.dpi);
                 st.hover = None;
                 st.pressed = None;
                 st.focus = next_focus;
@@ -80,7 +80,7 @@ unsafe fn apply_outcome(hwnd: HWND, outcome: TargetOutcome, next_focus: Option<H
                     return None;
                 }
                 st.view = TrayView::Detail(idx);
-                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.period, st.dpi);
+                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.dpi);
                 st.hover = None;
                 st.pressed = None;
                 st.focus = next_focus;
@@ -96,7 +96,7 @@ unsafe fn apply_outcome(hwnd: HWND, outcome: TargetOutcome, next_focus: Option<H
                 let mut guard = s.try_borrow_mut().ok()?;
                 let st = guard.as_mut()?;
                 st.view = TrayView::Home;
-                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.period, st.dpi);
+                st.layout = CardLayout::compute(&st.menu, st.view, st.tab, st.dpi);
                 st.hover = None;
                 st.pressed = None;
                 st.focus = next_focus;

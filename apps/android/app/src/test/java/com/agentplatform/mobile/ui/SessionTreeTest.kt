@@ -383,36 +383,6 @@ class SessionTreeTest {
         assertEquals(listOf("/w/new", "/w/old"), workspaces.map { it.id })
     }
 
-    // ------------------------------------------------------------- attention
-
-    @Test
-    fun `attention lists only controllable sessions blocked on a person`() {
-        val snapshot =
-            Snapshot(
-                cursor = 0,
-                hosts = listOf(host("runner-a")),
-                sessions =
-                    listOf(
-                        session("runner-a", "hub-1", "sess_a", "/w", ExecutionState.AWAITING_PERMISSION),
-                        session("runner-a", "hub-2", "sess_b", "/w", ExecutionState.AWAITING_INPUT),
-                        session("runner-a", "hub-3", "sess_c", "/w", ExecutionState.RUNNING),
-                        // Waiting, but nobody can act on it: not attention.
-                        session(
-                            "runner-a",
-                            "hub-4",
-                            "sess_d",
-                            "/w",
-                            ExecutionState.AWAITING_INPUT,
-                            controlConnected = false,
-                        ),
-                    ),
-            )
-
-        val attention = attentionEntries(buildSessionTree(snapshot))
-
-        assertEquals(setOf("hub-1", "hub-2"), attention.map { (it as TreeEntry.Active).hubSessionId }.toSet())
-    }
-
     @Test
     fun `entry keys address an active session by runner and hub`() {
         val active = session("runner-a", "hub-1", "sess_a", "/w")
@@ -664,5 +634,57 @@ class SessionTreeTest {
             )
         assertFalse(afterThree.hosts.single().online)
         assertFalse(afterThree.sessions.single().online)
+    }
+
+    @Test
+    fun `desktop running candidate preserves executionState, shows live label, and floats to today`() {
+        val runningCandidate =
+            DiscoveryCandidate(
+                providerSessionId = "ag_desk_live",
+                workspacePath = "/code/agenthub",
+                title = "桌面正在执行",
+                provider = "antigravity",
+                resumable = true,
+                model = null,
+                totalTokens = null,
+                executionState = ExecutionState.RUNNING,
+                lastActivityAtMs = 1_700_000_000_000L, // old timestamp
+            )
+        val idleCandidate =
+            DiscoveryCandidate(
+                providerSessionId = "ag_idle_new",
+                workspacePath = "/code/agenthub",
+                title = "今天空闲历史",
+                provider = "antigravity",
+                resumable = true,
+                model = null,
+                totalTokens = null,
+                executionState = ExecutionState.IDLE,
+                lastActivityAtMs = LocalDate.of(2026, 12, 7).atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli() + 60_000L,
+            )
+        val snapshot =
+            Snapshot(
+                cursor = 12,
+                hosts = listOf(host("runner-a", "工作站", candidates = listOf(idleCandidate, runningCandidate))),
+                sessions = emptyList(),
+            )
+
+        val devices = buildSessionTree(snapshot)
+        val feed =
+            buildSessionFeed(
+                devices = devices,
+                selectedRunnerId = null,
+                query = "",
+                onlineOnly = false,
+                grouping = SessionFeedGrouping.DATE,
+                today = LocalDate.of(2026, 12, 7),
+                zone = ZoneId.of("UTC"),
+            )
+
+        assertEquals("今天", feed.first().label)
+        val firstRow = feed.first().entries.first()
+        assertEquals("桌面端运行中", firstRow.status)
+        assertEquals("ag_desk_live", firstRow.entry.providerSessionId)
+        assertEquals(ExecutionState.RUNNING, (firstRow.entry as TreeEntry.Candidate).executionState)
     }
 }

@@ -166,6 +166,7 @@ pub fn run(config: DaemonConfig) -> Result<()> {
     let ipc_handler_thread = ipc_handler.clone();
     let ipc_thread = thread::Builder::new()
         .name("agenthubd-ipc".into())
+        .stack_size(256 * 1024)
         .spawn(move || {
             daemon_ipc::serve_with_ready(&ipc_endpoint, ipc_handler_thread, ipc_control, ready_tx)
         })

@@ -27,7 +27,6 @@ import {
   InMemoryAccountStore,
   SessionAuthenticator,
   hashPassword,
-  tokenDigest,
 } from "../src/accounts.js";
 import { createGatewayApp } from "../src/app.js";
 import { registerV1StreamRoute } from "../src/app-helpers.js";

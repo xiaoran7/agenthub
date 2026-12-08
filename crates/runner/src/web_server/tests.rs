@@ -1031,3 +1031,153 @@ fn dashboard_agent_tabs_use_safe_dataset_handler_and_group_aria() {
     assert!(js.contains("aria-pressed=\"${on}\""));
     assert!(INDEX_HTML.contains("id=\"sessionAgentTabs\" role=\"group\""));
 }
+
+#[test]
+fn dashboard_css_tokens_and_dynamic_assets_stay_intact() {
+    use std::collections::HashSet;
+
+    let css = dashboard_css_embedded();
+    let js = dashboard_js_embedded();
+    let html = INDEX_HTML;
+
+    // 1. Chart series palette (--c1..--c7) must exist in BOTH light (:root) and dark (html.dark)
+    let root_start = css.find(":root {").expect("missing :root block");
+    let root_end = root_start + css[root_start..].find('}').expect("unclosed :root");
+    let root_block = &css[root_start..=root_end];
+
+    let dark_start = css.find("html.dark {").expect("missing html.dark block");
+    let dark_end = dark_start + css[dark_start..].find('}').expect("unclosed html.dark");
+    let dark_block = &css[dark_start..=dark_end];
+
+    for i in 1..=7 {
+        let token = format!("--c{i}:");
+        assert!(root_block.contains(&token), "missing {token} in :root");
+        assert!(dark_block.contains(&token), "missing {token} in html.dark");
+        assert!(
+            js.contains(&format!("var(--c{i},")),
+            "expected static var(--c{i}, ...) reference in dashboard JS"
+        );
+    }
+    assert!(
+        !js.contains("var(--c${"),
+        "avoid unguarded dynamic var(--c${{...}}) interpolation in dashboard JS"
+    );
+
+    // 2. Every var(--name) across CSS/JS/HTML must have a corresponding definition
+    let mut defined: HashSet<String> = HashSet::new();
+    for src in [css, js, html] {
+        let bytes = src.as_bytes();
+        let mut idx = 0;
+        while let Some(pos) = src[idx..].find("--") {
+            let start = idx + pos;
+            let mut end = start + 2;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            if end > start + 2 {
+                let rest = src[end..].trim_start();
+                if rest.starts_with(':') {
+                    defined.insert(src[start..end].to_string());
+                }
+            }
+            idx = end;
+        }
+    }
+    // JS runtime-written custom properties via setProperty("--foo", ...)
+    for marker in ["setProperty(\"--", "setProperty('--"] {
+        let mut idx = 0;
+        while let Some(pos) = js[idx..].find(marker) {
+            let start = idx + pos + marker.len() - 2;
+            let bytes = js.as_bytes();
+            let mut end = start + 2;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            defined.insert(js[start..end].to_string());
+            idx = end;
+        }
+    }
+
+    for (label, src) in [("css", css), ("js", js), ("html", html)] {
+        let mut idx = 0;
+        while let Some(pos) = src[idx..].find("var(--") {
+            let start = idx + pos + 4;
+            let bytes = src.as_bytes();
+            let mut end = start + 2;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            let var_name = &src[start..end];
+            assert!(
+                defined.contains(var_name),
+                "undefined CSS custom property {var_name} referenced in dashboard {label}"
+            );
+            idx = end;
+        }
+    }
+
+    // 3. Unit tag (<i class="u">M</i>) inside .led-strip .v must stay upright
+    assert!(
+        css.contains(".led-strip .v .u") && css.contains("font-style: normal"),
+        "missing upright .led-strip .v .u rule for formatted token unit suffix"
+    );
+
+    // 4. Dynamic workspace avatar classes and heatmap levels must all exist
+    for i in 0..6 {
+        assert!(
+            css.contains(&format!(".ws-avatar.color-{i}")),
+            "missing .ws-avatar.color-{i}"
+        );
+    }
+    for i in 0..=4 {
+        assert!(
+            css.contains(&format!(".heat-grid i.l{i}")),
+            "missing .heat-grid i.l{i}"
+        );
+    }
+
+    // 5. Editor URL inputs must be styled and HTML must not use nonexistent .input class
+    assert!(
+        css.contains(".editor input[type=\"url\"]"),
+        "missing .editor input[type=\"url\"] styling"
+    );
+    assert!(
+        !html.contains("class=\"input ") && !html.contains("class=\"input\""),
+        "dashboard.html contains nonexistent .input class (use .inp)"
+    );
+
+    // 6. Explicit color-scheme for both themes
+    assert!(root_block.contains("color-scheme: light;"));
+    assert!(dark_block.contains("color-scheme: dark;"));
+
+    // 7. Every vendor icon referenced by AGENT_ICONS / MODEL_FAMILIES must be bundled
+    for icon in [
+        "claudecode-color",
+        "claude-color",
+        "codex-color",
+        "antigravity-color",
+        "deepseek-color",
+        "openai",
+        "gemini-color",
+        "xai",
+        "kimi",
+        "zhipu-color",
+        "chatglm-color",
+        "qwen-color",
+        "mistral-color",
+        "minimax-color",
+        "mimocode",
+        "stepfun-color",
+    ] {
+        assert!(
+            crate::console_icons::find(&format!("/icons/{icon}.svg")).is_some(),
+            "missing bundled console icon /icons/{icon}.svg"
+        );
+    }
+}

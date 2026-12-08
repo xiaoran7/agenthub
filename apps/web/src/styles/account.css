@@ -8,29 +8,136 @@
   min-height: 100dvh;
   font-family: var(--font-sans);
 }
-.remote-loading-screen {
+.remote-shell-skeleton {
+  display: flex;
   min-height: 100dvh;
+  width: 100%;
+  background: var(--remote-bg);
+}
+.remote-skel-sidebar {
+  width: 280px;
+  flex: 0 0 280px;
+  padding: 18px 14px;
+  border-right: 1px solid var(--remote-line);
+  background: var(--remote-sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.remote-skel-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.remote-skel-header {
+  height: 54px;
+  border-bottom: 1px solid var(--remote-line);
+  background: var(--remote-bg);
+}
+.remote-skel-stage {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: var(--remote-bg);
-  color: var(--remote-muted);
-  font-family: var(--font-sans);
-  gap: 14px;
-  font-size: 14px;
+  padding: 24px 24px 10vh;
+  gap: 18px;
 }
-.remote-loading-spinner {
-  width: 28px;
-  height: 28px;
-  border: 2.5px solid var(--remote-line);
-  border-top-color: var(--remote-terracotta);
-  border-radius: 50%;
-  animation: remote-spin 0.8s linear infinite;
+.remote-skel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
 }
-@keyframes remote-spin {
-  to {
-    transform: rotate(360deg);
+.remote-skel-bar,
+.remote-skel-row,
+.remote-skel-composer,
+.account-skel-line,
+.account-skel-field,
+.account-skel-btn {
+  border-radius: 10px;
+  background: linear-gradient(
+    90deg,
+    var(--remote-surface-muted) 25%,
+    var(--remote-surface-strong) 50%,
+    var(--remote-surface-muted) 75%
+  );
+  background-size: 200% 100%;
+  animation: remote-skel-shimmer 1.5s ease-in-out infinite;
+}
+.remote-skel-bar.is-brand {
+  height: 24px;
+  width: 62%;
+}
+.remote-skel-bar.is-selector {
+  height: 36px;
+  width: 100%;
+}
+.remote-skel-row {
+  height: 46px;
+  width: 100%;
+}
+.remote-skel-row.is-short {
+  width: 82%;
+}
+.remote-skel-bar.is-title {
+  height: 32px;
+  width: min(360px, 70%);
+}
+.remote-skel-composer {
+  height: 148px;
+  width: min(680px, 100%);
+  border-radius: 18px;
+}
+.account-skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.account-skel-line.is-kicker {
+  height: 14px;
+  width: 88px;
+}
+.account-skel-line.is-heading {
+  height: 30px;
+  width: 58%;
+}
+.account-skel-line.is-sub {
+  height: 16px;
+  width: 88%;
+  margin-bottom: 8px;
+}
+.account-skel-field {
+  height: 46px;
+  width: 100%;
+}
+.account-skel-btn {
+  height: 48px;
+  width: 100%;
+  margin-top: 6px;
+}
+@keyframes remote-skel-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+@media (max-width: 768px) {
+  .remote-skel-sidebar {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .remote-skel-bar,
+  .remote-skel-row,
+  .remote-skel-composer,
+  .account-skel-line,
+  .account-skel-field,
+  .account-skel-btn {
+    animation: none;
   }
 }
 .account-brand {
@@ -53,7 +160,7 @@
 .account-heading > span {
   color: var(--remote-terracotta);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .account-heading h2 {
   font-size: 31px;
@@ -76,13 +183,13 @@
   gap: 8px;
 }
 .account-form label > span {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
 }
 .account-form input {
   background: var(--remote-surface);
   border: 1px solid var(--remote-line);
-  border-radius: 5px;
+  border-radius: var(--radius-md, 10px);
   color: var(--remote-ink);
   font: inherit;
   min-height: 48px;
@@ -96,11 +203,11 @@
 .account-submit {
   background: var(--remote-terracotta);
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-md, 10px);
   color: var(--remote-on-terracotta, #ffffff);
   cursor: pointer;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 14.5px;
+  font-weight: 600;
   min-height: 50px;
   margin-top: 4px;
 }
@@ -146,17 +253,9 @@ body {
 body {
   background: var(--background);
   color: var(--text-primary);
-  font-family:
-    Inter,
-    ui-sans-serif,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Microsoft YaHei",
-    sans-serif;
-  font-size: 13px;
-  line-height: 1.45;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
   text-rendering: optimizeLegibility;
 }
 button,

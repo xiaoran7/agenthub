@@ -44,7 +44,7 @@
   border: 1px solid color-mix(in srgb, var(--remote-amber) 42%, transparent);
   color: var(--remote-amber);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   margin-left: auto;
   flex-shrink: 0;
   animation: remote-pulse 2s infinite ease-in-out;

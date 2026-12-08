@@ -39,6 +39,8 @@ fun describeGatewayError(error: Throwable): String =
                 "approval_session_mismatch", "approval_type_not_supported" -> "该审批请求不可用或属于其他会话。"
                 "question_not_pending" -> "该提问已回答或已过期。"
                 "question_session_mismatch" -> "该提问属于另一个会话。"
+                "control_response_failed" -> "桌面端未接受此次答复，可能已在电脑端处理或状态已变化，请刷新查看。"
+                "pending_request_not_found", "invalid_daemon_request_id" -> "该交互请求已失效或已在电脑端处理。"
                 "runner_backpressure" -> "电脑端繁忙，请稍后重试。"
                 "workspace_not_ready", "workspace_revoked", "workspace_unknown",
                 "workspace_not_authorized", "workspace_unavailable",
@@ -94,6 +96,7 @@ fun describeGatewayError(error: Throwable): String =
                 "remote_not_enabled" -> "远程连接尚未启用，请检查 Gateway 配置。"
                 "not_configured" -> "尚未连接 Gateway，请先登录。"
                 "session_cookie_missing" -> "Gateway 未返回登录凭据，请检查部署配置。"
+                "response_too_large" -> "会话历史单页数据过大，请重试或稍候同步。"
                 "invalid_response" -> "Gateway 返回了无法解析的数据。"
                 "gateway_unavailable", "remote_request_failed" -> "Gateway 暂时不可用，请稍后重试。"
                 "email_verification_required" -> "请先完成邮箱验证再登录。"
@@ -159,21 +162,9 @@ internal class SseLineParser {
                 )
             }
             if (!hadField) return null
-            val parsedJson = rawData?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val runnerId =
-                parsedJson?.optNullableString("runner_id")
-                    ?: parsedJson?.optNullableString("runner")
-            val remoteEvent =
-                if (name == "remote") {
-                    parsedJson?.takeIf {
-                        !it.optJSONObject("payload")?.optNullableString("type").isNullOrEmpty()
-                    }?.let { json ->
-                        val event = RemoteEvent.parse(json)
-                        if (event.cursor > 0L) event else event.copy(cursor = id)
-                    }
-                } else {
-                    null
-                }
+            val fastParsed = rawData?.let { RemoteEventFastParser.parseSseFrameJson(it, name, id) }
+            val runnerId = fastParsed?.first
+            val remoteEvent = fastParsed?.second
             return SseFrame(
                 event = name,
                 cursor = id,
@@ -230,7 +221,7 @@ internal class SseLineParser {
     }
 
     internal companion object {
-        const val MAX_SSE_LINE_CHARS = 256 * 1024
-        const val MAX_SSE_DATA_CHARS = 256 * 1024
+        const val MAX_SSE_LINE_CHARS = 512 * 1024
+        const val MAX_SSE_DATA_CHARS = 512 * 1024
     }
 }

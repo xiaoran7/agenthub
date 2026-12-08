@@ -1,5 +1,6 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { queryRemoteEventsRawPageInSqlite } from "./remote-store-events-page.js";
 import type { RemoteBinding, RemoteCommand } from "@agent-pulse/contracts";
 import { isExplicitlyPrivilegedCommand } from "./remote-member-policy.js";
 import type { CachedRunnerHello } from "./remote-store-ingest.js";
@@ -124,6 +125,7 @@ export function resetRunnerOwnerInSqlite(
   stmt("DELETE FROM remote_privileged_sessions WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_commands WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_runner_plugins WHERE runner=?").run(runner);
+  stmt("DELETE FROM remote_runner_insights WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_resume_points WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_runner_resume WHERE runner=?").run(runner);
   stmt(
@@ -350,25 +352,14 @@ export function queryRemoteEventsInSqlite(
   runner_id: string;
   payload: Record<string, unknown>;
 }> {
-  const boundedLimit = Math.min(Math.max(1, Number(limit) || 256), 1000);
-  const rows =
-    runner !== undefined && hub !== undefined
-      ? stmt(
-          `SELECT id,runner,payload FROM (
-             SELECT id,runner,payload FROM remote_events
-               WHERE owner=? AND runner=? AND hub=? AND id>?
-             UNION ALL
-             SELECT id,runner,payload FROM remote_events
-               WHERE owner=? AND runner=? AND hub IS NULL AND id>?
-           ) ORDER BY id LIMIT ?`,
-        ).all(owner, runner, hub, after, owner, runner, after, boundedLimit)
-      : runner !== undefined
-        ? stmt(
-            "SELECT id,runner,payload FROM remote_events WHERE owner=? AND runner=? AND id>? ORDER BY id LIMIT ?",
-          ).all(owner, runner, after, boundedLimit)
-        : stmt(
-            "SELECT id,runner,payload FROM remote_events WHERE owner=? AND id>? ORDER BY id LIMIT ?",
-          ).all(owner, after, boundedLimit);
+  const rows = queryRemoteEventsRawPageInSqlite(
+    stmt,
+    owner,
+    after,
+    runner,
+    hub,
+    limit,
+  ).rows;
   const out: Array<{
     cursor: number;
     runner_id: string;

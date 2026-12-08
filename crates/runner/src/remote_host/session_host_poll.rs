@@ -104,6 +104,33 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     binding.current_turn_id = params["turn"]["id"].as_str().map(str::to_owned);
                     binding.execution_state = turn_state(&params["turn"]["status"]);
                 }
+                "thread/reconciled" => {
+                    if let Some(real_id) = params
+                        .get("realSessionId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty() && *id != binding.provider_session_id)
+                    {
+                        if self
+                            .native_to_hub
+                            .get(real_id)
+                            .is_some_and(|owner| owner != &binding.hub_session_id)
+                        {
+                            self.transport
+                                .reconcile_native_id(&binding.provider_session_id, None);
+                            binding.control_connected = false;
+                            self.control_idle_since.remove(&binding.hub_session_id);
+                            self.newly_created.remove(&binding.hub_session_id);
+                        } else {
+                            self.transport
+                                .reconcile_native_id(&binding.provider_session_id, Some(real_id));
+                            self.native_to_hub.remove(&binding.provider_session_id);
+                            binding.provider_session_id = real_id.to_owned();
+                            self.native_to_hub
+                                .insert(real_id.to_owned(), binding.hub_session_id.clone());
+                        }
+                    }
+                }
                 // Delayed events for an older turn must not end a newer turn.
                 "turn/completed"
                     if params["turn"]["id"].as_str() == binding.current_turn_id.as_deref()
@@ -154,6 +181,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                             .then(|| id.clone())
                     }) {
                         self.approvals.remove(&id);
+                        self.answered_requests.remove(&id);
                         approval_id = Some(id);
                         kind = "approval_resolved".into();
                     }
@@ -163,8 +191,26 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                             .then(|| id.clone())
                     }) {
                         self.questions.remove(&id);
+                        self.answered_requests.remove(&id);
                         resolved_question_id = Some(id);
                         kind = "question_resolved".into();
+                    }
+                    let has_remaining_wait = self
+                        .approvals
+                        .values()
+                        .any(|a| a.hub_session_id == binding.hub_session_id)
+                        || self
+                            .questions
+                            .values()
+                            .any(|q| q.hub_session_id == binding.hub_session_id);
+                    if !has_remaining_wait
+                        && binding.current_turn_id.is_some()
+                        && matches!(
+                            binding.execution_state,
+                            ExecutionState::AwaitingPermission | ExecutionState::AwaitingInput
+                        )
+                    {
+                        binding.execution_state = ExecutionState::Running;
                     }
                 }
                 _ if raw.get("id").is_some() && raw.get("method").is_some() => {

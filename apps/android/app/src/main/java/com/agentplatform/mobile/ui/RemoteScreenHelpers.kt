@@ -98,10 +98,10 @@ internal fun extractFailedQuestionIds(commands: List<RemoteCommandRecord>): Set<
     commands
         .filter { cmd ->
             cmd.action == "answer_question" &&
-                cmd.receipt?.optStringOrEmpty("status").let { s -> !s.isNullOrEmpty() && s != "accepted" }
+                cmd.hasReceipt && cmd.receiptStatus.let { s -> s.isNotEmpty() && s != "accepted" }
         }
         .mapNotNull { cmd ->
-            cmd.command.optJSONObject("command")?.optStringOrEmpty("question_id")?.takeIf(String::isNotBlank)
+            cmd.commandQuestionId.takeIf(String::isNotBlank)
         }
         .toSet()
 
@@ -182,9 +182,12 @@ internal fun RemoteSessionLayout(
     seedError: String,
     transcriptScroll: RemoteTranscriptScroll,
     blocksState: State<List<ConversationBlock>>,
+    activityBlocksState: State<List<ConversationBlock>> = blocksState,
     flattenedState: State<FlattenedTranscript>,
     pendingPrompts: List<OptimisticPrompt>,
     isWaitingFirstAssistant: Boolean,
+    activeTurnKey: String = "",
+    eventPlanSteps: List<PlanStepEntry> = emptyList(),
     queuedBubble: InlineQueuedBubble?,
     queueRecoveryGeneration: String?,
     attachments: List<RemoteAttachment>,
@@ -196,6 +199,13 @@ internal fun RemoteSessionLayout(
     modelSwitchable: Boolean = true,
     permissionMode: PermissionMode,
     showSettingsSheet: Boolean,
+    switcherBadgeCount: Int = 0,
+    switcherHasAttention: Boolean = false,
+    onOpenSwitcher: (() -> Unit)? = null,
+    onRetryConnection: (() -> Unit)? = null,
+    showContinueChip: Boolean = false,
+    onContinueInterrupted: () -> Unit = {},
+    onDeclineApprovalWithFeedback: ((PendingApproval, String) -> Unit)? = null,
     onBack: () -> Unit,
     onSwitchSession: (String) -> Unit,
     onToggleUsage: () -> Unit,
@@ -273,6 +283,7 @@ internal fun RemoteSessionLayout(
                 controlConnected = controlConnected,
                 reconnecting = reconnecting,
                 state = state,
+                hasRunningBackgroundTasks = remember(activityBlocksState.value) { extractRunningBackgroundTasks(activityBlocksState.value).isNotEmpty() },
                 actionsEnabled = render.connected && !composerSending,
                 sessionIdDisplay = sessionIdDisplay,
                 hasUsage = usage != null,
@@ -287,6 +298,10 @@ internal fun RemoteSessionLayout(
                 onReleaseControl = onRelease,
                 canDetachSession = canDetach,
                 onDetachSession = onDetach,
+                switcherBadgeCount = switcherBadgeCount,
+                switcherHasAttention = switcherHasAttention,
+                onOpenSwitcher = onOpenSwitcher,
+                onRetryConnection = onRetryConnection,
                 onOpenSettings = onOpenSettings,
             )
 
@@ -302,72 +317,23 @@ internal fun RemoteSessionLayout(
                 )
             }
 
-            val showTurnFailure =
-                turnFailure != null &&
-                    turnFailure.message != dismissedFailure &&
-                    (!turnFailure.retrying || turnLive)
-            val showBannerError = bannerError.isNotBlank()
-            val isPureReadOnlyStrip = readOnlyExternal && !canReconnect && !canRelease
-            val isNeutralControlStrip =
-                !codexSession && !releasingControl && !canRelease && !isPureReadOnlyStrip
-            val wantControlStrip =
-                seeded &&
-                    (releasingControl || canReconnect || canRelease || readOnlyExternal) &&
-                    !(isNeutralControlStrip && (showBannerError || showTurnFailure || takeoverActive || queuedBubble != null))
-            var stableControlStrip by remember { mutableStateOf(false) }
-            LaunchedEffect(wantControlStrip, isNeutralControlStrip) {
-                if (!wantControlStrip) {
-                    stableControlStrip = false
-                } else if (isNeutralControlStrip) {
-                    delay(220L)
-                    stableControlStrip = true
-                } else {
-                    stableControlStrip = true
-                }
-            }
-
-            AnimatedVisibility(
-                visible = otherAttention.isNotEmpty(),
-                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
-            ) {
-                CrossDeviceAttentionBanner(
-                    otherAttention = otherAttention,
-                    onSwitchSession = onSwitchSession,
-                )
-            }
-
-            AnimatedVisibility(
-                visible = stableControlStrip,
-                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
-            ) {
-                SessionControlStrip(
-                    releasing = releasingControl,
+            val topNotice =
+                resolveSessionTopNotice(
+                    bannerError = bannerError,
+                    turnFailure = turnFailure,
+                    dismissedFailure = dismissedFailure,
+                    turnLive = turnLive,
+                    seeded = seeded,
+                    readOnlyExternal = readOnlyExternal,
                     canAcquire = canReconnect,
                     canRelease = canRelease,
-                    canDetach = canDetach,
-                    readOnlyExternal = readOnlyExternal,
-                    acquiring = reconnecting || takeoverActive,
-                    busy = composerSending,
-                    codexSession = codexSession,
-                    onAcquire = onAcquire,
-                    onRelease = onRelease,
-                    onDetach = onDetach,
+                    releasingControl = releasingControl,
                 )
-            }
-
-            AnimatedVisibility(
-                visible = showBannerError,
-                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
-            ) {
-                OrcaInlineError(
-                    message = bannerError,
-                    modifier = Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xs),
-                    onDismiss = onDismissError,
-                )
-            }
+            SingleSessionTopNoticeSlot(
+                notice = topNotice,
+                onDismissError = onDismissError,
+                onDismissFailure = onDismissFailure,
+            )
 
             AnimatedVisibility(
                 visible = showUsage && usage != null,
@@ -382,29 +348,6 @@ internal fun RemoteSessionLayout(
                 }
             }
 
-            AnimatedVisibility(
-                visible = showTurnFailure,
-                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
-            ) {
-                if (turnFailure != null) {
-                    TurnFailureCard(
-                        failure = turnFailure,
-                        onDismiss = { onDismissFailure(turnFailure.message) },
-                        modifier = Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xs),
-                    )
-                }
-            }
-
-            RemoteInterventionRail(
-                approvals = approvals,
-                questions = questions,
-                enabled = render.connected && !sending,
-                submittingQuestionIds = submittingQuestionIds,
-                onResolveApproval = onResolveApproval,
-                onAnswerQuestion = onAnswerQuestion,
-            )
-
             val canSendQueuedNow =
                 (mode == ComposerMode.READY || mode == ComposerMode.TAKE_CONTROL) &&
                     !composerSending &&
@@ -416,6 +359,7 @@ internal fun RemoteSessionLayout(
                 seedError = seedError,
                 scroll = transcriptScroll,
                 blocksState = blocksState,
+                activityBlocksState = activityBlocksState,
                 flattenedState = flattenedState,
                 pendingPrompts = pendingPrompts,
                 connected = render.connected,
@@ -427,6 +371,10 @@ internal fun RemoteSessionLayout(
                 readOnlyExternal = readOnlyExternal,
                 runtimeLabel = runtimeLabel,
                 isWaitingFirstAssistant = isWaitingFirstAssistant,
+                executionState = state,
+                turnLive = turnLive && approvals.isEmpty() && questions.isEmpty(),
+                activeTurnKey = activeTurnKey,
+                eventPlanSteps = eventPlanSteps,
                 retryingHint =
                     turnFailure?.takeIf { it.retrying && turnLive && it.message == dismissedFailure }?.message,
                 interrupting = interrupting,
@@ -436,6 +384,21 @@ internal fun RemoteSessionLayout(
                 onEditQueue = onEditQueue,
                 onCancelQueue = onCancelQueue,
                 onSendQueueNow = onSendQueueNow,
+            )
+
+            RemoteInterventionRail(
+                approvals = approvals,
+                questions = questions,
+                enabled = render.connected && !sending,
+                submittingQuestionIds = submittingQuestionIds,
+                onResolveApproval = onResolveApproval,
+                onDeclineWithFeedback = onDeclineApprovalWithFeedback,
+                onAnswerQuestion = onAnswerQuestion,
+            )
+
+            ContinueInterruptedBar(
+                visible = showContinueChip && approvals.isEmpty() && questions.isEmpty(),
+                onContinue = onContinueInterrupted,
             )
 
             RemoteBottomConsoleDock(
@@ -486,58 +449,6 @@ internal fun RemoteSessionLayout(
         }
         }
 
-    }
-}
-
-@Composable
-internal fun CrossDeviceAttentionBanner(
-    otherAttention: List<AttentionItem>,
-    onSwitchSession: (String) -> Unit,
-) {
-    if (otherAttention.isEmpty()) return
-    val firstOther = otherAttention.first()
-    Surface(
-        onClick = {
-            onSwitchSession("${firstOther.entry.runnerId}/${firstOther.entry.hubSessionId}")
-        },
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = OrcaSpace.lg, vertical = 4.dp),
-        shape = RoundedCornerShape(OrcaRadius.button),
-        color = OrcaColors.accentAmber.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, OrcaColors.accentAmber.copy(alpha = 0.45f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = OrcaSpace.md, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OrcaStatusDot(OrcaColors.accentAmber, 6.dp)
-                Text(
-                    text =
-                        if (otherAttention.size == 1) {
-                            "另一会话待处理：${firstOther.entry.title}"
-                        } else {
-                            "另有 ${otherAttention.size} 个会话等你处理：${firstOther.entry.title}"
-                        },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = "切换查看",
-                style = OrcaType.mono.copy(fontWeight = FontWeight.Bold),
-                color = OrcaColors.accentAmber,
-            )
-        }
     }
 }
 

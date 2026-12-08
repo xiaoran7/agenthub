@@ -77,6 +77,7 @@ internal fun buildActiveSessionsOverview(
     attention: List<AttentionItem>,
     plugins: List<AgentPlugin> = emptyList(),
     runnerFilter: String? = null,
+    includeOfflineStale: Boolean = false,
 ): ActiveSessionsOverview {
     val revoked = snapshot.hosts.filter { it.revoked }.mapTo(HashSet()) { it.runnerId }
     val hostMap = snapshot.hosts.associateBy { it.runnerId }
@@ -109,7 +110,7 @@ internal fun buildActiveSessionsOverview(
         if (binding.providerSessionId.isNotBlank()) {
             seenProviderKeys += "${session.runnerId}/${binding.providerSessionId}"
         }
-        if (!session.online) continue
+        if (!session.online && !includeOfflineStale) continue
         val sessionKey = "${session.runnerId}/${binding.hubSessionId}"
         if (sessionKey in waitingSessionKeys) continue
 
@@ -150,7 +151,7 @@ internal fun buildActiveSessionsOverview(
                     kind = WorkingSessionKind.RUNNING,
                     reportedProvider = reportedProvider,
                     workspaceDisplay = ws,
-                    stateLabel = "正在执行",
+                    stateLabel = if (session.online) "正在执行" else "离线缓存 · 正在执行",
                 )
         } else {
             held +=
@@ -159,13 +160,13 @@ internal fun buildActiveSessionsOverview(
                     kind = WorkingSessionKind.HELD,
                     reportedProvider = reportedProvider,
                     workspaceDisplay = ws,
-                    stateLabel = "已接管待命",
+                    stateLabel = if (session.online) "已接管待命" else "离线缓存 · 已接管",
                 )
         }
     }
 
     for (host in snapshot.hosts) {
-        if (host.revoked || !host.online) continue
+        if (host.revoked || (!host.online && !includeOfflineStale)) continue
         if (runnerFilter != null && host.runnerId != runnerFilter) continue
         val devName = deviceLabel(host.runnerId, host.hello?.deviceName)
         val effectivePlugins = mergeHostPlugins(host.hello?.plugins, plugins)
@@ -184,6 +185,7 @@ internal fun buildActiveSessionsOverview(
                     title = sanitizeSessionTitle(candidate.title).ifBlank { "新会话" },
                     lastActivityAtMs = candidate.lastActivityAtMs,
                     resumable = candidate.resumable,
+                    executionState = candidate.executionState,
                     model = candidate.model,
                     totalTokens = candidate.totalTokens,
                     deviceNameLabel = devName,
@@ -195,7 +197,7 @@ internal fun buildActiveSessionsOverview(
                     kind = WorkingSessionKind.DESKTOP_RUNNING,
                     reportedProvider = candidate.provider,
                     workspaceDisplay = workspaceLabel(candidate.workspacePath),
-                    stateLabel = "桌面端运行中",
+                    stateLabel = if (host.online) "桌面端运行中" else "离线缓存 · 桌面端运行中",
                 )
         }
     }
@@ -241,14 +243,24 @@ internal fun ActiveSessionsQuickBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OrcaStatusDot(accent, 6.dp)
-            Text(
-                text = summary,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (overview.running.isNotEmpty() && overview.waiting.isEmpty()) {
+                TextShimmerLabel(
+                    text = summary,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    baseColor = colors.primary.copy(alpha = 0.74f),
+                    highlightColor = colors.onSurface,
+                )
+            } else {
+                Text(
+                    text = summary,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 text = "快速定位",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -315,9 +327,11 @@ internal fun ActiveSessionsScreen(
     val activeHosts = remember(snapshot.hosts) { snapshot.hosts.filterNot { it.revoked }.distinctBy { it.runnerId } }
     var selectedRunnerId by rememberSaveable { mutableStateOf<String?>(null) }
     val validRunnerId = selectedRunnerId?.takeIf { id -> activeHosts.any { it.runnerId == id } }
+    val offlineStale =
+        !error.isNullOrBlank() && activeHosts.isNotEmpty() && activeHosts.none { it.online }
     val overview =
-        remember(snapshot, attention, plugins, validRunnerId) {
-            buildActiveSessionsOverview(snapshot, attention, plugins, validRunnerId)
+        remember(snapshot, attention, plugins, validRunnerId, offlineStale) {
+            buildActiveSessionsOverview(snapshot, attention, plugins, validRunnerId, includeOfflineStale = offlineStale)
         }
 
     LazyColumn(
@@ -441,8 +455,10 @@ internal fun ActiveSessionsScreen(
             item(key = "empty") {
                 OrcaCard {
                     EmptyPanel(
-                        title = "当前没有正在工作的会话",
-                        body = "各电脑上的 Agent 目前均处于空闲状态。当有任务开始运行或需要授权确认时，会在这里实时显示。",
+                        title = if (error != null) "暂无法获取实时状态" else "当前没有正在工作的会话",
+                        body =
+                            if (error != null) "网络连接恢复后会自动同步各电脑上的执行进度与审批请求。"
+                            else "各电脑上的 Agent 目前均处于空闲状态。当有任务开始运行或需要授权确认时，会在这里实时显示。",
                         icon = { OrcaPulseIcon(MaterialTheme.colorScheme.onSurfaceVariant, 22.dp) },
                         action = { OrcaSecondaryButton("查看全部会话", onClick = onOpenAllSessions) },
                     )
@@ -461,8 +477,8 @@ internal fun ActiveSessionsScreen(
                     item = item,
                     resolving = resolvingApprovalId != null && resolvingApprovalId == item.approval?.approvalId,
                     onOpen = { onOpenEntry(item.entry) },
-                    onApprove = item.approval?.let { approval -> { onResolveApproval(item.entry, approval, true) } },
-                    onDecline = item.approval?.let { approval -> { onResolveApproval(item.entry, approval, false) } },
+                    onApprove = item.approval?.takeIf { it.canApprove }?.let { approval -> { onResolveApproval(item.entry, approval, true) } },
+                    onDecline = item.approval?.takeIf { it.canDecline }?.let { approval -> { onResolveApproval(item.entry, approval, false) } },
                 )
             }
         }
@@ -596,7 +612,16 @@ private fun WorkingSessionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    StatusPill(label = if (resuming) "打开中…" else item.stateLabel, color = accent)
+                    if (!resuming && (item.kind == WorkingSessionKind.RUNNING || item.kind == WorkingSessionKind.DESKTOP_RUNNING)) {
+                        TextShimmerLabel(
+                            text = item.stateLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            baseColor = accent.copy(alpha = 0.72f),
+                            highlightColor = colors.onSurface,
+                        )
+                    } else {
+                        StatusPill(label = if (resuming) "打开中…" else item.stateLabel, color = accent)
+                    }
                 }
                 if (meta.isNotBlank()) {
                     Text(

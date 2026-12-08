@@ -35,6 +35,14 @@ export interface RemoteAttachment {
 export type RemotePermissionMode =
   "default" | "acceptEdits" | "plan" | "bypassPermissions";
 
+export interface RemoteInitialPrompt {
+  text: string;
+  effort?: string;
+  model?: string;
+  permission_mode?: RemotePermissionMode;
+  attachments?: RemoteAttachment[];
+}
+
 export interface RemoteCommand {
   client_cmd_id: string;
   hub_session_id: string;
@@ -50,6 +58,7 @@ export interface RemoteCommand {
         sandbox?: "read-only" | "workspace-write" | "danger-full-access";
         approval_policy?: "untrusted" | "on-request" | "never";
         permission_mode?: RemotePermissionMode;
+        initial_prompt?: RemoteInitialPrompt;
       }
     | {
         action: "send_prompt";
@@ -287,6 +296,7 @@ export function parseRemoteCommand(value: unknown): RemoteCommand {
         "sandbox",
         "approval_policy",
         "permission_mode",
+        "initial_prompt",
       ]);
       member(command.mode, [
         "create",
@@ -322,6 +332,18 @@ export function parseRemoteCommand(value: unknown): RemoteCommand {
           "plan",
           "bypassPermissions",
         ]);
+      if (command.initial_prompt !== undefined) {
+        if (command.mode === "preview" || command.mode === "attach") invalid();
+        const init = object(command.initial_prompt);
+        only(init, [
+          "text",
+          "effort",
+          "model",
+          "permission_mode",
+          "attachments",
+        ]);
+        validatePromptPayloadFields(init);
+      }
       break;
     case "send_prompt":
       only(command, [
@@ -338,43 +360,7 @@ export function parseRemoteCommand(value: unknown): RemoteCommand {
         typeof command.acquire_control !== "boolean"
       )
         invalid();
-      // Per-turn reasoning effort, model override, and permission mode.
-      // Desktop already sends effort; the Host accepts all three for every
-      // provider and providers without the concept ignore them.
-      if (command.effort !== undefined) text(command.effort, 64);
-      if (command.model !== undefined) text(command.model, 256);
-      if (command.permission_mode !== undefined)
-        member(command.permission_mode, [
-          "default",
-          "acceptEdits",
-          "plan",
-          "bypassPermissions",
-        ]);
-      if (command.attachments !== undefined) {
-        if (
-          !Array.isArray(command.attachments) ||
-          command.attachments.length === 0 ||
-          command.attachments.length > 16
-        )
-          invalid();
-        for (const item of command.attachments) {
-          const att = object(item);
-          only(att, ["name", "media_type", "data", "encoding"]);
-          text(att.name, 256);
-          text(att.media_type, 128);
-          text(att.data, 8 * 1024 * 1024);
-          if (att.encoding !== undefined)
-            member(att.encoding, ["base64", "utf8"]);
-        }
-        if (
-          typeof command.text !== "string" ||
-          command.text.length > 512 * 1024 ||
-          command.text.includes("\0")
-        )
-          invalid();
-      } else {
-        text(command.text, 512 * 1024);
-      }
+      validatePromptPayloadFields(command);
       break;
     case "resolve_approval":
       only(command, ["action", "approval_id", "approved"]);
@@ -540,4 +526,40 @@ function member(value: unknown, values: string[]): void {
 }
 function invalid(): never {
   throw new ContractError("invalid_field", "invalid remote command or binding");
+}
+
+function validatePromptPayloadFields(payload: Record<string, unknown>): void {
+  if (payload.effort !== undefined) text(payload.effort, 64);
+  if (payload.model !== undefined) text(payload.model, 256);
+  if (payload.permission_mode !== undefined)
+    member(payload.permission_mode, [
+      "default",
+      "acceptEdits",
+      "plan",
+      "bypassPermissions",
+    ]);
+  if (payload.attachments !== undefined) {
+    if (
+      !Array.isArray(payload.attachments) ||
+      payload.attachments.length === 0 ||
+      payload.attachments.length > 16
+    )
+      invalid();
+    for (const item of payload.attachments) {
+      const att = object(item);
+      only(att, ["name", "media_type", "data", "encoding"]);
+      text(att.name, 256);
+      text(att.media_type, 128);
+      text(att.data, 8 * 1024 * 1024);
+      if (att.encoding !== undefined) member(att.encoding, ["base64", "utf8"]);
+    }
+    if (
+      typeof payload.text !== "string" ||
+      payload.text.length > 512 * 1024 ||
+      payload.text.includes("\0")
+    )
+      invalid();
+  } else {
+    text(payload.text, 512 * 1024);
+  }
 }

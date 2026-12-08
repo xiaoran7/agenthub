@@ -1,8 +1,8 @@
 use super::multi_request_claude::ClaudePendingRequest;
 use super::*;
 
-const MAX_TRANSPORT_SESSION_CACHE: usize = 4096;
-const MAX_ACTIVE_TURN_FLAGS: usize = 512;
+const MAX_TRANSPORT_SESSION_CACHE: usize = 512;
+const MAX_ACTIVE_TURN_FLAGS: usize = 128;
 
 /// FIFO-bounded map keeping transport metadata caches capped across long uptimes.
 pub(crate) struct BoundedMap<K, V> {
@@ -155,6 +155,8 @@ pub(crate) struct ClaudePendingTool {
     pub(crate) command: Option<String>,
     pub(crate) path: Option<String>,
     pub(crate) input: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) background: bool,
 }
 
 pub struct MultiProviderTransport {
@@ -168,6 +170,7 @@ pub struct MultiProviderTransport {
     pub(crate) codex_active_turns: HashMap<String, String>,
     pub(crate) codex_pending_requests: HashMap<String, (String, Value)>,
     pub(crate) codex_buffered_events: VecDeque<Value>,
+    pub(crate) codex_bg_processes: HashMap<String, Vec<super::multi_drain::CodexBgProcess>>,
     pub(crate) claude_binary: PathBuf,
     pub(crate) claude_active_turns: HashMap<String, String>,
     pub(crate) claude_cancels: HashMap<String, Arc<AtomicBool>>,
@@ -177,9 +180,13 @@ pub struct MultiProviderTransport {
     pub(crate) claude_desktop_sessions: BoundedSet<String>,
     pub(crate) claude_turn_emitted_text: BoundedSet<String>,
     pub(crate) claude_turn_streamed_deltas: BoundedSet<String>,
+    pub(crate) claude_turn_segments:
+        HashMap<String, crate::collectors::acp_app_server::AcpTurnSegment>,
     pub(crate) claude_pending_requests: BoundedMap<String, ClaudePendingRequest>,
     pub(crate) claude_known_real_ids: BoundedSet<String>,
     pub(crate) claude_pending_tools: HashMap<String, Vec<ClaudePendingTool>>,
+    pub(crate) claude_active_bg_tools:
+        HashMap<String, Vec<super::claude_tool_normalize::ClaudeBgTask>>,
     pub(crate) claude_sessions: HashMap<String, ClaudeProcessSession>,
     pub(crate) antigravity_binary: PathBuf,
     pub(crate) antigravity_active_turns: HashMap<String, String>,
@@ -258,6 +265,7 @@ impl MultiProviderTransport {
             codex_active_turns: HashMap::new(),
             codex_pending_requests: HashMap::new(),
             codex_buffered_events: VecDeque::new(),
+            codex_bg_processes: HashMap::new(),
             claude_binary,
             claude_active_turns: HashMap::new(),
             claude_cancels: HashMap::new(),
@@ -267,9 +275,11 @@ impl MultiProviderTransport {
             claude_desktop_sessions: BoundedSet::new(MAX_TRANSPORT_SESSION_CACHE),
             claude_turn_emitted_text: BoundedSet::new(MAX_ACTIVE_TURN_FLAGS),
             claude_turn_streamed_deltas: BoundedSet::new(MAX_ACTIVE_TURN_FLAGS),
+            claude_turn_segments: HashMap::new(),
             claude_pending_requests: BoundedMap::new(MAX_ACTIVE_TURN_FLAGS),
             claude_known_real_ids: BoundedSet::new(MAX_TRANSPORT_SESSION_CACHE),
             claude_pending_tools: HashMap::new(),
+            claude_active_bg_tools: HashMap::new(),
             claude_sessions: HashMap::new(),
             antigravity_binary,
             antigravity_active_turns: HashMap::new(),
@@ -360,52 +370,6 @@ impl MultiProviderTransport {
         self.acp_servers.insert(sid, server);
     }
 
-    pub(crate) fn promote_claude_real_session_id(&mut self, temp_sid: &str, real_sid: &str) {
-        let real = real_sid.trim();
-        if real.is_empty() {
-            return;
-        }
-        let real_raw = real.strip_prefix("claude_").unwrap_or(real);
-        self.claude_known_real_ids.insert(real.to_string());
-        if !real_raw.is_empty() {
-            self.claude_known_real_ids.insert(real_raw.to_string());
-        }
-        if temp_sid == real {
-            return;
-        }
-        let temp_raw = temp_sid.strip_prefix("claude_").unwrap_or(temp_sid);
-        if let Some(session) = self.claude_sessions.remove(temp_sid) {
-            self.claude_sessions.insert(real.to_string(), session);
-        }
-        if let Some(cwd) = self.claude_cached_cwds.remove(temp_sid) {
-            self.claude_cached_cwds.insert(real.to_string(), cwd);
-        }
-        if let Some(model) = self.claude_cached_models.remove(temp_sid) {
-            self.claude_cached_models.insert(real.to_string(), model);
-        }
-        let was_desktop = self.claude_desktop_sessions.remove(temp_sid)
-            || (!temp_raw.is_empty() && self.claude_desktop_sessions.remove(temp_raw));
-        if was_desktop {
-            self.claude_desktop_sessions.insert(real.to_string());
-            if !real_raw.is_empty() {
-                self.claude_desktop_sessions.insert(real_raw.to_string());
-            }
-        }
-        if let Some(tools) = self.claude_pending_tools.remove(temp_sid) {
-            self.claude_pending_tools.insert(real.to_string(), tools);
-        }
-        let pending_requests: Vec<_> = self
-            .claude_pending_requests
-            .iter()
-            .filter(|(_, pending)| pending.session_id == temp_sid)
-            .map(|(request_id, pending)| (request_id.clone(), pending.clone()))
-            .collect();
-        for (request_id, mut pending) in pending_requests {
-            pending.session_id = real.to_owned();
-            self.claude_pending_requests.insert(request_id, pending);
-        }
-    }
-
     pub(crate) fn is_claude_desktop_session(&mut self, session_id: &str) -> bool {
         let raw_id = session_id.trim_start_matches("claude_");
         if self.claude_desktop_sessions.contains(session_id)
@@ -425,6 +389,7 @@ impl MultiProviderTransport {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_or_spawn_claude_session(
         &mut self,
         session_id: &str,
@@ -433,6 +398,7 @@ impl MultiProviderTransport {
         effort: Option<&str>,
         permission_mode: Option<&str>,
         claude_desktop: bool,
+        session_exists: Option<bool>,
     ) -> Result<&mut ClaudeProcessSession, NativeError> {
         if let Some(existing) = self.claude_sessions.get(session_id) {
             if existing.is_dead() {
@@ -452,7 +418,7 @@ impl MultiProviderTransport {
             let raw_id = session_id.trim_start_matches("claude_");
             let known_real = self.claude_known_real_ids.contains(session_id)
                 || self.claude_known_real_ids.contains(raw_id);
-            let resume_id = if raw_id.is_empty() {
+            let resume_id = if raw_id.is_empty() || session_exists == Some(false) {
                 None
             } else if known_real
                 || crate::collectors::find_claude_session_info(raw_id)
@@ -624,6 +590,7 @@ impl NativeTransport for MultiProviderTransport {
                 .as_ref()
                 .is_some_and(|server| !server.is_shared())
             && self.codex_active_turns.is_empty()
+            && self.codex_bg_processes.is_empty()
             && self.codex_pending_requests.is_empty()
             && now.saturating_duration_since(self.codex_idle_since) >= timeout
         {
@@ -673,6 +640,34 @@ impl MultiProviderTransport {
             }));
         }
         let err_msg = "Codex 进程连接已断开";
+        let active_threads: HashSet<String> = self.codex_active_turns.keys().cloned().collect();
+        for (thread_id, list) in self.codex_bg_processes.drain() {
+            let had_any = !list.is_empty();
+            for bg in list {
+                let mut closed_item = bg.item_snapshot;
+                closed_item["status"] = json!("failed");
+                closed_item["background"] = json!(false);
+                if let Some(obj) = closed_item.as_object_mut() {
+                    obj.remove("aggregatedOutput");
+                    obj.insert("output".into(), json!(err_msg));
+                }
+                self.codex_buffered_events.push_back(json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": &thread_id,
+                        "turnId": bg.turn_id,
+                        "itemId": bg.item_id,
+                        "item": closed_item
+                    }
+                }));
+            }
+            if had_any && !active_threads.contains(&thread_id) {
+                self.codex_buffered_events.push_back(json!({
+                    "method": "thread/status/changed",
+                    "params": { "threadId": thread_id, "status": { "type": "idle" } }
+                }));
+            }
+        }
         for (thread_id, turn_id) in self.codex_active_turns.drain() {
             self.codex_buffered_events.push_back(json!({
                 "method": "error",
@@ -698,7 +693,10 @@ impl MultiProviderTransport {
     }
 
     pub(crate) fn handle_respond(&mut self, id: Value, result: Value) -> Result<(), NativeError> {
-        // Route "claude_req_<id>" strictly to its owning Claude session.
+        let log_fail = |tag: &str, err: crate::collectors::CollectorError| {
+            eprintln!("[MultiProviderTransport] {tag} respond failed: {err}");
+            NativeError::rejected("control_response_failed")
+        };
         if let Some(id_str) = id.as_str()
             && let Some(actual_id) = id_str.strip_prefix("claude_req_")
         {
@@ -710,11 +708,10 @@ impl MultiProviderTransport {
             };
             session
                 .send_control_response(actual_id, "success", pending.permission_response(result))
-                .map_err(|_| NativeError::rejected("control_response_failed"))?;
+                .map_err(|e| log_fail("claude", e))?;
             self.claude_pending_requests.remove(actual_id);
             return Ok(());
         }
-        // Antigravity 2.0 Desktop daemon interactive permission / command / ask_question response
         if let Some(id_str) = id.as_str()
             && let Some(spec) = id_str.strip_prefix("antigravity_daemon_req_")
         {
@@ -733,10 +730,9 @@ impl MultiProviderTransport {
             crate::collectors::antigravity::respond_daemon_interaction(
                 cascade_id, step_idx, kind, &result,
             )
-            .map_err(|_| NativeError::rejected("control_response_failed"))?;
+            .map_err(|e| log_fail("antigravity-daemon", e))?;
             return Ok(());
         }
-        // If request ID is string and starts with "antigravity_req_", route strictly to owning session
         if let Some(id_str) = id.as_str()
             && let Some(actual_id) = id_str.strip_prefix("antigravity_req_")
         {
@@ -749,29 +745,30 @@ impl MultiProviderTransport {
             };
             session
                 .send_control_response(actual_id, &decision, result)
-                .map_err(|_| NativeError::rejected("control_response_failed"))?;
+                .map_err(|e| log_fail("antigravity-cli", e))?;
             self.antigravity_pending_requests.remove(actual_id);
             return Ok(());
         }
-        // Route "acp_req_<id>" strictly to its owning ACP server.
         if let Some(actual_id) = id
             .as_str()
-            .and_then(|id_str| id_str.strip_prefix("acp_req_"))
+            .and_then(|s| s.strip_prefix("acp_req_"))
             .map(str::to_owned)
         {
-            let decision = result
-                .get("decision")
-                .and_then(Value::as_str)
-                .unwrap_or("decline");
             let Some(owner_sid) = self.acp_pending_requests.get(&actual_id).cloned() else {
                 return Err(NativeError::rejected("pending_request_not_found"));
             };
             let Some(server) = self.acp_servers.get_mut(&owner_sid) else {
                 return Err(NativeError::rejected("pending_request_not_found"));
             };
-            server
-                .respond_permission(id, decision)
-                .map_err(|_| NativeError::rejected("control_response_failed"))?;
+            let res = if result.get("decision").is_none()
+                && (result.get("answers").is_some() || result.get("response").is_some())
+            {
+                server.respond_by_key(&actual_id, result)
+            } else {
+                let d = result.get("decision").and_then(Value::as_str).unwrap_or("decline");
+                server.respond_permission(id, d)
+            };
+            res.map_err(|e| log_fail("acp", e))?;
             self.acp_pending_requests.remove(&actual_id);
             return Ok(());
         }

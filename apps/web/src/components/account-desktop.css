@@ -4,6 +4,7 @@
   grid-template-columns: minmax(0, 1fr);
   place-items: center;
   min-height: 100dvh;
+  padding-bottom: 6vh;
   background: var(--remote-bg);
   color: var(--remote-ink);
   font-family: var(--font-sans);
@@ -55,32 +56,11 @@
   flex: 0 0 auto;
 }
 
-.account-tabs {
-  gap: 24px;
-  margin-bottom: 27px;
-  border-bottom: 1px solid var(--remote-line);
-}
-
-.account-tabs button {
-  color: var(--remote-muted);
-  padding: 9px 0 11px;
-  font-size: 14px;
-}
-
-.account-tabs button:hover,
-.account-tabs button[aria-selected="true"] {
-  color: var(--remote-ink);
-}
-
-.account-tabs button[aria-selected="true"]::after {
-  width: 100%;
-  background: var(--remote-terracotta);
-}
-
 .account-heading > span {
   color: var(--remote-terracotta);
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
   letter-spacing: 0.04em;
 }
 
@@ -97,40 +77,6 @@
   color: var(--remote-secondary);
   font-size: 13.5px;
   line-height: 1.6;
-}
-
-.account-oauth-box {
-  margin-top: 26px;
-  gap: 17px;
-}
-
-.account-oauth-submit {
-  min-height: 46px;
-  background: var(--remote-surface);
-  border: 1px solid var(--remote-line-strong);
-  border-radius: var(--radius-md, 10px);
-  color: var(--remote-ink);
-  font-weight: 600;
-  box-shadow: none;
-}
-
-.account-oauth-submit:hover:not(:disabled) {
-  background: var(--remote-hover);
-  border-color: var(--remote-ink);
-  transform: none;
-}
-
-.oauth-icon {
-  color: var(--remote-terracotta);
-}
-
-.account-divider {
-  color: var(--remote-muted);
-}
-
-.account-divider::before,
-.account-divider::after {
-  border-bottom: 1px solid var(--remote-line);
 }
 
 .account-form {
@@ -189,20 +135,6 @@
   transform: scale(0.98);
 }
 
-.account-text-action {
-  color: var(--remote-terracotta);
-  font-weight: 600;
-}
-
-.account-text-action:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.account-success {
-  color: var(--remote-green);
-}
-
 .account-error {
   background: rgba(217, 83, 79, 0.12);
   border-left-color: var(--remote-red);
@@ -218,11 +150,33 @@
   display: flex;
   align-items: center;
   width: 100%;
+  background: var(--remote-raised);
+  border: 1px solid var(--remote-line);
+  border-radius: var(--radius-md, 10px);
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.account-password-wrap:focus-within {
+  border-color: var(--remote-terracotta);
+  box-shadow: 0 0 0 3px var(--remote-terracotta-soft);
 }
 
 .account-password-wrap input {
   width: 100%;
   padding-right: 44px;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  box-shadow: none;
+}
+
+.account-password-wrap input:focus,
+.account-password-wrap input:focus-visible {
+  border: 0;
+  box-shadow: none;
+  outline: none;
 }
 
 .account-password-toggle {

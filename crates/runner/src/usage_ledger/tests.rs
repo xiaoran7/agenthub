@@ -352,7 +352,7 @@ fn tempdir() -> PathBuf {
     dir
 }
 
-static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Codex rollouts (both plain `.jsonl` and compressed `.jsonl.zst`) record
 /// each turn's call under the model active for that turn, subtracting
@@ -989,4 +989,349 @@ fn rates_align_with_magpie_catalog_and_tiers() {
     // Provider/proxy prefixes like "neon-proxy/" must never hijack the underlying model family.
     assert_eq!(rates("neon-proxy/gpt-6.2-astra"), (8.0, 40.0, 0.4));
     assert_eq!(rates("terra-relay/claude-opus-4-6"), (5.0, 25.0, 0.5));
+}
+#[test]
+fn cold_rollup_matches_raw_digest_across_all_periods_and_retries() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    let dir = tempdir();
+    let db_path = dir.join("usage_rollup_equiv.db");
+    let mut db = UsageIndexDb::open(&db_path).unwrap();
+
+    let now = chrono::Local::now().timestamp_millis();
+    let day = 86_400_000i64;
+    let cold_file_a = dir.join("cold-a.jsonl");
+    let cold_file_b = dir.join("cold-b.jsonl");
+
+    let mut cold_a = vec![
+        {
+            let mut r = record(now - 90 * day, "claude_code", "claude-opus-4-6", 1200, 300);
+            r.session = intern("sess_old_1");
+            r.provider = intern("anthropic");
+            r.cache_read = 5000;
+            r.cache_write = 200;
+            r.cost = 0.042;
+            r.asked = r.t - 1800;
+            r
+        },
+        {
+            let mut r = record(now - 14 * day, "codex", "gpt-6.2-sol", 800, 520);
+            r.session = intern("sess_mid_1");
+            r.provider = intern("openai");
+            r.cost = 0.015;
+            r.asked = r.t - 9500;
+            r
+        },
+        {
+            let mut r = record(
+                now - 3 * day - 120_000,
+                "claude_code",
+                "claude-sonnet-4-6",
+                100,
+                0,
+            );
+            r.session = intern("sess_retry_cold");
+            r.provider = intern("anthropic");
+            r.error = Some(intern("rate_limit"));
+            r.cost = 0.0;
+            r
+        },
+        {
+            let mut r = record(now - 3 * day, "claude_code", "claude-sonnet-4-6", 600, 480);
+            r.session = intern("sess_retry_cold");
+            r.provider = intern("anthropic");
+            r.cost = 0.011;
+            r.asked = r.t - 2100;
+            r
+        },
+        {
+            let mut r = record(now - 2 * day, "antigravity", "gemini-4-neon", 50, 0);
+            r.session = intern("sess_err_cold");
+            r.provider = intern("google");
+            r.error = Some(intern("timeout"));
+            r.cost = 0.0;
+            r
+        },
+    ];
+    let mut cold_b = vec![
+        {
+            let mut r = record(now - 3 * 3_600_000, "codex", "gpt-6.2-astra", 2000, 500);
+            r.session = intern("sess_today_cold");
+            r.provider = intern("openai");
+            r.cache_read = 12_000;
+            r.cost = 0.088;
+            r.asked = r.t - 4300;
+            r
+        },
+        {
+            let mut r = record(
+                now - 2 * 3_600_000,
+                "claude_code",
+                "claude-opus-4-6",
+                1500,
+                400,
+            );
+            r.session = intern("sess_today_shared");
+            r.provider = intern("anthropic");
+            r.cost = 0.055;
+            r.asked = r.t - 3200;
+            r
+        },
+    ];
+    mark_retries(&mut cold_a);
+    mark_retries(&mut cold_b);
+
+    db.upsert_files(&[
+        ColdSpillItem {
+            path: cold_file_a.clone(),
+            source: "claude",
+            file_len: 1024,
+            modified_ms: now - 2 * day,
+            records: cold_a.clone(),
+        },
+        ColdSpillItem {
+            path: cold_file_b.clone(),
+            source: "codex",
+            file_len: 2048,
+            modified_ms: now - 2 * 3_600_000,
+            records: cold_b.clone(),
+        },
+    ])
+    .unwrap();
+
+    let mut hot = vec![
+        {
+            let mut r = record(now - 60_000, "claude_code", "claude-opus-4-6", 900, 260);
+            r.session = intern("sess_today_shared");
+            r.provider = intern("anthropic");
+            r.cost = 0.031;
+            r.asked = r.t - 1400;
+            r
+        },
+        {
+            let mut r = record(now - 30_000, "codex", "gpt-6.2-sol", 500, 620);
+            r.session = intern("sess_hot_only");
+            r.provider = intern("openai");
+            r.cost = 0.009;
+            r.asked = r.t - 6000;
+            r
+        },
+    ];
+    hot.sort_by_key(|r| std::cmp::Reverse(r.t));
+    dedupe(&mut hot);
+    mark_retries(&mut hot);
+
+    let mut all = Vec::new();
+    all.extend(cold_a.iter().cloned());
+    all.extend(cold_b.iter().cloned());
+    all.extend(hot.iter().cloned());
+    all.sort_by_key(|r| std::cmp::Reverse(r.t));
+    dedupe(&mut all);
+    mark_retries(&mut all);
+
+    let exclude = HashSet::new();
+    let snap = db
+        .load_cold_rollup(&exclude)
+        .unwrap()
+        .expect("rollup snapshot");
+
+    for period in [
+        Period::Today,
+        Period::Days(7),
+        Period::Days(30),
+        Period::All,
+    ] {
+        let since = period.since_ms(now);
+        let cold_recent = db.query_recent_since(since, 10, &exclude).unwrap();
+        let fast = digest_with_cold_rollup(&hot, Some(&snap), cold_recent, period, 10, None);
+        let raw = digest(&all, period, 10);
+
+        assert_eq!(fast.calls, raw.calls, "calls mismatch for {period:?}");
+        assert_eq!(fast.errors, raw.errors, "errors mismatch for {period:?}");
+        assert_eq!(fast.retried, raw.retried, "retried mismatch for {period:?}");
+        assert_eq!(
+            fast.recovered, raw.recovered,
+            "recovered mismatch for {period:?}"
+        );
+        assert_eq!(
+            fast.sessions, raw.sessions,
+            "sessions mismatch for {period:?}"
+        );
+        assert_eq!(fast.input, raw.input, "input mismatch for {period:?}");
+        assert_eq!(fast.output, raw.output, "output mismatch for {period:?}");
+        assert_eq!(
+            fast.cache_read, raw.cache_read,
+            "cache_read mismatch for {period:?}"
+        );
+        assert_eq!(
+            fast.cache_write, raw.cache_write,
+            "cache_write mismatch for {period:?}"
+        );
+        assert_eq!(fast.tokens, raw.tokens, "tokens mismatch for {period:?}");
+        assert!(
+            (fast.cost - raw.cost).abs() < 1e-6,
+            "cost mismatch for {period:?}: {} vs {}",
+            fast.cost,
+            raw.cost
+        );
+        assert_eq!(
+            fast.timing.floor_out, raw.timing.floor_out,
+            "floor_out mismatch for {period:?}"
+        );
+        assert_eq!(
+            fast.timing.floor_ms, raw.timing.floor_ms,
+            "floor_ms mismatch for {period:?}"
+        );
+        assert_eq!(
+            fast.timing.floor_n, raw.timing.floor_n,
+            "floor_n mismatch for {period:?}"
+        );
+        assert_eq!(
+            fast.series.len(),
+            raw.series.len(),
+            "series len mismatch for {period:?}"
+        );
+        for (a, b) in fast.series.iter().zip(raw.series.iter()) {
+            assert_eq!(a.t, b.t, "series.t mismatch for {period:?}");
+            assert_eq!(a.calls, b.calls, "series.calls mismatch for {period:?}");
+            assert_eq!(a.tokens, b.tokens, "series.tokens mismatch for {period:?}");
+            assert_eq!(a.errors, b.errors, "series.errors mismatch for {period:?}");
+            assert!(
+                (a.cost - b.cost).abs() < 1e-6,
+                "series.cost mismatch for {period:?}"
+            );
+        }
+        assert_eq!(
+            fast.by.agent.len(),
+            raw.by.agent.len(),
+            "by.agent len for {period:?}"
+        );
+        assert_eq!(
+            fast.by.model.len(),
+            raw.by.model.len(),
+            "by.model len for {period:?}"
+        );
+        assert_eq!(
+            fast.by.model_at.len(),
+            raw.by.model_at.len(),
+            "by.model_at len for {period:?}"
+        );
+        assert_eq!(
+            fast.session_rows.len(),
+            raw.session_rows.len(),
+            "session_rows len for {period:?}"
+        );
+        assert_eq!(fast.heat.len(), raw.heat.len(), "heat len for {period:?}");
+        for (a, b) in fast.heat.iter().zip(raw.heat.iter()) {
+            assert_eq!(a.date, b.date);
+            assert_eq!(a.calls, b.calls);
+            assert_eq!(a.tokens, b.tokens);
+            assert_eq!(a.errors, b.errors);
+            assert!((a.cost - b.cost).abs() < 1e-6);
+        }
+    }
+
+    let mut excl_b = HashSet::new();
+    excl_b.insert(cold_file_b);
+    let snap_without_b = db
+        .load_cold_rollup(&excl_b)
+        .unwrap()
+        .expect("filtered rollup");
+    let total_calls_without_b: u64 = snap_without_b.buckets.iter().map(|b| b.calls).sum();
+    assert_eq!(total_calls_without_b, cold_a.len() as u64);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn schema_v3_to_v4_backfill_migrates_losslessly() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    let dir = tempdir();
+    let db_path = dir.join("legacy_v3.db");
+    let now = chrono::Local::now().timestamp_millis();
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA auto_vacuum = INCREMENTAL;
+             PRAGMA journal_mode = WAL;
+             CREATE TABLE indexed_files (
+                 path TEXT PRIMARY KEY,
+                 source TEXT NOT NULL,
+                 file_len INTEGER NOT NULL,
+                 modified_ms INTEGER NOT NULL,
+                 record_count INTEGER NOT NULL,
+                 max_t INTEGER
+             );
+             CREATE TABLE usage_records (
+                 file_path TEXT NOT NULL,
+                 t INTEGER NOT NULL,
+                 asked INTEGER NOT NULL,
+                 agent TEXT NOT NULL,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 session TEXT NOT NULL,
+                 cwd TEXT NOT NULL,
+                 input INTEGER NOT NULL,
+                 output INTEGER NOT NULL,
+                 cache_read INTEGER NOT NULL,
+                 cache_write INTEGER NOT NULL,
+                 duration_ms INTEGER,
+                 error TEXT,
+                 cost REAL NOT NULL,
+                 retried INTEGER NOT NULL,
+                 recovered INTEGER NOT NULL
+             );
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        let fpath = dir
+            .join("legacy-session.jsonl")
+            .to_string_lossy()
+            .to_string();
+        conn.execute(
+            "INSERT INTO indexed_files(path, source, file_len, modified_ms, record_count, max_t)
+             VALUES (?1, 'claude', 512, ?2, 2, ?2)",
+            rusqlite::params![fpath, now - 3_600_000],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO usage_records(
+                file_path, t, asked, agent, provider, model, session, cwd,
+                input, output, cache_read, cache_write, duration_ms, error, cost, retried, recovered
+             ) VALUES
+                (?1, ?2, ?3, 'claude_code', 'anthropic', 'claude-opus-4-6', 'sess_v3', '/repo', 1000, 250, 4000, 100, 1200, NULL, 0.03, 0, 0),
+                (?1, ?4, ?5, 'claude_code', 'anthropic', 'claude-opus-4-6', 'sess_v3', '/repo', 500, 450, 2000, 0, 3000, NULL, 0.015, 0, 0)",
+            rusqlite::params![
+                fpath,
+                now - 7_200_000,
+                now - 7_201_200,
+                now - 3_600_000,
+                now - 3_603_000,
+            ],
+        )
+        .unwrap();
+    }
+
+    let db = UsageIndexDb::open(&db_path).unwrap();
+    assert!(
+        db.has_rollups(),
+        "schema v3 must upgrade to v4 with rollups"
+    );
+    let snap = db
+        .load_cold_rollup(&HashSet::new())
+        .unwrap()
+        .expect("backfilled snapshot");
+    let calls: u64 = snap.buckets.iter().map(|b| b.calls).sum();
+    let input: u64 = snap.buckets.iter().map(|b| b.input).sum();
+    let output: u64 = snap.buckets.iter().map(|b| b.output).sum();
+    let cost: f64 = snap.buckets.iter().map(|b| b.cost).sum();
+    assert_eq!(calls, 2);
+    assert_eq!(input, 1500);
+    assert_eq!(output, 700);
+    assert!((cost - 0.045).abs() < 1e-9);
+    assert!(!snap.sessions.is_empty());
+    let sess_calls: u64 = snap.sessions.iter().map(|s| s.calls).sum();
+    assert_eq!(sess_calls, 2);
+
+    fs::remove_dir_all(&dir).ok();
 }

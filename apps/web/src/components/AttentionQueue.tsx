@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
-import type { AttentionEntry } from "../lib/session-tree";
+import type { AttentionEntry, WorkingSessionEntry } from "../lib/session-tree";
 
 /**
  * The strip above the sidebar's device selector that lists sessions blocked on
@@ -27,11 +27,14 @@ import type { AttentionEntry } from "../lib/session-tree";
 
 export interface AttentionQueueProps {
   entries: AttentionEntry[];
+  /** Sessions actively executing across all online computers. */
+  workingSessions?: ReadonlyArray<WorkingSessionEntry> | undefined;
   /** Every pending approval, keyed `${runnerId}/${hubSessionId}`. */
   approvalsBySession: ReadonlyMap<string, RemotePendingApproval[]>;
   /** The approval this page is currently submitting, if any. */
   submitting: { id: string; action: "approve" | "decline" } | null;
   onOpen: (entry: AttentionEntry) => void;
+  onOpenWorking?: ((entry: WorkingSessionEntry) => void) | undefined;
   onResolve: (
     entry: AttentionEntry,
     approval: RemotePendingApproval,
@@ -74,26 +77,51 @@ function approvalSummary(approval: RemotePendingApproval): string {
 
 export function AttentionQueue({
   entries,
+  workingSessions = [],
   approvalsBySession,
   submitting,
   onOpen,
+  onOpenWorking,
   onResolve,
 }: AttentionQueueProps) {
   const [expanded, setExpanded] = useState(false);
 
-  if (entries.length === 0) return null;
+  const totalCount = entries.length + workingSessions.length;
+  if (totalCount === 0) return null;
 
-  const visible = expanded ? entries : entries.slice(0, COLLAPSED_ROW_LIMIT);
-  const hidden = entries.length - visible.length;
+  const visibleWaiting = expanded
+    ? entries
+    : entries.slice(0, COLLAPSED_ROW_LIMIT);
+  const remainingSlots = Math.max(
+    0,
+    COLLAPSED_ROW_LIMIT - visibleWaiting.length,
+  );
+  const visibleWorking = expanded
+    ? workingSessions
+    : workingSessions.slice(0, remainingSlots);
+  const hidden = totalCount - (visibleWaiting.length + visibleWorking.length);
+
+  const sectionTitle =
+    entries.length > 0 && workingSessions.length > 0
+      ? "正在工作"
+      : entries.length > 0
+        ? "要你处理"
+        : "正在工作";
 
   return (
-    <section className="remote-attention" aria-label="要你处理">
+    <section
+      className={`remote-attention${entries.length === 0 ? " is-working-only" : ""}`}
+      aria-label={sectionTitle}
+    >
       <header className="remote-attention-header">
-        <span className="remote-attention-title">要你处理</span>
-        <span className="remote-attention-count" aria-hidden="true">
-          {entries.length}
+        <span className="remote-attention-title">{sectionTitle}</span>
+        <span
+          className={`remote-attention-count${entries.length === 0 ? " is-running" : ""}`}
+          aria-hidden="true"
+        >
+          {totalCount}
         </span>
-        {entries.length > COLLAPSED_ROW_LIMIT && (
+        {totalCount > COLLAPSED_ROW_LIMIT && (
           <button
             type="button"
             className="remote-attention-toggle"
@@ -105,7 +133,7 @@ export function AttentionQueue({
       </header>
 
       <ul className="remote-attention-list">
-        {visible.map((entry) => {
+        {visibleWaiting.map((entry) => {
           const approvals = approvalsBySession.get(entry.sessionKey) ?? [];
           return (
             <li className="remote-attention-item" key={entry.sessionKey}>
@@ -180,6 +208,31 @@ export function AttentionQueue({
             </li>
           );
         })}
+
+        {visibleWorking.map((entry) => (
+          <li className="remote-attention-item" key={entry.key}>
+            <button
+              type="button"
+              className="remote-attention-row"
+              onClick={() => onOpenWorking?.(entry)}
+            >
+              <span
+                className="remote-attention-dot"
+                data-state={entry.kind}
+                aria-hidden="true"
+              />
+              <span className="remote-attention-body">
+                <span className="remote-attention-session">{entry.title}</span>
+                <span className="remote-attention-meta">
+                  {entry.deviceLabel} · {entry.agentLabel}
+                </span>
+              </span>
+              <span className="remote-session-shimmer-label">
+                {entry.kind === "desktop_running" ? "桌面端运行中" : "正在工作"}
+              </span>
+            </button>
+          </li>
+        ))}
       </ul>
 
       {!expanded && hidden > 0 && (

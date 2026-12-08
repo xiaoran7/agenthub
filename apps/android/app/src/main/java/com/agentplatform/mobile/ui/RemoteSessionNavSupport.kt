@@ -82,6 +82,7 @@ internal fun dispatchQuickResumeWithFallback(
     meta: PendingSessionMeta,
     launchEpoch: Long,
     currentEpoch: () -> Long,
+    openedImmediately: Boolean = false,
     onClearResuming: () -> Unit,
     onApplyOpen: (PendingSessionMeta) -> Unit,
     onFallbackDraft: (ResumeDraft) -> Unit,
@@ -105,7 +106,9 @@ internal fun dispatchQuickResumeWithFallback(
                     scope.launch { controller.refresh() }
                     return@onSuccess
                 }
-                onApplyOpen(meta)
+                if (!openedImmediately) {
+                    onApplyOpen(meta)
+                }
                 scope.launch { controller.refresh() }
             }
             .onFailure { failure ->
@@ -231,7 +234,7 @@ internal fun RemoteAutoPreviewEffect(
             liveBinding.workspacePath.isNotBlank() &&
             isHistoryEmpty() &&
             previewAttemptKey != attemptKey &&
-            commands.none { it.command.optJSONObject("command")?.optStringOrEmpty("mode") == "preview" }
+            commands.none { it.commandMode == "preview" }
         ) {
             onUpdatePreviewAttemptKey(attemptKey)
             controller.dispatch(
@@ -284,7 +287,7 @@ internal fun RemoteQueuedAutoDispatchEffect(
             return@LaunchedEffect
         }
         if (queuedPrompt?.sendWhenConnected == true && queuedPrompt.hostGeneration == generation &&
-            mode == ComposerMode.READY && !sending && !launchAttempted.value
+            (mode == ComposerMode.READY || mode == ComposerMode.TAKE_CONTROL) && !sending && !launchAttempted.value
         ) {
             launchAttempted.value = true
             onConsumeAndDispatch(queuedPrompt)

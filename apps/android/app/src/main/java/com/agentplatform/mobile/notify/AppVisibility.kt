@@ -18,10 +18,15 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
     val visible: StateFlow<Boolean> = _visible.asStateFlow()
 
     private val _activeSessionKey = MutableStateFlow<String?>(null)
-    val activeSessionKey: StateFlow<String?> = _activeSessionKey.asStateFlow()
+    @Volatile
+    private var onEnterBackground: (() -> Unit)? = null
 
     fun install(app: Application) {
         app.registerActivityLifecycleCallbacks(this)
+    }
+
+    fun setOnEnterBackground(callback: (() -> Unit)?) {
+        onEnterBackground = callback
     }
 
     fun setActiveSession(sessionKey: String?) {
@@ -37,8 +42,12 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityStopped(activity: Activity) {
+        val wasVisible = startedCount > 0
         startedCount = (startedCount - 1).coerceAtLeast(0)
         _visible.value = startedCount > 0
+        if (wasVisible && startedCount == 0 && !activity.isChangingConfigurations) {
+            onEnterBackground?.invoke()
+        }
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

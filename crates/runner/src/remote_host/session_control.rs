@@ -79,8 +79,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             approval_policy: CodexApprovalPolicy::OnRequest,
             agent_type: None,
             permission_mode,
+            initial_prompt: None,
         };
-        self.execute(&acquisition)?;
+        self.execute_connect(&acquisition, false)?;
         Ok(())
     }
 

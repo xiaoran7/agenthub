@@ -38,31 +38,7 @@ pub fn is_dark_theme() -> bool {
     false
 }
 
-/// The window's caption, painted the page's own colour. magpie does this on
-/// Windows with DWM (`internal/gui/titletint_windows.go`: "Windows' grey bar
-/// sat above the page as a strip of its own", so the page tints it); Edge draws
-/// its own caption into the client area and refuses DWM's caption colour, so
-/// the same surface comes from a theme extension instead. Chromium reads a
-/// theme as it starts, so the manifest is written before the window opens, in
-/// the theme the page was last left in.
-#[allow(dead_code)]
 pub(crate) const SHELL_DIR: &str = "window_shell";
-#[allow(dead_code)]
-const SHELL_LIGHT: (&str, &str) = ("#f4f5f8", "#1c1c21");
-#[allow(dead_code)]
-const SHELL_DARK: (&str, &str) = ("#1a1a1e", "#ededf1");
-
-/// The theme the reader last left the page in. The console writes
-/// `agenthub_theme` to Local Storage, which Chromium keeps in the profile's
-/// `Local Storage/leveldb` — not readable as JSON — so the console leaves a
-/// copy here through `/api/window-theme` as well; no copy is light.
-#[allow(dead_code)]
-pub(crate) fn remembered_theme(dir: &std::path::Path) -> &'static str {
-    match std::fs::read_to_string(dir.join(SHELL_DIR).join("theme.txt")) {
-        Ok(text) if text.trim() == "dark" => "dark",
-        _ => "light",
-    }
-}
 
 /// Writes the theme the reader picked for the window's caption and notifies any
 /// open native UI window immediately so its titlebar and background switch live.
@@ -76,43 +52,4 @@ pub fn remember_window_theme(dark: bool) -> Option<()> {
     #[cfg(target_os = "windows")]
     super::windows::notify_ui_window_theme(dark);
     Some(())
-}
-
-/// Writes the theme extension the window is launched with: a caption in the
-/// page's `--bg`, its text in the page's `--fg`, so the two read as one
-/// surface. An `[r, g, b]` triple of 0–255, as Chromium's theme manifest takes
-/// colours. Returns the directory to load.
-#[allow(dead_code)]
-pub(crate) fn write_shell_extension(
-    dir: &std::path::Path,
-    theme: &str,
-) -> Option<std::path::PathBuf> {
-    let (bg, fg) = if theme == "dark" {
-        SHELL_DARK
-    } else {
-        SHELL_LIGHT
-    };
-    let rgb = |hex: &str| -> Option<[u8; 3]> {
-        let hex = hex.strip_prefix('#')?;
-        Some([
-            u8::from_str_radix(hex.get(0..2)?, 16).ok()?,
-            u8::from_str_radix(hex.get(2..4)?, 16).ok()?,
-            u8::from_str_radix(hex.get(4..6)?, 16).ok()?,
-        ])
-    };
-    let (bg, fg) = (rgb(bg)?, rgb(fg)?);
-    let shell = dir.join(SHELL_DIR);
-    std::fs::create_dir_all(&shell).ok()?;
-    let manifest = serde_json::json!({
-        "manifest_version": 3,
-        "name": "AgentHub Window",
-        "version": "1.0",
-        "theme": { "colors": {
-            "frame": bg, "frame_inactive": bg,
-            "frame_incognito": bg, "frame_incognito_inactive": bg,
-            "toolbar": bg, "tab_text": fg, "bookmark_text": fg
-        } }
-    });
-    std::fs::write(shell.join("manifest.json"), manifest.to_string()).ok()?;
-    Some(shell)
 }

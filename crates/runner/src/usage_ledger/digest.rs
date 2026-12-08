@@ -631,7 +631,7 @@ pub(crate) fn heat_window_start(now: i64) -> i64 {
     (monday_index - 52 * 7) * day - offset
 }
 
-fn round_money(v: f64) -> f64 {
+pub(crate) fn round_money(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
@@ -657,7 +657,7 @@ pub(crate) enum Bucket {
     Week,
 }
 
-fn bucket_of(period: Period) -> Bucket {
+pub(crate) fn bucket_of(period: Period) -> Bucket {
     match period {
         Period::Today => Bucket::Hour,
         Period::Days(days) if days <= 31 => Bucket::Day,
@@ -671,7 +671,7 @@ pub(crate) fn bucket_start(t: i64, bucket: Bucket) -> i64 {
 }
 
 #[inline]
-fn bucket_start_with_offset(t: i64, bucket: Bucket, offset: i64) -> i64 {
+pub(crate) fn bucket_start_with_offset(t: i64, bucket: Bucket, offset: i64) -> i64 {
     let day = 86_400_000i64;
     let local = t + offset;
     match bucket {

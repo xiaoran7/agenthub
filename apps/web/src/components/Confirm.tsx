@@ -78,6 +78,7 @@ export function Confirm({
         aria-labelledby={titleId}
         aria-describedby={description !== undefined ? descId : undefined}
       >
+        <div className="cds-confirm-handle" aria-hidden="true" />
         <h2 className="cds-confirm-title" id={titleId}>
           {title}
         </h2>

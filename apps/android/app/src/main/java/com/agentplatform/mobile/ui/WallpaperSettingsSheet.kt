@@ -120,17 +120,13 @@ internal fun WallpaperSettingsSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "对话背景与亚克力风格",
+                        text = "对话壁纸",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Text(
-                        text = "支持内置渐变、动态流光，或导入相册照片、GIF 动图与短视频，配合亚克力磨砂呈现通透层次。",
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    OrcaHelpTip(text = "支持内置渐变、动态流光及相册照片、GIF 与短视频；动态背景在切到后台时自动暂停省电。")
                 }
             }
 
@@ -152,17 +148,16 @@ internal fun WallpaperSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = "亚克力玻璃透明风格",
+                                text = "亚克力玻璃",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Text(
-                                text = "消息气泡、输入框与卡片呈现通透磨砂与高光描边",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            OrcaHelpTip(text = "为消息气泡、输入框与卡片启用半透明磨砂与高光描边。")
                         }
                         Switch(
                             checked = preferences.acrylicGlass,
@@ -241,7 +236,7 @@ internal fun WallpaperSettingsSheet(
                 } else if (hasCustomMedia && preferences.wallpaperPreset == ChatWallpaperPreset.CUSTOM_PHOTO) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "当前已启用：${savedMediaKind?.label ?: "自定义背景"}（静音循环，切后台自动暂停省电）",
+                        text = "已启用 · ${savedMediaKind?.label ?: "自定义背景"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

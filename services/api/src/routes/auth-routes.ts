@@ -10,7 +10,6 @@ import {
   clearLoginSession,
   createLoginSession,
   currentSessionDigest,
-  currentSessionIdentity,
   hashPassword,
   newUserId,
   normalizeDisplayName,
@@ -19,7 +18,6 @@ import {
   validatePassword,
   verifyAccountPassword,
   type AccountView,
-  type LoginAttemptResult,
 } from "../accounts.js";
 import {
   issueEmailVerification,
@@ -31,9 +29,6 @@ import { AuthenticationError } from "../auth.js";
 import { passwordResetUrl } from "../email.js";
 import type { GatewayRouteContext } from "./gateway-context.js";
 
-const EMAIL_VERIFICATION_BYTES = 32;
-const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60_000;
-const EMAIL_VERIFICATION_MIN_INTERVAL_SECONDS = 60;
 const PASSWORD_RESET_BYTES = 32;
 const PASSWORD_RESET_TTL_MS = 60 * 60_000;
 const PASSWORD_RESET_MIN_INTERVAL_SECONDS = 60;

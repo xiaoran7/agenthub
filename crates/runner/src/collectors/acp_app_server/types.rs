@@ -30,6 +30,15 @@ pub struct AcpPendingTool {
     pub command: Option<String>,
     pub path: Option<String>,
     pub input: Option<String>,
+    pub background: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AcpTurnSegment {
+    pub msg_seq: u32,
+    pub think_seq: u32,
+    pub seg_has_text: bool,
+    pub seg_has_thought: bool,
 }
 
 pub struct AcpAppServer {
@@ -48,6 +57,7 @@ pub struct AcpAppServer {
     pub(crate) pending_permissions: HashMap<String, PendingPermissionRequest>,
     pub(crate) active_turns: HashMap<String, String>,
     pub(crate) active_tools: HashMap<String, AcpPendingTool>,
+    pub(crate) turn_segments: HashMap<String, AcpTurnSegment>,
     pub(crate) eof_reached: bool,
     pub(crate) deferred_read_error: Option<CollectorError>,
 }

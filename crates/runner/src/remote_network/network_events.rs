@@ -18,6 +18,8 @@ pub(crate) fn handle_network_event<T: NativeTransport>(
     let mut queue_control = |frame: NetworkSend| {
         let _ = send_tx.try_send(frame);
     };
+    let models_compressed = cached_models.map(|v| CompressedJsonCache::from_value(v, false));
+    let discovery_compressed = cached_discovery.map(|v| CompressedJsonCache::from_value(v, true));
     handle_network_event_inner(
         event,
         current_remote_generation,
@@ -28,8 +30,8 @@ pub(crate) fn handle_network_event<T: NativeTransport>(
         &mut queue_control,
         command_seq,
         None,
-        cached_models,
-        cached_discovery,
+        models_compressed.as_ref(),
+        discovery_compressed.as_ref(),
         device_name,
         None,
         None,
@@ -48,8 +50,8 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
     queue_control: &mut impl FnMut(NetworkSend),
     command_seq: &AtomicI64,
     codex_binary: Option<&std::path::Path>,
-    cached_models: Option<&Value>,
-    cached_discovery: Option<&Value>,
+    cached_models: Option<&CompressedJsonCache>,
+    cached_discovery: Option<&CompressedJsonCache>,
     device_name: &crate::device_name::DeviceNameSource,
     plugin_pool: Option<&PluginWorkerPool>,
     fs_pool: Option<&FsWorkerPool>,
@@ -80,11 +82,13 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
                 eprintln!(
                     "[Runner] Server sequence rewound: server_seq {server_seq} < acked {acked}. Rebasing unacknowledged outbox."
                 );
+                let models_val = cached_models.and_then(CompressedJsonCache::inflate);
+                let discovery_val = cached_discovery.and_then(CompressedJsonCache::inflate);
                 let ready_payload = remote_ready_payload(
                     durable,
                     codex_binary,
-                    cached_models,
-                    cached_discovery,
+                    models_val.as_ref(),
+                    discovery_val.as_ref(),
                     device_name,
                 );
                 durable
@@ -130,9 +134,8 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
             *active = Some(epoch);
             control.clear_policy_rejection_through(server_seq);
             control.connected.store(true, Ordering::Release);
-            // Warm the local usage index in a background thread as soon as the
-            // Runner connects so the first remote usage view answers immediately.
-            let _ = crate::usage_ledger::prepare_remote_usage();
+            // Usage ledger warms lazily on the first insights query so idle
+            // runners do not read gigabytes of transcripts on every reconnect.
             let (plugins, reg_url) = crate::plugins::list_local_plugins_view_cached();
             let plugin_frame = build_plugin_state_frame(None, &reg_url, &plugins, true, None);
             queue_control(NetworkSend::Control(epoch, plugin_frame));
@@ -214,11 +217,10 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
                         }
                         return Ok(());
                     }
-                    match durable.handle_inbound_command(seq, command) {
+                    match durable.handle_inbound_command_and_poll(seq, command, true) {
                         Ok(_) => {
                             command_seq
                                 .store(durable.journal.received_command_seq()?, Ordering::Release);
-                            let _ = durable.poll(true);
                         }
                         Err(crate::remote_journal::JournalError::InvalidAck) => {
                             reject_remote_epoch(control, active, epoch, "command ack invalid");

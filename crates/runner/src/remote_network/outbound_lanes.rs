@@ -1,8 +1,5 @@
 use super::*;
 
-pub(crate) const ACTIVE_READ_TIMEOUT: Duration = Duration::from_millis(4);
-pub(crate) const IDLE_READ_TIMEOUT: Duration = Duration::from_millis(20);
-pub(crate) const ACTIVE_HOLD_WINDOW: Duration = Duration::from_millis(500);
 pub(crate) const OUTBOUND_DRAIN_LIMIT: usize = 64;
 /// Bound outbound `data` writes per loop iteration so inbound `ack`, `error`,
 /// `close`, and `command` frames are always read between large frames.
@@ -137,44 +134,6 @@ pub(crate) fn drain_prioritized_lanes(
     ordered
 }
 
-/// Switches socket read timeout between a low-latency active cadence (`4ms`)
-/// during streaming/interactive bursts and a quiet idle cadence (`20ms`), only
-/// issuing a `set_read_timeout` syscall when the tier actually changes.
-pub(crate) struct AdaptiveReadTimeout {
-    active_until: Instant,
-    current: Duration,
-}
-
-impl AdaptiveReadTimeout {
-    pub(crate) fn new(now: Instant) -> Self {
-        Self {
-            active_until: now + ACTIVE_HOLD_WINDOW,
-            current: ACTIVE_READ_TIMEOUT,
-        }
-    }
-
-    pub(crate) fn current(&self) -> Duration {
-        self.current
-    }
-
-    pub(crate) fn note_activity(&mut self, now: Instant) -> Option<Duration> {
-        self.active_until = now + ACTIVE_HOLD_WINDOW;
-        if self.current != ACTIVE_READ_TIMEOUT {
-            self.current = ACTIVE_READ_TIMEOUT;
-            return Some(self.current);
-        }
-        None
-    }
-
-    pub(crate) fn maybe_relax(&mut self, now: Instant) -> Option<Duration> {
-        if self.current != IDLE_READ_TIMEOUT && now >= self.active_until {
-            self.current = IDLE_READ_TIMEOUT;
-            return Some(self.current);
-        }
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,30 +188,6 @@ mod tests {
         assert!(matches!(drained[0], NetworkSend::FsResponse(7, _)));
         assert!(matches!(drained[1], NetworkSend::InsightsResponse(7, _)));
         assert!(matches!(drained[2], NetworkSend::Data(7, 1, _)));
-    }
-
-    #[test]
-    fn adaptive_read_timeout_relaxes_after_hold_window_and_snaps_back() {
-        let t0 = Instant::now();
-        let mut timeout = AdaptiveReadTimeout::new(t0);
-        assert_eq!(timeout.current(), ACTIVE_READ_TIMEOUT);
-        assert_eq!(timeout.maybe_relax(t0 + Duration::from_millis(200)), None);
-        assert_eq!(
-            timeout.maybe_relax(t0 + ACTIVE_HOLD_WINDOW),
-            Some(IDLE_READ_TIMEOUT)
-        );
-        assert_eq!(
-            timeout.maybe_relax(t0 + ACTIVE_HOLD_WINDOW + Duration::from_millis(50)),
-            None
-        );
-        assert_eq!(
-            timeout.note_activity(t0 + ACTIVE_HOLD_WINDOW + Duration::from_millis(60)),
-            Some(ACTIVE_READ_TIMEOUT)
-        );
-        assert_eq!(
-            timeout.note_activity(t0 + ACTIVE_HOLD_WINDOW + Duration::from_millis(70)),
-            None
-        );
     }
 
     #[test]

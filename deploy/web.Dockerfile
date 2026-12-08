@@ -13,14 +13,16 @@ WORKDIR /app
 # dependency layer when only application code changes.
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/remote-core/package.json packages/remote-core/package.json
 COPY services/api/package.json services/api/package.json
 COPY apps/web/package.json apps/web/package.json
 RUN npm ci
 
 COPY packages/contracts packages/contracts
+COPY packages/remote-core packages/remote-core
 COPY apps/web apps/web
 
-RUN npm run build --workspace @agent-pulse/web
+RUN npm run build --workspace @xiaoran7/agenthub-remote-core && npm run build --workspace @agent-pulse/web
 
 FROM nginx:1.29-alpine
 

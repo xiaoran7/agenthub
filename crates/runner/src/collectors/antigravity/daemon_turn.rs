@@ -14,21 +14,37 @@ use serde_json::{Value, json};
 #[cfg(test)]
 pub(crate) use super::daemon_turn_stream::PendingDaemonTool;
 pub(crate) use super::daemon_turn_stream::flush_pending_tool_calls;
+pub(crate) use super::daemon_wire::PreviewStepWire;
+use super::daemon_wire::{PreviewStepsResponseWire, TrajectoryStatusWire};
 use super::{
-    AntigravityDaemonEndpoint, call_daemon_rpc, cancel_daemon_cascade,
-    daemon_turn_stream::{StepStreamState, emit_step_events},
-    discover_antigravity_homes, read_antigravity_transcript_metrics,
+    AntigravityDaemonEndpoint, call_daemon_rpc, call_daemon_rpc_streaming, cancel_daemon_cascade,
+    daemon_turn_stream::{StepStreamState, emit_step_events, flush_emitted_waiting},
+    discover_antigravity_homes, discover_live_antigravity_daemon,
+    invalidate_antigravity_daemon_caches, read_antigravity_transcript_metrics,
     resolve_antigravity_context_window, resolve_brain_session_transcript,
     send_daemon_cascade_message, start_daemon_cascade,
 };
 use crate::collectors::CollectorError;
 
-const POLL_INTERVAL: Duration = Duration::from_millis(150);
+const POLL_INTERVAL_HOT: Duration = Duration::from_millis(15);
+const POLL_INTERVAL_WARM: Duration = Duration::from_millis(80);
+const POLL_INTERVAL_STEADY: Duration = Duration::from_millis(120);
+const POLL_INTERVAL_WAITING: Duration = Duration::from_millis(250);
+const RPC_RETRY_BACKOFF: Duration = Duration::from_millis(300);
 const STARTUP_IDLE_GRACE: Duration = Duration::from_secs(4);
 pub(crate) const MAX_DAEMON_TOOL_PAYLOAD_BYTES: usize = 65_536;
 const MAX_PREFLIGHT_RPC_RETRIES: usize = 3;
-const MAX_CONSECUTIVE_RPC_ERRORS: usize = 10;
+const MAX_CONSECUTIVE_RPC_ERRORS: usize = 15;
 const MAX_IDLE_STALL_POLLS: usize = 8;
+
+/// Confirmed preflight and prompt delivery state returned synchronously before
+/// spawning the unbounded background turn observer.
+#[derive(Debug, Clone)]
+pub struct PreparedDaemonTurn {
+    pub endpoint: AntigravityDaemonEndpoint,
+    pub real_raw_id: String,
+    pub next_step: u64,
+}
 
 pub struct DaemonTurnSpec<'a> {
     pub session_id: &'a str,
@@ -65,6 +81,7 @@ pub(crate) fn push_event(events_queue: &Arc<Mutex<VecDeque<Value>>>, evt: Value)
     if let Ok(mut q) = events_queue.lock() {
         q.push_back(evt);
     }
+    crate::remote_host::wake::notify();
 }
 
 pub(crate) fn is_rpc_not_found(err: &CollectorError) -> bool {
@@ -83,15 +100,40 @@ pub(crate) fn is_rpc_not_found(err: &CollectorError) -> bool {
     }
 }
 
-pub(crate) fn is_terminal_step_status(status: &str) -> bool {
-    let upper = status.to_ascii_uppercase();
+fn is_terminal_step_status_upper(upper: &str) -> bool {
     upper.contains("DONE")
+        || upper.contains("COMPLETED")
+        || upper.contains("CLEARED")
+        || upper.contains("COMPACTED")
         || upper.contains("ERROR")
         || upper.contains("FAILED")
         || upper.contains("CANCELED")
         || upper.contains("CANCELLED")
         || upper.contains("SKIPPED")
         || upper.contains("ABORTED")
+}
+
+pub(crate) fn is_terminal_step_status(status: &str) -> bool {
+    let upper = status.to_ascii_uppercase();
+    is_terminal_step_status_upper(&upper)
+}
+
+/// Positive allowlist for step statuses that represent an actively running or
+/// pending step. Using an allowlist prevents historical compacted/cleared or
+/// unknown non-active statuses (e.g. `CORTEX_STEP_STATUS_CLEARED`) from pinning
+/// an idle session in `running` forever.
+pub(crate) fn is_active_step_status(status: &str) -> bool {
+    if status.trim().is_empty() {
+        return false;
+    }
+    let upper = status.to_ascii_uppercase();
+    !is_terminal_step_status_upper(&upper)
+        && (upper.contains("RUNNING")
+            || upper.contains("GENERATING")
+            || upper.contains("PENDING")
+            || upper.contains("WAITING")
+            || upper.contains("QUEUED")
+            || upper.contains("IN_PROGRESS"))
 }
 
 pub(crate) fn extract_daemon_error_step_message(step: &Value) -> Option<String> {
@@ -119,12 +161,46 @@ pub(crate) fn is_terminal_cascade_status(status_upper: &str) -> bool {
         )
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct TrajectoryStatusDetail {
+    pub step_count: u64,
+    pub status: String,
+    pub has_running_step: bool,
+}
+
+#[cfg(test)]
+pub(crate) fn trajectory_has_running_non_daemon_step(val: &Value) -> bool {
+    serde_json::from_value::<TrajectoryStatusWire>(val.clone())
+        .ok()
+        .and_then(|wire| wire.trajectory)
+        .and_then(|t| t.steps)
+        .is_some_and(|(_, has_running)| has_running)
+}
+
+pub(crate) fn has_active_child_cascade(raw_id: &str) -> bool {
+    #[cfg(test)]
+    {
+        let _ = raw_id;
+        false
+    }
+    #[cfg(not(test))]
+    {
+        super::query_all_cascade_trajectories_arc()
+            .is_some_and(|map| map.get(raw_id).is_some_and(|s| s.is_running))
+    }
+}
+
 pub(crate) fn query_live_session_busy(
     endpoint: &AntigravityDaemonEndpoint,
     raw_id: &str,
 ) -> Result<Option<bool>, CollectorError> {
-    Ok(query_trajectory_status(endpoint, raw_id, true)?
-        .map(|(_, status)| !is_terminal_cascade_status(&status.to_ascii_uppercase())))
+    Ok(
+        query_trajectory_status_detail(endpoint, raw_id, true)?.map(|detail| {
+            !is_terminal_cascade_status(&detail.status.to_ascii_uppercase())
+                || detail.has_running_step
+                || has_active_child_cascade(raw_id)
+        }),
+    )
 }
 
 pub(crate) fn query_step_count_and_status(
@@ -139,7 +215,18 @@ pub(crate) fn query_trajectory_status(
     cascade_id: &str,
     disable_rehydration: bool,
 ) -> Result<Option<(u64, String)>, CollectorError> {
-    let val = match call_daemon_rpc(
+    Ok(
+        query_trajectory_status_detail(ep, cascade_id, disable_rehydration)?
+            .map(|d| (d.step_count, d.status)),
+    )
+}
+
+pub(crate) fn query_trajectory_status_detail(
+    ep: &AntigravityDaemonEndpoint,
+    cascade_id: &str,
+    disable_rehydration: bool,
+) -> Result<Option<TrajectoryStatusDetail>, CollectorError> {
+    let wire: TrajectoryStatusWire = match call_daemon_rpc_streaming(
         ep,
         "GetCascadeTrajectory",
         &json!({
@@ -152,26 +239,37 @@ pub(crate) fn query_trajectory_status(
         Err(err) if is_rpc_not_found(&err) => return Ok(None),
         Err(err) => return Err(err),
     };
-    let total_opt = val
-        .get("numTotalSteps")
-        .or_else(|| val.get("num_total_steps"))
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            val.pointer("/trajectory/steps")
-                .and_then(Value::as_array)
-                .map(|a| a.len() as u64)
-        });
-    let status_opt = val
-        .get("status")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let steps_summary = wire.trajectory.and_then(|t| t.steps);
+    let total_opt = wire
+        .num_total_steps_camel
+        .or(wire.num_total_steps_snake)
+        .or_else(|| steps_summary.map(|(count, _)| count));
+    let status_opt = wire.status.filter(|s| !s.is_empty());
     if total_opt.is_none() && status_opt.is_none() {
         return Ok(None);
     }
-    Ok(Some((
-        total_opt.unwrap_or(0),
-        status_opt.unwrap_or_default().to_owned(),
-    )))
+    Ok(Some(TrajectoryStatusDetail {
+        step_count: total_opt.unwrap_or(0),
+        status: status_opt.unwrap_or_default(),
+        has_running_step: steps_summary.is_some_and(|(_, running)| running),
+    }))
+}
+
+pub(crate) fn fetch_preview_steps_from(
+    ep: &AntigravityDaemonEndpoint,
+    cascade_id: &str,
+    step_offset: u64,
+) -> Result<Vec<PreviewStepWire>, CollectorError> {
+    let wire: PreviewStepsResponseWire = call_daemon_rpc_streaming(
+        ep,
+        "GetCascadeTrajectorySteps",
+        &json!({
+            "cascadeId": cascade_id,
+            "stepOffset": step_offset,
+        }),
+        Duration::from_secs(4),
+    )?;
+    Ok(wire.steps)
 }
 
 pub(crate) fn fetch_steps_from(
@@ -214,14 +312,15 @@ pub(crate) fn is_daemon_tool_result_step(step_type: &str) -> bool {
     )
 }
 
-/// Runs a full Antigravity turn through the local Antigravity 2.0 `language_server` ConnectRPC
-/// daemon, streaming live thoughts, tool calls, diffs, approvals, and replies into `events_queue`.
-pub fn run_antigravity_daemon_turn(
+/// Synchronously validates the target Antigravity desktop cascade and delivers
+/// the user message before `turn/start` returns `accepted` to clients.
+pub fn prepare_and_send_antigravity_daemon_turn(
     endpoint: &AntigravityDaemonEndpoint,
-    spec: DaemonTurnSpec<'_>,
-) -> Result<String, CollectorError> {
-    let (real_raw_id, mut next_step) = if spec.session_exists == Some(false) {
-        (start_daemon_cascade(endpoint, spec.cwd, spec.model)?, 0)
+    spec: &DaemonTurnSpec<'_>,
+) -> Result<PreparedDaemonTurn, CollectorError> {
+    let mut active_ep = endpoint.clone();
+    let (real_raw_id, next_step) = if spec.session_exists == Some(false) {
+        (start_daemon_cascade(&active_ep, spec.cwd, spec.model)?, 0)
     } else {
         let mut queried = None;
         let mut last_err = None;
@@ -231,7 +330,7 @@ pub fn run_antigravity_daemon_turn(
                     program: "antigravity-daemon".to_owned(),
                 });
             }
-            match query_step_count_and_status(endpoint, spec.raw_id) {
+            match query_step_count_and_status(&active_ep, spec.raw_id) {
                 Ok(result) => {
                     queried = result;
                     last_err = None;
@@ -240,6 +339,10 @@ pub fn run_antigravity_daemon_turn(
                 Err(err) => {
                     last_err = Some(err);
                     if attempt + 1 < MAX_PREFLIGHT_RPC_RETRIES {
+                        invalidate_antigravity_daemon_caches();
+                        if let Some(refreshed) = discover_live_antigravity_daemon() {
+                            active_ep = refreshed;
+                        }
                         thread::sleep(Duration::from_millis(200));
                     }
                 }
@@ -264,49 +367,83 @@ pub fn run_antigravity_daemon_turn(
     };
 
     send_daemon_cascade_message(
-        endpoint,
+        &active_ep,
         &real_raw_id,
         spec.text,
         spec.image_blocks,
         spec.model,
     )?;
 
+    Ok(PreparedDaemonTurn {
+        endpoint: active_ep,
+        real_raw_id,
+        next_step,
+    })
+}
+
+/// Observes a previously delivered Antigravity cascade until completion or explicit
+/// user cancellation. Never enforces a wall-clock turn deadline and never cancels
+/// the desktop cascade on observer disconnect or transient RPC errors.
+pub fn observe_antigravity_daemon_turn(
+    prepared: PreparedDaemonTurn,
+    spec: DaemonTurnSpec<'_>,
+) -> Result<String, CollectorError> {
+    let mut active_ep = prepared.endpoint;
+    let real_raw_id = prepared.real_raw_id;
+    let mut next_step = prepared.next_step;
+
     let started_at = Instant::now();
-    let turn_timeout = Duration::from_secs(600);
-    let deadline = started_at + turn_timeout;
     let mut saw_running_or_new_step = false;
-    let mut completed = false;
     let mut consecutive_rpc_errors: usize = 0;
     let mut idle_stall_polls: usize = 0;
+    let mut quiet_polls: u32 = 0;
     let mut stream_state = StepStreamState::default();
     let mut step_error_message: Option<String> = None;
+    let mut highest_step_seen = next_step;
 
-    while Instant::now() < deadline {
+    loop {
         if spec.cancel.load(Ordering::Relaxed) {
+            flush_emitted_waiting(spec.session_id, &mut stream_state, spec.events_queue);
             let _ = cancel_daemon_cascade(&real_raw_id);
             return Err(CollectorError::Cancelled {
                 program: "antigravity-daemon".to_owned(),
             });
         }
 
-        let steps = match fetch_steps_from(endpoint, &real_raw_id, next_step) {
+        let steps = match fetch_steps_from(&active_ep, &real_raw_id, next_step) {
             Ok(steps) => {
                 consecutive_rpc_errors = 0;
                 steps
             }
             Err(err) => {
                 consecutive_rpc_errors += 1;
+                if consecutive_rpc_errors >= 2 {
+                    invalidate_antigravity_daemon_caches();
+                    if let Some(refreshed) = discover_live_antigravity_daemon() {
+                        active_ep = refreshed;
+                    }
+                }
                 if consecutive_rpc_errors >= MAX_CONSECUTIVE_RPC_ERRORS {
+                    flush_emitted_waiting(spec.session_id, &mut stream_state, spec.events_queue);
                     return Err(err);
                 }
-                thread::sleep(POLL_INTERVAL);
+                thread::sleep(RPC_RETRY_BACKOFF);
                 continue;
             }
         };
+
+        let events_before = spec.events_queue.lock().map(|q| q.len()).unwrap_or(0);
+        let completed_before = stream_state.completed_count();
         let base_step = next_step;
         let mut progressed_in_pass = false;
+        let mut contiguous_terminal = true;
         for (offset, step) in steps.iter().enumerate() {
             let idx = base_step + offset as u64;
+            if idx + 1 > highest_step_seen {
+                highest_step_seen = idx + 1;
+                saw_running_or_new_step = true;
+                progressed_in_pass = true;
+            }
             let st = step
                 .get("status")
                 .and_then(Value::as_str)
@@ -324,38 +461,55 @@ pub fn run_antigravity_daemon_turn(
                 if let Some(err_msg) = extract_daemon_error_step_message(step) {
                     step_error_message = Some(err_msg);
                 }
-                if idx == next_step {
+                if contiguous_terminal && idx == next_step {
                     next_step += 1;
                     saw_running_or_new_step = true;
                     progressed_in_pass = true;
                 }
             } else {
+                // Keep scanning subsequent steps instead of head-of-line blocking:
+                // an async background task step stays RUNNING while later PLANNER_RESPONSE
+                // steps complete and emit the assistant's final reply.
+                contiguous_terminal = false;
                 saw_running_or_new_step = true;
-                break;
             }
         }
+        if stream_state.completed_count() > completed_before {
+            progressed_in_pass = true;
+        }
+        let emitted_any = progressed_in_pass
+            || spec.events_queue.lock().map(|q| q.len()).unwrap_or(0) > events_before;
 
-        match query_step_count_and_status(endpoint, &real_raw_id) {
-            Ok(Some((total_steps, status))) => {
+        let mut is_waiting = false;
+        let mut should_break = false;
+        match query_trajectory_status_detail(&active_ep, &real_raw_id, false) {
+            Ok(Some(detail)) => {
+                let total_steps = detail.step_count;
                 consecutive_rpc_errors = 0;
-                let status_upper = status.to_ascii_uppercase();
-                if status_upper.contains("RUNNING") || status_upper.contains("WAITING") {
+                let status_upper = detail.status.to_ascii_uppercase();
+                let direct_waiting = status_upper.contains("WAITING");
+                let has_active_bg = stream_state.has_active_non_daemon_background_tools()
+                    || detail.has_running_step
+                    || (!status_upper.contains("RUNNING")
+                        && !direct_waiting
+                        && has_active_child_cascade(&real_raw_id));
+                is_waiting = direct_waiting || has_active_bg;
+                if status_upper.contains("RUNNING") || is_waiting {
                     saw_running_or_new_step = true;
                     idle_stall_polls = 0;
-                } else if progressed_in_pass {
+                } else if emitted_any {
                     idle_stall_polls = 0;
-                } else if total_steps <= next_step
+                } else if total_steps <= highest_step_seen
+                    && is_terminal_cascade_status(&status_upper)
                     && (saw_running_or_new_step || started_at.elapsed() >= STARTUP_IDLE_GRACE)
                 {
-                    completed = true;
-                    break;
+                    should_break = true;
                 } else if is_terminal_cascade_status(&status_upper)
                     && (saw_running_or_new_step || started_at.elapsed() >= STARTUP_IDLE_GRACE)
                 {
                     idle_stall_polls += 1;
                     if idle_stall_polls >= MAX_IDLE_STALL_POLLS {
-                        completed = true;
-                        break;
+                        should_break = true;
                     }
                 } else {
                     idle_stall_polls = 0;
@@ -368,28 +522,67 @@ pub fn run_antigravity_daemon_turn(
                 {
                     idle_stall_polls += 1;
                     if idle_stall_polls >= MAX_IDLE_STALL_POLLS {
-                        completed = true;
                         break;
                     }
                 }
             }
             Err(err) => {
                 consecutive_rpc_errors += 1;
+                if consecutive_rpc_errors >= 2 {
+                    invalidate_antigravity_daemon_caches();
+                    if let Some(refreshed) = discover_live_antigravity_daemon() {
+                        active_ep = refreshed;
+                    }
+                }
                 if consecutive_rpc_errors >= MAX_CONSECUTIVE_RPC_ERRORS {
+                    flush_emitted_waiting(spec.session_id, &mut stream_state, spec.events_queue);
                     return Err(err);
                 }
             }
         }
 
-        thread::sleep(POLL_INTERVAL);
-    }
+        if should_break {
+            // Drain any tail steps written between our step fetch and the IDLE status check.
+            if let Ok(final_steps) = fetch_steps_from(&active_ep, &real_raw_id, next_step) {
+                for (offset, step) in final_steps.iter().enumerate() {
+                    let idx = next_step + offset as u64;
+                    emit_step_events(
+                        spec.session_id,
+                        &real_raw_id,
+                        spec.turn_id,
+                        idx,
+                        step,
+                        &mut stream_state,
+                        spec.events_queue,
+                    );
+                    if is_terminal_step_status(
+                        step.get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                    ) && let Some(err_msg) = extract_daemon_error_step_message(step)
+                    {
+                        step_error_message = Some(err_msg);
+                    }
+                }
+            }
+            break;
+        }
 
-    if !completed {
-        let _ = cancel_daemon_cascade(&real_raw_id);
-        return Err(CollectorError::Timeout {
-            program: "antigravity-daemon".to_owned(),
-            timeout_ms: turn_timeout.as_millis(),
-        });
+        let sleep_for = if emitted_any {
+            quiet_polls = 0;
+            POLL_INTERVAL_HOT
+        } else if is_waiting {
+            quiet_polls = 0;
+            POLL_INTERVAL_WAITING
+        } else {
+            quiet_polls = quiet_polls.saturating_add(1);
+            if quiet_polls <= 3 {
+                POLL_INTERVAL_WARM
+            } else {
+                POLL_INTERVAL_STEADY
+            }
+        };
+        thread::sleep(sleep_for);
     }
 
     // Flush updated token/context usage from on-disk transcript if present
@@ -424,6 +617,7 @@ pub fn run_antigravity_daemon_turn(
         }
     }
 
+    flush_emitted_waiting(spec.session_id, &mut stream_state, spec.events_queue);
     flush_pending_tool_calls(
         spec.session_id,
         spec.turn_id,
@@ -441,4 +635,14 @@ pub fn run_antigravity_daemon_turn(
     }
 
     Ok(real_raw_id)
+}
+
+/// Runs a full Antigravity turn through the local Antigravity 2.0 `language_server` ConnectRPC
+/// daemon, streaming live thoughts, tool calls, diffs, approvals, and replies into `events_queue`.
+pub fn run_antigravity_daemon_turn(
+    endpoint: &AntigravityDaemonEndpoint,
+    spec: DaemonTurnSpec<'_>,
+) -> Result<String, CollectorError> {
+    let prepared = prepare_and_send_antigravity_daemon_turn(endpoint, &spec)?;
+    observe_antigravity_daemon_turn(prepared, spec)
 }

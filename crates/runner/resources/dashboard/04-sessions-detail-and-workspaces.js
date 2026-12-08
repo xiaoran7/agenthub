@@ -227,14 +227,6 @@ function fmtCostUsd(cost) {
   return "≈$" + Number(cost).toFixed(2);
 }
 
-// a row the daemon has not priced shows a dash, never a locally derived
-// number: an unpriced model must not read as free. A model the daemon did
-// price at zero is a different fact and keeps its ≈$0.00.
-function costCell(cost) {
-  if (cost === null || cost === undefined) return "—";
-  return fmtCostUsd(cost);
-}
-
 // the daemon is the only place that turns tokens into money: it prices
 // input, output and cache reads separately (web_server.rs calc_cost). The
 // page reads those figures back and never derives one of its own, so the

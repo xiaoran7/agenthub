@@ -345,18 +345,148 @@ pub(crate) fn merge_codex_call_outputs(
             };
             let failed = trimmed.contains("Process exited with code ")
                 && !trimmed.contains("Process exited with code 0");
-            let status = if failed { "failed" } else { "completed" };
-            let rebuilt = conversation_item(
+            let is_bg_running = trimmed.contains("Process running with session ID ")
+                && !trimmed.contains("Process exited with code ");
+            let status = if failed {
+                "failed"
+            } else if is_bg_running {
+                "running"
+            } else {
+                "completed"
+            };
+            let mut rebuilt = conversation_item(
                 "assistant",
                 "tool",
                 items[tool_idx]["label"].as_str().unwrap_or("工具调用"),
                 &merged,
                 status,
             );
+            if is_bg_running {
+                rebuilt["background"] = Value::Bool(true);
+            }
             items[tool_idx] = rebuilt;
+            if trimmed.contains("Process exited with code ")
+                && let Some(digits) = extract_codex_bg_session_id(
+                    items[tool_idx]["content"].as_str().unwrap_or_default(),
+                )
+            {
+                let needle = format!("session ID {digits}");
+                for earlier in items[..tool_idx].iter_mut().rev() {
+                    if earlier.get("background").and_then(Value::as_bool) == Some(true)
+                        && earlier.get("status").and_then(Value::as_str) == Some("running")
+                        && earlier
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .is_some_and(|c| c.contains(&needle))
+                    {
+                        earlier["status"] =
+                            Value::String(if failed { "failed" } else { "completed" }.to_owned());
+                        earlier["background"] = Value::Bool(false);
+                    }
+                }
+            }
+            // Also track Codex multi-agent `spawn_agent` calls as background until paired completion.
+            let label_str = items[tool_idx]["label"].as_str().unwrap_or_default();
+            if !failed && label_str.starts_with("spawn_agent") && !trimmed.contains("\"error\"") {
+                items[tool_idx]["status"] = Value::String("running".to_owned());
+                items[tool_idx]["background"] = Value::Bool(true);
+            } else if label_str.starts_with("wait_agent")
+                || label_str.starts_with("wait:")
+                || label_str == "wait"
+            {
+                close_codex_spawned_agents(&mut items[..tool_idx], trimmed, failed, true);
+            } else if label_str.starts_with("close_agent") {
+                let close_hint = items[tool_idx]["content"]
+                    .as_str()
+                    .unwrap_or(trimmed)
+                    .to_owned();
+                close_codex_spawned_agents(&mut items[..tool_idx], &close_hint, failed, false);
+            }
         }
         return;
     }
 
+    if payload_type == "agent_message" {
+        let sender = payload
+            .get("author")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_final = normalized.iter().any(|it| {
+            it.get("label")
+                .and_then(Value::as_str)
+                .is_some_and(|l| l.starts_with("子代理回报"))
+        });
+        if is_final {
+            let clean_sender = clean_collab_agent_label(sender);
+            close_codex_spawned_agents(items, &clean_sender, false, false);
+        }
+    } else if matches!(payload_type, "task_complete" | "turn_aborted") {
+        close_codex_spawned_agents(items, "", payload_type == "turn_aborted", true);
+    }
+
     items.extend(normalized);
+}
+
+/// Extracts numeric `session_id` / `session ID` from a Codex `exec_command` / `write_stdin` string.
+pub(crate) fn extract_codex_bg_session_id(text: &str) -> Option<String> {
+    for marker in ["session_id", "sessionId", "session ID "] {
+        if let Some(pos) = text.find(marker) {
+            let digits: String = text[pos + marker.len()..]
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                return Some(digits);
+            }
+        }
+    }
+    None
+}
+
+fn close_codex_spawned_agents(
+    earlier: &mut [Value],
+    hint: &str,
+    failed: bool,
+    close_all_on_unmatched: bool,
+) {
+    let final_status = if failed { "failed" } else { "completed" };
+    let hint_trimmed = hint.trim();
+    let hint_lower = hint_trimmed.to_ascii_lowercase();
+    let mut matched_any = false;
+    let mut open_indices: Vec<usize> = Vec::new();
+    for (idx, item) in earlier.iter_mut().enumerate().rev() {
+        if item.get("background").and_then(Value::as_bool) != Some(true)
+            || item.get("status").and_then(Value::as_str) != Some("running")
+        {
+            continue;
+        }
+        let is_spawn = item
+            .get("label")
+            .and_then(Value::as_str)
+            .is_some_and(|l| l.starts_with("spawn_agent"));
+        if !is_spawn {
+            continue;
+        }
+        let content = item.get("content").and_then(Value::as_str).unwrap_or("");
+        let id_match = !hint_trimmed.is_empty()
+            && crate::conversation::claude::extract_claude_bg_task_id(content)
+                .is_some_and(|aid| hint_trimmed.contains(&aid));
+        let text_match = !hint_lower.is_empty()
+            && hint_lower.len() >= 3
+            && content.to_ascii_lowercase().contains(&hint_lower);
+        if id_match || text_match {
+            item["status"] = Value::String(final_status.to_owned());
+            item["background"] = Value::Bool(false);
+            matched_any = true;
+        } else {
+            open_indices.push(idx);
+        }
+    }
+    if !matched_any && (close_all_on_unmatched || open_indices.len() == 1) {
+        for idx in open_indices {
+            earlier[idx]["status"] = Value::String(final_status.to_owned());
+            earlier[idx]["background"] = Value::Bool(false);
+        }
+    }
 }

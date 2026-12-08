@@ -239,7 +239,7 @@
   background: var(--remote-terracotta);
   color: var(--cds-on-clay, #ffffff);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 18px;
   text-align: center;
   box-shadow: 0 0 0 2px var(--remote-bg);
@@ -275,7 +275,8 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid rgba(217, 119, 87, 0.35);
+  border: 1px solid
+    color-mix(in srgb, var(--remote-terracotta) 35%, transparent);
   background: var(--remote-surface);
   color: var(--cds-clay-ink, var(--remote-terracotta));
   font-size: 12px;
@@ -284,7 +285,6 @@
 }
 /* 粗指针触控设备热区优化 (WCAG 2.5.5 44x44 触控目标) */
 @media (pointer: coarse) {
-  .remote-workspace-quick-add,
   .remote-session-action-btn,
   .remote-header-icon-btn,
   .remote-attachment-remove,
@@ -292,7 +292,6 @@
     position: relative;
   }
 
-  .remote-workspace-quick-add::after,
   .remote-session-action-btn::after,
   .remote-header-icon-btn::after,
   .remote-attachment-remove::after,
@@ -300,17 +299,6 @@
     content: "";
     position: absolute;
     inset: -7px;
-  }
-
-  .remote-console .remote-workspace-quick-add,
-  .remote-workspace-quick-add {
-    width: 30px !important;
-    height: 30px !important;
-    min-width: 30px !important;
-    max-width: 30px !important;
-    min-height: 30px !important;
-    max-height: 30px !important;
-    opacity: 0.85;
   }
 
   .remote-console .remote-attach-menu-item {
@@ -536,11 +524,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 24px 24px 10vh;
   background: rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   animation: cdsConfirmFadeIn 0.16s ease-out;
+}
+.cds-confirm-handle {
+  display: none;
 }
 .cds-confirm {
   width: min(400px, 100%);
@@ -592,8 +583,8 @@
   margin-top: 20px;
 }
 .cds-confirm-btn {
-  height: 34px;
-  padding: 0 14px;
+  height: 36px;
+  padding: 0 15px;
   border-radius: 9px;
   border: 1px solid var(--cds-border, var(--remote-line));
   background: var(--cds-surface-1, var(--remote-surface));
@@ -655,8 +646,17 @@
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
-    padding: 20px 18px max(20px, env(safe-area-inset-bottom, 0px));
+    padding: 10px 18px max(20px, env(safe-area-inset-bottom, 0px));
     animation: cdsSheetSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .cds-confirm-handle {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--cds-border-strong, var(--remote-line-strong));
+    margin: 0 auto 14px;
   }
 
   .cds-confirm-actions {

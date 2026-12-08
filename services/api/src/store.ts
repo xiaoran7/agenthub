@@ -4,7 +4,6 @@ import type {
   ActivityStatus,
   AuthSyncBatch,
   DeviceHeartbeat,
-  DeviceRegistration,
   SyncBatch,
   SyncEvent,
 } from "@agent-pulse/contracts";

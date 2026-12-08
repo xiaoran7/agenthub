@@ -294,6 +294,10 @@ export function useRemoteAuxiliarySync({
     helloSyncRef.current?.authorizeWorkspace(runnerId, workspaceId, label);
   };
 
+  const invalidateRunnerHello = (runnerIds: readonly string[]) => {
+    helloSyncRef.current?.invalidate(runnerIds);
+  };
+
   return {
     runners,
     helloEntries,
@@ -302,5 +306,6 @@ export function useRemoteAuxiliarySync({
     allKnownPlugins,
     discovered,
     authorizeWorkspaceLocally,
+    invalidateRunnerHello,
   };
 }

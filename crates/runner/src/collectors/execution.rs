@@ -15,27 +15,8 @@ use super::*;
 /// Callers must keep the returned content local; unlike normal collection, this
 /// function intentionally handles conversation content after an explicit user
 /// action.
-pub fn run_agent_session_turn(
-    agent: crate::domain::AgentType,
-    binary: impl AsRef<Path>,
-    project_path: Option<&Path>,
-    session_id: &str,
-    prompt: &str,
-    timeout: Duration,
-) -> Result<String, CollectorError> {
-    run_agent_session_turn_streaming(
-        agent,
-        binary,
-        project_path,
-        session_id,
-        prompt,
-        TurnOptions::default(),
-        timeout,
-        &AtomicBool::new(false),
-        |_| {},
-    )
-    .map(|outcome| outcome.response)
-}
+/// Sentinel duration disabling the wall-clock turn timeout for long-running turns.
+pub const NO_TURN_TIMEOUT: Duration = Duration::MAX;
 
 /// Resume an Agent session while forwarding safe, user-visible progress.
 /// Conversation text is never logged or persisted by this function. The
@@ -698,7 +679,11 @@ fn wait_for_child_with_cancel(
     timeout: Duration,
     cancelled: Option<&AtomicBool>,
 ) -> Result<std::process::ExitStatus, CollectorError> {
-    let deadline = Instant::now() + timeout;
+    let deadline = if timeout == NO_TURN_TIMEOUT {
+        None
+    } else {
+        Instant::now().checked_add(timeout)
+    };
     loop {
         if let Some(status) = child.try_wait().map_err(|source| CollectorError::Io {
             program: program.to_owned(),
@@ -714,7 +699,7 @@ fn wait_for_child_with_cancel(
                 program: program.to_owned(),
             });
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
             drop(job.take());
             let _ = child.kill();
             let _ = child.wait();

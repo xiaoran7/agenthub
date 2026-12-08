@@ -51,7 +51,6 @@ internal fun SettingsAppearanceGroup(
         if (onOpenAvatar != null) {
             OrcaRow(
                 title = "自定义头像",
-                subtitle = "上传相册照片作为个人头像，仅保存在本机",
                 modifier = Modifier.heightIn(min = 56.dp),
                 leading = {
                     UserAvatarCircle(
@@ -93,24 +92,22 @@ internal fun SettingsAppearanceGroup(
         )
         OrcaRowDivider()
         OrcaSwitchRow(
-            title = "纯黑模式（OLED）",
-            subtitle =
-                if (isDarkEligible) "深色主题下使用 #000000 纯黑底色，层次通透更省电"
-                else "当前为浅色主题，切换至深色或跟随系统时自动生效",
+            title = "OLED 纯黑模式",
+            helpText = "深色主题下使用纯黑底色，画面更通透也更省电。",
+            statusText = if (preferences.pureBlack && !isDarkEligible) "深色时生效" else null,
             checked = preferences.pureBlack,
             onCheckedChange = { enabled -> onUpdatePrefs { it.copy(pureBlack = enabled) } },
         )
         OrcaRowDivider()
         OrcaSwitchRow(
-            title = "亚克力玻璃风格",
-            subtitle = "卡片、对话气泡与输入框呈现通透磨砂与高光描边",
+            title = "亚克力玻璃",
+            helpText = "为卡片、对话气泡与输入框启用通透磨砂与高光描边。",
             checked = preferences.acrylicGlass,
             onCheckedChange = { enabled -> onUpdatePrefs { it.copy(acrylicGlass = enabled) } },
         )
         OrcaRowDivider()
         OrcaSwitchRow(
             title = "光晕效果",
-            subtitle = "开启页面环境微光与控件柔和光晕",
             checked = preferences.glowEnabled,
             onCheckedChange = { enabled -> onUpdatePrefs { it.copy(glowEnabled = enabled) } },
         )
@@ -121,8 +118,7 @@ internal fun SettingsAppearanceGroup(
         )
         OrcaRowDivider()
         OrcaRow(
-            title = "对话背景与动态壁纸",
-            subtitle = "支持静态渐变、动态流光及相册照片 / GIF / 短视频",
+            title = "对话壁纸",
             modifier = Modifier.heightIn(min = 56.dp),
             trailing = {
                 Text(
@@ -139,8 +135,7 @@ internal fun SettingsAppearanceGroup(
         )
         OrcaRowDivider()
         OrcaRow(
-            title = "应用图标背景编辑",
-            subtitle = "自定义桌面图标底色与几何纹理",
+            title = "应用图标",
             modifier = Modifier.heightIn(min = 56.dp),
             leading = {
                 AppIconPreviewTile(
@@ -174,28 +169,25 @@ internal fun SettingsChatDisplayGroup(
     OrcaListGroup {
         OrcaSwitchRow(
             title = "显示工具调用记录",
-            subtitle = "在消息流中展示命令执行与文件读写摘要卡片",
+            helpText = "在对话中展示命令执行与文件读写摘要。",
             checked = preferences.showToolActivity,
             onCheckedChange = { v -> onUpdatePrefs { it.copy(showToolActivity = v) } },
         )
         OrcaRowDivider()
         OrcaSwitchRow(
             title = "代码块自动换行",
-            subtitle = "关闭后可横向滑动查看长代码行",
             checked = preferences.wrapCodeLines,
             onCheckedChange = { v -> onUpdatePrefs { it.copy(wrapCodeLines = v) } },
         )
         OrcaRowDivider()
         OrcaSwitchRow(
-            title = "运行期间保持屏幕常亮",
-            subtitle = "在查看正在运行的任务时防止手机自动熄屏",
+            title = "运行期间保持常亮",
             checked = preferences.keepScreenOnWhileRunning,
             onCheckedChange = { v -> onUpdatePrefs { it.copy(keepScreenOnWhileRunning = v) } },
         )
         OrcaRowDivider()
         OrcaSwitchRow(
             title = "触感反馈",
-            subtitle = "发送消息、审批操作与收到悬浮提醒时给予轻触反馈",
             checked = preferences.hapticsEnabled,
             onCheckedChange = { v -> onUpdatePrefs { it.copy(hapticsEnabled = v) } },
         )

@@ -37,6 +37,7 @@ import java.util.UUID
  */
 class EventWindow(private val capacity: Int = 1_200) {
     private val events = ArrayDeque<RemoteEvent>()
+    private var lastSnapshotIndex: Int = -1
     internal var replayEpoch: String? = null
 
     /** Highest cursor this window has consumed. */
@@ -46,7 +47,9 @@ class EventWindow(private val capacity: Int = 1_200) {
     val size: Int
         get() = events.size
 
-    fun snapshot(): List<RemoteEvent> = events.toList()
+    fun snapshot(): List<RemoteEvent> =
+        if (events.isEmpty()) emptyList()
+        else java.util.Arrays.asList(*events.toTypedArray())
 
     /**
      * Appends a page of frames.
@@ -58,14 +61,22 @@ class EventWindow(private val capacity: Int = 1_200) {
     fun append(batch: List<RemoteEvent>): Boolean {
         if (batch.isEmpty()) return false
         var changed = false
+        var addedSnapshot = false
         for (event in batch) {
             if (event.cursor <= cursor) continue
+            val idx = events.size
             events.addLast(event)
+            if (event.hasNonEmptyHistorySnapshot) {
+                lastSnapshotIndex = idx
+                addedSnapshot = true
+            }
             cursor = event.cursor
             changed = true
         }
         if (!changed) return false
-        trimSuperseded()
+        if (addedSnapshot && lastSnapshotIndex > 64) {
+            trimSuperseded()
+        }
         trim()
         return true
     }
@@ -73,12 +84,28 @@ class EventWindow(private val capacity: Int = 1_200) {
     /** Seeds the window from the resume point, replacing whatever was held. */
     fun reset(initialCursor: Long, batch: List<RemoteEvent>) {
         events.clear()
+        lastSnapshotIndex = -1
         cursor = initialCursor
         append(batch)
     }
 
+    /** Restores a preloaded or previously cached window snapshot without re-fetching from cursor 0. */
+    fun restore(savedCursor: Long, savedReplayEpoch: String?, savedEvents: List<RemoteEvent>) {
+        events.clear()
+        lastSnapshotIndex = -1
+        cursor = 0L
+        if (savedEvents.isNotEmpty()) {
+            append(savedEvents)
+        }
+        if (savedCursor > cursor) {
+            cursor = savedCursor
+        }
+        replayEpoch = savedReplayEpoch
+    }
+
     fun clear() {
         events.clear()
+        lastSnapshotIndex = -1
         cursor = 0L
         replayEpoch = null
     }
@@ -89,44 +116,71 @@ class EventWindow(private val capacity: Int = 1_200) {
      * frames (`ready`, `host_lost`, `models`, `receipt`, approvals/questions).
      */
     private fun trimSuperseded() {
-        if (events.size <= 64) return
-        val snapshot = indexOfLastHistorySnapshot()
-        if (snapshot <= 64) return
-        val latestReplaceableIndex = HashMap<String, Int>(4)
+        val snapshot = lastSnapshotIndex
+        if (events.size <= 64 || snapshot <= 64) return
+        var lastReady = -1
+        var lastHostLost = -1
+        var lastModels = -1
+        var lastReceipt = -1
         for (index in 0 until snapshot) {
-            val type = events[index].payloadType
-            if (type in REPLACEABLE_PAYLOAD_TYPES) {
-                latestReplaceableIndex[type] = index
+            when (events[index].payloadType) {
+                "ready" -> lastReady = index
+                "host_lost" -> lastHostLost = index
+                "models" -> lastModels = index
+                "receipt" -> lastReceipt = index
             }
         }
         val retained = ArrayList<RemoteEvent>(events.size - snapshot + 12)
         for (index in 0 until snapshot) {
             val event = events[index]
             val type = event.payloadType
-            val keepReplaceable = type in REPLACEABLE_PAYLOAD_TYPES && latestReplaceableIndex[type] == index
-            val keepEvent = type == "event" && (event.eventKind in APPROVAL_KINDS || event.eventKind in TURN_RETENTION_KINDS)
+            val keepReplaceable =
+                (type == "ready" && index == lastReady) ||
+                    (type == "host_lost" && index == lastHostLost) ||
+                    (type == "models" && index == lastModels) ||
+                    (type == "receipt" && index == lastReceipt)
+            val keepEvent = type == "event" && (isApprovalKind(event.eventKind) || isTurnRetentionKind(event.eventKind))
             if (keepReplaceable || keepEvent) {
                 retained.add(event)
             }
         }
+        val newSnapshotIndex = retained.size
         for (index in snapshot until events.size) {
             retained.add(events[index])
         }
         if (retained.size < events.size) {
             events.clear()
             events.addAll(retained)
+            lastSnapshotIndex = newSnapshotIndex
         }
     }
 
     private fun trim() {
-        if (events.size <= capacity) return
+        val overflow = events.size - capacity
+        if (overflow <= 0) return
+        // Fast O(1) sliding eviction when overflow is small (e.g. +1 SSE delta):
+        // remove the oldest non-pinned frame near the head without copying the whole deque.
+        if (overflow <= 16) {
+            var remaining = overflow
+            while (remaining > 0) {
+                var evictIdx = -1
+                val scanLimit = minOf(events.size, 32)
+                for (i in 0 until scanLimit) {
+                    if (!pinned(events[i], i == lastSnapshotIndex)) {
+                        evictIdx = i
+                        break
+                    }
+                }
+                if (evictIdx < 0) break
+                events.removeAt(evictIdx)
+                if (lastSnapshotIndex > evictIdx) lastSnapshotIndex--
+                else if (lastSnapshotIndex == evictIdx) lastSnapshotIndex = -1
+                remaining--
+            }
+            if (events.size <= capacity) return
+        }
         val keep = BooleanArray(events.size)
-        val snapshot = indexOfLastHistorySnapshot()
-        // Pinned frames claim their slots first, newest first, and are capped at
-        // the capacity so a pathological stream of requests still cannot grow
-        // the window. The old rule pinned everything from the snapshot onwards,
-        // so once a seeded read put the snapshot first it pinned the whole
-        // window and the cap silently disappeared for the session's lifetime.
+        val snapshot = lastSnapshotIndex
         var pinnedKept = 0
         for (index in events.indices.reversed()) {
             if (!pinned(events[index], index == snapshot)) continue
@@ -134,8 +188,6 @@ class EventWindow(private val capacity: Int = 1_200) {
             keep[index] = true
             pinnedKept++
         }
-        // Whatever is left keeps the newest ordinary frames, so the transcript
-        // tail stays live and the total never exceeds the cap.
         var budget = capacity - pinnedKept
         for (index in events.indices.reversed()) {
             if (budget <= 0) break
@@ -147,37 +199,30 @@ class EventWindow(private val capacity: Int = 1_200) {
         for (flag in keep) if (flag) kept++
         if (kept == events.size) return
         val retained = ArrayList<RemoteEvent>(kept)
-        for (index in events.indices) if (keep[index]) retained.add(events[index])
-        events.clear()
-        events.addAll(retained)
-    }
-
-    /**
-     * True for a frame the screen cannot rebuild without.
-     *
-     * The newest history snapshot is the whole basis of the transcript before
-     * it, and an outstanding approval or question is the only record that the
-     * turn is blocked waiting for this person — either one dropping silently
-     * loses the thing the screen exists to show.
-     */
-    private fun pinned(event: RemoteEvent, isNewestSnapshot: Boolean): Boolean {
-        if (isNewestSnapshot) return true
-        if (event.payload.optStringOrEmpty("type") != "event") return false
-        return event.eventKind in APPROVAL_KINDS
-    }
-
-    private fun indexOfLastHistorySnapshot(): Int {
-        for (index in events.indices.reversed()) {
-            val event = events[index]
-            if (
-                event.eventKind == "history/snapshot" &&
-                event.paramsOf()?.optJSONArray("items")?.length()?.let { it > 0 } == true
-            ) {
-                return index
+        var newSnapIdx = -1
+        for (index in events.indices) {
+            if (keep[index]) {
+                if (index == snapshot) newSnapIdx = retained.size
+                retained.add(events[index])
             }
         }
-        return -1
+        events.clear()
+        events.addAll(retained)
+        lastSnapshotIndex = newSnapIdx
     }
+
+    private fun pinned(event: RemoteEvent, isNewestSnapshot: Boolean): Boolean {
+        if (isNewestSnapshot) return true
+        if (event.payloadType != "event") return false
+        return isApprovalKind(event.eventKind)
+    }
+
+    private fun isApprovalKind(kind: String): Boolean =
+        kind == "approval_requested" || kind == "approval_resolved" ||
+            kind == "question_requested" || kind == "question_resolved"
+
+    private fun isTurnRetentionKind(kind: String): Boolean =
+        kind == "turn/started" || kind == "turn/completed" || kind == "error"
 
     private companion object {
         val APPROVAL_KINDS =

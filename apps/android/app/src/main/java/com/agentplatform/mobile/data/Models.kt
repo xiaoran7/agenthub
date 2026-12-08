@@ -40,13 +40,33 @@ enum class ExecutionState(val wire: String, val label: String) {
 
     companion object {
         fun fromWire(value: String): ExecutionState =
-            entries.firstOrNull { it.wire == value } ?: UNKNOWN
+            when (value) {
+                "idle" -> IDLE
+                "running" -> RUNNING
+                "awaiting_permission" -> AWAITING_PERMISSION
+                "awaiting_input" -> AWAITING_INPUT
+                "releasing_control" -> RELEASING_CONTROL
+                "error" -> ERROR
+                "completed" -> COMPLETED
+                "terminated" -> TERMINATED
+                "unknown" -> UNKNOWN
+                else -> UNKNOWN
+            }
     }
 }
 
-private val codexThreadId = Regex("^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
+private fun isAsciiHex(c: Char): Boolean =
+    (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F')
 
-fun isCodexThreadId(id: String): Boolean = codexThreadId.matches(id)
+fun isCodexThreadId(id: String): Boolean {
+    if (id.length != 36) return false
+    if (id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-') return false
+    for (i in 0 until 36) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) continue
+        if (!isAsciiHex(id[i])) return false
+    }
+    return true
+}
 
 data class RemoteBinding(
     val hubSessionId: String,
@@ -479,6 +499,7 @@ data class HostDevice(
     val universalPreview: Boolean = false,
     val remoteFs: Boolean = false,
     val sessionRelease: Boolean = false,
+    val connectInitialPrompt: Boolean = false,
 ) {
     val hostGeneration: String
         get() = hello?.hostGeneration.orEmpty()
@@ -506,6 +527,7 @@ data class HostDevice(
                 universalPreview = json.optBoolean("universal_preview"),
                 remoteFs = json.optBoolean("remote_fs"),
                 sessionRelease = json.optBoolean("session_release"),
+                connectInitialPrompt = json.optBoolean("connect_initial_prompt"),
             )
         }
     }
@@ -557,147 +579,4 @@ data class Snapshot(
     }
 }
 
-/**
- * One stored Gateway frame.
- *
- * `payload` stays a raw object on purpose: its inner shape is the Provider's
- * own event vocabulary, which the contract deliberately does not narrow. The
- * typed accessors below are what the rest of the app reads.
- */
-data class RemoteEvent(
-    val cursor: Long,
-    val runnerId: String,
-    val payload: JSONObject,
-) {
-    val payloadType: String
-        get() = payload.optStringOrEmpty("type")
-
-    /** The `event` object of a `type: "event"` frame. */
-    val event: JSONObject?
-        get() = if (payloadType == "event") payload.optJSONObject("event") else null
-
-    val eventKind: String
-        get() = event?.optStringOrEmpty("kind").orEmpty()
-
-    val receipt: JSONObject?
-        get() = if (payloadType == "receipt") payload.optJSONObject("receipt") else null
-
-    companion object {
-        fun parse(json: JSONObject): RemoteEvent =
-            RemoteEvent(
-                cursor = json.optLong("cursor", 0),
-                runnerId = json.optStringOrEmpty("runner_id"),
-                payload = json.optJSONObject("payload") ?: JSONObject(),
-            )
-    }
-}
-
-/**
- * A submitted command and the receipt the Host wrote back, if any.
- *
- * Equality is by JSON text, not by object identity: `org.json.JSONObject` does
- * not implement `equals`, so a data class here would report every re-parsed
- * command as changed and make the session screen rebuild its whole transcript
- * on every poll. The fingerprint is computed once, at parse time.
- */
-class RemoteCommandRecord(
-    val command: JSONObject,
-    val receipt: JSONObject?,
-) {
-    private val fingerprint = command.toString() + "\u0000" + (receipt?.toString() ?: "")
-
-    val action: String
-        get() = command.optJSONObject("command")?.optStringOrEmpty("action").orEmpty()
-
-    val hubSessionId: String
-        get() = command.optStringOrEmpty("hub_session_id")
-
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is RemoteCommandRecord && other.fingerprint == fingerprint)
-
-    override fun hashCode(): Int = fingerprint.hashCode()
-
-    override fun toString(): String = "RemoteCommandRecord($action)"
-
-    companion object {
-        fun parse(json: JSONObject): RemoteCommandRecord =
-            RemoteCommandRecord(
-                command = json.optJSONObject("command") ?: JSONObject(),
-                receipt = json.optJSONObject("receipt"),
-            )
-    }
-}
-
-/**
- * `GET /v3/remote/sessions/:runner/:hub`.
- *
- * `resumeTranscript` / `resumeApprovals` point at the newest history snapshot
- * and the newest frame carrying pending approvals. A fresh reader can start
- * just before the earlier checkpoint when both are present.
- */
-data class SessionDetail(
-    val binding: RemoteBinding?,
-    val cursor: Long,
-    val resumeTranscript: Long?,
-    val resumeApprovals: Long?,
-    val commands: List<RemoteCommandRecord>,
-    val provider: String? = null,
-    val replayEpoch: String? = null,
-) {
-    /** Cursor a new reader should start after, or null to read everything. */
-    val resumeAfter: Long?
-        get() {
-            val transcript = resumeTranscript?.takeIf { it > 0 } ?: return null
-            val approvals = resumeApprovals?.takeIf { it > 0 } ?: return null
-            return minOf(transcript, approvals)
-        }
-
-    companion object {
-        fun parse(json: JSONObject): SessionDetail {
-            val binding = json.optJSONObject("binding")
-            val resume = json.optJSONObject("resume")
-            return SessionDetail(
-                binding = binding?.let(RemoteBinding::parse),
-                cursor = json.optLong("cursor", 0),
-                resumeTranscript = resume?.optLongOrNull("transcript"),
-                resumeApprovals = resume?.optLongOrNull("approvals"),
-                commands = json.optJSONArray("commands").objects().map(RemoteCommandRecord::parse),
-                provider = json.optNullableString("provider"),
-                replayEpoch = json.optNullableString("replay_epoch"),
-            )
-        }
-    }
-}
-
-data class CommandReceipt(
-    val status: String,
-    val seq: Long,
-    val clientCmdId: String,
-)
-
-/** `GET /v1/auth/me` plus the login response: only the fields the phone shows. */
-data class AccountView(
-    val userId: String,
-    val email: String,
-    val displayName: String,
-    val workspaceName: String?,
-    val plan: String?,
-) {
-    companion object {
-        fun parse(json: JSONObject): AccountView {
-            val user = json.optJSONObject("user") ?: JSONObject()
-            val workspace = json.optJSONObject("workspace")
-            val subscription = json.optJSONObject("workspace_subscription")
-                ?: json.optJSONObject("subscription")
-            return AccountView(
-                userId = user.optNullableString("user_id").orEmpty(),
-                email = user.optNullableString("email").orEmpty(),
-                displayName = user.optNullableString("display_name") ?: user.optNullableString("email").orEmpty(),
-                workspaceName = workspace?.optNullableString("name"),
-                plan = subscription?.optNullableString("plan"),
-            )
-        }
-    }
-}
-
-// AppConfig lives in AppConfig.kt; JSON helpers live in JsonHelpers.kt
+// RemoteEvent, RemoteCommandRecord, SessionDetail, CommandReceipt, AccountView live in RemoteEventModels.kt

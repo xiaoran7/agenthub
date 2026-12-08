@@ -33,11 +33,16 @@ impl MultiProviderTransport {
                     }
                     if method == "turn/start"
                         && let (Some(tid), Some(turn_id)) = (
-                            req_thread_id,
+                            req_thread_id.as_ref(),
                             resp.pointer("/turn/id").and_then(Value::as_str),
                         )
                     {
-                        self.codex_active_turns.insert(tid, turn_id.to_string());
+                        self.codex_active_turns
+                            .insert(tid.clone(), turn_id.to_string());
+                    } else if method == "thread/unsubscribe"
+                        && let Some(tid) = req_thread_id.as_deref()
+                    {
+                        self.codex_bg_processes.remove(tid);
                     }
                     Ok(resp)
                 }

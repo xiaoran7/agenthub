@@ -6,6 +6,7 @@ import type {
 
 export const HELLO_TTL_MS = 30_000;
 export const HELLO_RETRY_MS = 3_000;
+export const HELLO_READY_THROTTLE_MS = 1_500;
 
 export type RunnerHelloStatus = "idle" | "loading" | "ready" | "error";
 
@@ -133,6 +134,11 @@ export class RunnerHelloSyncController {
     string,
     ReturnType<typeof setTimeout>
   >();
+  private readonly invalidateTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+  private readonly pendingInvalidations = new Set<string>();
   private readonly latestTargets = new Map<string, RunnerHelloSyncTarget>();
   private disposed = false;
 
@@ -155,6 +161,8 @@ export class RunnerHelloSyncController {
       if (!activeIds.has(existingId)) {
         this.latestTargets.delete(existingId);
         this.clearRetryTimer(existingId);
+        this.clearInvalidationTimer(existingId);
+        this.pendingInvalidations.delete(existingId);
       }
     }
     for (const target of targets) {
@@ -252,6 +260,56 @@ export class RunnerHelloSyncController {
     this.emit();
   }
 
+  /**
+   * Invalidates cached `/hello` snapshots for runners that just emitted an SSE
+   * `ready` frame, triggering a throttled hot-refresh instead of waiting for
+   * the 30s background TTL.
+   */
+  invalidate(
+    runnerIds: readonly string[],
+    minIntervalMs = HELLO_READY_THROTTLE_MS,
+  ): void {
+    if (this.disposed || runnerIds.length === 0) return;
+    const currentNow = this.now();
+    let changed = false;
+
+    for (const id of runnerIds) {
+      if (!id) continue;
+      if (this.inFlight.has(id)) {
+        this.pendingInvalidations.add(id);
+        continue;
+      }
+      const entry = this.entries[id];
+      const target = this.latestTargets.get(id);
+      if (!target || !target.hasThinHello) {
+        if (entry) {
+          this.entries[id] = { ...entry, fetchedAt: undefined };
+        }
+        continue;
+      }
+      const elapsed =
+        entry?.fetchedAt !== undefined
+          ? currentNow - entry.fetchedAt
+          : Infinity;
+      if (elapsed < minIntervalMs) {
+        this.scheduleInvalidatedFetch(
+          id,
+          Math.max(50, minIntervalMs - elapsed),
+        );
+        continue;
+      }
+      this.clearInvalidationTimer(id);
+      this.clearRetryTimer(id);
+      if (this.startFetch(target)) {
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.emit();
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -263,6 +321,11 @@ export class RunnerHelloSyncController {
       this.clearTimer(timer);
     }
     this.retryTimers.clear();
+    for (const timer of this.invalidateTimers.values()) {
+      this.clearTimer(timer);
+    }
+    this.invalidateTimers.clear();
+    this.pendingInvalidations.clear();
   }
 
   private startFetch(target: RunnerHelloSyncTarget): boolean {
@@ -305,10 +368,14 @@ export class RunnerHelloSyncController {
           hadThinHello: true,
         };
         this.emit();
+        if (this.pendingInvalidations.delete(id)) {
+          this.scheduleInvalidatedFetch(id, HELLO_READY_THROTTLE_MS);
+        }
       } catch (err) {
         if (this.inFlight.get(id) === ac) {
           this.inFlight.delete(id);
         }
+        this.pendingInvalidations.delete(id);
         if (this.disposed || ac.signal.aborted) {
           return;
         }
@@ -357,6 +424,29 @@ export class RunnerHelloSyncController {
       this.sync(Array.from(this.latestTargets.values()));
     }, this.retryMs);
     this.retryTimers.set(runnerId, timer);
+  }
+
+  private scheduleInvalidatedFetch(runnerId: string, delayMs: number): void {
+    if (this.disposed || this.invalidateTimers.has(runnerId)) return;
+    const timer = this.scheduleTimer(() => {
+      this.invalidateTimers.delete(runnerId);
+      if (this.disposed || this.inFlight.has(runnerId)) return;
+      const target = this.latestTargets.get(runnerId);
+      if (!target || !target.hasThinHello) return;
+      this.clearRetryTimer(runnerId);
+      if (this.startFetch(target)) {
+        this.emit();
+      }
+    }, delayMs);
+    this.invalidateTimers.set(runnerId, timer);
+  }
+
+  private clearInvalidationTimer(runnerId: string): void {
+    const existing = this.invalidateTimers.get(runnerId);
+    if (existing !== undefined) {
+      this.clearTimer(existing);
+      this.invalidateTimers.delete(runnerId);
+    }
   }
 
   private clearRetryTimer(runnerId: string): void {

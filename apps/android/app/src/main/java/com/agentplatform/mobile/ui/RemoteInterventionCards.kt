@@ -140,16 +140,21 @@ internal fun ApprovalCard(
     enabled: Boolean,
     onApprove: () -> Unit,
     onDecline: () -> Unit,
+    onDeclineWithFeedback: ((String) -> Unit)? = null,
+    onCollapse: (() -> Unit)? = null,
+    modifier: Modifier = Modifier.widthIn(min = 280.dp, max = 440.dp),
 ) {
     var expanded by remember(approval.approvalId) { mutableStateOf(false) }
+    var feedbackMode by remember(approval.approvalId) { mutableStateOf(false) }
+    var feedbackText by remember(approval.approvalId) { mutableStateOf("") }
     val highRisk = approval.riskLevel == "high"
     val bodyScroll = rememberScrollState()
     Surface(
-        modifier = Modifier.widthIn(min = 280.dp, max = 440.dp),
+        modifier = modifier,
         shape = RoundedCornerShape(OrcaRadius.card),
         color = OrcaColors.bgPanel,
-        border = BorderStroke(1.dp, OrcaColors.accentAmber.copy(alpha = 0.6f)),
-        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, OrcaColors.accentAmber.copy(alpha = 0.55f)),
+        shadowElevation = 3.dp,
     ) {
         Column(
             modifier = Modifier.padding(OrcaSpace.md),
@@ -170,17 +175,24 @@ internal fun ApprovalCard(
                         style = MaterialTheme.typography.titleSmall,
                         color = OrcaColors.accentAmber,
                     )
+                    StatusPill(
+                        label = if (highRisk) "高风险" else approval.toolName ?: "工具",
+                        color = if (highRisk) OrcaColors.accentRed else OrcaColors.accentAmber,
+                    )
                 }
-                StatusPill(
-                    label = if (highRisk) "高风险" else approval.toolName ?: "工具",
-                    color = if (highRisk) OrcaColors.accentRed else OrcaColors.accentAmber,
-                )
+                if (onCollapse != null) {
+                    OrcaCompactBannerAction(
+                        label = "先收起",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = onCollapse,
+                    )
+                }
             }
             Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = if (expanded) 190.dp else 96.dp)
+                        .heightIn(max = if (expanded) 170.dp else 84.dp)
                         .verticalScroll(bodyScroll),
                 verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
             ) {
@@ -208,25 +220,91 @@ internal fun ApprovalCard(
                     ) { DiffPreview(diff) }
                 }
             }
-            if (!approval.diff.isNullOrBlank()) {
-                OrcaTextAction(
-                    label = if (expanded) "收起变更" else "查看变更",
-                    onClick = { expanded = !expanded },
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!approval.diff.isNullOrBlank()) {
+                    OrcaTextAction(
+                        label = if (expanded) "收起变更" else "查看变更",
+                        onClick = { expanded = !expanded },
+                    )
+                } else {
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(1.dp))
+                }
+                if (onDeclineWithFeedback != null && approval.canDecline && !feedbackMode) {
+                    OrcaCompactBannerAction(
+                        label = "拒绝并提意见",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        enabled = enabled,
+                        onClick = { feedbackMode = true },
+                    )
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
-                OrcaSecondaryButton(
-                    label = "拒绝",
-                    modifier = Modifier.weight(1f),
-                    enabled = enabled && approval.canDecline,
-                    onClick = onDecline,
+            if (feedbackMode && onDeclineWithFeedback != null) {
+                OutlinedTextField(
+                    value = feedbackText,
+                    onValueChange = { feedbackText = it },
+                    enabled = enabled,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            text = "说明拒绝原因或改用其他做法…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                    shape = RoundedCornerShape(OrcaRadius.input),
+                    colors =
+                        OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedBorderColor = OrcaColors.accentAmber,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                        ),
                 )
-                OrcaPrimaryButton(
-                    label = "批准",
-                    modifier = Modifier.weight(1f),
-                    enabled = enabled && approval.canApprove,
-                    onClick = onApprove,
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
+                    OrcaSecondaryButton(
+                        label = "取消",
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled,
+                        onClick = {
+                            feedbackMode = false
+                            feedbackText = ""
+                        },
+                    )
+                    OrcaPrimaryButton(
+                        label = "拒绝并发送",
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled && feedbackText.isNotBlank(),
+                        onClick = {
+                            val words = feedbackText.trim()
+                            if (words.isNotEmpty()) {
+                                feedbackMode = false
+                                feedbackText = ""
+                                onDeclineWithFeedback(words)
+                            }
+                        },
+                    )
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
+                    OrcaSecondaryButton(
+                        label = "拒绝",
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled && approval.canDecline,
+                        onClick = onDecline,
+                    )
+                    OrcaPrimaryButton(
+                        label = "批准",
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled && approval.canApprove,
+                        onClick = onApprove,
+                    )
+                }
             }
         }
     }
@@ -348,6 +426,8 @@ internal fun QuestionCard(
     enabled: Boolean,
     submitting: Boolean = false,
     onAnswer: (Any) -> Unit,
+    onCollapse: (() -> Unit)? = null,
+    modifier: Modifier = Modifier.widthIn(min = 280.dp, max = 440.dp),
 ) {
     var picked by remember(question.questionId) { mutableStateOf(setOf<String>()) }
     var customAnswer by remember(question.questionId) { mutableStateOf("") }
@@ -360,36 +440,59 @@ internal fun QuestionCard(
     val scroll = rememberScrollState()
 
     Surface(
-        modifier = Modifier.widthIn(min = 280.dp, max = 440.dp),
+        modifier = modifier,
         shape = RoundedCornerShape(OrcaRadius.card),
-        color = OrcaColors.accentBlue.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, OrcaColors.accentBlue.copy(alpha = 0.55f)),
+        color = OrcaColors.bgPanel,
+        border = BorderStroke(1.dp, OrcaColors.accentBlue.copy(alpha = 0.50f)),
+        shadowElevation = 3.dp,
     ) {
         Column(
             modifier =
                 Modifier
                     .padding(OrcaSpace.md)
-                    .heightIn(max = 310.dp)
+                    .heightIn(max = 380.dp)
                     .verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
             ) {
-                OrcaStatusDot(OrcaColors.accentBlue, 6.dp)
-                Text(
-                    text = question.header ?: "Agent 提问",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = OrcaColors.accentBlue,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (question.multiSelect) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
+                ) {
+                    OrcaStatusDot(OrcaColors.accentBlue, 6.dp)
                     Text(
-                        text = "可多选",
-                        style = OrcaType.mono,
+                        text = question.header ?: "Agent 提问",
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = OrcaColors.accentBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (question.multiSelect) {
+                        Text(
+                            text = "可多选",
+                            style = OrcaType.mono,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (question.options.size > 3) {
+                        Text(
+                            text = "共 ${question.options.size} 项",
+                            style = OrcaType.mono,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (onCollapse != null) {
+                    OrcaCompactBannerAction(
+                        label = "先收起",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = onCollapse,
                     )
                 }
             }
@@ -551,14 +654,99 @@ internal fun RemoteInterventionRail(
     enabled: Boolean,
     submittingQuestionIds: Set<String>,
     onResolveApproval: (PendingApproval, Boolean) -> Unit,
+    onDeclineWithFeedback: ((PendingApproval, String) -> Unit)? = null,
     onAnswerQuestion: (PendingQuestion, Any) -> Unit,
 ) {
     if (approvals.isEmpty() && questions.isEmpty()) return
     val uniqueApprovals = remember(approvals) { approvals.distinctBy { it.approvalId } }
     val uniqueQuestions = remember(questions) { questions.distinctBy { it.questionId } }
+    val itemKey =
+        remember(uniqueApprovals, uniqueQuestions) {
+            uniqueApprovals.joinToString(",") { it.approvalId } + "|" +
+                uniqueQuestions.joinToString(",") { it.questionId }
+        }
+    var collapsed by remember(itemKey) { mutableStateOf(false) }
+    val total = uniqueApprovals.size + uniqueQuestions.size
+
+    if (collapsed) {
+        val accent = if (uniqueApprovals.isNotEmpty()) OrcaColors.accentAmber else OrcaColors.accentBlue
+        val summaryLabel =
+            if (uniqueApprovals.isNotEmpty()) {
+                val tool = uniqueApprovals.first().toolName?.takeIf { it.isNotBlank() } ?: "工具"
+                if (total > 1) "待处理 $total 项 · 授权 $tool 等" else "待授权 · $tool"
+            } else {
+                val head = uniqueQuestions.first().header?.takeIf { it.isNotBlank() } ?: "Agent 提问"
+                if (total > 1) "待回答 $total 项 · $head" else "待回答 · $head"
+            }
+        Surface(
+            onClick = { collapsed = false },
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = OrcaSpace.md, vertical = 4.dp),
+            shape = RoundedCornerShape(OrcaRadius.pill),
+            color = accent.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OrcaStatusDot(accent, 6.dp)
+                    Text(
+                        text = summaryLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "展开处理",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                )
+            }
+        }
+        return
+    }
+
+    if (total == 1) {
+        val cardMod = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.md, vertical = OrcaSpace.xs)
+        if (uniqueApprovals.size == 1) {
+            val approval = uniqueApprovals.first()
+            ApprovalCard(
+                approval = approval,
+                enabled = enabled,
+                onApprove = { onResolveApproval(approval, true) },
+                onDecline = { onResolveApproval(approval, false) },
+                onDeclineWithFeedback = onDeclineWithFeedback?.let { cb -> { words -> cb(approval, words) } },
+                onCollapse = { collapsed = true },
+                modifier = cardMod,
+            )
+        } else {
+            val question = uniqueQuestions.first()
+            QuestionCard(
+                question = question,
+                enabled = enabled,
+                submitting = question.questionId in submittingQuestionIds,
+                onAnswer = { answer -> onAnswerQuestion(question, answer) },
+                onCollapse = { collapsed = true },
+                modifier = cardMod,
+            )
+        }
+        return
+    }
+
     LazyRow(
         modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xs),
+        contentPadding = PaddingValues(horizontal = OrcaSpace.md, vertical = OrcaSpace.xs),
         horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
     ) {
         items(uniqueApprovals, key = { "approval:${it.approvalId}" }) { approval ->
@@ -567,6 +755,8 @@ internal fun RemoteInterventionRail(
                 enabled = enabled,
                 onApprove = { onResolveApproval(approval, true) },
                 onDecline = { onResolveApproval(approval, false) },
+                onDeclineWithFeedback = onDeclineWithFeedback?.let { cb -> { words -> cb(approval, words) } },
+                onCollapse = { collapsed = true },
             )
         }
         items(uniqueQuestions, key = { "question:${it.questionId}" }) { question ->
@@ -575,6 +765,7 @@ internal fun RemoteInterventionRail(
                 enabled = enabled,
                 submitting = question.questionId in submittingQuestionIds,
                 onAnswer = { answer -> onAnswerQuestion(question, answer) },
+                onCollapse = { collapsed = true },
             )
         }
     }

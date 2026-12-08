@@ -213,29 +213,80 @@ private fun UsageKpiCard(
     }
 }
 
-private enum class TrendMetric(val label: String) {
+internal enum class UsageMetric(val label: String) {
     COST("费用"),
     TOKENS("Tokens"),
     CALLS("调用"),
 }
 
+internal fun usageMetricValue(cost: Double, tokens: Long, calls: Long, metric: UsageMetric): Double =
+    when (metric) {
+        UsageMetric.COST -> cost
+        UsageMetric.TOKENS -> tokens.toDouble()
+        UsageMetric.CALLS -> calls.toDouble()
+    }
+
+internal fun sortUsageRankRows(
+    rows: List<RemoteUsageRankRow>,
+    metric: UsageMetric,
+): List<RemoteUsageRankRow> =
+    rows.sortedWith(
+        when (metric) {
+            UsageMetric.COST ->
+                compareByDescending<RemoteUsageRankRow> { it.cost }
+                    .thenByDescending { it.tokens }
+                    .thenByDescending { it.calls }
+            UsageMetric.TOKENS ->
+                compareByDescending<RemoteUsageRankRow> { it.tokens }
+                    .thenByDescending { it.cost }
+                    .thenByDescending { it.calls }
+            UsageMetric.CALLS ->
+                compareByDescending<RemoteUsageRankRow> { it.calls }
+                    .thenByDescending { it.tokens }
+                    .thenByDescending { it.cost }
+        },
+    )
+
+internal fun sortUsageSessionRows(
+    rows: List<RemoteUsageSessionRow>,
+    metric: UsageMetric,
+): List<RemoteUsageSessionRow> =
+    rows.sortedWith(
+        when (metric) {
+            UsageMetric.COST ->
+                compareByDescending<RemoteUsageSessionRow> { it.cost }
+                    .thenByDescending { it.tokens }
+                    .thenByDescending { it.calls }
+            UsageMetric.TOKENS ->
+                compareByDescending<RemoteUsageSessionRow> { it.tokens }
+                    .thenByDescending { it.cost }
+                    .thenByDescending { it.calls }
+            UsageMetric.CALLS ->
+                compareByDescending<RemoteUsageSessionRow> { it.calls }
+                    .thenByDescending { it.tokens }
+                    .thenByDescending { it.cost }
+        },
+    )
+
+internal fun formatUsageMetricPair(cost: Double, tokens: Long, calls: Long, metric: UsageMetric): String =
+    when (metric) {
+        UsageMetric.COST -> "${formatUsd(cost)} · ${formatCompactTokens(tokens)}"
+        UsageMetric.TOKENS -> "${formatCompactTokens(tokens)} · ${formatUsd(cost)}"
+        UsageMetric.CALLS -> "$calls 次 · ${formatCompactTokens(tokens)}"
+    }
+
 @Composable
 internal fun UsageTrendChartCard(
     digest: RemoteUsageDigest,
+    metric: UsageMetric,
+    onMetricChange: (UsageMetric) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var metric by remember { mutableStateOf(TrendMetric.COST) }
     val barColor = OrcaColors.accentBlue
     val emptyColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
     val values =
         remember(digest.series, metric) {
-            digest.series.map { pt ->
-                when (metric) {
-                    TrendMetric.COST -> pt.cost
-                    TrendMetric.TOKENS -> pt.tokens.toDouble()
-                    TrendMetric.CALLS -> pt.calls.toDouble()
-                }
-            }
+            digest.series.map { pt -> usageMetricValue(pt.cost, pt.tokens, pt.calls, metric) }
         }
     val maxVal = remember(values) { values.maxOrNull()?.coerceAtLeast(1e-6) ?: 1.0 }
     val zone = remember { ZoneId.systemDefault() }
@@ -264,11 +315,11 @@ internal fun UsageTrendChartCard(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs)) {
-                    TrendMetric.entries.forEach { m ->
+                    UsageMetric.entries.forEach { m ->
                         OrcaFilterPill(
                             label = m.label,
                             active = m == metric,
-                            onClick = { metric = m },
+                            onClick = { onMetricChange(m) },
                         )
                     }
                 }
@@ -328,26 +379,16 @@ internal fun UsageRankCard(
     title: String,
     rows: List<RemoteUsageRankRow>,
     totalCost: Double,
+    metric: UsageMetric = UsageMetric.COST,
     modifier: Modifier = Modifier,
 ) {
-    val byCost = totalCost > 0.0
-    val sortedRows =
-        remember(rows, byCost) {
-            rows.sortedWith(
-                if (byCost) {
-                    compareByDescending<RemoteUsageRankRow> { it.cost }
-                        .thenByDescending { it.tokens }
-                        .thenByDescending { it.calls }
-                } else {
-                    compareByDescending<RemoteUsageRankRow> { it.tokens }
-                        .thenByDescending { it.cost }
-                        .thenByDescending { it.calls }
-                },
-            )
-        }
+    val effectiveMetric = if (metric == UsageMetric.COST && totalCost <= 0.0) UsageMetric.TOKENS else metric
+    val sortedRows = remember(rows, effectiveMetric) { sortUsageRankRows(rows, effectiveMetric) }
     val maxMetric =
-        remember(sortedRows, byCost) {
-            sortedRows.maxOfOrNull { if (byCost) it.cost else it.tokens.toDouble() }?.coerceAtLeast(1e-6) ?: 1.0
+        remember(sortedRows, effectiveMetric) {
+            sortedRows
+                .maxOfOrNull { usageMetricValue(it.cost, it.tokens, it.calls, effectiveMetric) }
+                ?.coerceAtLeast(1e-6) ?: 1.0
         }
     OrcaCard(modifier) {
         Column(
@@ -370,10 +411,10 @@ internal fun UsageRankCard(
                 )
             } else {
                 sortedRows.take(8).forEach { row ->
-                    val metric = if (byCost) row.cost else row.tokens.toDouble()
+                    val rowVal = usageMetricValue(row.cost, row.tokens, row.calls, effectiveMetric)
                     val frac =
-                        if (metric <= 0.0) 0f
-                        else (metric / maxMetric).toFloat().coerceIn(0.015f, 1f)
+                        if (rowVal <= 0.0) 0f
+                        else (rowVal / maxMetric).toFloat().coerceIn(0.015f, 1f)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -389,7 +430,7 @@ internal fun UsageRankCard(
                                 modifier = Modifier.weight(1f).padding(end = OrcaSpace.sm),
                             )
                             Text(
-                                text = "${formatUsd(row.cost)} · ${formatCompactTokens(row.tokens)}",
+                                text = formatUsageMetricPair(row.cost, row.tokens, row.calls, effectiveMetric),
                                 style = OrcaType.mono,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -671,10 +712,13 @@ internal fun UsageHeatmapCard(
 @Composable
 internal fun UsageTopSessionsCard(
     sessions: List<RemoteUsageSessionRow>,
+    metric: UsageMetric = UsageMetric.COST,
     modifier: Modifier = Modifier,
 ) {
-    if (sessions.isEmpty()) return
-    OrcaCard(modifier) {
+    if (sessions.isNotEmpty()) {
+        val effectiveMetric = if (metric == UsageMetric.COST && sessions.none { it.cost > 0.0 }) UsageMetric.TOKENS else metric
+        val sortedSessions = remember(sessions, effectiveMetric) { sortUsageSessionRows(sessions, effectiveMetric) }
+        OrcaCard(modifier) {
         Column(modifier = Modifier.padding(OrcaSpace.md)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = OrcaSpace.sm),
@@ -682,9 +726,9 @@ internal fun UsageTopSessionsCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("高消耗会话", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                Text("Top ${sessions.take(10).size}", style = OrcaType.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Top ${sortedSessions.take(10).size}", style = OrcaType.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            sessions.take(10).forEachIndexed { idx, row ->
+            sortedSessions.take(10).forEachIndexed { idx, row ->
                 if (idx > 0) {
                     Spacer(Modifier.height(OrcaSpace.xs))
                     OrcaRowDivider(startInset = 0.dp)
@@ -718,20 +762,33 @@ internal fun UsageTopSessionsCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val primaryVal =
+                        when (effectiveMetric) {
+                            UsageMetric.COST -> formatUsd(row.cost)
+                            UsageMetric.TOKENS -> formatCompactTokens(row.tokens)
+                            UsageMetric.CALLS -> "${row.calls} 次"
+                        }
+                    val secondaryVal =
+                        when (effectiveMetric) {
+                            UsageMetric.COST -> "${formatCompactTokens(row.tokens)} · ${row.calls} 次"
+                            UsageMetric.TOKENS -> "${formatUsd(row.cost)} · ${row.calls} 次"
+                            UsageMetric.CALLS -> "${formatCompactTokens(row.tokens)} · ${formatUsd(row.cost)}"
+                        }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = formatUsd(row.cost),
+                            text = primaryVal,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "${formatCompactTokens(row.tokens)} · ${row.calls} 次",
+                            text = secondaryVal,
                             style = OrcaType.mono,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
+        }
         }
     }
 }

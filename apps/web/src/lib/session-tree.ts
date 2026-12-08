@@ -216,7 +216,10 @@ export type TreeSessionItem =
       kind: "candidate";
       provider: ProviderDescriptor;
       /** Read-only discovery metadata; resumable unless the Host says not. */
-      candidate: { resumable?: boolean };
+      candidate: {
+        resumable?: boolean;
+        executionState?: string | null | undefined;
+      };
     });
 
 export interface WorkspaceGroup {
@@ -282,6 +285,7 @@ export interface TreeInput {
     title?: string | null | undefined;
     provider?: string | undefined;
     resumable?: boolean | undefined;
+    execution_state?: string | null | undefined;
     model?: string | null | undefined;
     input_tokens?: number | null | undefined;
     completion_tokens?: number | null | undefined;
@@ -308,32 +312,32 @@ export function getItemActivityMs(item: TreeSessionItem): number {
       ? item.lastActivityAtMs
       : 0;
 
-  // Active connected sessions get the highest tier (2e14), followed by online
-  // active sessions (1e14), then candidates/offline sessions (0).
+  // Waiting (4e14) and running (3e14) live sessions float to the top, followed
+  // by active connected sessions (2e14), desktop-running candidates (1.5e14),
+  // online active sessions (1e14), and idle candidates/offline sessions (0).
   // Real timestamps (~1.7e12) preserve recency within each tier.
-  if (item.kind === "active" && item.session?.control_connected) {
-    return 2e14 + time;
+  if (item.kind === "active") {
+    if (
+      item.session?.online &&
+      isWaitingOnPerson(item.session.execution_state)
+    ) {
+      return 4e14 + time;
+    }
+    if (item.session?.online && item.session.execution_state === "running") {
+      return 3e14 + time;
+    }
+    if (item.session?.control_connected) {
+      return 2e14 + time;
+    }
+    if (item.session?.online) {
+      return 1e14 + time;
+    }
+    return time;
   }
-  if (item.kind === "active" && item.session?.online) {
-    return 1e14 + time;
+  if (item.candidate.executionState === "running") {
+    return 1.5e14 + time;
   }
   return time;
-}
-
-/**
- * Derives the maximum activity timestamp among all items in a workspace.
- * Avoids array allocations and spread syntax to eliminate call stack overflow risks.
- */
-export function getWorkspaceActivityMs(workspace: {
-  items: TreeSessionItem[];
-}): number {
-  if (workspace.items.length === 0) return 0;
-  let max = 0;
-  for (const item of workspace.items) {
-    const act = getItemActivityMs(item);
-    if (act > max) max = act;
-  }
-  return max;
 }
 
 /**
@@ -419,7 +423,10 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
       lastActivityAtMs:
         candidate.last_activity_at_ms ?? disc?.last_activity_at_ms,
       provider,
-      candidate: { resumable: candidate.resumable ?? true },
+      candidate: {
+        resumable: candidate.resumable ?? true,
+        executionState: candidate.execution_state ?? null,
+      },
     });
   }
 
@@ -588,18 +595,7 @@ export interface AttentionEntry {
   activityMs: number;
 }
 
-/**
- * Group pending approvals by `${runnerId}/${hubSessionId}`.
- *
- * `hello.pending_approvals` is the Host's own snapshot of what it is waiting
- * on, so it stays correct for sessions whose event stream this browser is not
- * attached to — which is every session but the open one. The event-derived
- * `pendingApprovals()` in `lib/remote.ts` answers a narrower question: what
- * the *open* session has asked for, in order, from its event window.
- *
- * Typed structurally rather than against `RemoteRunner` so this file stays
- * free of the transport layer and can be tested on plain objects.
- */
+/** Group `hello.pending_approvals` by `${runnerId}/${hubSessionId}` across runners. */
 export function groupPendingApprovals<
   T extends { approval_id: string; hub_session_id: string },
 >(
@@ -620,28 +616,36 @@ export function groupPendingApprovals<
   return grouped;
 }
 
+/** Group `hello.pending_questions` by `${runnerId}/${hubSessionId}` across runners. */
+export function groupPendingQuestions<
+  T extends { question_id: string; hub_session_id: string },
+>(
+  runners: ReadonlyArray<{
+    runner_id: string;
+    hello: { pending_questions?: T[] } | null;
+  }>,
+): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const runner of runners) {
+    for (const question of runner.hello?.pending_questions ?? []) {
+      const k = `${runner.runner_id}/${question.hub_session_id}`;
+      const bucket = grouped.get(k);
+      if (bucket === undefined) grouped.set(k, [question]);
+      else bucket.push(question);
+    }
+  }
+  return grouped;
+}
+
 /**
- * Sessions a person has to act on, newest activity first.
- *
- * A session qualifies on either signal, and they are not the same signal:
- *
- * - `execution_state` is what the Provider runtime said it is blocked on;
- * - `hello.pending_approvals` is what the Host is holding an open prompt for.
- *
- * They usually agree, but they are published on different clocks, so a session
- * can be in the approval list for a beat before its state flips. Requiring
- * both would make the row appear late; taking either makes it appear when
- * either source knows, which is the behaviour that keeps the strip honest.
- *
- * `control_connected` is required, matching `attentionEntries` on Android
- * (`apps/android/.../ui/SessionTree.kt`). An approval on a session this Host
- * is not controlling cannot be resolved from here, so listing it would offer
- * a button that fails. The two clients must answer this question the same way
- * or the phone and the browser disagree about who is waiting.
+ * Sessions a person has to act on (`execution_state`, `pending_approvals`, or
+ * `pending_questions`), newest activity first (`control_connected` required,
+ * matching Android `SessionTree.kt`).
  */
 export function attentionEntries(
   tree: DeviceGroup[],
   pendingBySessionKey?: ReadonlyMap<string, readonly unknown[]>,
+  pendingQuestionsBySessionKey?: ReadonlyMap<string, readonly unknown[]>,
 ): AttentionEntry[] {
   const entries: AttentionEntry[] = [];
 
@@ -654,12 +658,20 @@ export function attentionEntries(
 
           const pendingApprovals =
             pendingBySessionKey?.get(item.sessionKey)?.length ?? 0;
+          const pendingQuestions =
+            pendingQuestionsBySessionKey?.get(item.sessionKey)?.length ?? 0;
           if (
             !isWaitingOnPerson(item.session.execution_state) &&
-            pendingApprovals === 0
+            pendingApprovals === 0 &&
+            pendingQuestions === 0
           ) {
             continue;
           }
+          const executionState = isWaitingOnPerson(item.session.execution_state)
+            ? item.session.execution_state
+            : pendingApprovals > 0
+              ? "awaiting_permission"
+              : "awaiting_input";
 
           entries.push({
             sessionKey: item.sessionKey,
@@ -671,7 +683,7 @@ export function attentionEntries(
             deviceLabel: device.label,
             agentLabel: agent.label,
             title: item.title,
-            executionState: item.session.execution_state,
+            executionState,
             pendingApprovals,
             activityMs: getItemActivityMs(item),
           });
@@ -682,6 +694,80 @@ export function attentionEntries(
 
   // Most recent first, the same order Android's `attentionEntries` uses. A
   // strip that reorders itself between polls is one people stop trusting.
+  entries.sort((a, b) => b.activityMs - a.activityMs);
+  return entries;
+}
+
+export interface WorkingSessionEntry {
+  key: string;
+  kind: "running" | "desktop_running";
+  runnerId: string;
+  /** Set for bound active sessions (`${runnerId}/${hubSessionId}`). */
+  sessionKey?: string | undefined;
+  providerSessionId: string;
+  workspaceId: string;
+  deviceLabel: string;
+  agentLabel: string;
+  providerType: ProviderKind;
+  title: string;
+  activityMs: number;
+}
+
+/**
+ * Every session across every online device that is actively running right now
+ * (both managed live turns and unmanaged desktop-running candidates), excluding
+ * sessions already surfaced in `attention`.
+ */
+export function workingSessionEntries(
+  tree: DeviceGroup[],
+  attention?: ReadonlyArray<AttentionEntry>,
+): WorkingSessionEntry[] {
+  const waitingKeys = new Set(
+    attention?.map((entry) => entry.sessionKey) ?? [],
+  );
+  const entries: WorkingSessionEntry[] = [];
+
+  for (const device of tree) {
+    if (!device.online) continue;
+    for (const agent of device.workspaces) {
+      for (const workspace of agent.workspaces) {
+        for (const item of workspace.items) {
+          if (item.kind === "active") {
+            if (!item.session.online) continue;
+            if (item.session.execution_state !== "running") continue;
+            if (waitingKeys.has(item.sessionKey)) continue;
+            entries.push({
+              key: `active:${item.sessionKey}`,
+              kind: "running",
+              runnerId: item.runnerId,
+              sessionKey: item.sessionKey,
+              providerSessionId: item.providerSessionId,
+              workspaceId: item.workspaceId,
+              deviceLabel: device.label,
+              agentLabel: agent.label,
+              providerType: item.provider.type,
+              title: item.title,
+              activityMs: getItemActivityMs(item),
+            });
+          } else if (item.candidate.executionState === "running") {
+            entries.push({
+              key: `candidate:${item.key}`,
+              kind: "desktop_running",
+              runnerId: item.runnerId,
+              providerSessionId: item.providerSessionId,
+              workspaceId: item.workspaceId,
+              deviceLabel: device.label,
+              agentLabel: agent.label,
+              providerType: item.provider.type,
+              title: item.title,
+              activityMs: getItemActivityMs(item),
+            });
+          }
+        }
+      }
+    }
+  }
+
   entries.sort((a, b) => b.activityMs - a.activityMs);
   return entries;
 }

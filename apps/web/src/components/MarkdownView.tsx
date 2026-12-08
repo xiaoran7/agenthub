@@ -6,9 +6,12 @@ import React, {
   useState,
 } from "react";
 import ReactMarkdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { splitMarkdownBlocks } from "../lib/markdown-blocks";
+import { normalizeLatexDelimiters } from "../lib/markdown-math";
 
 interface MarkdownViewProps {
   content: string;
@@ -157,7 +160,13 @@ function ExternalImageGate({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS: NonNullable<
+  React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+> = [remarkGfm, [remarkMath, { singleDollarTextMath: true }]];
+
+const REHYPE_PLUGINS: NonNullable<
+  React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]
+> = [[rehypeKatex, { throwOnError: false, strict: false }]];
 
 /** Renders the caret inline, so the streaming state never reflows the block. */
 function Caret() {
@@ -245,18 +254,79 @@ const MARKDOWN_COMPONENTS: React.ComponentProps<
  * injected into the AST, which keeps the streamed text byte-identical to what
  * the Provider sent.
  */
+/** Strips standalone HTML comment sentinel lines/blocks (e.g. `<!-- GOAL_COMPLETE -->`) outside CommonMark fenced and 4-space indented code blocks. */
+export function stripStandaloneHtmlComments(raw: string): string {
+  if (!raw.includes("<!--")) return raw;
+  const lines = raw.split("\n");
+  const out: string[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  let inCommentBlock = false;
+  for (const line of lines) {
+    const leadingSpaces = line.match(/^ */)?.[0].length ?? 0;
+    const withoutLead = line.slice(leadingSpaces);
+    if (inCommentBlock) {
+      if (/-->$/.test(line.trim())) {
+        inCommentBlock = false;
+      }
+      continue;
+    }
+    if (leadingSpaces <= 3) {
+      const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(withoutLead);
+      if (fenceMatch) {
+        const marker = fenceMatch[1]!;
+        const rest = fenceMatch[2]!;
+        const ch = marker[0] as "`" | "~";
+        if (fenceChar === null) {
+          if (ch === "~" || !rest.includes("`")) {
+            fenceChar = ch;
+            fenceLen = marker.length;
+          }
+          out.push(line);
+          continue;
+        }
+        if (ch === fenceChar && marker.length >= fenceLen && rest.trim() === "") {
+          fenceChar = null;
+          fenceLen = 0;
+          out.push(line);
+          continue;
+        }
+      }
+    }
+    if (fenceChar !== null || leadingSpaces >= 4) {
+      out.push(line);
+      continue;
+    }
+    const trimmed = line.trim();
+    if (/^<!--(?:(?!-->).)*-->$/.test(trimmed)) {
+      continue;
+    }
+    if (trimmed.startsWith("<!--") && !trimmed.includes("-->")) {
+      inCommentBlock = true;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n").trimEnd();
+}
+
 const MemoizedMarkdownBlock = React.memo(function MemoizedMarkdownBlock({
   source,
 }: {
   source: string;
 }) {
+  const normalized = useMemo(
+    () => normalizeLatexDelimiters(stripStandaloneHtmlComments(source)),
+    [source],
+  );
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
       components={MARKDOWN_COMPONENTS}
       urlTransform={safeMarkdownUrlTransform}
     >
-      {source}
+      {normalized}
     </ReactMarkdown>
   );
 });

@@ -17,7 +17,9 @@ pub use std::{
 };
 
 pub mod antigravity;
+pub mod claude;
 pub mod codex;
+pub(crate) mod images;
 
 pub(crate) mod incremental;
 

@@ -10,6 +10,8 @@ pub(crate) enum NetworkEvent {
     /// Gateway rejected an in-flight outbox `seq` with Close(1008) / policy error.
     PolicyRejected(u64, i64, String),
     Offline(u64),
+    /// Local provider/watcher wakeup to drain events without sleeping.
+    ProviderWake,
 }
 pub(crate) enum NetworkSend {
     Data(u64, i64, Value),
@@ -38,6 +40,7 @@ pub(crate) fn network_loop(
     events: SyncSender<NetworkEvent>,
     control_outgoing: Receiver<NetworkSend>,
     outgoing: Receiver<NetworkSend>,
+    net_wake: NetWakeReceiver,
 ) {
     let NetworkLoopContext {
         url,
@@ -118,7 +121,8 @@ pub(crate) fn network_loop(
                         "remote_fs",
                         "session_release",
                         "runner_insights",
-                        "receipt_replay"
+                        "receipt_replay",
+                        "connect_initial_prompt"
                     ],
                 }),
             )?;
@@ -172,8 +176,9 @@ pub(crate) fn network_loop(
             const INBOUND_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(55);
             const MAX_INBOUND_READS_PER_TICK: usize = 32;
             const PRIMARY_REPROBE_INTERVAL: Duration = Duration::from_secs(600);
-            let mut read_timeout = AdaptiveReadTimeout::new(Instant::now());
-            set_timeouts(&mut socket, read_timeout.current())?;
+            const MAX_POLL_WAIT: Duration = Duration::from_millis(200);
+            set_timeouts(&mut socket, Duration::from_secs(15))?;
+            let mut socket_nonblocking = false;
             let connected_at = Instant::now();
             let mut heartbeat = Instant::now();
             let mut last_inbound_at = Instant::now();
@@ -201,66 +206,86 @@ pub(crate) fn network_loop(
                         other => control_batch.push(other),
                     }
                 }
-                let mut had_io = !control_batch.is_empty();
-                for value in control_batch {
-                    match value {
-                        NetworkSend::Ack(e, seq) if e == epoch => {
-                            send(&mut socket, json!({"type":"command_ack","seq":seq}))?;
+                let will_send_data = !deferred_data.is_empty() && in_flight.can_send();
+                let mut queued_writes = 0usize;
+                let mut sent_seqs: Vec<i64> = Vec::new();
+                if !control_batch.is_empty() || will_send_data {
+                    if socket_nonblocking {
+                        set_nonblocking(&mut socket, false)?;
+                        socket_nonblocking = false;
+                    }
+                    for value in control_batch {
+                        match value {
+                            NetworkSend::Ack(e, seq) if e == epoch => {
+                                queue_write(&mut socket, json!({"type":"command_ack","seq":seq}))?;
+                                queued_writes += 1;
+                            }
+                            NetworkSend::Control(e, mut payload) if e == epoch => {
+                                crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
+                                queue_write(&mut socket, payload)?;
+                                queued_writes += 1;
+                            }
+                            NetworkSend::FsResponse(e, payload) if e == epoch => {
+                                queue_write(&mut socket, payload)?;
+                                queued_writes += 1;
+                            }
+                            NetworkSend::InsightsResponse(e, payload) if e == epoch => {
+                                queue_write(&mut socket, payload)?;
+                                queued_writes += 1;
+                            }
+                            NetworkSend::Ack(_, _)
+                            | NetworkSend::Control(_, _)
+                            | NetworkSend::FsResponse(_, _)
+                            | NetworkSend::InsightsResponse(_, _)
+                            | NetworkSend::Data(_, _, _) => {}
                         }
-                        NetworkSend::Control(e, mut payload) if e == epoch => {
-                            crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
-                            send(&mut socket, payload)?;
+                    }
+                    let mut sent_data_frames = 0usize;
+                    let mut sent_data_bytes = 0usize;
+                    while sent_data_frames < MAX_DATA_FRAMES_PER_TICK
+                        && (sent_data_frames == 0 || sent_data_bytes < MAX_DATA_BYTES_PER_TICK)
+                        && in_flight.can_send()
+                    {
+                        let Some(NetworkSend::Data(e, seq, mut payload)) =
+                            deferred_data.pop_front()
+                        else {
+                            break;
+                        };
+                        if e != epoch {
+                            continue;
                         }
-                        NetworkSend::FsResponse(e, payload) if e == epoch => {
-                            send(&mut socket, payload)?;
+                        if !supports_receipt_replay && let Some(payload) = payload.as_object_mut() {
+                            payload.remove("receipt_replay");
                         }
-                        NetworkSend::InsightsResponse(e, payload) if e == epoch => {
-                            send(&mut socket, payload)?;
+                        crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
+                        let wire_bytes = queue_write(
+                            &mut socket,
+                            json!({"type":"data","seq":seq,"payload":payload}),
+                        )?;
+                        in_flight.record_sent(seq, wire_bytes);
+                        sent_data_frames += 1;
+                        sent_data_bytes = sent_data_bytes.saturating_add(wire_bytes);
+                        queued_writes += 1;
+                        sent_seqs.push(seq);
+                    }
+                    if queued_writes > 0 {
+                        flush_socket(&mut socket)?;
+                        for seq in sent_seqs {
+                            events.send(NetworkEvent::Sent(epoch, seq))?;
                         }
-                        NetworkSend::Ack(_, _)
-                        | NetworkSend::Control(_, _)
-                        | NetworkSend::FsResponse(_, _)
-                        | NetworkSend::InsightsResponse(_, _)
-                        | NetworkSend::Data(_, _, _) => {}
                     }
                 }
-                let mut sent_data_frames = 0usize;
-                let mut sent_data_bytes = 0usize;
-                while sent_data_frames < MAX_DATA_FRAMES_PER_TICK
-                    && (sent_data_frames == 0 || sent_data_bytes < MAX_DATA_BYTES_PER_TICK)
-                    && in_flight.can_send()
-                {
-                    let Some(NetworkSend::Data(e, seq, mut payload)) = deferred_data.pop_front()
-                    else {
-                        break;
-                    };
-                    if e != epoch {
-                        continue;
-                    }
-                    had_io = true;
-                    if !supports_receipt_replay && let Some(payload) = payload.as_object_mut() {
-                        payload.remove("receipt_replay");
-                    }
-                    crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
-                    let wire_bytes = send(
-                        &mut socket,
-                        json!({"type":"data","seq":seq,"payload":payload}),
-                    )?;
-                    in_flight.record_sent(seq, wire_bytes);
-                    sent_data_frames += 1;
-                    sent_data_bytes = sent_data_bytes.saturating_add(wire_bytes);
-                    events.send(NetworkEvent::Sent(epoch, seq))?;
+                if !socket_nonblocking {
+                    set_nonblocking(&mut socket, true)?;
+                    socket_nonblocking = true;
                 }
                 let mut should_break = false;
-                for read_idx in 0..MAX_INBOUND_READS_PER_TICK {
-                    // Use the adaptive timeout on the first read, then switch to 1ms
-                    // only to drain already-buffered frames without stalling writes.
-                    if read_idx == 1 {
-                        set_timeouts(&mut socket, Duration::from_millis(1))?;
-                    }
+                let mut needs_pong_flush = false;
+                let mut read_count = 0usize;
+                for _ in 0..MAX_INBOUND_READS_PER_TICK {
                     match socket.read() {
                         Ok(Message::Text(text)) => {
-                            had_io = true;
+                            read_count += 1;
                             last_inbound_at = Instant::now();
                             if let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) {
                                 match frame.get("type").and_then(Value::as_str) {
@@ -307,9 +332,14 @@ pub(crate) fn network_loop(
                                 }
                             }
                         }
-                        Ok(Message::Pong(_)) | Ok(Message::Ping(_)) => {
-                            // tungstenite queues the Pong reply itself for Ping;
-                            // both Ping and Pong prove the transport path is alive.
+                        Ok(Message::Ping(_)) => {
+                            // tungstenite queues the Pong reply in its write buffer.
+                            read_count += 1;
+                            needs_pong_flush = true;
+                            last_inbound_at = Instant::now();
+                        }
+                        Ok(Message::Pong(_)) => {
+                            read_count += 1;
                             last_inbound_at = Instant::now();
                         }
                         Ok(Message::Close(close_frame)) => {
@@ -345,28 +375,28 @@ pub(crate) fn network_loop(
                 if should_break {
                     break;
                 }
-                if read_timeout.current() != Duration::from_millis(1) {
-                    set_timeouts(&mut socket, read_timeout.current())?;
-                }
-                let now = Instant::now();
-                let next_timeout = if had_io {
-                    read_timeout.note_activity(now)
-                } else {
-                    read_timeout.maybe_relax(now)
-                };
-                if let Some(duration) = next_timeout {
-                    set_timeouts(&mut socket, duration)?;
+                if needs_pong_flush {
+                    if socket_nonblocking {
+                        set_nonblocking(&mut socket, false)?;
+                        socket_nonblocking = false;
+                    }
+                    flush_socket(&mut socket)?;
                 }
                 if last_inbound_at.elapsed() > INBOUND_HEARTBEAT_TIMEOUT {
                     eprintln!("{{\"code\":\"remote_heartbeat_timeout\"}}");
                     bail!("remote_heartbeat_timeout");
                 }
                 if heartbeat.elapsed() >= Duration::from_secs(10) {
-                    send(
+                    if socket_nonblocking {
+                        set_nonblocking(&mut socket, false)?;
+                        socket_nonblocking = false;
+                    }
+                    queue_write(
                         &mut socket,
                         json!({"type":"command_ack","seq":command_seq.load(Ordering::Acquire)}),
                     )?;
-                    send(&mut socket, json!({"type":"heartbeat"}))?;
+                    queue_write(&mut socket, json!({"type":"heartbeat"}))?;
+                    flush_socket(&mut socket)?;
                     heartbeat = Instant::now();
                 }
                 if let Some(ref primary_url) = primary_reprobe_url {
@@ -399,6 +429,23 @@ pub(crate) fn network_loop(
                             });
                     }
                 }
+                // Sleep in OS poll/WSAPoll only when both inbound TLS buffer and
+                // outbound queues are fully drained. Any new outbound frame wakes
+                // `net_wake` in ~15-50us instead of waiting on a 4-20ms read timeout.
+                let more_inbound_likely = read_count >= MAX_INBOUND_READS_PER_TICK;
+                let more_outbound_ready = !deferred_data.is_empty() && in_flight.can_send();
+                if !more_inbound_likely && !more_outbound_ready && !net_wake.consume_armed() {
+                    let wait_budget = Duration::from_secs(10)
+                        .saturating_sub(heartbeat.elapsed())
+                        .min(MAX_POLL_WAIT)
+                        .max(Duration::from_millis(1));
+                    if let Some(tcp) = underlying_tcp(&socket) {
+                        net_wake.wait_readable_or_wake(tcp, wait_budget);
+                    }
+                }
+            }
+            if socket_nonblocking {
+                let _ = set_nonblocking(&mut socket, false);
             }
             let _ = socket.close(None);
             if let (Some(reason), Some(poison_seq)) = (policy_error, in_flight.oldest_seq()) {

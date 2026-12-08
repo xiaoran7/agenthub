@@ -28,6 +28,7 @@ fn antigravity_host_creates_and_archives_an_idle_session_with_cli_available() {
             approval_policy: CodexApprovalPolicy::Untrusted,
             agent_type: Some("antigravity".into()),
             permission_mode: Some("acceptEdits".into()),
+            initial_prompt: None,
         },
     });
     assert_eq!(receipt.status, "accepted", "{:?}", receipt.code);
@@ -673,4 +674,144 @@ fn stale_turn_id_interrupt_does_not_cancel_newer_turn_across_providers() {
         )
         .unwrap();
     assert_eq!(resp3["already_completed"], json!(true));
+}
+
+#[test]
+fn atomic_connect_with_initial_prompt_starts_turn_and_rolls_back_on_failure() {
+    #[derive(Default)]
+    struct StubTransport {
+        fail_turn: bool,
+        history_reads: usize,
+        started_turns: usize,
+    }
+    impl NativeTransport for StubTransport {
+        fn request(&mut self, method: &str, params: Value) -> Result<Value, NativeError> {
+            match method {
+                "thread/start" => Ok(json!({
+                    "thread": {
+                        "id": "antigravity_real-123",
+                        "cwd": params["cwd"],
+                        "status": { "type": "idle" }
+                    }
+                })),
+                "thread/read" => {
+                    self.history_reads += 1;
+                    Ok(json!({
+                        "thread": {
+                            "id": params["threadId"],
+                            "cwd": params["cwd"],
+                            "status": { "type": "idle" }
+                        }
+                    }))
+                }
+                "thread/resume" => Ok(json!({
+                    "thread": {
+                        "id": params["threadId"],
+                        "cwd": params["cwd"],
+                        "status": { "type": "idle" }
+                    }
+                })),
+                "turn/start" => {
+                    if self.fail_turn {
+                        return Err(NativeError::rejected("external_session_not_resumable"));
+                    }
+                    self.started_turns += 1;
+                    Ok(json!({
+                        "turn": {
+                            "id": format!("turn-{}", self.started_turns),
+                            "status": { "type": "inProgress" }
+                        }
+                    }))
+                }
+                _ => Ok(json!({})),
+            }
+        }
+        fn respond(&mut self, _: Value, _: Value) -> Result<(), NativeError> {
+            Ok(())
+        }
+        fn drain(&mut self) -> Result<Vec<Value>, NativeError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let ws_id = crate::privacy::workspace_id_for_path(&workspace.path().to_string_lossy());
+
+    // 1. Atomic Create + initial_prompt succeeds in one command and emits userMessage
+    let mut host =
+        NativeSessionHost::new(StubTransport::default(), vec![workspace.path().to_owned()])
+            .unwrap();
+    let generation = host.generation().to_owned();
+    let receipt = host.handle_command(RemoteCommand {
+        client_cmd_id: "cmd-atomic-ok".into(),
+        hub_session_id: "hub-atomic".into(),
+        host_generation: Some(generation.clone()),
+        command: RemoteAction::Connect {
+            mode: ConnectMode::Create,
+            workspace_path: ws_id.clone().into(),
+            provider_session_id: None,
+            model: None,
+            sandbox: CodexSandbox::WorkspaceWrite,
+            approval_policy: CodexApprovalPolicy::OnRequest,
+            agent_type: Some("antigravity".into()),
+            permission_mode: None,
+            initial_prompt: Some(Box::new(InitialPrompt {
+                text: "optimize parser".into(),
+                effort: None,
+                model: None,
+                permission_mode: None,
+                attachments: Vec::new(),
+            })),
+        },
+    });
+    assert_eq!(receipt.status, "accepted", "{:?}", receipt.code);
+    let result = receipt.result.expect("receipt result");
+    assert_eq!(result["turn"]["id"], json!("turn-1"));
+    assert_eq!(result["binding"]["execution_state"], json!("running"));
+    assert_eq!(result["binding"]["current_turn_id"], json!("turn-1"));
+    let polled = host.poll().unwrap();
+    assert!(polled.iter().any(|e| {
+        e.kind == "item/completed"
+            && e.raw["params"]["item"]["type"] == json!("userMessage")
+            && e.raw["params"]["item"]["text"] == json!("optimize parser")
+    }));
+
+    // 2. Atomic Create + failing initial_prompt rolls back empty binding so no orphan leaks
+    let mut fail_host = NativeSessionHost::new(
+        StubTransport {
+            fail_turn: true,
+            ..Default::default()
+        },
+        vec![workspace.path().to_owned()],
+    )
+    .unwrap();
+    let fail_gen = fail_host.generation().to_owned();
+    let fail_receipt = fail_host.handle_command(RemoteCommand {
+        client_cmd_id: "cmd-atomic-fail".into(),
+        hub_session_id: "hub-fail".into(),
+        host_generation: Some(fail_gen),
+        command: RemoteAction::Connect {
+            mode: ConnectMode::Create,
+            workspace_path: ws_id.into(),
+            provider_session_id: None,
+            model: None,
+            sandbox: CodexSandbox::WorkspaceWrite,
+            approval_policy: CodexApprovalPolicy::OnRequest,
+            agent_type: Some("antigravity".into()),
+            permission_mode: None,
+            initial_prompt: Some(Box::new(InitialPrompt {
+                text: "must not be swallowed".into(),
+                effort: None,
+                model: None,
+                permission_mode: None,
+                attachments: Vec::new(),
+            })),
+        },
+    });
+    assert_eq!(fail_receipt.status, "rejected");
+    assert_eq!(
+        fail_receipt.code.as_deref(),
+        Some("external_session_not_resumable")
+    );
+    assert!(fail_host.sessions().is_empty());
 }

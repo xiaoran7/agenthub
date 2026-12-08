@@ -1,5 +1,6 @@
 package com.agentplatform.mobile.ui
 
+import com.agentplatform.mobile.data.ExecutionState
 import com.agentplatform.mobile.data.isCodexThreadId
 import java.time.Instant
 import java.time.LocalDate
@@ -19,8 +20,11 @@ internal data class SessionFeedEntry(
     val status: String
         get() = when {
             !online -> "电脑离线"
+            entry is TreeEntry.Active && entry.executionState == ExecutionState.RUNNING ->
+                if (entry.controlConnected) "正在工作" else "桌面端运行中"
             entry is TreeEntry.Active && !entry.controlConnected -> "待续接"
             entry is TreeEntry.Active -> entry.executionState.label
+            entry is TreeEntry.Candidate && entry.executionState == ExecutionState.RUNNING -> "桌面端运行中"
             entry is TreeEntry.Candidate && isCodexThreadId(entry.providerSessionId) -> "历史可看"
             entry is TreeEntry.Candidate && entry.resumable -> "可接管"
             else -> "仅本地"
@@ -34,29 +38,17 @@ internal data class SessionFeedGroup(
 )
 
 private fun activeFeedTier(row: SessionFeedEntry): Int {
-    val active = row.entry as? TreeEntry.Active ?: return 0
-    if (!row.online || !active.controlConnected) return 0
-    return when {
-        active.executionState.waiting -> 3
-        active.executionState.busy -> 2
-        else -> 1
+    if (!row.online) return 0
+    return when (val entry = row.entry) {
+        is TreeEntry.Active ->
+            when {
+                entry.executionState.waiting && entry.controlConnected -> 3
+                entry.executionState.busy -> 2
+                entry.controlConnected -> 1
+                else -> 0
+            }
+        is TreeEntry.Candidate -> if (entry.executionState == ExecutionState.RUNNING) 2 else 0
     }
-}
-
-private fun effectiveFeedDate(
-    row: SessionFeedEntry,
-    today: LocalDate,
-    zone: ZoneId,
-): LocalDate? {
-    val active = row.entry as? TreeEntry.Active
-    if (active != null && row.online && active.controlConnected) {
-        val rawStamp = active.lastActivityAtMs ?: 0L
-        if (active.executionState.waiting || active.executionState.busy || rawStamp <= 0L) {
-            return today
-        }
-    }
-    return row.entry.lastActivityAtMs?.takeIf { it > 0 }
-        ?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
 }
 
 internal fun buildSessionFeed(
@@ -69,64 +61,136 @@ internal fun buildSessionFeed(
     zone: ZoneId,
 ): List<SessionFeedGroup> {
     val search = query.trim()
-    val entries = buildList {
-        for (device in devices) {
-            if (selectedRunnerId != null && device.runnerId != selectedRunnerId) continue
-            if (onlineOnly && !device.online) continue
-            for (agent in device.agents) {
-                for (workspace in agent.workspaces) {
-                    for (entry in workspace.entries) {
-                        val online = device.online && (entry !is TreeEntry.Active || entry.online)
-                        if (onlineOnly && !online) continue
-                        if (
-                            search.isNotEmpty() &&
-                            !entry.title.contains(search, ignoreCase = true) &&
-                            !workspace.label.contains(search, ignoreCase = true) &&
-                            !entry.agentLabel.contains(search, ignoreCase = true) &&
-                            !device.label.contains(search, ignoreCase = true)
-                        ) continue
-                        add(SessionFeedEntry(entry, workspace.label, online))
-                    }
+    class IndexedFeedRow(
+        val row: SessionFeedEntry,
+        val tier: Int,
+        val stamp: Long,
+        val epochDay: Long,
+    )
+    val todayEpochDay = today.toEpochDay()
+    val yesterdayEpochDay = todayEpochDay - 1L
+    val todayYear = today.year
+    val refInstant = today.atStartOfDay(zone).toInstant()
+    val rules = zone.rules
+    val fixedOffsetMs = rules.getOffset(refInstant).totalSeconds * 1000L
+    val offsetValidFromMs = rules.previousTransition(refInstant)?.instant?.toEpochMilli() ?: Long.MIN_VALUE
+    val offsetValidUntilMs = rules.nextTransition(refInstant)?.instant?.toEpochMilli() ?: Long.MAX_VALUE
+    val needDate = grouping == SessionFeedGrouping.DATE
+
+    val indexed = ArrayList<IndexedFeedRow>(64)
+    for (device in devices) {
+        if (selectedRunnerId != null && device.runnerId != selectedRunnerId) continue
+        if (onlineOnly && !device.online) continue
+        for (agent in device.agents) {
+            for (workspace in agent.workspaces) {
+                for (entry in workspace.entries) {
+                    val online = device.online && (entry !is TreeEntry.Active || entry.online)
+                    if (onlineOnly && !online) continue
+                    if (
+                        search.isNotEmpty() &&
+                        !entry.title.contains(search, ignoreCase = true) &&
+                        !workspace.label.contains(search, ignoreCase = true) &&
+                        !entry.agentLabel.contains(search, ignoreCase = true) &&
+                        !device.label.contains(search, ignoreCase = true)
+                    ) continue
+                    val row = SessionFeedEntry(entry, workspace.label, online)
+                    val tier = activeFeedTier(row)
+                    val stamp = entry.lastActivityAtMs ?: 0L
+                    val day =
+                        if (!needDate) 0L
+                        else {
+                            val active = entry as? TreeEntry.Active
+                            val desktopRunning =
+                                entry is TreeEntry.Candidate &&
+                                    online &&
+                                    entry.executionState == ExecutionState.RUNNING
+                            if (desktopRunning ||
+                                (active != null && online &&
+                                    (active.executionState.busy ||
+                                        (active.controlConnected &&
+                                            (active.executionState.waiting || stamp <= 0L))))
+                            ) {
+                                todayEpochDay
+                            } else if (stamp <= 0L) {
+                                Long.MIN_VALUE
+                            } else if (stamp >= offsetValidFromMs && stamp < offsetValidUntilMs) {
+                                Math.floorDiv(stamp + fixedOffsetMs, 86_400_000L)
+                            } else {
+                                Instant.ofEpochMilli(stamp).atZone(zone).toLocalDate().toEpochDay()
+                            }
+                        }
+                    indexed.add(IndexedFeedRow(row, tier, stamp, day))
                 }
             }
         }
     }
-    val comparator =
-        if (grouping == SessionFeedGrouping.DATE) {
-            compareByDescending<SessionFeedEntry> {
-                effectiveFeedDate(it, today, zone)?.toEpochDay() ?: Long.MIN_VALUE
-            }
-                .thenByDescending { activeFeedTier(it) }
-                .thenByDescending { it.entry.lastActivityAtMs ?: 0L }
-                .thenBy { it.entry.title }
-                .thenBy { it.entry.key }
-        } else {
-            compareByDescending<SessionFeedEntry> { activeFeedTier(it) }
-                .thenByDescending { it.entry.lastActivityAtMs ?: 0L }
-                .thenBy { it.entry.title }
-                .thenBy { it.entry.key }
+
+    if (needDate) {
+        indexed.sortWith { a, b ->
+            var cmp = b.epochDay.compareTo(a.epochDay)
+            if (cmp != 0) return@sortWith cmp
+            cmp = b.tier.compareTo(a.tier)
+            if (cmp != 0) return@sortWith cmp
+            cmp = b.stamp.compareTo(a.stamp)
+            if (cmp != 0) return@sortWith cmp
+            cmp = a.row.entry.title.compareTo(b.row.entry.title)
+            if (cmp != 0) return@sortWith cmp
+            a.row.entry.key.compareTo(b.row.entry.key)
         }
-    val ordered = entries.sortedWith(comparator)
-    return ordered.groupBy { row ->
+    } else {
+        indexed.sortWith { a, b ->
+            var cmp = b.tier.compareTo(a.tier)
+            if (cmp != 0) return@sortWith cmp
+            cmp = b.stamp.compareTo(a.stamp)
+            if (cmp != 0) return@sortWith cmp
+            cmp = a.row.entry.title.compareTo(b.row.entry.title)
+            if (cmp != 0) return@sortWith cmp
+            a.row.entry.key.compareTo(b.row.entry.key)
+        }
+    }
+
+    val groupPrefix = "${grouping.name}:"
+    val buckets = LinkedHashMap<String, Pair<String, ArrayList<SessionFeedEntry>>>(16)
+    val dateLabelCache = if (needDate) HashMap<Long, Pair<String, String>>(16) else null
+    for (item in indexed) {
+        val groupKey: String
+        val label: String
         when (grouping) {
             SessionFeedGrouping.DATE -> {
-                val date = effectiveFeedDate(row, today, zone)
-                val label = when (date) {
-                    null -> "时间未知"
-                    today -> "今天"
-                    today.minusDays(1) -> "昨天"
-                    else -> if (date.year == today.year) {
-                        "${date.monthValue}月${date.dayOfMonth}日"
-                    } else {
-                        "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
+                if (item.epochDay == Long.MIN_VALUE) {
+                    groupKey = "DATE:unknown"
+                    label = "时间未知"
+                } else {
+                    val cached = dateLabelCache!!.getOrPut(item.epochDay) {
+                        val d = LocalDate.ofEpochDay(item.epochDay)
+                        val lbl = when (item.epochDay) {
+                            todayEpochDay -> "今天"
+                            yesterdayEpochDay -> "昨天"
+                            else -> if (d.year == todayYear) {
+                                "${d.monthValue}月${d.dayOfMonth}日"
+                            } else {
+                                "${d.year}年${d.monthValue}月${d.dayOfMonth}日"
+                            }
+                        }
+                        "$groupPrefix$d" to lbl
                     }
+                    groupKey = cached.first
+                    label = cached.second
                 }
-                (date?.toString() ?: "unknown") to label
             }
-            SessionFeedGrouping.WORKSPACE -> row.entry.workspaceId to row.workspaceName.ifBlank { "未指定工作区" }
-            SessionFeedGrouping.STATUS -> row.status to row.status
+            SessionFeedGrouping.WORKSPACE -> {
+                groupKey = "$groupPrefix${item.row.entry.workspaceId}"
+                label = item.row.workspaceName.ifBlank { "未指定工作区" }
+            }
+            SessionFeedGrouping.STATUS -> {
+                val st = item.row.status
+                groupKey = "$groupPrefix$st"
+                label = st
+            }
         }
-    }.map { (group, rows) ->
-        SessionFeedGroup("${grouping.name}:${group.first}", group.second, rows)
+        buckets.getOrPut(groupKey) { label to ArrayList(8) }.second.add(item.row)
     }
+    val out = ArrayList<SessionFeedGroup>(buckets.size)
+    for ((k, v) in buckets) out.add(SessionFeedGroup(key = k, label = v.first, entries = v.second))
+    return out
 }

@@ -77,7 +77,7 @@ jobs:
         run: npm run typecheck
 
       - name: Build Web Bundle
-        run: npm run build --workspace @agent-pulse/web
+        run: npm run build --workspace @xiaoran7/agenthub-remote-core && npm run build --workspace @agent-pulse/web
 
       - name: Validate Web Proxy Config
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

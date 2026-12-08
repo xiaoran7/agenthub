@@ -169,39 +169,6 @@ pub fn is_antigravity_runtime_available(binary: &Path) -> bool {
         || crate::collectors::antigravity::discover_live_antigravity_daemon().is_some()
 }
 
-/// Locates Antigravity Desktop's bundled `agentapi` helper (`~/.gemini/antigravity/bin/agentapi[.bat]`).
-pub fn discover_antigravity_agentapi_binary() -> Option<PathBuf> {
-    if let Some(path) = env::var_os("ANTIGRAVITY_AGENTAPI_BINARY").filter(|v| !v.is_empty()) {
-        let p = PathBuf::from(path);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    #[cfg(windows)]
-    let names = ["agentapi.bat", "agentapi.cmd", "agentapi.exe", "agentapi"];
-    #[cfg(not(windows))]
-    let names = ["agentapi"];
-    if let Ok(Some(ag_home)) = super::discover_antigravity_home() {
-        let bin = ag_home.join("bin");
-        for name in names {
-            let p = bin.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    if let Some(home) = home_dir() {
-        let bin = home.join(".gemini").join("antigravity").join("bin");
-        for name in names {
-            let p = bin.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
 pub fn resolve_node_executable() -> PathBuf {
     if let Some(path) = env::var_os("NODE_BINARY").filter(|v| !v.is_empty()) {
         let candidate = PathBuf::from(path);

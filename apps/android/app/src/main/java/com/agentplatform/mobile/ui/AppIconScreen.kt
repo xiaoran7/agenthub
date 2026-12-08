@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,6 +52,9 @@ import com.agentplatform.mobile.R
 import com.agentplatform.mobile.data.AppIconCategory
 import com.agentplatform.mobile.data.AppIconManager
 import com.agentplatform.mobile.data.AppIconPreset
+import com.agentplatform.mobile.data.AppearanceStore
+import com.agentplatform.mobile.data.findActivity
+import com.agentplatform.mobile.notify.AgentNotifications
 
 private enum class IconPreviewMask(val label: String, val shape: Shape) {
     SQUIRCLE("圆角", RoundedCornerShape(22.dp)),
@@ -74,6 +79,9 @@ internal fun AppIconEditorSheet(
     var selectedId by remember(currentIconId) { mutableStateOf(currentIconId) }
     var mask by remember { mutableStateOf(IconPreviewMask.SQUIRCLE) }
     var applyError by remember { mutableStateOf<String?>(null) }
+    val activeDesktopIconId = remember(context) { AppIconManager.currentActiveId(context) }
+    var pendingDesktopIconId by remember(context) { mutableStateOf(AppearanceStore.loadPendingLauncherIconId(context)) }
+    var restartPromptPresetId by remember { mutableStateOf<String?>(null) }
     val selectedPreset = remember(selectedId) { AppIconManager.presetById(selectedId) }
     val colorPresets = remember { AppIconManager.presets.filter { it.category == AppIconCategory.COLORS } }
     val patternPresets = remember { AppIconManager.presets.filter { it.category == AppIconCategory.PATTERNS } }
@@ -90,17 +98,13 @@ internal fun AppIconEditorSheet(
             verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "应用图标背景编辑",
+                        text = "应用图标",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Text(
-                        text = "自定义桌面图标底色与几何纹理，应用内标志同步生效",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    OrcaHelpTip(text = "应用内图标与主题色立即生效；桌面图标在切回桌面或重启后切换；通知栏图标由系统固定使用默认图标。")
                 }
             }
 
@@ -193,29 +197,128 @@ internal fun AppIconEditorSheet(
                 item { OrcaInlineError(applyError.orEmpty()) }
             }
 
+            val pendingPreset =
+                pendingDesktopIconId
+                    ?.takeIf { AppIconManager.shouldApplyDeferredLauncherIcon(activeDesktopIconId, it) }
+                    ?.let(AppIconManager::presetById)
+            if (pendingPreset != null) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = OrcaColors.accentBlue.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, OrcaColors.accentBlue.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "桌面图标「${pendingPreset.label}」待生效",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "切回桌面时将自动切换，也可以现在重启立即生效。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OrcaSecondaryButton(
+                                label = "立即重启",
+                                fillWidth = false,
+                                onClick = {
+                                    val activity = context.findActivity()
+                                    val ok =
+                                        if (activity != null) {
+                                            AppIconManager.applyIconAndRestart(activity, pendingPreset.id)
+                                        } else {
+                                            AppIconManager.applyPendingIconIfNeeded(context)
+                                        }
+                                    if (!ok) {
+                                        applyError = "当前设备桌面暂不支持动态切换图标，请稍后重试。"
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
-                Text(
-                    text = "切换桌面图标后，部分系统桌面会在几秒内自动刷新图标样式。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
                 val changed = selectedId != currentIconId
                 OrcaPrimaryButton(
                     label = if (changed) "应用「${selectedPreset.label}」图标" else "当前已使用该图标",
                     enabled = changed,
                     onClick = {
-                        val applied = AppIconManager.applyIcon(context = context, presetId = selectedId)
-                        if (applied) {
-                            onApply(selectedId)
-                            onDismiss()
+                        val needsDesktopSwitch =
+                            AppIconManager.shouldApplyDeferredLauncherIcon(activeDesktopIconId, selectedId)
+                        AppearanceStore.saveIconSelectionSync(
+                            context = context,
+                            iconId = selectedId,
+                            pendingLauncherIconId = if (needsDesktopSwitch) selectedId else null,
+                        )
+                        onApply(selectedId)
+                        AgentNotifications.refreshActiveNotifications(context, selectedId)
+                        pendingDesktopIconId = if (needsDesktopSwitch) selectedId else null
+                        if (needsDesktopSwitch) {
+                            restartPromptPresetId = selectedId
                         } else {
-                            applyError = "当前设备桌面暂不支持动态切换图标，请稍后重试。"
+                            onDismiss()
                         }
                     },
                 )
             }
         }
+    }
+
+    val promptId = restartPromptPresetId
+    if (promptId != null) {
+        val promptPreset = AppIconManager.presetById(promptId)
+        AlertDialog(
+            onDismissRequest = {
+                restartPromptPresetId = null
+                onDismiss()
+            },
+            title = { Text("已切换为「${promptPreset.label}」") },
+            text = {
+                Text(
+                    "应用内图标已更新。\n\n" +
+                        "更换桌面图标需要重启应用，你可以切回桌面时自动切换，或现在立即重启。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        restartPromptPresetId = null
+                        onDismiss()
+                    },
+                ) {
+                    Text("切回桌面时生效")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        restartPromptPresetId = null
+                        val activity = context.findActivity()
+                        val ok =
+                            if (activity != null) {
+                                AppIconManager.applyIconAndRestart(activity, promptPreset.id)
+                            } else {
+                                AppIconManager.applyPendingIconIfNeeded(context)
+                            }
+                        if (!ok) {
+                            applyError = "当前设备桌面暂不支持动态切换图标，请稍后重试。"
+                        }
+                    },
+                ) {
+                    Text("立即重启")
+                }
+            },
+        )
     }
 }
 

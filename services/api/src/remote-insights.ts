@@ -17,9 +17,12 @@ import {
   cacheAgeMs,
   createRunnerInsightsCache,
   parseForceParam,
+  PendingInsightsCommandBroker,
   parseUsagePeriodParam,
   queryRunnerInsightsRow,
+  SingleFlightCoalescer,
   upsertRunnerInsightsRow,
+  usageInsightCacheKey,
   USAGE_CACHE_FRESH_TTL_MS,
   USAGE_CACHE_SWR_TTL_MS,
   type RunnerInsightsCache,
@@ -36,6 +39,7 @@ import {
 
 export {
   createRunnerInsightsCache,
+  PendingInsightsCommandBroker,
   queryRunnerInsightsRow,
   upsertRunnerInsightsRow,
   type RunnerInsightsCache,
@@ -57,136 +61,6 @@ export interface InsightsRouteConn {
   supportsRunnerInsights?: boolean;
 }
 
-export interface CachedCapabilitiesRecord {
-  capabilities: RemoteCapabilitiesSnapshot;
-  agents: RemoteAgentStatusItem[];
-}
-
-const INSIGHTS_ACTION_TIMEOUT_MS = 15_000;
-const MAX_PENDING_INSIGHTS_PER_RUNNER = 8;
-
-interface PendingInsightsRequest {
-  owner: string;
-  runner: string;
-  generation: string;
-  action: InsightsCommandAction;
-  resolve: (result: InsightsResultPayload) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-export class PendingInsightsCommandBroker {
-  private readonly pending = new Map<string, PendingInsightsRequest>();
-
-  register(
-    requestId: string,
-    owner: string,
-    runner: string,
-    generation: string,
-    action: InsightsCommandAction,
-    timeoutMs = INSIGHTS_ACTION_TIMEOUT_MS,
-  ): Promise<InsightsResultPayload> {
-    if (this.pending.has(requestId)) {
-      return Promise.reject(new RemoteStoreError("insights_request_conflict"));
-    }
-    let countForRunner = 0;
-    for (const item of this.pending.values()) {
-      if (item.runner === runner) countForRunner += 1;
-    }
-    if (countForRunner >= MAX_PENDING_INSIGHTS_PER_RUNNER) {
-      return Promise.reject(new RemoteStoreError("insights_busy"));
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        reject(new RemoteStoreError("insights_action_timeout"));
-      }, timeoutMs);
-      timer.unref?.();
-      this.pending.set(requestId, {
-        owner,
-        runner,
-        generation,
-        action,
-        resolve,
-        reject,
-        timer,
-      });
-    });
-  }
-
-  resolve(
-    owner: string,
-    runner: string,
-    generation: string,
-    result: InsightsResultPayload,
-  ): boolean {
-    const entry = this.pending.get(result.request_id);
-    if (
-      !entry ||
-      entry.owner !== owner ||
-      entry.runner !== runner ||
-      entry.generation !== generation
-    ) {
-      return false;
-    }
-    this.pending.delete(result.request_id);
-    clearTimeout(entry.timer);
-    if (entry.action !== result.action) {
-      entry.reject(new RemoteStoreError("invalid_insights_result"));
-      return true;
-    }
-    entry.resolve(result);
-    return true;
-  }
-
-  reject(requestId: string, code: string): void {
-    const entry = this.pending.get(requestId);
-    if (!entry) return;
-    this.pending.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.reject(new RemoteStoreError(code));
-  }
-
-  rejectForConnection(
-    owner: string,
-    runner: string,
-    generation: string,
-    requestId: string,
-    code: string,
-  ): boolean {
-    const entry = this.pending.get(requestId);
-    if (
-      !entry ||
-      entry.owner !== owner ||
-      entry.runner !== runner ||
-      entry.generation !== generation
-    ) {
-      return false;
-    }
-    this.pending.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.reject(new RemoteStoreError(code));
-    return true;
-  }
-
-  rejectForRunner(runner: string, code: string): void {
-    for (const [id, entry] of this.pending) {
-      if (entry.runner !== runner) continue;
-      this.pending.delete(id);
-      clearTimeout(entry.timer);
-      entry.reject(new RemoteStoreError(code));
-    }
-  }
-
-  rejectAll(code: string): void {
-    for (const [id, entry] of this.pending) {
-      this.pending.delete(id);
-      clearTimeout(entry.timer);
-      entry.reject(new RemoteStoreError(code));
-    }
-  }
-}
-
 export interface RemoteInsightsRoutesDeps<C extends InsightsRouteConn> {
   app: FastifyInstance;
   devices: GatewayStore;
@@ -196,7 +70,9 @@ export interface RemoteInsightsRoutesDeps<C extends InsightsRouteConn> {
   resolveActor: (
     request: FastifyRequest,
   ) => Promise<{ owner: string; role: "owner" | "admin" | "member" }>;
-  requireDevice: (owner: string, runner: string) => Promise<void>;
+  requireDevice: (owner: string, runner: string) => Promise<unknown>;
+  listDevices?: (owner: string) => Promise<import("./store.js").DeviceView[]>;
+  insightsCache?: RunnerInsightsCache;
   getRunnerDeviceName: (owner: string, runner: string) => string | undefined;
   saveInsightCache: (
     owner: string,
@@ -321,21 +197,78 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
     }
   };
 
-  const loadCachedUsage = (
-    owner: string,
-    runner: string,
+  const decodeUsageRow = (
+    row: StoredRunnerInsightRow | undefined,
     period: UsagePeriod,
-  ): { usage: RemoteUsageDigest; updatedAt: string } | undefined => {
-    const cached = getInsightCache(owner, runner, "usage", period);
-    if (!cached) return undefined;
-    try {
+    summaryOnly: boolean,
+  ):
+    | {
+        usage: RemoteUsageDigest;
+        updatedAt: string;
+        updatedAtMs?: number | undefined;
+      }
+    | undefined => {
+    if (!row) return undefined;
+    if (summaryOnly && row.summary_usage) {
       return {
-        usage: sanitizeRemoteUsageDigest(cached.payload, period),
-        updatedAt: cached.updated_at,
+        usage: row.summary_usage,
+        updatedAt: row.updated_at,
+        updatedAtMs: row.updated_at_ms,
+      };
+    }
+    if (row.sanitized_usage) {
+      return {
+        usage: summaryOnly
+          ? compactUsageDigestForSummary(row.sanitized_usage)
+          : row.sanitized_usage,
+        updatedAt: row.updated_at,
+        updatedAtMs: row.updated_at_ms,
+      };
+    }
+    try {
+      const sanitized = sanitizeRemoteUsageDigest(row.payload, period);
+      return {
+        usage: summaryOnly
+          ? compactUsageDigestForSummary(sanitized)
+          : sanitized,
+        updatedAt: row.updated_at,
+        updatedAtMs: row.updated_at_ms,
       };
     } catch {
       return undefined;
     }
+  };
+
+  const loadCachedUsage = (
+    owner: string,
+    runner: string,
+    period: UsagePeriod,
+    summaryOnly = false,
+  ) => {
+    const fullHit = decodeUsageRow(
+      getInsightCache(owner, runner, "usage", period),
+      period,
+      summaryOnly,
+    );
+    if (!summaryOnly) return fullHit;
+    const summaryHit = decodeUsageRow(
+      getInsightCache(
+        owner,
+        runner,
+        "usage",
+        usageInsightCacheKey(period, true),
+      ),
+      period,
+      true,
+    );
+    if (!fullHit) return summaryHit;
+    if (!summaryHit) return fullHit;
+    const fullTs = fullHit.updatedAtMs ?? Date.parse(fullHit.updatedAt);
+    const sumTs = summaryHit.updatedAtMs ?? Date.parse(summaryHit.updatedAt);
+    return Number.isFinite(sumTs) &&
+      (!Number.isFinite(fullTs) || sumTs > fullTs)
+      ? summaryHit
+      : fullHit;
   };
 
   const loadCachedCapabilities = (
@@ -349,9 +282,11 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
       }
     | undefined => {
     const cached = getInsightCache(owner, runner, "capabilities", "default");
-    if (!cached || !cached.payload || typeof cached.payload !== "object") {
-      return undefined;
+    if (!cached) return undefined;
+    if (cached.sanitized_capabilities) {
+      return { ...cached.sanitized_capabilities, updatedAt: cached.updated_at };
     }
+    if (!cached.payload || typeof cached.payload !== "object") return undefined;
     const obj = cached.payload as Record<string, unknown>;
     try {
       return {
@@ -365,6 +300,7 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
   };
 
   const bgUsageRefreshes = new Set<string>();
+  const usageFlight = new SingleFlightCoalescer<InsightsResultPayload>();
 
   const scheduleBackgroundUsageRefresh = (
     owner: string,
@@ -372,7 +308,8 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
     period: UsagePeriod,
     summaryOnly: boolean,
   ) => {
-    const key = `${owner}:${runner}:${period}`;
+    const cacheKey = usageInsightCacheKey(period, summaryOnly);
+    const key = `${owner}:${runner}:${cacheKey}`;
     if (bgUsageRefreshes.has(key)) return;
     const conn = activeInsightsConn(owner, runner);
     if (!conn) return;
@@ -389,7 +326,7 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
             owner,
             runner,
             "usage",
-            period,
+            cacheKey,
             result.usage,
             now().toISOString(),
           );
@@ -415,9 +352,13 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
     const conn = activeInsightsConn(owner, runner);
     if (conn) {
       if (!force) {
-        const cached = loadCachedUsage(owner, runner, period);
+        const cached = loadCachedUsage(owner, runner, period, summaryOnly);
         if (cached) {
-          const ageMs = cacheAgeMs(cached.updatedAt, now().getTime());
+          const ageMs = cacheAgeMs(
+            cached.updatedAt,
+            now().getTime(),
+            cached.updatedAtMs,
+          );
           if (ageMs !== undefined && ageMs <= USAGE_CACHE_SWR_TTL_MS) {
             if (ageMs > USAGE_CACHE_FRESH_TTL_MS) {
               scheduleBackgroundUsageRefresh(
@@ -427,9 +368,6 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
                 summaryOnly,
               );
             }
-            const usage = summaryOnly
-              ? compactUsageDigestForSummary(cached.usage)
-              : cached.usage;
             return {
               ok: true,
               response: {
@@ -438,25 +376,31 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
                 period,
                 stale: false,
                 cached_at: cached.updatedAt,
-                usage,
+                usage: cached.usage,
               },
             };
           }
         }
       }
       try {
-        const result = await dispatch(signal, conn, "usage", {
-          period,
-          force,
-          summaryOnly,
-        });
+        const flightKey = `${owner}\u0000${runner}\u0000${period}\u0000${force ? 1 : 0}\u0000${summaryOnly ? 1 : 0}`;
+        const result = await usageFlight.run(
+          flightKey,
+          (sharedSignal) =>
+            dispatch(sharedSignal, conn, "usage", {
+              period,
+              force,
+              summaryOnly,
+            }),
+          signal,
+        );
         if (result.ok && result.usage) {
           const updatedAt = now().toISOString();
           saveInsightCache(
             owner,
             runner,
             "usage",
-            period,
+            usageInsightCacheKey(period, summaryOnly),
             result.usage,
             updatedAt,
           );
@@ -475,7 +419,7 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
           };
         }
         const errCode = result.error || "invalid_insights_result";
-        const fallback = loadCachedUsage(owner, runner, period);
+        const fallback = loadCachedUsage(owner, runner, period, summaryOnly);
         if (fallback) {
           return {
             ok: true,
@@ -499,7 +443,7 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
         if (errCode === "client_disconnected" || signal.aborted) {
           return { ok: false, code: "client_disconnected" };
         }
-        const fallback = loadCachedUsage(owner, runner, period);
+        const fallback = loadCachedUsage(owner, runner, period, summaryOnly);
         if (fallback) {
           return {
             ok: true,
@@ -527,7 +471,7 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
     const reason = connectedAsOwner
       ? "runner_upgrade_required"
       : "runner_offline";
-    const fallback = loadCachedUsage(owner, runner, period);
+    const fallback = loadCachedUsage(owner, runner, period, summaryOnly);
     if (fallback) {
       return {
         ok: true,
@@ -703,9 +647,24 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
     }
     const period = parseUsagePeriodParam(request.query?.period);
     const force = parseForceParam(request.query?.force);
-    const activeDevices = (await devices.listDevices(actor.owner)).filter(
+    const listOwnerDevices =
+      deps.listDevices ?? ((o: string) => devices.listDevices(o));
+    const activeDevices = (await listOwnerDevices(actor.owner)).filter(
       (d) => !d.revoked,
     );
+    const runnerKey = activeDevices
+      .map((d) => `${d.device_id}:${isOnline(d.device_id) ? 1 : 0}`)
+      .join(",");
+    const nowMs = now().getTime();
+    if (!force && deps.insightsCache) {
+      const memo = deps.insightsCache.getSummaryMemo(
+        actor.owner,
+        period,
+        runnerKey,
+        nowMs,
+      );
+      if (memo) return memo;
+    }
 
     const { signal, cleanup } = bindDisconnectSignal(request, reply);
     let results: RemoteUsageSummaryRunnerItem[];
@@ -763,6 +722,15 @@ export function registerRemoteInsightsRoutes<C extends InsightsRouteConn>(
         mergeUsageDigests(period, digests),
       ),
     };
+    if (deps.insightsCache && results.every((r) => !r.stale)) {
+      deps.insightsCache.putSummaryMemo(
+        actor.owner,
+        period,
+        runnerKey,
+        response,
+        nowMs + USAGE_CACHE_FRESH_TTL_MS,
+      );
+    }
     return response;
   });
 }

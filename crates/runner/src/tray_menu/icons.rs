@@ -55,9 +55,11 @@ pub(crate) fn blit_icon_rgba(
     tint_rgb: Option<(u8, u8, u8)>,
     clip_radius: Option<f32>,
 ) {
-    let Some(frame) = icon_frame(icon_id) else {
+    let bank = icon_bank();
+    let Some((start, end)) = icon_frame_bounds(icon_id, &bank) else {
         return;
     };
+    let frame = &bank[start..end];
     let rw = rect.width().max(1) as f32;
     let rh = rect.height().max(1) as f32;
     let x0 = rect.left.max(0);

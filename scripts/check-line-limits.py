@@ -14,6 +14,7 @@ SCAN_DIRECTORIES = [
     "crates/runner/src",
     "crates/runner/resources",
     "packages/contracts/src",
+    "packages/remote-core/src",
     "services/api/src",
     "apps/web/src",
     "apps/web/public",

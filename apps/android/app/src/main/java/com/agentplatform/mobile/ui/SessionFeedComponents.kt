@@ -85,15 +85,15 @@ internal fun SessionFeedHeader(
     }
 
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text(
-            text = title,
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
         if (onOpenNavigation != null) {
+            Text(
+                text = title,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             SessionHeaderButton(
                 label = "打开导航",
                 onClick = onOpenNavigation,
@@ -111,8 +111,35 @@ internal fun SessionFeedHeader(
                     }
                 }
             }
+        } else {
+            Text(
+                text = title,
+                modifier =
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 4.dp, end = 96.dp)
+                        .semantics { heading() },
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Box(Modifier.align(Alignment.CenterEnd)) {
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            SessionHeaderButton(
+                label = if (searchOpen) "关闭搜索" else "搜索会话",
+                onClick = onToggleSearch,
+            ) {
+                SessionSearchIcon(
+                    tint = if (searchOpen) MaterialTheme.colorScheme.primary else ink,
+                    size = 16.dp,
+                )
+            }
+            Box {
             SessionHeaderButton(label = "会话筛选与选项", onClick = { menuOpen = true }) {
                 if (refreshing) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp)
@@ -199,6 +226,7 @@ internal fun SessionFeedHeader(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -333,16 +361,31 @@ internal fun SessionFeedRow(
         is TreeEntry.Active -> true
         is TreeEntry.Candidate -> row.online
     }
+    val isLiveWorking =
+        row.online &&
+            !resuming &&
+            ((entry is TreeEntry.Active && entry.executionState == ExecutionState.RUNNING) ||
+                (entry is TreeEntry.Candidate && entry.executionState == ExecutionState.RUNNING))
+    val isWaiting =
+        row.online &&
+            !resuming &&
+            entry is TreeEntry.Active &&
+            entry.controlConnected &&
+            entry.executionState.waiting
     val status =
         when {
             resuming -> "打开中…"
-            entry is TreeEntry.Candidate && row.online && !entry.resumable && !isCodexThreadId(entry.providerSessionId) ->
-                "只读"
+            entry is TreeEntry.Candidate &&
+                row.online &&
+                entry.executionState != ExecutionState.RUNNING &&
+                !entry.resumable &&
+                !isCodexThreadId(entry.providerSessionId) -> "只读"
             else -> row.status
         }
     val statusColor = when {
         resuming -> colors.primary
         !row.online -> colors.onSurfaceVariant
+        isLiveWorking -> colors.primary
         entry is TreeEntry.Active && !entry.controlConnected -> colors.onSurfaceVariant
         entry is TreeEntry.Active -> stateColorOf(entry.executionState)
         else -> colors.onSurfaceVariant
@@ -378,7 +421,24 @@ internal fun SessionFeedRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OrcaStatusDot(statusColor, 5.dp)
-                Text(status, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (isLiveWorking) {
+                    TextShimmerLabel(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        baseColor = colors.primary.copy(alpha = 0.72f),
+                        highlightColor = colors.onSurface,
+                    )
+                } else {
+                    Text(
+                        text = status,
+                        style =
+                            if (isWaiting) MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+                            else MaterialTheme.typography.bodySmall,
+                        color = if (isWaiting) OrcaColors.accentAmber else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (location.isNotBlank()) {
                     Text(
                         text = "· $location",

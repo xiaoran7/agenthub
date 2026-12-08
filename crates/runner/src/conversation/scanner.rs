@@ -48,10 +48,12 @@ pub(crate) fn deduplicate_consecutive_user_messages(messages: Vec<Value>) -> Vec
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
+        let has_images = item
+            .get("images")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
 
-        if is_user && !content.is_empty() {
-            // If the immediately preceding message is also a user message with identical content,
-            // overwrite/replace it with this later attempt (or skip duplicates).
+        if is_user && (!content.is_empty() || has_images) {
             if let Some(prev) = deduped.last_mut() {
                 let prev_is_user = prev.get("role").and_then(Value::as_str) == Some("user");
                 let prev_content = prev
@@ -59,8 +61,8 @@ pub(crate) fn deduplicate_consecutive_user_messages(messages: Vec<Value>) -> Vec
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim();
-                if prev_is_user && prev_content == content {
-                    // Replace previous duplicate with the updated one
+                let same_images = prev.get("images") == item.get("images");
+                if prev_is_user && prev_content == content && same_images {
                     *prev = item;
                     continue;
                 }
@@ -222,6 +224,10 @@ pub(crate) fn collect_transcript_files(
             continue;
         }
         if path.is_dir() {
+            let dir_name = entry.file_name();
+            if dir_name == "subagents" || dir_name == "workflows" {
+                continue;
+            }
             collect_transcript_files(&path, session_id, depth + 1, results);
         }
     }

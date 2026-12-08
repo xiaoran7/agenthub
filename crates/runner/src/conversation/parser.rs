@@ -203,18 +203,18 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
                 "completed",
             )];
         }
-        if text.contains("<task-notification>") {
-            let summary =
-                xml_tag(text, "summary").unwrap_or_else(|| "后台任务状态已更新".to_owned());
-            let status = xml_tag(text, "status").unwrap_or_default();
-            return vec![conversation_item(
-                "system",
-                "status",
-                "后台任务",
-                &summary,
-                status_label(&status),
-            )];
-        }
+    }
+    if let Some(notif_text) = super::claude::claude_task_notification_text(value)
+        && let Some((_, status, summary)) =
+            super::claude::extract_claude_task_notification(&notif_text)
+    {
+        return vec![conversation_item(
+            "system",
+            "status",
+            "后台任务",
+            &summary,
+            status,
+        )];
     }
 
     let role = normalized_role(value);
@@ -240,7 +240,23 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
 
     if let Some(blocks) = content.and_then(Value::as_array) {
         let mut text_parts = Vec::new();
+        let mut current_images = Vec::new();
         let mut pending_tools: HashMap<String, usize> = HashMap::new();
+        let flush_text = |parts: &mut Vec<String>, imgs: &mut Vec<Value>, out: &mut Vec<Value>| {
+            if let Some(r) = role
+                && (!parts.is_empty() || !imgs.is_empty())
+            {
+                let text = clean_message_text(&parts.join("\n"));
+                if !text.is_empty() || !imgs.is_empty() {
+                    let mut item = conversation_item(r, "message", "", &text, "completed");
+                    if !imgs.is_empty() {
+                        item["images"] = Value::Array(std::mem::take(imgs));
+                    }
+                    out.push(item);
+                }
+            }
+            parts.clear();
+        };
         for block in blocks {
             let block_type = block
                 .get("type")
@@ -248,6 +264,7 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
                 .unwrap_or_default();
             match block_type {
                 "thinking" | "thought" | "reasoning" => {
+                    flush_text(&mut text_parts, &mut current_images, &mut items);
                     let text = extract_local_text(block);
                     if !text.trim().is_empty() {
                         items.push(conversation_item(
@@ -265,7 +282,15 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
                         text_parts.push(text);
                     }
                 }
+                "image" | "input_image" | "image_url" | "localImage" | "local_image" => {
+                    if current_images.len() < super::images::MAX_IMAGES_PER_MESSAGE
+                        && let Some(img) = super::images::extract_single_content_block_image(block)
+                    {
+                        current_images.push(img);
+                    }
+                }
                 "tool_use" | "tool_call" | "function_call" | "custom_tool_call" => {
+                    flush_text(&mut text_parts, &mut current_images, &mut items);
                     let name = block
                         .get("name")
                         .or_else(|| block.get("tool_name"))
@@ -274,72 +299,38 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
                     let input = block.get("input").or_else(|| block.get("arguments"));
                     let label = tool_call_label(name, input);
                     let details = input.map(compact_json).unwrap_or_default();
-                    // Transcripts are historical records: a persisted tool call is
-                    // done unless its result below reports an error.
+                    let is_bg = input
+                        .and_then(|v| v.get("run_in_background"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let index = items.len();
-                    items.push(conversation_item(
+                    let mut tool_item = conversation_item(
                         "assistant",
                         "tool",
                         &label,
                         &details,
-                        "completed",
-                    ));
+                        if is_bg { "running" } else { "completed" },
+                    );
+                    if is_bg {
+                        tool_item["background"] = Value::Bool(true);
+                    }
+                    items.push(tool_item);
                     if let Some(id) = block.get("id").and_then(Value::as_str) {
                         pending_tools.insert(id.to_owned(), index);
                     }
                 }
                 "tool_result" | "function_call_output" | "custom_tool_call_output" => {
-                    let details = block
-                        .get("content")
-                        .or_else(|| block.get("output"))
-                        .map(extract_local_text)
-                        .unwrap_or_default();
-                    let failed = block
-                        .get("is_error")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let matched = block
-                        .get("tool_use_id")
-                        .and_then(Value::as_str)
-                        .and_then(|id| pending_tools.get(id).copied());
-                    if let Some(index) = matched {
-                        if !details.trim().is_empty() {
-                            let merged = clamp_conversation_content(
-                                &format!(
-                                    "{}\n\n〔结果〕\n{}",
-                                    items[index]["content"].as_str().unwrap_or_default(),
-                                    details.trim()
-                                ),
-                                3_500,
-                            );
-                            items[index]["content"] = Value::String(merged.clone());
-                            items[index]["text"] = Value::String(merged);
-                        }
-                        if failed {
-                            items[index]["status"] = Value::String("failed".to_owned());
-                        }
-                    } else if !details.trim().is_empty() {
-                        items.push(conversation_item(
-                            "system",
-                            "tool",
-                            "工具结果",
-                            &details,
-                            if failed { "failed" } else { "completed" },
-                        ));
-                    }
+                    flush_text(&mut text_parts, &mut current_images, &mut items);
+                    super::claude::apply_inline_block_tool_result(
+                        block,
+                        &pending_tools,
+                        &mut items,
+                    );
                 }
                 _ => {}
             }
         }
-        if let Some(role) = role {
-            let text = clean_message_text(&text_parts.join("\n"));
-            if !text.is_empty() {
-                items.insert(
-                    0,
-                    conversation_item(role, "message", "", &text, "completed"),
-                );
-            }
-        }
+        flush_text(&mut text_parts, &mut current_images, &mut items);
     }
 
     let tool_type = matches!(
@@ -471,7 +462,7 @@ pub(crate) fn normalized_role(value: &Value) -> Option<&'static str> {
     }
 }
 
-fn clamp_conversation_content(content: &str, max_len: usize) -> String {
+pub(crate) fn clamp_conversation_content(content: &str, max_len: usize) -> String {
     let trimmed = content.trim();
     if trimmed.chars().count() > max_len {
         let head: String = trimmed.chars().take(max_len / 2).collect();
@@ -509,7 +500,9 @@ pub(crate) fn conversation_item(
 /// Summarizes a tool call as `Name: key argument` so collapsed rows stay
 /// scannable without expanding the payload.
 pub(crate) fn tool_call_label(name: &str, input: Option<&Value>) -> String {
-    const KEY_FIELDS: [&str; 22] = [
+    const KEY_FIELDS: [&str; 24] = [
+        "toolSummary",
+        "focus",
         "command",
         "CommandLine",
         "cmd",
@@ -549,6 +542,27 @@ pub(crate) fn tool_call_label(name: &str, input: Option<&Value>) -> String {
                     .map(|value| {
                         if super::codex::is_opaque_encrypted_or_secret_payload(value) {
                             super::codex::REDACTED_COLLAB_PLACEHOLDER.to_owned()
+                        } else if matches!(
+                            *field,
+                            "file_path"
+                                | "Path"
+                                | "TargetFile"
+                                | "AbsolutePath"
+                                | "path"
+                                | "SearchDirectory"
+                                | "notebook_path"
+                        ) && crate::privacy::is_absolute_filesystem_path(value)
+                        {
+                            // Keep only the non-sensitive filename for absolute paths so downstream
+                            // path redaction renders `read_file: Motion.kt` instead of `[local_path_redacted]`,
+                            // while preserving clean relative paths like `src/main.rs`.
+                            let trimmed = value.trim_matches('"').trim_end_matches(['/', '\\']);
+                            trimmed
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(trimmed)
+                                .to_owned()
                         } else {
                             value.to_owned()
                         }
@@ -767,8 +781,15 @@ pub(crate) fn extract_local_text(value: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n");
     }
-    ["text", "content", "output_text", "input_text", "message"]
-        .into_iter()
-        .find_map(|field| value.get(field).map(extract_local_text))
-        .unwrap_or_default()
+    [
+        "text",
+        "thinking",
+        "content",
+        "output_text",
+        "input_text",
+        "message",
+    ]
+    .into_iter()
+    .find_map(|field| value.get(field).map(extract_local_text))
+    .unwrap_or_default()
 }

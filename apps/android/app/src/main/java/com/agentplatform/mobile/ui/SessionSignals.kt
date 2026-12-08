@@ -1,6 +1,7 @@
 package com.agentplatform.mobile.ui
 
 import com.agentplatform.mobile.data.DiscoveryCandidate
+import com.agentplatform.mobile.data.ParsedRemotePayload
 import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.PendingQuestion
 import com.agentplatform.mobile.data.RemoteEvent
@@ -14,7 +15,8 @@ import org.json.JSONObject
 // Session side-signals
 //
 // Extracts turn failure, context window usage, pending approvals, and pending
-// questions from the session event stream.
+// questions from the session event stream with zero-DOM parsed fast paths
+// and trim-resilient O(log N + Δ) incremental folding.
 // =========================================================================
 
 private fun extractErrorMessage(container: JSONObject?): String? {
@@ -27,21 +29,13 @@ private fun extractErrorMessage(container: JSONObject?): String? {
     }
 }
 
-private fun applyFailureOnTurnCompleted(
+private fun applyFailureOnTurnCompletedValues(
     current: TurnFailure?,
-    event: JSONObject,
-    params: JSONObject?,
+    completedTurnId: String?,
+    turnStatus: String?,
+    execState: String,
+    turnErrMsg: String?,
 ): TurnFailure? {
-    val turnObj = params?.optJSONObject("turn")
-    val completedTurnId =
-        turnObj?.optNullableString("id")
-            ?: params?.optNullableString("turnId")
-    val turnStatus =
-        turnObj?.optNullableString("status")
-            ?: params?.optNullableString("status")
-    val execState = event.optJSONObject("binding")?.optNullableString("execution_state").orEmpty()
-    val turnErrMsg = extractErrorMessage(turnObj) ?: extractErrorMessage(params)
-
     if (turnErrMsg != null) {
         return TurnFailure(turnId = completedTurnId ?: current?.turnId, message = turnErrMsg, retrying = false)
     }
@@ -53,9 +47,6 @@ private fun applyFailureOnTurnCompleted(
                 retrying = false,
             )
     }
-    // Preserve a final (non-retrying) `error` event emitted immediately before
-    // `turn/completed` of the same turn so `TurnFailureCard` does not vanish
-    // at turn end; it clears on the next `turn/started`.
     if (
         current != null &&
         !current.retrying &&
@@ -64,6 +55,19 @@ private fun applyFailureOnTurnCompleted(
         return current
     }
     return null
+}
+
+private fun applyFailureOnTurnCompleted(
+    current: TurnFailure?,
+    event: JSONObject,
+    params: JSONObject?,
+): TurnFailure? {
+    val turnObj = params?.optJSONObject("turn")
+    val completedTurnId = turnObj?.optNullableString("id") ?: params?.optNullableString("turnId")
+    val turnStatus = turnObj?.optNullableString("status") ?: params?.optNullableString("status")
+    val execState = event.optJSONObject("binding")?.optNullableString("execution_state").orEmpty()
+    val turnErrMsg = extractErrorMessage(turnObj) ?: extractErrorMessage(params)
+    return applyFailureOnTurnCompletedValues(current, completedTurnId, turnStatus, execState, turnErrMsg)
 }
 
 private fun positiveLong(obj: JSONObject?, vararg keys: String): Long? {
@@ -135,152 +139,20 @@ private fun fallbackCandidateUsage(candidate: DiscoveryCandidate?): ContextUsage
     return ContextUsage(used = used, window = fallbackWindow.takeIf { it > 0 })
 }
 
-fun latestTurnFailure(events: List<RemoteEvent>, hubSessionId: String): TurnFailure? {
-    var failure: TurnFailure? = null
-    for (envelope in events) {
-        val event = envelope.event ?: continue
-        val bindingHub = event.optJSONObject("binding")?.optNullableString("hub_session_id")
-        if (bindingHub != null && bindingHub != hubSessionId) continue
-        when (event.optStringOrEmpty("kind")) {
-            "turn/started" -> failure = null
-            "turn/completed" ->
-                failure = applyFailureOnTurnCompleted(failure, event, envelope.paramsOf())
-            "error" -> {
-                val params = envelope.paramsOf() ?: continue
-                val message = extractErrorMessage(params) ?: continue
-                failure =
-                    TurnFailure(
-                        turnId = params.optNullableString("turnId"),
-                        message = message,
-                        retrying = params.optBoolean("willRetry", false),
-                    )
-            }
-        }
-    }
-    return failure
-}
+fun latestTurnFailure(events: List<RemoteEvent>, hubSessionId: String): TurnFailure? =
+    SessionSignalFold(hubSessionId).update(events, null).turnFailure
 
 fun latestContextUsage(
     events: List<RemoteEvent>,
     hubSessionId: String,
     candidate: DiscoveryCandidate? = null,
-): ContextUsage? {
-    var usage: ContextUsage? = null
-    for (envelope in events) {
-        val event = envelope.event ?: continue
-        val bindingHub = event.optJSONObject("binding")?.optNullableString("hub_session_id")
-        if (bindingHub != null && bindingHub != hubSessionId) continue
-        if (event.optStringOrEmpty("kind") != "thread/tokenUsage/updated") continue
-        parseReportedTokenUsage(envelope.paramsOf(), candidate)?.let { parsed ->
-            usage = parsed
-        }
-    }
-    return usage ?: fallbackCandidateUsage(candidate)
-}
+): ContextUsage? = SessionSignalFold(hubSessionId).update(events, candidate).usage
 
-fun pendingApprovals(events: List<RemoteEvent>, hubSessionId: String): List<PendingApproval> {
-    val pending = LinkedHashMap<String, PendingApproval>()
-    for (envelope in events) {
-        val payload = envelope.payload
-        when (payload.optStringOrEmpty("type")) {
-            "ready" -> {
-                val reported = payload.optJSONArray("pending_approvals")
-                if (reported != null) {
-                    pending.clear()
-                    reported
-                        .objects()
-                        .map(PendingApproval::parse)
-                        .filter { it.hubSessionId == hubSessionId }
-                        .forEach { pending[it.approvalId] = it }
-                }
-            }
-            "host_lost" -> pending.clear()
-            "receipt" -> {
-                val receipt = payload.optJSONObject("receipt") ?: continue
-                if (receipt.optStringOrEmpty("status") == "accepted") {
-                    val res = receipt.optJSONObject("result")
-                    if (res?.optBoolean("response_sent", false) == true) {
-                        res.optNullableString("approval_id")?.let(pending::remove)
-                    }
-                }
-            }
-            "event" -> {
-                val event = payload.optJSONObject("event") ?: continue
-                when (event.optStringOrEmpty("kind")) {
-                    "approval_requested" ->
-                        event.optJSONObject("approval")
-                            ?.let(PendingApproval::parse)
-                            ?.takeIf { it.hubSessionId == hubSessionId }
-                            ?.let { pending[it.approvalId] = it }
-                    "approval_resolved" ->
-                        event.optStringOrEmpty("approval_id")
-                            .takeIf { it.isNotEmpty() }
-                            ?.let(pending::remove)
-                    "turn/completed" ->
-                        if (
-                            event.optJSONObject("binding")
-                                ?.optStringOrEmpty("hub_session_id") == hubSessionId
-                        ) {
-                            pending.clear()
-                        }
-                }
-            }
-        }
-    }
-    return pending.values.toList()
-}
+fun pendingApprovals(events: List<RemoteEvent>, hubSessionId: String): List<PendingApproval> =
+    SessionSignalFold(hubSessionId).update(events, null).approvals
 
-fun pendingQuestions(events: List<RemoteEvent>, hubSessionId: String): List<PendingQuestion> {
-    val pending = LinkedHashMap<String, PendingQuestion>()
-    for (envelope in events) {
-        val payload = envelope.payload
-        when (payload.optStringOrEmpty("type")) {
-            "ready" -> {
-                val reported = payload.optJSONArray("pending_questions")
-                if (reported != null) {
-                    pending.clear()
-                    reported
-                        .objects()
-                        .map(PendingQuestion::parse)
-                        .filter { it.hubSessionId == hubSessionId }
-                        .forEach { pending[it.questionId] = it }
-                }
-            }
-            "host_lost" -> pending.clear()
-            "receipt" -> {
-                val receipt = payload.optJSONObject("receipt") ?: continue
-                if (receipt.optStringOrEmpty("status") == "accepted") {
-                    val res = receipt.optJSONObject("result")
-                    if (res?.optBoolean("response_sent", false) == true) {
-                        res.optNullableString("question_id")?.let(pending::remove)
-                    }
-                }
-            }
-            "event" -> {
-                val event = payload.optJSONObject("event") ?: continue
-                when (event.optStringOrEmpty("kind")) {
-                    "question_requested" ->
-                        event.optJSONObject("question")
-                            ?.let(PendingQuestion::parse)
-                            ?.takeIf { it.hubSessionId == hubSessionId }
-                            ?.let { pending[it.questionId] = it }
-                    "question_resolved" ->
-                        event.optStringOrEmpty("question_id")
-                            .takeIf { it.isNotEmpty() }
-                            ?.let(pending::remove)
-                    "turn/completed" ->
-                        if (
-                            event.optJSONObject("binding")
-                                ?.optStringOrEmpty("hub_session_id") == hubSessionId
-                        ) {
-                            pending.clear()
-                        }
-                }
-            }
-        }
-    }
-    return pending.values.toList()
-}
+fun pendingQuestions(events: List<RemoteEvent>, hubSessionId: String): List<PendingQuestion> =
+    SessionSignalFold(hubSessionId).update(events, null).questions
 
 data class SessionSignals(
     val approvals: List<PendingApproval>,
@@ -301,123 +173,379 @@ internal class SessionSignalFold(private val hubSessionId: String) {
     private var failure: TurnFailure? = null
     private var usage: ContextUsage? = null
     private var previous = emptyList<RemoteEvent>()
+    private var lastTailRef: RemoteEvent? = null
+    private var lastProcessedCursor: Long = 0L
+    private var lastCandidate: DiscoveryCandidate? = null
+    private var cachedSignals: SessionSignals? = null
 
     @Synchronized
     fun update(events: List<RemoteEvent>, candidate: DiscoveryCandidate? = null): SessionSignals {
-        val start =
-            if (previous.size <= events.size && previous.indices.all { previous[it] === events[it] }) {
-                previous.size
-            } else {
-                approvals.clear()
-                questions.clear()
-                failure = null
-                usage = null
-                0
+        val start = findIncrementalStart(events)
+        var dirty = false
+        if (start < 0) {
+            approvals.clear()
+            questions.clear()
+            failure = null
+            usage = null
+            dirty = true
+            for (index in events.indices) {
+                if (applyEvent(events[index])) dirty = true
             }
-        for (index in start until events.size) applyEvent(events[index])
+        } else {
+            for (index in start until events.size) {
+                if (applyEvent(events[index])) dirty = true
+            }
+        }
         previous = events
+        lastTailRef = events.lastOrNull()
+        lastProcessedCursor = events.lastOrNull()?.cursor ?: 0L
+        val existing = cachedSignals
+        if (!dirty && existing != null && candidate == lastCandidate) {
+            return existing
+        }
+        lastCandidate = candidate
         val measured = usage
         val context =
             measured?.let {
                 val inferred = candidate?.inferredContextWindow?.takeIf { window -> window > 0 }
                 if (it.window == null && inferred != null) it.copy(window = inferred) else it
             } ?: fallbackCandidateUsage(candidate)
-        return SessionSignals(approvals.values.toList(), questions.values.toList(), failure, context)
+        val result = SessionSignals(
+            approvals = if (approvals.isEmpty()) emptyList() else approvals.values.toList(),
+            questions = if (questions.isEmpty()) emptyList() else questions.values.toList(),
+            turnFailure = failure,
+            usage = context,
+        )
+        cachedSignals = result
+        return result
     }
 
-    private fun applyEvent(envelope: RemoteEvent) {
-        val payload = envelope.payload
-        when (payload.optStringOrEmpty("type")) {
+    private fun findIncrementalStart(events: List<RemoteEvent>): Int {
+        if (previous.isEmpty()) return if (events.isEmpty()) 0 else -1
+        if (events.isEmpty()) return -1
+        if (events === previous) return events.size
+        val tail = lastTailRef ?: return -1
+        val prevSize = previous.size
+        if (events.size >= prevSize && events[prevSize - 1] === tail && events[0] === previous[0]) {
+            return prevSize
+        }
+        if (lastProcessedCursor <= 0L) return -1
+        if (events[events.lastIndex].cursor < lastProcessedCursor) return -1
+        var lo = 0
+        var hi = events.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (events[mid].cursor <= lastProcessedCursor) lo = mid + 1 else hi = mid
+        }
+        if (lo <= 0 || events[lo - 1] !== tail) return -1
+        val dropped = prevSize - lo
+        if (dropped <= 0 || dropped >= prevSize) return -1
+        if (events[0] === previous[dropped]) {
+            for (i in 0 until dropped) {
+                if (isSignalRelevant(previous[i])) return -1
+            }
+            return lo
+        }
+        // EventWindow pins newest snapshot / approvals near index 0 and evicts right after them.
+        if (events[0] === previous[0] && lo >= 2 && events[lo - 2] === previous[prevSize - 2]) {
+            var p = 1
+            while (p < lo && events[p] === previous[p]) p++
+            if (p < lo && p + dropped < prevSize && events[p] === previous[p + dropped]) {
+                for (i in p until p + dropped) {
+                    if (isSignalRelevant(previous[i])) return -1
+                }
+                return lo
+            }
+        }
+        return -1
+    }
+
+    private fun isSignalRelevant(envelope: RemoteEvent): Boolean {
+        val parsed = envelope.parsed
+        if (parsed != null) {
+            return when (parsed) {
+                is ParsedRemotePayload.Delta,
+                is ParsedRemotePayload.ItemLifecycle,
+                is ParsedRemotePayload.HistorySnapshot,
+                is ParsedRemotePayload.PlanUpdated,
+                is ParsedRemotePayload.OtherEvent,
+                is ParsedRemotePayload.OtherPayload,
+                -> false
+                else -> true
+            }
+        }
+        return when (envelope.payloadType) {
+            "ready", "host_lost", "receipt" -> true
+            "event" -> when (envelope.eventKind) {
+                "approval_requested",
+                "approval_resolved",
+                "question_requested",
+                "question_resolved",
+                "turn/started",
+                "turn/completed",
+                "error",
+                "thread/tokenUsage/updated",
+                -> true
+                else -> false
+            }
+            else -> false
+        }
+    }
+
+    private fun applyEvent(envelope: RemoteEvent): Boolean {
+        val parsed = envelope.parsed
+        if (parsed != null) return applyParsed(parsed)
+        return applyLegacyJson(envelope)
+    }
+
+    private fun applyParsed(parsed: ParsedRemotePayload): Boolean {
+        when (parsed) {
+            is ParsedRemotePayload.Delta,
+            is ParsedRemotePayload.ItemLifecycle,
+            is ParsedRemotePayload.HistorySnapshot,
+            is ParsedRemotePayload.PlanUpdated,
+            is ParsedRemotePayload.OtherEvent,
+            is ParsedRemotePayload.OtherPayload,
+            -> return false
+            is ParsedRemotePayload.Ready -> {
+                var changed = false
+                val repAppr = parsed.approvals
+                if (repAppr != null) {
+                    if (approvals.isNotEmpty() || repAppr.isNotEmpty()) {
+                        approvals.clear()
+                        for (a in repAppr) {
+                            if (a.hubSessionId == hubSessionId) approvals[a.approvalId] = a
+                        }
+                        changed = true
+                    }
+                }
+                val repQ = parsed.questions
+                if (repQ != null) {
+                    if (questions.isNotEmpty() || repQ.isNotEmpty()) {
+                        questions.clear()
+                        for (q in repQ) {
+                            if (q.hubSessionId == hubSessionId) questions[q.questionId] = q
+                        }
+                        changed = true
+                    }
+                }
+                return changed
+            }
+            is ParsedRemotePayload.HostLost -> {
+                val changed = approvals.isNotEmpty() || questions.isNotEmpty()
+                approvals.clear()
+                questions.clear()
+                return changed
+            }
+            is ParsedRemotePayload.Receipt -> {
+                if (parsed.status == "accepted" && parsed.responseSent) {
+                    var changed = false
+                    parsed.approvalId?.let { if (approvals.remove(it) != null) changed = true }
+                    parsed.questionId?.let { if (questions.remove(it) != null) changed = true }
+                    return changed
+                }
+                return false
+            }
+            is ParsedRemotePayload.ApprovalRequested -> {
+                val a = parsed.approval ?: return false
+                if (a.hubSessionId != hubSessionId) return false
+                approvals[a.approvalId] = a
+                return true
+            }
+            is ParsedRemotePayload.ApprovalResolved -> {
+                if (parsed.approvalId.isEmpty()) return false
+                return approvals.remove(parsed.approvalId) != null
+            }
+            is ParsedRemotePayload.QuestionRequested -> {
+                val q = parsed.question ?: return false
+                if (q.hubSessionId != hubSessionId) return false
+                questions[q.questionId] = q
+                return true
+            }
+            is ParsedRemotePayload.QuestionResolved -> {
+                if (parsed.questionId.isEmpty()) return false
+                return questions.remove(parsed.questionId) != null
+            }
+            is ParsedRemotePayload.TurnStarted -> {
+                val bHub = parsed.bindingHubSessionId
+                if (bHub == null || bHub == hubSessionId) {
+                    val had = failure != null
+                    failure = null
+                    return had
+                }
+                return false
+            }
+            is ParsedRemotePayload.TurnCompleted -> {
+                var changed = false
+                val bHub = parsed.bindingHubSessionId
+                if (bHub == hubSessionId && (approvals.isNotEmpty() || questions.isNotEmpty())) {
+                    approvals.clear()
+                    questions.clear()
+                    changed = true
+                }
+                if (bHub == null || bHub == hubSessionId) {
+                    val next = applyFailureOnTurnCompletedValues(failure, parsed.turnId, parsed.turnStatus, parsed.execState, parsed.errorMessage)
+                    if (next != failure) {
+                        failure = next
+                        changed = true
+                    }
+                }
+                return changed
+            }
+            is ParsedRemotePayload.ErrorEvent -> {
+                val bHub = parsed.bindingHubSessionId
+                if (bHub == null || bHub == hubSessionId) {
+                    val msg = parsed.message ?: return false
+                    failure = TurnFailure(turnId = parsed.turnId, message = msg, retrying = parsed.retrying)
+                    return true
+                }
+                return false
+            }
+            is ParsedRemotePayload.TokenUsage -> {
+                val bHub = parsed.bindingHubSessionId
+                if (bHub == null || bHub == hubSessionId) {
+                    usage = ContextUsage(used = parsed.used, window = parsed.window)
+                    return true
+                }
+                return false
+            }
+        }
+    }
+
+    private fun applyLegacyJson(envelope: RemoteEvent): Boolean {
+        val type = envelope.payloadType
+        when (type) {
             "ready" -> {
+                val payload = envelope.payload
+                var changed = false
                 val reportedApprovals = payload.optJSONArray("pending_approvals")
                 if (reportedApprovals != null) {
-                    approvals.clear()
-                    reportedApprovals
-                        .objects()
-                        .map(PendingApproval::parse)
-                        .filter { it.hubSessionId == hubSessionId }
-                        .forEach { approvals[it.approvalId] = it }
+                    if (approvals.isNotEmpty() || reportedApprovals.length() > 0) {
+                        approvals.clear()
+                        for (i in 0 until reportedApprovals.length()) {
+                            val obj = reportedApprovals.optJSONObject(i) ?: continue
+                            val a = PendingApproval.parse(obj)
+                            if (a.hubSessionId == hubSessionId) approvals[a.approvalId] = a
+                        }
+                        changed = true
+                    }
                 }
                 val reportedQuestions = payload.optJSONArray("pending_questions")
                 if (reportedQuestions != null) {
-                    questions.clear()
-                    reportedQuestions
-                        .objects()
-                        .map(PendingQuestion::parse)
-                        .filter { it.hubSessionId == hubSessionId }
-                        .forEach { questions[it.questionId] = it }
+                    if (questions.isNotEmpty() || reportedQuestions.length() > 0) {
+                        questions.clear()
+                        for (i in 0 until reportedQuestions.length()) {
+                            val obj = reportedQuestions.optJSONObject(i) ?: continue
+                            val q = PendingQuestion.parse(obj)
+                            if (q.hubSessionId == hubSessionId) questions[q.questionId] = q
+                        }
+                        changed = true
+                    }
                 }
+                return changed
             }
             "host_lost" -> {
+                val changed = approvals.isNotEmpty() || questions.isNotEmpty()
                 approvals.clear()
                 questions.clear()
+                return changed
             }
             "receipt" -> {
-                val receipt = payload.optJSONObject("receipt") ?: return
+                val receipt = envelope.receipt ?: return false
                 if (receipt.optStringOrEmpty("status") == "accepted") {
                     val res = receipt.optJSONObject("result")
                     if (res?.optBoolean("response_sent", false) == true) {
-                        res.optNullableString("approval_id")?.let(approvals::remove)
-                        res.optNullableString("question_id")?.let(questions::remove)
+                        var changed = false
+                        res.optNullableString("approval_id")?.let { if (approvals.remove(it) != null) changed = true }
+                        res.optNullableString("question_id")?.let { if (questions.remove(it) != null) changed = true }
+                        return changed
                     }
                 }
+                return false
             }
             "event" -> {
-                val event = payload.optJSONObject("event") ?: return
+                val kind = envelope.eventKind
+                when (kind) {
+                    "approval_requested",
+                    "approval_resolved",
+                    "question_requested",
+                    "question_resolved",
+                    "turn/started",
+                    "turn/completed",
+                    "error",
+                    "thread/tokenUsage/updated",
+                    -> Unit
+                    else -> return false
+                }
+                val event = envelope.event ?: return false
                 val bindingObj = event.optJSONObject("binding")
                 val bindingHubExact = bindingObj?.optStringOrEmpty("hub_session_id")
                 val bindingHubNullable = bindingObj?.optNullableString("hub_session_id")
                 val matchesHubOrGlobal = bindingHubNullable == null || bindingHubNullable == hubSessionId
 
-                when (event.optStringOrEmpty("kind")) {
-                    "approval_requested" ->
-                        event.optJSONObject("approval")
-                            ?.let(PendingApproval::parse)
-                            ?.takeIf { it.hubSessionId == hubSessionId }
-                            ?.let { approvals[it.approvalId] = it }
-                    "approval_resolved" ->
-                        event.optStringOrEmpty("approval_id")
-                            .takeIf { it.isNotEmpty() }
-                            ?.let(approvals::remove)
-                    "question_requested" ->
-                        event.optJSONObject("question")
-                            ?.let(PendingQuestion::parse)
-                            ?.takeIf { it.hubSessionId == hubSessionId }
-                            ?.let { questions[it.questionId] = it }
-                    "question_resolved" ->
-                        event.optStringOrEmpty("question_id")
-                            .takeIf { it.isNotEmpty() }
-                            ?.let(questions::remove)
-                    "turn/started" ->
-                        if (matchesHubOrGlobal) failure = null
-                    "turn/completed" -> {
-                        if (bindingHubExact == hubSessionId) {
-                            approvals.clear()
-                            questions.clear()
-                        }
+                when (kind) {
+                    "approval_requested" -> {
+                        val a = event.optJSONObject("approval")?.let(PendingApproval::parse) ?: return false
+                        if (a.hubSessionId != hubSessionId) return false
+                        approvals[a.approvalId] = a
+                        return true
+                    }
+                    "approval_resolved" -> {
+                        val id = event.optStringOrEmpty("approval_id")
+                        return id.isNotEmpty() && approvals.remove(id) != null
+                    }
+                    "question_requested" -> {
+                        val q = event.optJSONObject("question")?.let(PendingQuestion::parse) ?: return false
+                        if (q.hubSessionId != hubSessionId) return false
+                        questions[q.questionId] = q
+                        return true
+                    }
+                    "question_resolved" -> {
+                        val id = event.optStringOrEmpty("question_id")
+                        return id.isNotEmpty() && questions.remove(id) != null
+                    }
+                    "turn/started" -> {
                         if (matchesHubOrGlobal) {
-                            failure = applyFailureOnTurnCompleted(failure, event, envelope.paramsOf())
+                            val had = failure != null
+                            failure = null
+                            return had
                         }
                     }
-                    "error" ->
-                        if (matchesHubOrGlobal) {
-                            val params = envelope.paramsOf() ?: return
-                            val message = extractErrorMessage(params) ?: return
-                            failure =
-                                TurnFailure(
-                                    turnId = params.optNullableString("turnId"),
-                                    message = message,
-                                    retrying = params.optBoolean("willRetry", false),
-                                )
+                    "turn/completed" -> {
+                        var changed = false
+                        if (bindingHubExact == hubSessionId && (approvals.isNotEmpty() || questions.isNotEmpty())) {
+                            approvals.clear()
+                            questions.clear()
+                            changed = true
                         }
-                    "thread/tokenUsage/updated" ->
                         if (matchesHubOrGlobal) {
-                            parseReportedTokenUsage(envelope.paramsOf(), null)?.let { parsed ->
-                                usage = parsed
+                            val next = applyFailureOnTurnCompleted(failure, event, envelope.paramsOf())
+                            if (next != failure) {
+                                failure = next
+                                changed = true
                             }
                         }
+                        return changed
+                    }
+                    "error" -> if (matchesHubOrGlobal) {
+                        val params = envelope.paramsOf() ?: return false
+                        val message = extractErrorMessage(params) ?: return false
+                        failure = TurnFailure(
+                            turnId = params.optNullableString("turnId"),
+                            message = message,
+                            retrying = params.optBoolean("willRetry", false),
+                        )
+                        return true
+                    }
+                    "thread/tokenUsage/updated" -> if (matchesHubOrGlobal) {
+                        parseReportedTokenUsage(envelope.paramsOf(), null)?.let { parsed ->
+                            usage = parsed
+                            return true
+                        }
+                    }
                 }
             }
         }
+        return false
     }
 }

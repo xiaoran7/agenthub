@@ -11,13 +11,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import java.util.regex.Pattern
 
-enum class MessageRole {
-    USER,
-    ASSISTANT,
-    TOOL,
-    SYSTEM,
-}
-
 data class FormattedSegment(
     val isCodeBlock: Boolean = false,
     val language: String = "",
@@ -25,57 +18,73 @@ data class FormattedSegment(
     val unclosed: Boolean = false,
 )
 
-private val CLOSED_FENCE_PATTERN: Pattern =
-    Pattern.compile("```([a-zA-Z0-9_-]*)\\r?\\n([\\s\\S]*?)```")
-private val UNCLOSED_FENCE_REGEX =
-    Regex("```([a-zA-Z0-9_-]*)\\r?\\n([\\s\\S]*)$")
+private fun isFenceLangChar(c: Char): Boolean =
+    (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '_' || c == '-'
 
 /**
- * Splits Markdown into closed code blocks, trailing streaming (unclosed) code
- * fences, and prose segments.
+ * Zero-regex single-pass splitter for closed code blocks, trailing streaming
+ * (unclosed) code fences, and prose segments.
  */
 fun parseMarkdownSegments(content: String): List<FormattedSegment> {
-    if (!content.contains("```")) {
+    val firstFence = content.indexOf("```")
+    if (firstFence < 0) {
         return if (content.isEmpty()) emptyList() else listOf(FormattedSegment(text = content))
     }
-    val segments = mutableListOf<FormattedSegment>()
-    val matcher = CLOSED_FENCE_PATTERN.matcher(content)
+    val n = content.length
+    val segments = ArrayList<FormattedSegment>(4)
     var lastIndex = 0
+    var searchFrom = firstFence
 
-    while (matcher.find()) {
-        if (matcher.start() > lastIndex) {
-            val textPart = content.substring(lastIndex, matcher.start())
-            if (textPart.isNotEmpty()) {
-                segments.add(FormattedSegment(isCodeBlock = false, text = textPart))
+    while (searchFrom < n) {
+        val openIdx = content.indexOf("```", searchFrom)
+        if (openIdx < 0) break
+        var p = openIdx + 3
+        while (p < n && isFenceLangChar(content[p])) p++
+        val codeStart =
+            when {
+                p < n && content[p] == '\n' -> p + 1
+                p + 1 < n && content[p] == '\r' && content[p + 1] == '\n' -> p + 2
+                else -> -1
             }
+        if (codeStart < 0) {
+            searchFrom = openIdx + 3
+            continue
         }
-        val lang = matcher.group(1)?.trim() ?: ""
-        val code = matcher.group(2) ?: ""
-        segments.add(FormattedSegment(isCodeBlock = true, language = lang, text = code, unclosed = false))
-        lastIndex = matcher.end()
+        val lang = if (p > openIdx + 3) content.substring(openIdx + 3, p) else ""
+        val closeIdx = content.indexOf("```", codeStart)
+        if (closeIdx >= 0) {
+            if (openIdx > lastIndex) {
+                segments.add(FormattedSegment(isCodeBlock = false, text = content.substring(lastIndex, openIdx)))
+            }
+            segments.add(
+                FormattedSegment(
+                    isCodeBlock = true,
+                    language = lang,
+                    text = content.substring(codeStart, closeIdx),
+                    unclosed = false,
+                ),
+            )
+            lastIndex = closeIdx + 3
+            searchFrom = lastIndex
+        } else {
+            if (openIdx > lastIndex) {
+                segments.add(FormattedSegment(isCodeBlock = false, text = content.substring(lastIndex, openIdx)))
+            }
+            segments.add(
+                FormattedSegment(
+                    isCodeBlock = true,
+                    language = lang,
+                    text = content.substring(codeStart),
+                    unclosed = true,
+                ),
+            )
+            lastIndex = n
+            break
+        }
     }
 
-    if (lastIndex < content.length) {
-        val remaining = content.substring(lastIndex)
-        if (remaining.isNotEmpty()) {
-            val openMatch = UNCLOSED_FENCE_REGEX.find(remaining)
-            if (openMatch != null) {
-                val before = remaining.substring(0, openMatch.range.first)
-                if (before.isNotEmpty()) {
-                    segments.add(FormattedSegment(isCodeBlock = false, text = before))
-                }
-                segments.add(
-                    FormattedSegment(
-                        isCodeBlock = true,
-                        language = openMatch.groupValues[1].trim(),
-                        text = openMatch.groupValues[2],
-                        unclosed = true,
-                    ),
-                )
-            } else {
-                segments.add(FormattedSegment(isCodeBlock = false, text = remaining))
-            }
-        }
+    if (lastIndex < n) {
+        segments.add(FormattedSegment(isCodeBlock = false, text = content.substring(lastIndex)))
     }
     return segments
 }
@@ -131,7 +140,8 @@ internal fun parseInlineMarkdown(
         !text.contains('[') &&
         !text.contains("~~") &&
         !text.contains("__") &&
-        !text.contains('\\')
+        !text.contains('\\') &&
+        !text.contains('$')
     ) {
         return AnnotatedString(text)
     }
@@ -165,11 +175,40 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     while (i < end) {
         val ch = text[i]
 
-        // 1. Escaped markdown punctuation (`\*`, `` \` ``, `\|`, `\[`)
-        if (ch == '\\' && i + 1 < end && text[i + 1] in "\\`*_{}[]()#+-.!|~") {
+        // 1a. Inline LaTeX math `\(...\)`
+        if (ch == '\\' && i + 1 < end && text[i + 1] == '(') {
+            val closeIdx = findClosingParenMath(text, i + 2, end)
+            if (closeIdx != -1 && closeIdx > i + 2) {
+                appendLatexMath(text.substring(i + 2, closeIdx))
+                i = closeIdx + 2
+                continue
+            }
+        }
+
+        // 1b. Escaped markdown punctuation (`\*`, `` \` ``, `\|`, `\[`, `\$`)
+        if (ch == '\\' && i + 1 < end && text[i + 1] in "\\`*_{}[]()#+-.!|~$") {
             append(text[i + 1])
             i += 2
             continue
+        }
+
+        // 1c. Inline LaTeX math `$$...$$` or `$...$` (rejecting currency literals)
+        if (ch == '$') {
+            if (i + 1 < end && text[i + 1] == '$') {
+                val closeIdx = findClosingDoubleDollar(text, i + 2, end)
+                if (closeIdx != -1 && closeIdx > i + 2) {
+                    appendLatexMath(text.substring(i + 2, closeIdx))
+                    i = closeIdx + 2
+                    continue
+                }
+            } else {
+                val closeIdx = findClosingInlineMathDollar(text, i + 1, end)
+                if (closeIdx != -1 && closeIdx > i + 1) {
+                    appendLatexMath(text.substring(i + 1, closeIdx))
+                    i = closeIdx + 1
+                    continue
+                }
+            }
         }
 
         // 2. Inline code span (`code` or ``code with ` tick``) — never parsed recursively
@@ -374,12 +413,50 @@ private fun findClosingParen(text: String, from: Int, end: Int): Int {
  * Splits a Markdown table row into cells while preserving escaped pipes (`\|`)
  * and pipes inside inline backtick code spans (`` `a | b` ``).
  */
-internal fun splitTableCells(row: String): List<String> {
-    var s = row.trim()
-    if (s.startsWith('|')) s = s.substring(1)
-    if (s.endsWith('|') && !s.endsWith("\\|")) s = s.substring(0, s.length - 1)
-    val cells = mutableListOf<String>()
-    val buf = StringBuilder()
+internal fun splitTableCells(row: String): List<String> = splitTableCellsRange(row, 0, row.length)
+
+internal fun splitTableCellsRange(text: String, rawStart: Int, rawEnd: Int): List<String> {
+    var s = rawStart
+    var e = rawEnd
+    while (s < e && (text[s] == ' ' || text[s] == '\t')) s++
+    while (e > s && (text[e - 1] == ' ' || text[e - 1] == '\t')) e--
+    if (s < e && text[s] == '|') s++
+    if (e > s && text[e - 1] == '|' && !(e - 2 >= s && text[e - 2] == '\\')) e--
+
+    // Fast path: 98% of table rows have no escaped pipe (`\|`) and no backtick code spans
+    var hasSpecial = false
+    for (k in s until e) {
+        val c = text[k]
+        if (c == '\\' || c == '`') {
+            hasSpecial = true
+            break
+        }
+    }
+    if (!hasSpecial) {
+        val cells = ArrayList<String>(6)
+        var cellStart = s
+        var i = s
+        while (i <= e) {
+            if (i == e || text[i] == '|') {
+                var cs = cellStart
+                var ce = i
+                while (cs < ce && (text[cs] == ' ' || text[cs] == '\t')) cs++
+                while (ce > cs && (text[ce - 1] == ' ' || text[ce - 1] == '\t')) ce--
+                cells.add(if (cs == ce) "" else text.substring(cs, ce))
+                cellStart = i + 1
+            }
+            i++
+        }
+        return cells
+    }
+
+    val sub = text.substring(s, e)
+    val cells = ArrayList<String>(6)
+    val buf = StringBuilder(e - s)
+    return splitTableCellsSlow(sub, cells, buf)
+}
+
+private fun splitTableCellsSlow(s: String, cells: MutableList<String>, buf: StringBuilder): List<String> {
     var i = 0
     var codeTicks = 0
     while (i < s.length) {

@@ -49,10 +49,27 @@ fn normalized_path_cache()
         OnceLock::new();
     CACHE.get_or_init(|| {
         RwLock::new(super::lru_cache::BoundedLruCache::with_ttl(
-            4_000,
-            Duration::from_secs(600),
+            256,
+            Duration::from_secs(120),
         ))
     })
+}
+
+pub(crate) fn clear_workspace_idle_caches() {
+    if let Ok(mut guard) = normalized_path_cache().write() {
+        guard.purge_expired();
+    }
+    if let Ok(mut guard) = workspace_cache().write() {
+        if guard
+            .as_ref()
+            .is_some_and(|(ts, _)| ts.elapsed() >= Duration::from_secs(60))
+        {
+            *guard = None;
+        }
+    }
+    if let Ok(mut guard) = claude_project_cwd_cache().write() {
+        guard.clear_and_shrink();
+    }
 }
 
 /// Normalizes raw directory paths from various session formats into a clean, canonical path.
@@ -270,7 +287,7 @@ fn claude_project_cwd_cache()
     static CACHE: OnceLock<
         RwLock<super::lru_cache::BoundedLruCache<PathBuf, (PathBuf, i64, Option<String>)>>,
     > = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(super::lru_cache::BoundedLruCache::new(2_000)))
+    CACHE.get_or_init(|| RwLock::new(super::lru_cache::BoundedLruCache::new(256)))
 }
 
 fn extract_claude_project_cwd_cached(

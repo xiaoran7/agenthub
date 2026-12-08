@@ -38,6 +38,8 @@
 
 # Binary assets are never line-ending normalized.
 *.png binary
+*.bin binary
+*.zst binary
 *.jpg binary
 *.jpeg binary
 *.gif binary

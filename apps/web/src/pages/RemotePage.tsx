@@ -18,12 +18,29 @@ const RemoteConsole = lazy(loadRemoteConsoleModule);
 function LoadingScreen() {
   return (
     <div
-      className="remote-loading-screen"
+      className="remote-shell-skeleton"
       role="status"
       aria-label="正在连接 AgentHub Remote"
     >
-      <div className="remote-loading-spinner" />
-      <p>正在连接 AgentHub…</p>
+      <aside className="remote-skel-sidebar" aria-hidden="true">
+        <div className="remote-skel-bar is-brand" />
+        <div className="remote-skel-bar is-selector" />
+        <div className="remote-skel-bar is-selector" />
+        <div className="remote-skel-list">
+          <div className="remote-skel-row" />
+          <div className="remote-skel-row is-short" />
+          <div className="remote-skel-row" />
+          <div className="remote-skel-row is-short" />
+        </div>
+      </aside>
+      <main className="remote-skel-main" aria-hidden="true">
+        <div className="remote-skel-header" />
+        <div className="remote-skel-stage">
+          <div className="remote-skel-bar is-title" />
+          <div className="remote-skel-composer" />
+        </div>
+      </main>
+      <span className="sr-only">正在连接 AgentHub…</span>
     </div>
   );
 }

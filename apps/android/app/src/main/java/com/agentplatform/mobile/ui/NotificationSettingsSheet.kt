@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,7 +39,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.LaunchedEffect
+import com.agentplatform.mobile.AgentHubApplication
+import com.agentplatform.mobile.notify.AgentMonitorService
 import com.agentplatform.mobile.notify.AgentNotifications
+import com.agentplatform.mobile.notify.NotificationPrefsStore
 import com.agentplatform.mobile.notify.NotificationSettings
 import com.agentplatform.mobile.notify.formatMinuteOfDay
 import com.agentplatform.mobile.notify.validateNtfyServer
@@ -88,6 +93,7 @@ internal fun NotificationSettingsBody(
             val followUp = pendingAction
             pendingAction = null
             if (hasPermission) {
+                AgentMonitorService.sync(context, settings)
                 followUp?.invoke()
             } else {
                 testStatus = "未授予系统通知权限，请在系统设置中允许 AgentHub 发送通知。"
@@ -113,26 +119,14 @@ internal fun NotificationSettingsBody(
     ) {
         if (showTitle) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "通知与提醒",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Text(
-                        text = "支持在通知栏直接批准/拒绝操作与快速回复；当前正在查看的会话会自动静音。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    OrcaHelpTip(text = "支持在通知栏直接批准或快速回复；当前正在查看的会话会自动静音。")
                 }
-            }
-        } else {
-            item {
-                Text(
-                    text = "支持在通知栏直接批准/拒绝操作与快速回复；当前正在查看的会话会自动静音。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
 
@@ -149,18 +143,12 @@ internal fun NotificationSettingsBody(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "尚未开启系统通知权限",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "允许后可在锁屏和通知栏查看电脑端审批与回复提醒。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                text = "尚未开启系统通知权限",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
                             OrcaSecondaryButton(
                                 label = "授权",
                                 fillWidth = false,
@@ -172,16 +160,24 @@ internal fun NotificationSettingsBody(
             }
 
             item {
+                FcmPushSettingsSection(
+                    settings = settings,
+                    ensurePermissionThen = ::ensurePermissionThen,
+                    onUpdate = onUpdate,
+                )
+            }
+
+            item {
                 Text(
-                    text = "提醒类型",
+                    text = "提醒内容",
                     style = OrcaType.section,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(6.dp))
                 OrcaListGroup {
                     OrcaSwitchRow(
-                        title = "审批与提问请求",
-                        subtitle = "电脑端等待授权放行或回答问题时高优先级提醒，支持解锁后直接批准",
+                        title = "审批与提问",
+                        helpText = "电脑端等待授权放行或回答问题时高优先级提醒，支持在通知栏直接批准。",
                         checked = settings.notifyApprovals,
                         onCheckedChange = { enabled ->
                             if (enabled) ensurePermissionThen { onUpdate { it.copy(notifyApprovals = true) } }
@@ -190,8 +186,8 @@ internal fun NotificationSettingsBody(
                     )
                     OrcaRowDivider()
                     OrcaSwitchRow(
-                        title = "任务完成与回复",
-                        subtitle = "Agent 完成一轮任务后提醒，支持通知栏直接快速回复指令",
+                        title = "任务完成",
+                        helpText = "任务完成后提醒，支持在通知栏直接快速回复；正在查看的会话会自动静音。",
                         checked = settings.notifyReplies,
                         onCheckedChange = { enabled ->
                             if (enabled) ensurePermissionThen { onUpdate { it.copy(notifyReplies = true) } }
@@ -200,8 +196,7 @@ internal fun NotificationSettingsBody(
                     )
                     OrcaRowDivider()
                     OrcaSwitchRow(
-                        title = "执行异常与断线",
-                        subtitle = "任务出错或连接中断时立即提醒",
+                        title = "执行异常",
                         checked = settings.notifyErrors,
                         onCheckedChange = { enabled ->
                             if (enabled) ensurePermissionThen { onUpdate { it.copy(notifyErrors = true) } }
@@ -210,102 +205,29 @@ internal fun NotificationSettingsBody(
                     )
                     OrcaRowDivider()
                     OrcaSwitchRow(
-                        title = "应用内顶部悬浮提醒",
-                        subtitle = "停留在其他页面时，以轻量横幅提示其他会话动态",
+                        title = "应用内横幅",
                         checked = settings.inAppBanner,
                         onCheckedChange = { enabled -> onUpdate { it.copy(inAppBanner = enabled) } },
                     )
-                    OrcaRowDivider()
-                    OrcaSwitchRow(
-                        title = "后台实时守护",
-                        subtitle = "应用在后台时保持连接，接收审批与完成提醒",
-                        checked = settings.backgroundMonitor,
-                        onCheckedChange = { enabled ->
-                            if (enabled) ensurePermissionThen { onUpdate { it.copy(backgroundMonitor = true) } }
-                            else onUpdate { it.copy(backgroundMonitor = false) }
-                        },
-                    )
-                    if (settings.backgroundMonitor) {
-                        OrcaRowDivider()
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(OrcaSpace.rowH),
-                            verticalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
-                        ) {
-                            Text(
-                                text =
-                                    if (!headsUpReady) {
-                                        "系统当前限制了高优先级提醒：请在系统通知管理中开启「悬浮通知 / 横幅」「声音与震动」，并在耗电设置中允许后台运行。"
-                                    } else {
-                                        "若在刷视频等其他应用顶部未弹出横幅，请在系统通知管理中开启「悬浮通知 / 横幅」「锁屏通知」，并在耗电设置中允许后台运行。"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color =
-                                    if (!headsUpReady) OrcaColors.accentAmber
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
-                                OrcaSecondaryButton(
-                                    label = "通知与横幅设置",
-                                    fillWidth = false,
-                                    onClick = {
-                                        val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                        }
-                                        val fallbackIntent = Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", context.packageName, null),
-                                        )
-                                        try {
-                                            context.startActivity(notifIntent)
-                                        } catch (_: ActivityNotFoundException) {
-                                            try {
-                                                context.startActivity(fallbackIntent)
-                                            } catch (_: ActivityNotFoundException) {
-                                                backgroundSettingsUnavailable = true
-                                            }
-                                        }
-                                    },
-                                )
-                                OrcaSecondaryButton(
-                                    label = "后台耗电设置",
-                                    fillWidth = false,
-                                    onClick = {
-                                        val intent = Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", context.packageName, null),
-                                        )
-                                        try {
-                                            context.startActivity(intent)
-                                        } catch (_: ActivityNotFoundException) {
-                                            backgroundSettingsUnavailable = true
-                                        }
-                                    },
-                                )
-                            }
-                            if (backgroundSettingsUnavailable) {
-                                OrcaInlineError("请在系统设置的应用列表中打开 AgentHub 的通知与耗电管理。")
-                            }
-                        }
-                    }
                 }
             }
 
             // Quiet hours
             item {
                 Text(
-                    text = "免打扰时段",
+                    text = "免打扰",
                     style = OrcaType.section,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(6.dp))
                 OrcaListGroup {
                     OrcaSwitchRow(
-                        title = "开启夜间免打扰",
-                        subtitle =
+                        title = "夜间免打扰",
+                        statusText =
                             if (settings.quietHoursEnabled) {
-                                "每日 ${formatMinuteOfDay(settings.quietFromMinute)} – ${formatMinuteOfDay(settings.quietUntilMinute)} 暂停推送"
+                                "${formatMinuteOfDay(settings.quietFromMinute)}–${formatMinuteOfDay(settings.quietUntilMinute)}"
                             } else {
-                                "在设定时间段内自动静默所有推送与悬浮提醒"
+                                null
                             },
                         checked = settings.quietHoursEnabled,
                         onCheckedChange = { enabled -> onUpdate { it.copy(quietHoursEnabled = enabled) } },
@@ -373,18 +295,75 @@ internal fun NotificationSettingsBody(
                 }
             }
 
-            // Optional ntfy listener (explicit Save & Connect — never triggers per keystroke)
+            // Fallback delivery channels
             item {
                 Text(
-                    text = "第三方外部推送（ntfy，可选）",
+                    text = "备选通道",
                     style = OrcaType.section,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(6.dp))
                 OrcaListGroup {
                     OrcaSwitchRow(
-                        title = "启用 ntfy 频道订阅",
-                        subtitle = "配合自建或 ntfy.sh 频道接收跨设备 Webhook 推送",
+                        title = "后台常驻守护",
+                        helpText = "无法使用系统推送时的备选方案，会在通知栏保留常驻状态条以维持后台连接。",
+                        checked = settings.backgroundMonitor,
+                        onCheckedChange = { enabled ->
+                            if (enabled) ensurePermissionThen { onUpdate { it.copy(backgroundMonitor = true) } }
+                            else onUpdate { it.copy(backgroundMonitor = false) }
+                        },
+                    )
+                    if (settings.backgroundMonitor) {
+                        OrcaRowDivider()
+                        OrcaRow(
+                            title = "系统通知与横幅设置",
+                            statusColor = if (!headsUpReady) OrcaColors.accentAmber else null,
+                            statusText = if (!headsUpReady) "横幅未开启" else null,
+                            onClick = {
+                                val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                val fallbackIntent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                )
+                                try {
+                                    context.startActivity(notifIntent)
+                                } catch (_: ActivityNotFoundException) {
+                                    try {
+                                        context.startActivity(fallbackIntent)
+                                    } catch (_: ActivityNotFoundException) {
+                                        backgroundSettingsUnavailable = true
+                                    }
+                                }
+                            },
+                        )
+                        OrcaRowDivider()
+                        OrcaRow(
+                            title = "后台耗电管理",
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                )
+                                try {
+                                    context.startActivity(intent)
+                                } catch (_: ActivityNotFoundException) {
+                                    backgroundSettingsUnavailable = true
+                                }
+                            },
+                        )
+                        if (backgroundSettingsUnavailable) {
+                            OrcaRowDivider()
+                            Box(Modifier.padding(horizontal = OrcaSpace.rowH, vertical = 8.dp)) {
+                                OrcaInlineError("请在系统设置中打开 AgentHub 的通知与耗电管理。")
+                            }
+                        }
+                    }
+                    OrcaRowDivider()
+                    OrcaSwitchRow(
+                        title = "ntfy 频道订阅",
+                        helpText = "订阅自建或公共 ntfy 频道，接收跨设备外部推送。",
                         checked = settings.ntfyEnabled,
                         onCheckedChange = { enabled ->
                             ntfyValidationError = null
@@ -406,7 +385,7 @@ internal fun NotificationSettingsBody(
                                     ntfyValidationError = null
                                     ntfySavedNotice = null
                                 },
-                                label = "ntfy 服务地址（HTTPS）",
+                                label = "服务地址",
                                 placeholder = "https://ntfy.sh",
                             )
                             GatewayField(
@@ -416,7 +395,7 @@ internal fun NotificationSettingsBody(
                                     ntfyValidationError = null
                                     ntfySavedNotice = null
                                 },
-                                label = "订阅主题（Topic）",
+                                label = "订阅主题",
                                 placeholder = "建议使用随机长主题名防碰撞",
                             )
                             GatewayField(
@@ -426,8 +405,8 @@ internal fun NotificationSettingsBody(
                                     ntfyValidationError = null
                                     ntfySavedNotice = null
                                 },
-                                label = "访问令牌（可选，加密存储）",
-                                placeholder = "tk_...",
+                                label = "访问令牌",
+                                placeholder = "可选，加密存储",
                                 secret = true,
                             )
                             if (ntfyValidationError != null) {
@@ -441,7 +420,7 @@ internal fun NotificationSettingsBody(
                                 )
                             }
                             OrcaSecondaryButton(
-                                label = "保存并连接 ntfy",
+                                label = "保存并连接",
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     val err =
@@ -471,28 +450,31 @@ internal fun NotificationSettingsBody(
                 }
             }
 
-            // Test notification
+            // Local test notification direct-action row
             item {
-                if (testStatus != null) {
-                    Text(
-                        text = testStatus.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OrcaColors.accentBlue,
-                        modifier = Modifier.padding(bottom = 6.dp),
+                OrcaListGroup {
+                    OrcaRow(
+                        title = "发送本地测试通知",
+                        titleColor = OrcaColors.accentBlue,
+                        onClick = {
+                            ensurePermissionThen {
+                                val ok = AgentNotifications.sendTestNotification(context)
+                                testStatus =
+                                    if (ok) "测试通知已发出。"
+                                    else "发送失败，请检查系统通知权限。"
+                            }
+                        },
                     )
+                    if (testStatus != null) {
+                        OrcaRowDivider()
+                        Text(
+                            text = testStatus.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.rowH, vertical = 10.dp),
+                        )
+                    }
                 }
-                OrcaPrimaryButton(
-                    label = "发送测试通知",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        ensurePermissionThen {
-                            val ok = AgentNotifications.sendTestNotification(context)
-                            testStatus =
-                                if (ok) "测试通知已发出，请查看系统通知栏。"
-                                else "发送失败，请检查系统通知权限是否已开启。"
-                        }
-                    },
-                )
             }
         }
 }
@@ -558,6 +540,40 @@ private fun QuietTimeStepper(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Syncs [AgentMonitorService] immediately upon sign-in and requests Android 13+
+ * `POST_NOTIFICATIONS` permission once so real completion/approval notifications
+ * work out of the box without requiring users to dig into Settings first.
+ */
+@Composable
+internal fun SyncNotificationsAndPermissionEffect(
+    signedIn: Boolean,
+    settings: NotificationSettings,
+) {
+    val context = LocalContext.current
+    val permissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted && signedIn) {
+                AgentMonitorService.sync(context, settings)
+            }
+        }
+    LaunchedEffect(signedIn, settings) {
+        if (!signedIn) return@LaunchedEffect
+        AgentMonitorService.sync(context, settings)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !AgentNotifications.hasNotificationPermission(context)
+        ) {
+            val store =
+                (context.applicationContext as? AgentHubApplication)?.notificationPrefsStore
+                    ?: NotificationPrefsStore(context.applicationContext)
+            if (!store.hasPromptedNotificationPermission()) {
+                store.markNotificationPermissionPrompted()
+                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }

@@ -7,7 +7,8 @@ export function isExplicitlyPrivilegedCommand(command: RemoteCommand): boolean {
     return (
       action.sandbox === "danger-full-access" ||
       action.approval_policy === "never" ||
-      action.permission_mode === "bypassPermissions"
+      action.permission_mode === "bypassPermissions" ||
+      action.initial_prompt?.permission_mode === "bypassPermissions"
     );
   }
   if (action.action === "send_prompt") {
@@ -57,6 +58,15 @@ export function enforceMemberCommandPolicy(
         sandbox: action.sandbox ?? "workspace-write",
         approval_policy: action.approval_policy ?? "on-request",
         permission_mode: action.permission_mode ?? "default",
+        ...(action.initial_prompt
+          ? {
+              initial_prompt: {
+                ...action.initial_prompt,
+                permission_mode:
+                  action.initial_prompt.permission_mode ?? "default",
+              },
+            }
+          : {}),
       },
     };
   }

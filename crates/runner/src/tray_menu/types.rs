@@ -10,7 +10,7 @@
 //! - Footer: `[window] 打开主窗口` primary button and `[power] 退出` secondary button
 
 #[cfg(any(target_os = "windows", test))]
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// Action IDs returned to the tray host when a command target is clicked.
 pub const ACTION_OPEN_MAIN: usize = 2001;
@@ -59,17 +59,47 @@ pub enum TrayIconId {
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn icon_bank() -> &'static [u8] {
-    static BANK: OnceLock<Vec<u8>> = OnceLock::new();
-    BANK.get_or_init(|| zstd::decode_all(TRAY_ICONS_ZST).unwrap_or_default())
+fn icon_bank_slot() -> &'static RwLock<Option<Arc<Vec<u8>>>> {
+    static BANK: OnceLock<RwLock<Option<Arc<Vec<u8>>>>> = OnceLock::new();
+    BANK.get_or_init(|| RwLock::new(None))
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn icon_frame(id: TrayIconId) -> Option<&'static [u8]> {
-    let bank = icon_bank();
+pub(crate) fn icon_bank() -> Arc<Vec<u8>> {
+    if let Ok(guard) = icon_bank_slot().read()
+        && let Some(bank) = guard.as_ref()
+    {
+        return Arc::clone(bank);
+    }
+    let decoded = Arc::new(zstd::decode_all(TRAY_ICONS_ZST).unwrap_or_default());
+    if let Ok(mut guard) = icon_bank_slot().write() {
+        *guard = Some(Arc::clone(&decoded));
+    }
+    decoded
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn release_icon_bank() {
+    if let Ok(mut guard) = icon_bank_slot().write() {
+        *guard = None;
+    }
+}
+
+#[cfg(not(any(target_os = "windows", test)))]
+pub(crate) fn release_icon_bank() {}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn icon_frame_bounds(id: TrayIconId, bank: &[u8]) -> Option<(usize, usize)> {
     let start = (id as usize).checked_mul(ICON_FRAME_BYTES)?;
     let end = start.checked_add(ICON_FRAME_BYTES)?;
-    bank.get(start..end)
+    (end <= bank.len()).then_some((start, end))
+}
+
+#[cfg(test)]
+pub(crate) fn icon_frame(id: TrayIconId) -> Option<Vec<u8>> {
+    let bank = icon_bank();
+    let (start, end) = icon_frame_bounds(id, &bank)?;
+    Some(bank[start..end].to_vec())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

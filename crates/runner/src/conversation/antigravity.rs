@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use super::parser::{clean_message_text, compact_json, conversation_item, tool_call_label};
 use super::*;
@@ -28,6 +28,18 @@ pub(crate) fn last_antigravity_disk_step(path: &Path) -> Option<u64> {
         .iter()
         .filter_map(|record| record.get("step_index")?.as_u64())
         .max()
+}
+
+pub(crate) fn has_running_background_task_in_transcript(path: &Path) -> bool {
+    let (records, _) = super::loader::read_transcript_windows(path, 256 * 1024);
+    if !is_antigravity_record_sequence(&records) {
+        return false;
+    }
+    normalize_antigravity_records(&records).iter().any(|item| {
+        item.get("kind").and_then(Value::as_str) == Some("tool")
+            && item.get("status").and_then(Value::as_str) == Some("running")
+            && item.get("background").and_then(Value::as_bool) == Some(true)
+    })
 }
 
 fn decode_string_arg(val: Option<&Value>) -> Option<String> {
@@ -181,11 +193,36 @@ pub(crate) fn is_antigravity_record_sequence(records: &[Value]) -> bool {
     })
 }
 
+fn extract_background_task_id(text: &str) -> Option<String> {
+    if let Some(pos) = text.find("with task id:") {
+        let rest = text[pos + "with task id:".len()..].trim_start();
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')'))
+            .unwrap_or(rest.len());
+        let tid = rest[..end].trim();
+        if !tid.is_empty() {
+            return Some(tid.to_owned());
+        }
+    }
+    if let Some(pos) = text.find("Task id \"") {
+        let rest = &text[pos + "Task id \"".len()..];
+        if let Some(end) = rest.find('"') {
+            let tid = rest[..end].trim();
+            if !tid.is_empty() {
+                return Some(tid.to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Stateful normalizer for an Antigravity conversation's step list, pairing each
-/// `PLANNER_RESPONSE` tool call with its subsequent `GENERIC` tool execution output.
+/// `PLANNER_RESPONSE` tool call with its subsequent `GENERIC` tool execution output
+/// and preserving live background-task status until its completion `SYSTEM_MESSAGE`.
 pub(crate) fn normalize_antigravity_records(records: &[Value]) -> Vec<Value> {
     let mut items: Vec<Value> = Vec::new();
     let mut pending_tools: VecDeque<usize> = VecDeque::new();
+    let mut running_bg_tasks: HashMap<String, usize> = HashMap::new();
 
     for value in records {
         let Some(event_type) = value.get("type").and_then(Value::as_str) else {
@@ -197,7 +234,34 @@ pub(crate) fn normalize_antigravity_records(records: &[Value]) -> Vec<Value> {
             .unwrap_or_default();
 
         match event_type {
-            "SYSTEM_MESSAGE" => {}
+            "SYSTEM_MESSAGE" => {
+                let raw = value
+                    .get("content")
+                    .or_else(|| value.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let finished = raw.contains("finished with result:");
+                let canceled = raw.contains("was canceled");
+                if (finished || canceled)
+                    && let Some(tid) = extract_background_task_id(raw)
+                {
+                    let short = tid.rsplit('/').next().unwrap_or(&tid).to_owned();
+                    let matched_idx = running_bg_tasks
+                        .remove(&tid)
+                        .or_else(|| running_bg_tasks.remove(&short));
+                    running_bg_tasks.remove(&short);
+                    if let Some(idx) = matched_idx
+                        && idx < items.len()
+                    {
+                        let failed = canceled
+                            || (raw.contains("Command exited with code ")
+                                && !raw.contains("Command exited with code 0"));
+                        items[idx]["status"] =
+                            Value::String(if failed { "failed" } else { "completed" }.to_owned());
+                        items[idx]["background"] = Value::Bool(false);
+                    }
+                }
+            }
             "CHECKPOINT" => {
                 pending_tools.clear();
                 items.push(conversation_item(
@@ -215,15 +279,14 @@ pub(crate) fn normalize_antigravity_records(records: &[Value]) -> Vec<Value> {
                     .or_else(|| value.get("text"))
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                let images = super::images::extract_antigravity_user_images(raw, value);
                 let clean = clean_antigravity_user_text(raw);
-                if !clean.is_empty() {
-                    items.push(conversation_item(
-                        "user",
-                        "message",
-                        "",
-                        &clean,
-                        "completed",
-                    ));
+                if !clean.is_empty() || !images.is_empty() {
+                    let mut item = conversation_item("user", "message", "", &clean, "completed");
+                    if !images.is_empty() {
+                        item["images"] = Value::Array(images);
+                    }
+                    items.push(item);
                 }
             }
             "PLANNER_RESPONSE" => {
@@ -238,33 +301,6 @@ pub(crate) fn normalize_antigravity_records(records: &[Value]) -> Vec<Value> {
                             &clean,
                             "completed",
                         ));
-                    }
-                }
-                if let Some(calls) = value.get("tool_calls").and_then(Value::as_array) {
-                    for call in calls {
-                        let function = call.get("function").unwrap_or(call);
-                        let name = call
-                            .get("name")
-                            .or_else(|| call.get("tool_name"))
-                            .or_else(|| function.get("name"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("工具调用");
-                        let args = call.get("args").or_else(|| {
-                            call.get("parameters")
-                                .or_else(|| call.get("input"))
-                                .or_else(|| function.get("arguments"))
-                        });
-                        let label = tool_call_label(name, args);
-                        let details = format_antigravity_tool_details(name, args);
-                        let idx = items.len();
-                        items.push(conversation_item(
-                            "assistant",
-                            "tool",
-                            &label,
-                            &details,
-                            "completed",
-                        ));
-                        pending_tools.push_back(idx);
                     }
                 }
                 if let Some(content) = value
@@ -283,6 +319,48 @@ pub(crate) fn normalize_antigravity_records(records: &[Value]) -> Vec<Value> {
                         ));
                     }
                 }
+                if let Some(calls) = value.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        let function = call.get("function").unwrap_or(call);
+                        let name = call
+                            .get("name")
+                            .or_else(|| call.get("tool_name"))
+                            .or_else(|| function.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("工具调用");
+                        let is_non_empty_arg = |v: &Value| match v {
+                            Value::Null => false,
+                            Value::String(s) => !s.trim().is_empty(),
+                            Value::Object(m) => !m.is_empty(),
+                            _ => true,
+                        };
+                        let raw_args = [
+                            call.get("args"),
+                            call.get("parameters"),
+                            call.get("input"),
+                            call.get("argumentsJson"),
+                            function.get("arguments"),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .find(|v| is_non_empty_arg(v));
+                        let parsed_args = raw_args
+                            .and_then(Value::as_str)
+                            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+                        let args = parsed_args.as_ref().or(raw_args);
+                        let label = tool_call_label(name, args);
+                        let details = format_antigravity_tool_details(name, args);
+                        let idx = items.len();
+                        items.push(conversation_item(
+                            "assistant",
+                            "tool",
+                            &label,
+                            &details,
+                            "completed",
+                        ));
+                        pending_tools.push_back(idx);
+                    }
+                }
             }
             "GENERIC" => {
                 if source != "MODEL" {
@@ -294,16 +372,26 @@ pub(crate) fn normalize_antigravity_records(records: &[Value]) -> Vec<Value> {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let trimmed_raw = raw.trim_start();
-                let looks_like_tool_output = trimmed_raw.starts_with("Created At:")
-                    || trimmed_raw.starts_with("Tool is running as a background task");
                 let (clean_out, failed) = clean_antigravity_tool_output(raw);
-                let status_val = if failed
-                    || value
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("ERROR"))
-                {
+                let clean_trimmed = clean_out.trim_start();
+                let starts_bg_marker = trimmed_raw.starts_with("Tool is running as a background task")
+                    || clean_trimmed.starts_with("Tool is running as a background task");
+                let looks_like_tool_output =
+                    trimmed_raw.starts_with("Created At:") || starts_bg_marker;
+                let raw_status = value
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                // Only genuine async background tasks carry the Antigravity marker at the start
+                // of the output (optionally after `Created At:`/`Completed At:` headers); normal
+                // foreground tools (e.g. `read_file`) must never be tagged `background: true`.
+                let is_bg_running = !failed && starts_bg_marker;
+                let status_val = if failed || raw_status.eq_ignore_ascii_case("ERROR") {
                     "failed"
+                } else if is_bg_running
+                    || (raw_status.eq_ignore_ascii_case("RUNNING") && clean_out.is_empty())
+                {
+                    "running"
                 } else {
                     "completed"
                 };
@@ -315,16 +403,27 @@ pub(crate) fn normalize_antigravity_records(records: &[Value]) -> Vec<Value> {
                         } else {
                             format!("{prev}\n\n〔结果〕\n{clean_out}")
                         };
-                        let rebuilt = conversation_item(
+                        let mut rebuilt = conversation_item(
                             "assistant",
                             "tool",
                             items[tool_idx]["label"].as_str().unwrap_or("工具调用"),
                             &merged,
                             status_val,
                         );
+                        if is_bg_running {
+                            rebuilt["background"] = Value::Bool(true);
+                        }
                         items[tool_idx] = rebuilt;
-                    } else if status_val == "failed" {
-                        items[tool_idx]["status"] = Value::String("failed".to_owned());
+                    } else if status_val != "completed" {
+                        items[tool_idx]["status"] = Value::String(status_val.to_owned());
+                        if is_bg_running {
+                            items[tool_idx]["background"] = Value::Bool(true);
+                        }
+                    }
+                    if is_bg_running && let Some(tid) = extract_background_task_id(raw) {
+                        let short = tid.rsplit('/').next().unwrap_or(&tid).to_owned();
+                        running_bg_tasks.insert(tid, tool_idx);
+                        running_bg_tasks.insert(short, tool_idx);
                     }
                 } else if looks_like_tool_output {
                     if !clean_out.is_empty() {

@@ -1,3 +1,5 @@
+@import "katex/dist/katex.min.css";
+
 /* ================= Markdown 排版与代码块样式 ================= */
 /* One spacing scale for the whole document. The previous rules used 10/14/16/
    20/22px for the same "space between blocks" job, which made paragraphs feel
@@ -293,4 +295,15 @@
 .remote-md-ext-img-btn:focus-visible {
   outline: 2px solid var(--remote-terracotta);
   outline-offset: 2px;
+}
+
+.remote-md-content .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
+  margin: 0.65rem 0;
+}
+
+.remote-md-content .katex {
+  font-size: 1.03em;
 }

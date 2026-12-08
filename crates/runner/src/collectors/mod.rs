@@ -46,6 +46,7 @@ pub mod execution;
 pub(crate) use crate::lru_cache;
 pub(crate) use crate::lru_cache::*;
 pub use execution::*;
+pub(crate) mod meta_disk_cache;
 pub mod process;
 pub(crate) use process::*;
 pub mod provider_binary;
@@ -257,7 +258,7 @@ impl LocalSessionContext {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaudeTranscriptEntry {
     pub session_id: String,
     pub cwd: String,

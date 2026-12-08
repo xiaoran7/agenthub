@@ -18,6 +18,33 @@
       ],
       "@agent-pulse/contracts/avatar-rules": [
         "../../packages/contracts/src/avatar-rules.ts"
+      ],
+      "@agent-pulse/contracts/insights": [
+        "../../packages/contracts/src/insights.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core": [
+        "../../packages/remote-core/src/index.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core/protocol": [
+        "../../packages/remote-core/src/protocol.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core/transport": [
+        "../../packages/remote-core/src/transport.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core/fold": [
+        "../../packages/remote-core/src/fold.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core/live-progress": [
+        "../../packages/remote-core/src/live-progress.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core/cache": [
+        "../../packages/remote-core/src/cache.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core/chat-ux": [
+        "../../packages/remote-core/src/chat-ux.ts"
+      ],
+      "@xiaoran7/agenthub-remote-core/acp": [
+        "../../packages/remote-core/src/acp.ts"
       ]
     }
   },

@@ -249,6 +249,10 @@ pub(crate) fn clamp_ready_payload_limits(payload: &mut Value) {
             }
         }
     }
+    const MAX_READY_PLUGINS: usize = 128;
+    if let Some(plugins) = payload.get_mut("plugins").and_then(Value::as_array_mut) {
+        plugins.truncate(MAX_READY_PLUGINS);
+    }
     const MAX_READY_DISCOVERY_CANDIDATES: usize = 1024;
     const MAX_READY_DISCOVERY_BYTES: usize = 960 * 1024;
     if let Some(discovery) = payload.get_mut("discovery") {
@@ -478,5 +482,15 @@ mod tests {
         let title = cands[1]["title"].as_str().unwrap();
         assert!(!title.contains('\0'));
         assert_eq!(title.encode_utf16().count(), 256);
+    }
+
+    #[test]
+    fn clamp_ready_payload_truncates_plugins_to_128() {
+        let plugins: Vec<Value> = (0..160)
+            .map(|i| json!({ "id": format!("plug-{i}"), "name": format!("Plugin {i}") }))
+            .collect();
+        let mut payload = json!({ "plugins": plugins });
+        clamp_ready_payload_limits(&mut payload);
+        assert_eq!(payload["plugins"].as_array().map(Vec::len), Some(128));
     }
 }

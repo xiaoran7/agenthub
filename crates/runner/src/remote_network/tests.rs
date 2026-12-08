@@ -1056,6 +1056,7 @@ fn discovered_workspace_id_is_allowed_for_create_while_raw_path_stays_rejected()
             approval_policy: CodexApprovalPolicy::Untrusted,
             model: None,
             permission_mode: None,
+            initial_prompt: None,
         },
     };
     assert_eq!(
@@ -1077,6 +1078,7 @@ fn discovered_workspace_id_is_allowed_for_create_while_raw_path_stays_rejected()
             approval_policy: CodexApprovalPolicy::Untrusted,
             model: None,
             permission_mode: None,
+            initial_prompt: None,
         },
     };
     let receipt = host.handle_command(id_cmd);

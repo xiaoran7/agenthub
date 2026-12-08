@@ -8,10 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,8 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,375 +34,32 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.data.CatalogModel
 import com.agentplatform.mobile.data.ComposerMode
 import com.agentplatform.mobile.data.EffortLevel
 import com.agentplatform.mobile.data.EngineKind
 import com.agentplatform.mobile.data.ExecutionState
+import com.agentplatform.mobile.data.MessageImageData
+import com.agentplatform.mobile.data.QueuedPromptDraft
 import com.agentplatform.mobile.data.RemoteAttachment
 import com.agentplatform.mobile.data.SessionPhase
-import kotlinx.coroutines.delay
 
 // =========================================================================
-// Remote session chrome: Top header bar, cross-device banners, & bottom dock
+// Remote session chrome: bottom dock & transcript list area
+// (RemoteSessionTopBar + ChatRoundAction live in RemoteTopBar.kt)
 // =========================================================================
-
-@Composable
-internal fun RemoteSessionTopBar(
-    titleText: String,
-    deviceTitle: String,
-    runtimeLabel: String,
-    engine: EngineKind = EngineKind.CODEX,
-    reportedProvider: String? = null,
-    providerKnown: Boolean = true,
-    readOnly: Boolean = false,
-    hostOnline: Boolean,
-    controlConnected: Boolean,
-    reconnecting: Boolean = false,
-    state: ExecutionState,
-    actionsEnabled: Boolean,
-    sessionIdDisplay: String,
-    hasUsage: Boolean,
-    showUsage: Boolean,
-    showQuickKeys: Boolean,
-    onBack: () -> Unit,
-    onToggleUsage: () -> Unit,
-    onToggleQuickKeys: () -> Unit,
-    onOpenFind: (() -> Unit)? = null,
-    canReleaseControl: Boolean = false,
-    codexSession: Boolean = false,
-    onReleaseControl: (() -> Unit)? = null,
-    canDetachSession: Boolean = false,
-    onDetachSession: (() -> Unit)? = null,
-    onOpenSettings: () -> Unit,
-) {
-    val clipboard = LocalClipboardManager.current
-    var menuOpen by remember { mutableStateOf(false) }
-    var confirmDetach by remember { mutableStateOf(false) }
-    var copiedHeaderId by remember(sessionIdDisplay) { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-    val displayRuntime = if (providerKnown) runtimeLabel else "连接中…"
-    val stateLabel =
-        when {
-            !hostOnline -> "设备离线"
-            readOnly -> "只读模式"
-            !controlConnected && reconnecting -> "续接中…"
-            !controlConnected -> "待续接"
-            else -> state.label
-        }
-    val indicatorColor =
-        when {
-            !hostOnline -> colors.onSurfaceVariant
-            readOnly -> OrcaColors.accentBlue
-            !controlConnected && reconnecting -> colors.primary
-            !controlConnected -> colors.onSurfaceVariant
-            else -> stateColorOf(state)
-        }
-
-    LaunchedEffect(copiedHeaderId) {
-        if (copiedHeaderId) {
-            delay(1800)
-            copiedHeaderId = false
-        }
-    }
-
-    val hasWallpaper = LocalHasWallpaper.current
-    val acrylic = LocalAcrylicGlass.current
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .then(
-                    when {
-                        acrylic -> Modifier.background(acrylicSurfaceColor(lightAlpha = 0.62f, darkAlpha = 0.48f))
-                        hasWallpaper -> Modifier.background(OrcaColors.bgPanel.copy(alpha = 0.78f))
-                        else -> Modifier
-                    },
-                )
-                .padding(horizontal = OrcaSpace.md, vertical = OrcaSpace.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-    ) {
-        ChatRoundAction(label = "返回会话列表", onClick = onBack) {
-            OrcaBackChevron(colors.onSurface, 17.dp)
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = titleText,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                modifier = Modifier.semantics { contentDescription = "$deviceTitle · $displayRuntime · $stateLabel" },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (providerKnown) {
-                    AgentBrandIcon(
-                        engine = engine,
-                        reportedProvider = reportedProvider ?: runtimeLabel,
-                        size = 13.dp,
-                    )
-                }
-                Text(
-                    text = "$deviceTitle · $displayRuntime",
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                OrcaStatusDot(indicatorColor, 5.5.dp)
-            }
-        }
-        Box {
-            ChatRoundAction(label = "会话操作", onClick = { menuOpen = true }) {
-                Canvas(Modifier.size(16.dp)) {
-                    for (position in listOf(0.2f, 0.5f, 0.8f)) {
-                        drawCircle(colors.onSurface, radius = 1.5.dp.toPx(), center = Offset(size.width * position, center.y))
-                    }
-                }
-            }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-            ) {
-                if (onOpenFind != null) {
-                    DropdownMenuItem(
-                        text = { Text("在会话中查找") },
-                        onClick = {
-                            menuOpen = false
-                            onOpenFind()
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(if (copiedHeaderId) "已复制会话 ID" else "复制会话 ID") },
-                    onClick = {
-                        clipboard.setText(AnnotatedString(sessionIdDisplay))
-                        copiedHeaderId = true
-                        menuOpen = false
-                    },
-                )
-                if (hasUsage) {
-                    DropdownMenuItem(
-                        text = { Text(if (showUsage) "隐藏上下文用量" else "显示上下文用量") },
-                        onClick = {
-                            menuOpen = false
-                            onToggleUsage()
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(if (showQuickKeys) "隐藏快捷键" else "显示快捷键") },
-                    enabled = actionsEnabled || showQuickKeys,
-                    onClick = {
-                        menuOpen = false
-                        onToggleQuickKeys()
-                    },
-                )
-                if (canReleaseControl && onReleaseControl != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (codexSession) "归还控制" else "释放控制") },
-                        onClick = {
-                            menuOpen = false
-                            onReleaseControl()
-                        },
-                    )
-                }
-                if (canDetachSession && onDetachSession != null) {
-                    DropdownMenuItem(
-                        text = { Text("退出托管") },
-                        onClick = {
-                            menuOpen = false
-                            confirmDetach = true
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("会话设置") },
-                    onClick = {
-                        menuOpen = false
-                        onOpenSettings()
-                    },
-                )
-            }
-        }
-    }
-    if (confirmDetach && canDetachSession && onDetachSession != null) {
-        DetachSessionConfirmDialog(
-            onConfirm = {
-                confirmDetach = false
-                onDetachSession()
-            },
-            onDismiss = { confirmDetach = false },
-        )
-    }
-}
-
-
-@Composable
-internal fun ChatRoundAction(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    val acrylic = LocalAcrylicGlass.current
-    Box(
-        modifier = modifier.size(44.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            onClick = onClick,
-            modifier = Modifier.size(36.dp).semantics { contentDescription = label },
-            shape = CircleShape,
-            color = if (acrylic) acrylicSurfaceColor(lightAlpha = 0.70f, darkAlpha = 0.56f) else MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, if (acrylic) acrylicBorderColor() else OrcaColors.borderSubtle),
-            shadowElevation = 0.dp,
-        ) {
-            Box(contentAlignment = Alignment.Center) { content() }
-        }
-    }
-}
-
-@Composable
-internal fun SessionControlStrip(
-    releasing: Boolean,
-    canAcquire: Boolean,
-    canRelease: Boolean,
-    canDetach: Boolean = false,
-    readOnlyExternal: Boolean = false,
-    acquiring: Boolean,
-    busy: Boolean,
-    codexSession: Boolean = true,
-    onAcquire: () -> Unit,
-    onRelease: () -> Unit,
-    onDetach: (() -> Unit)? = null,
-) {
-    if (!releasing && !canAcquire && !canRelease && !readOnlyExternal) return
-    var confirmDetach by remember { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-    val isPureReadOnly = readOnlyExternal && !canAcquire && !canRelease
-    val useNeutralTone = !codexSession && !releasing && !canRelease && !isPureReadOnly
-    val accent =
-        when {
-            isPureReadOnly -> OrcaColors.accentBlue
-            useNeutralTone -> colors.onSurfaceVariant
-            else -> OrcaColors.accentAmber
-        }
-    val status = when {
-        releasing -> "正在归还控制…"
-        canRelease -> "AgentHub 已接管会话"
-        isPureReadOnly -> "只读模式 · 桌面端正在运行此会话"
-        useNeutralTone && acquiring -> "正在自动续接会话…"
-        useNeutralTone -> "待续接 · 发消息自动继续"
-        else -> "当前未接管 · 点右侧按钮接管会话"
-    }
-    val acrylic = LocalAcrylicGlass.current
-    Surface(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = OrcaSpace.lg, vertical = 4.dp),
-        shape = RoundedCornerShape(14.dp),
-        color =
-            when {
-                acrylic && useNeutralTone -> acrylicSurfaceColor(lightAlpha = 0.66f, darkAlpha = 0.52f)
-                acrylic -> acrylicSurfaceColor(lightAlpha = 0.68f, darkAlpha = 0.54f)
-                useNeutralTone -> colors.surfaceVariant.copy(alpha = 0.85f)
-                else -> accent.copy(alpha = 0.08f)
-            },
-        border =
-            BorderStroke(
-                1.dp,
-                when {
-                    acrylic && useNeutralTone -> acrylicBorderColor()
-                    acrylic -> accent.copy(alpha = 0.42f)
-                    useNeutralTone -> colors.outlineVariant
-                    else -> accent.copy(alpha = 0.34f)
-                },
-            ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OrcaStatusDot(accent, 5.5.dp)
-                Text(
-                    text = status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (useNeutralTone) colors.onSurfaceVariant else colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                if (!releasing && canDetach && onDetach != null && !canRelease) {
-                    OrcaCompactBannerAction(
-                        label = "退出托管",
-                        color = colors.onSurfaceVariant,
-                        enabled = !acquiring && !busy,
-                        onClick = { confirmDetach = true },
-                    )
-                }
-                if (!releasing && (canRelease || canAcquire)) {
-                    OrcaCompactBannerAction(
-                        label = when {
-                            canRelease -> if (codexSession) "归还控制" else "释放控制"
-                            useNeutralTone && acquiring -> "续接中…"
-                            useNeutralTone -> "立即续接"
-                            acquiring -> "接管中…"
-                            else -> "接管会话"
-                        },
-                        enabled = !acquiring && !busy,
-                        onClick = if (canRelease) onRelease else onAcquire,
-                    )
-                }
-            }
-        }
-    }
-    if (confirmDetach && canDetach && onDetach != null) {
-        DetachSessionConfirmDialog(
-            onConfirm = {
-                confirmDetach = false
-                onDetach()
-            },
-            onDismiss = { confirmDetach = false },
-        )
-    }
-}
 
 @Composable
 internal fun RemoteBottomConsoleDock(
@@ -439,23 +91,7 @@ internal fun RemoteBottomConsoleDock(
     onKey: (String) -> Unit,
     onMacro: (String) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(bottom = OrcaSpace.xs)) {
-        if (!hostOnline) {
-            Row(
-                modifier = Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
-            ) {
-                val color = MaterialTheme.colorScheme.onSurfaceVariant
-                OrcaMonitorIcon(color, 16.dp)
-                Text(
-                    text = "设备离线，连接恢复后继续同步。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = color,
-                )
-            }
-        }
-
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = OrcaSpace.sm)) {
         AttachmentChips(
             attachments = attachments,
             onRemove = onRemoveAttachment,
@@ -492,18 +128,19 @@ internal fun RemoteBottomConsoleDock(
             draft = draft,
             onDraftChange = onDraftChange,
             mode = mode,
+            readOnlyExternal = readOnlyExternal,
             hint =
                 when (mode) {
                     ComposerMode.BLOCKED ->
                         when {
-                            !hostOnline -> "设备离线"
-                            readOnlyExternal -> "只读模式 · 当前会话仅支持查看"
-                            else -> "会话续接中…"
+                            !hostOnline -> "电脑离线 · 可先输入草稿…"
+                            readOnlyExternal -> "只读查看 · 桌面端正在运行此会话"
+                            else -> "正在重连 · 可先输入草稿…"
                         }
                     ComposerMode.BUSY -> "输入下一条消息，完成后自动发送…"
                     ComposerMode.READY, ComposerMode.TAKE_CONTROL -> "输入消息…"
                 },
-            explicitTakeover = explicitTakeover,
+            explicitTakeover = false,
             sending = sending,
             hasAttachments = attachments.isNotEmpty(),
             modelOptions = modelOptions,
@@ -532,6 +169,7 @@ internal fun RemoteTranscriptArea(
     scroll: RemoteTranscriptScroll,
     blocks: List<ConversationBlock> = emptyList(),
     blocksState: State<List<ConversationBlock>>? = null,
+    activityBlocksState: State<List<ConversationBlock>>? = null,
     flattenedState: State<FlattenedTranscript>? = null,
     pendingPrompts: List<OptimisticPrompt> = emptyList(),
     connected: Boolean,
@@ -543,6 +181,10 @@ internal fun RemoteTranscriptArea(
     readOnlyExternal: Boolean = false,
     runtimeLabel: String,
     isWaitingFirstAssistant: Boolean,
+    executionState: ExecutionState = ExecutionState.UNKNOWN,
+    turnLive: Boolean = isWaitingFirstAssistant,
+    activeTurnKey: String = "",
+    eventPlanSteps: List<PlanStepEntry> = emptyList(),
     retryingHint: String? = null,
     interrupting: Boolean = false,
     queuedBubble: InlineQueuedBubble? = null,
@@ -561,7 +203,7 @@ internal fun RemoteTranscriptArea(
         queuedBubble?.takeIf { it.status == UserMessageStatus.QUEUED }
     val resolvedFlattened =
         if (flattenedState != null) {
-            appendPendingPromptsToFlattened(flattenedState.value, pendingPrompts, preSkeletonQueued)
+            appendPendingPromptsToFlattened(flattenedState.value, pendingPrompts, preSkeletonQueued, promptsAccepted = executionState == ExecutionState.RUNNING)
         } else {
             remember(blocks, fallbackCache) { fallbackCache.flatten(blocks) }
         }
@@ -571,37 +213,116 @@ internal fun RemoteTranscriptArea(
             !isQueuedBubbleAlreadyRendered(resolvedFlattened, pendingPrompts, it)
         }
     val hasContent = rows.isNotEmpty() || visiblePostSkeletonQueued != null
-    LaunchedEffect(scroll) {
-        snapshotFlow {
-            if (!scroll.shouldFollowLayout) {
-                null
-            } else {
-                val info = listState.layoutInfo
-                val last = info.visibleItemsInfo.lastOrNull()
-                if (last != null &&
-                    last.index == info.totalItemsCount - 1 &&
-                    last.offset + last.size <= info.viewportEndOffset
-                ) {
-                    null
-                } else {
-                    Triple(info.totalItemsCount, last?.index ?: -1, (last?.offset ?: 0) + (last?.size ?: 0))
-                }
-            }
-        }.collect { state ->
-            if (state != null && state.first > 0 && scroll.shouldFollowLayout) {
-                listState.requestScrollToItem(state.first - 1)
+    val density = LocalDensity.current
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    val stageMetrics =
+        remember(viewportHeightPx, density.density) {
+            ChatViewportStageMath.computeMetrics(viewportHeightPx, density.density)
+        }
+    val lastUserRowIndex =
+        remember(rows, hasContent) {
+            val idx = rows.indexOfLast { it is TranscriptRow.UserRow }
+            if (idx < 0) -1 else if (hasContent) idx else idx + 1
+        }
+    val dynamicSpacerPx by
+        remember(scroll, lastUserRowIndex, stageMetrics, density.density) {
+            derivedStateOf {
+                computeMeasuredTurnSpacerPx(
+                    layoutInfo = listState.layoutInfo,
+                    stageActive = scroll.stageActive,
+                    lastUserRowIndex = lastUserRowIndex,
+                    metrics = stageMetrics,
+                    density = density.density,
+                )
             }
         }
+    val userRowCount = remember(rows) { rows.count { it is TranscriptRow.UserRow } }
+    val pendingPromptIds = remember(pendingPrompts) { pendingPrompts.map { it.id } }
+    RemoteTranscriptScrollEffects(
+        scroll = scroll,
+        pendingPromptIds = pendingPromptIds,
+        lastUserRowIndex = lastUserRowIndex,
+        userRowCount = userRowCount,
+        metrics = stageMetrics,
+        density = density.density,
+        dynamicSpacerPx = dynamicSpacerPx,
+    )
+    val currentBlocks = blocksState?.value ?: blocks
+    val activityBlocks = activityBlocksState?.value ?: currentBlocks
+    val awaitingDelivery = isAwaitingPromptDelivery(executionState, pendingPrompts.isNotEmpty(), activityBlocks)
+    val effectiveTurnLive = turnLive && !awaitingDelivery
+    val effectiveWaitingFirst = isWaitingFirstAssistant && !awaitingDelivery
+    val turnScopeBlocks = resolveCurrentTurnScopeBlocks(activityBlocks, pendingPrompts.isNotEmpty())
+    val livePlanSteps = remember(turnScopeBlocks, eventPlanSteps, effectiveTurnLive) {
+        extractLivePlanSteps(turnScopeBlocks, eventPlanSteps, effectiveTurnLive)
     }
+    val runningBgTasks = remember(activityBlocks) { extractRunningBackgroundTasks(activityBlocks) }
+    val hasActivitySinceUser = remember(turnScopeBlocks) {
+        val lastUserIdx = turnScopeBlocks.indexOfLast { it is ConversationBlock.Single && it.item.kind == TranscriptKind.USER }
+        val start = if (lastUserIdx >= 0) lastUserIdx + 1 else 0
+        (start until turnScopeBlocks.size).any { turnScopeBlocks[it] is ConversationBlock.Activity }
+    }
+    val hasStreamingAssistantBody = rows.lastOrNull() is TranscriptRow.AssistantCaretRow
+    val turnActive = effectiveTurnLive || effectiveWaitingFirst
+    val currentTurnTools = remember(turnScopeBlocks) { collectCurrentTurnTools(turnScopeBlocks) }
+    val hasRunningForegroundTool = remember(currentTurnTools) {
+        currentTurnTools.any {
+            it.state == ToolState.RUNNING && !it.background && !looksLikeBackgroundTaskOutput(it.output ?: it.text)
+        }
+    }
+    val showLiveShimmer = effectiveWaitingFirst || (
+        effectiveTurnLive && !hasStreamingAssistantBody &&
+            (runningBgTasks.isEmpty() || interrupting || !retryingHint.isNullOrBlank() || hasRunningForegroundTool)
+        )
+    val liveActionLabel = remember(turnScopeBlocks, interrupting, retryingHint, hasActivitySinceUser) {
+        resolveLiveActivityLabel(turnScopeBlocks, interrupting, retryingHint, hasActivitySinceUser)
+    }
+    var liveStartedAtMs by remember(scroll) { mutableStateOf<Long?>(null) }; var lastLiveTurnKey by remember(scroll) { mutableStateOf(activeTurnKey) }
+    var bgStartedAtMs by remember(scroll) { mutableStateOf<Long?>(null) }
+    var liveElapsedSec by remember(scroll) { mutableStateOf(0L) }; var bgElapsedSec by remember(scroll) { mutableStateOf(0L) }
+    LaunchedEffect(scroll, turnActive, activeTurnKey, runningBgTasks.isNotEmpty()) {
+        val now = System.currentTimeMillis()
+        if (turnActive) {
+            val isProvisionalPromotion =
+                lastLiveTurnKey.startsWith("u:") && activeTurnKey.isNotEmpty() && !activeTurnKey.startsWith("u:")
+            if (liveStartedAtMs == null || (lastLiveTurnKey != activeTurnKey && !isProvisionalPromotion)) {
+                liveStartedAtMs = now
+                liveElapsedSec = 0L
+            }
+            lastLiveTurnKey = activeTurnKey
+        } else {
+            liveStartedAtMs = null
+            liveElapsedSec = 0L
+            lastLiveTurnKey = activeTurnKey
+        }
+        if (runningBgTasks.isNotEmpty()) { if (bgStartedAtMs == null) bgStartedAtMs = now }
+        else { bgStartedAtMs = null; bgElapsedSec = 0L }
+        while (turnActive || runningBgTasks.isNotEmpty()) {
+            val tick = System.currentTimeMillis()
+            liveStartedAtMs?.let { liveElapsedSec = ((tick - it) / 1000L).coerceAtLeast(0L) }
+            bgStartedAtMs?.let { bgElapsedSec = ((tick - it) / 1000L).coerceAtLeast(0L) }
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
+
     var activeToolGroup by remember { mutableStateOf<String?>(null) }
+    var showBgTasksSheet by remember { mutableStateOf(false) }
+    var showTurnToolsSheet by remember { mutableStateOf(false) }
+    var assistantLightbox by remember { mutableStateOf<Pair<List<MessageImageData>, Int>?>(null) }
+    assistantLightbox?.let { (imgs, idx) ->
+        FullscreenImageLightbox(
+            images = imgs,
+            initialIndex = idx,
+            onDismiss = { assistantLightbox = null },
+        )
+    }
     val activeTools =
         if (activeToolGroup == null) {
             null
         } else {
             val selected = activeToolGroup
-            val sourceBlocks = blocksState?.value ?: blocks
-            remember(sourceBlocks, selected) {
-                sourceBlocks.filterIsInstance<ConversationBlock.Activity>().firstNotNullOfOrNull { block ->
+            remember(activityBlocks, selected) {
+                activityBlocks.filterIsInstance<ConversationBlock.Activity>().firstNotNullOfOrNull { block ->
                     block.items.filter { it.kind == TranscriptKind.TOOL }
                         .takeIf { tools -> tools.any { it.displayKey == selected } }
                 }
@@ -609,8 +330,12 @@ internal fun RemoteTranscriptArea(
         }
     if (activeTools != null) {
         ToolActivitySheet(items = activeTools, onDismiss = { activeToolGroup = null })
+    } else if (showBgTasksSheet && runningBgTasks.isNotEmpty()) {
+        ToolActivitySheet(items = runningBgTasks, onDismiss = { showBgTasksSheet = false })
+    } else if (showTurnToolsSheet && currentTurnTools.isNotEmpty()) {
+        ToolActivitySheet(items = currentTurnTools, onDismiss = { showTurnToolsSheet = false })
     }
-    Box(modifier = modifier.fillMaxWidth()) {
+    Box(modifier = modifier.fillMaxWidth().onSizeChanged { viewportHeightPx = it.height }) {
         if (!seeded && !hasContent && seedError.isBlank()) {
             Column(
                 modifier =
@@ -628,7 +353,7 @@ internal fun RemoteTranscriptArea(
                 state = listState,
                 modifier = Modifier.fillMaxSize().nestedScroll(scroll),
                 contentPadding =
-                    PaddingValues(start = OrcaSpace.lg, top = OrcaSpace.md, end = OrcaSpace.lg),
+                    PaddingValues(start = OrcaSpace.lg, top = OrcaSpace.md, end = OrcaSpace.lg, bottom = 12.dp),
                 verticalArrangement = Arrangement.Top,
             ) {
                 if (!hasContent) {
@@ -660,6 +385,7 @@ internal fun RemoteTranscriptArea(
                                     sending = row.sending,
                                     status = row.status,
                                     statusDetail = row.statusDetail,
+                                    images = row.images,
                                     canSendQueuedNow = queuedItem != null && canSendQueuedNow,
                                     canEditQueued = queuedItem != null && queuedItem.submission == null,
                                     needsResendConfirm = queuedItem != null && needsQueueResendConfirm,
@@ -682,6 +408,14 @@ internal fun RemoteTranscriptArea(
                                         thought = row.thought,
                                         isGenerating = row.isGenerating,
                                         onExpand = scroll::pauseFollowing,
+                                    )
+                                }
+                            is TranscriptRow.AssistantImagesRow ->
+                                AssistantFlattenedSlot(row.isFirstInMessage, row.isLastInMessage) {
+                                    MessageImageStrip(
+                                        images = row.images,
+                                        alignEnd = false,
+                                        onImageClick = { idx -> assistantLightbox = row.images to idx },
                                     )
                                 }
                             is TranscriptRow.AssistantBlockRow ->
@@ -711,15 +445,36 @@ internal fun RemoteTranscriptArea(
                         }
                     }
                 }
-                if (isWaitingFirstAssistant) {
+                if (livePlanSteps.isNotEmpty()) {
+                    item(key = "live_plan_checklist") {
+                        LivePlanChecklist(
+                            steps = livePlanSteps,
+                            modifier = Modifier.padding(top = OrcaSpace.md),
+                        )
+                    }
+                }
+                if (runningBgTasks.isNotEmpty()) {
+                    item(key = "running_bg_tasks") {
+                        RunningBackgroundTasksStrip(
+                            tasks = runningBgTasks,
+                            elapsedText = if (bgElapsedSec >= 1L) formatElapsedCompact(bgElapsedSec) else null,
+                            prefixBackground = showLiveShimmer,
+                            onOpenTasks = { showBgTasksSheet = true },
+                            modifier = Modifier.padding(top = OrcaSpace.sm),
+                        )
+                    }
+                }
+                if (showLiveShimmer) {
                     item(key = "agent_thinking_skeleton") {
-                        Box(modifier = Modifier.fillMaxWidth().padding(top = OrcaSpace.md)) {
-                            AgentThinkingSkeleton(
-                                agentLabel = runtimeLabel,
-                                statusHint = retryingHint,
-                                interrupting = interrupting,
-                            )
-                        }
+                        LiveTurnStatusRow(
+                            label = liveActionLabel,
+                            elapsedText = if (liveElapsedSec >= 1L) formatElapsedCompact(liveElapsedSec) else null,
+                            interrupting = interrupting,
+                            retrying = !retryingHint.isNullOrBlank(),
+                            shimmer = runningBgTasks.isEmpty(),
+                            onClick = if (currentTurnTools.isNotEmpty()) ({ showTurnToolsSheet = true }) else null,
+                            modifier = Modifier.padding(top = OrcaSpace.sm),
+                        )
                     }
                 }
                 if (visiblePostSkeletonQueued != null) {
@@ -730,6 +485,7 @@ internal fun RemoteTranscriptArea(
                                 sending = false,
                                 status = visiblePostSkeletonQueued.status,
                                 statusDetail = visiblePostSkeletonQueued.detail,
+                                images = visiblePostSkeletonQueued.images,
                                 canSendQueuedNow = canSendQueuedNow,
                                 canEditQueued = visiblePostSkeletonQueued.draft.submission == null,
                                 needsResendConfirm = needsQueueResendConfirm,
@@ -741,7 +497,7 @@ internal fun RemoteTranscriptArea(
                         }
                     }
                 }
-                item(key = "transcript-end") { Spacer(Modifier.height(OrcaSpace.md)) }
+                item(key = "transcript-end") { Spacer(Modifier.height(with(density) { dynamicSpacerPx.toDp() })) }
             }
         }
 
@@ -759,18 +515,26 @@ internal fun RemoteTranscriptArea(
                     slideOutVertically(tween(MotionTokens.Quick)) { it / 2 },
         ) {
             Surface(
-                onClick = scroll::followLatest,
+                onClick = scroll::requestJumpToLatest,
                 modifier = Modifier.minimumInteractiveComponentSize(),
                 shape = RoundedCornerShape(OrcaRadius.pill),
                 color = OrcaColors.surfaceBright,
                 shadowElevation = 3.dp,
             ) {
-                Text(
-                    text = "回到最新 ↓",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = OrcaColors.onBright,
+                Row(
                     modifier = Modifier.padding(horizontal = OrcaSpace.md, vertical = 8.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (turnActive) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(OrcaColors.accentBlue))
+                    }
+                    Text(
+                        text = "回到最新 ↓",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = OrcaColors.onBright,
+                    )
+                }
             }
         }
     }

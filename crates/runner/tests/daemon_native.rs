@@ -252,6 +252,7 @@ fn daemon_ipc_resumes_same_native_session_after_restart_and_three_turns() {
             approval_policy: CodexApprovalPolicy::Untrusted,
             agent_type: None,
             permission_mode: None,
+            initial_prompt: None,
         },
     };
     let receipt = execute(&endpoint, connect);
@@ -350,6 +351,7 @@ fn daemon_ipc_resumes_same_native_session_after_restart_and_three_turns() {
             approval_policy: CodexApprovalPolicy::Untrusted,
             agent_type: None,
             permission_mode: None,
+            initial_prompt: None,
         },
     };
     let resumed = execute(&endpoint, resume);

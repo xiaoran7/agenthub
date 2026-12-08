@@ -1,37 +1,25 @@
+use super::prompt_attachments::{prepare_prompt_input, validate_prompt_payload};
 use super::session_control::{configure_codex_unload, is_codex_thread_id};
 use super::*;
 
-const MAX_PROMPT_ATTACHMENTS: usize = 16;
-const MAX_TOTAL_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
-
-fn write_private_attachment(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, bytes)
-    }
-}
-
 impl<T: NativeTransport> NativeSessionHost<T> {
     pub(crate) fn execute(&mut self, command: &RemoteCommand) -> Result<Value, NativeError> {
-        let hub_id = &command.hub_session_id;
         if command.host_generation.as_deref() != Some(&self.generation) {
             return Err(NativeError::rejected("host_generation_mismatch"));
         }
-        if let RemoteAction::Connect {
+        if matches!(command.command, RemoteAction::Connect { .. }) {
+            return self.execute_connect(command, true);
+        }
+        self.execute_bound_action(command)
+    }
+
+    pub(super) fn execute_connect(
+        &mut self,
+        command: &RemoteCommand,
+        enqueue_history: bool,
+    ) -> Result<Value, NativeError> {
+        let hub_id = &command.hub_session_id;
+        let RemoteAction::Connect {
             mode,
             workspace_path,
             provider_session_id,
@@ -40,7 +28,17 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             approval_policy,
             agent_type,
             permission_mode,
+            initial_prompt,
         } = &command.command
+        else {
+            unreachable!()
+        };
+        if let Some(init) = initial_prompt {
+            if *mode == ConnectMode::Preview {
+                return Err(NativeError::rejected("invalid_initial_prompt"));
+            }
+            validate_prompt_payload(&init.text, &init.attachments)?;
+        }
         {
             let is_codex = provider_session_id
                 .as_deref()
@@ -253,6 +251,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 return Err(NativeError::uncertain("provider_identity_conflict"));
             }
             let existing = self.sessions.get(hub_id).cloned();
+            let had_existing = existing.is_some();
             let preview_of_active_owned_turn = *mode == ConnectMode::Preview
                 && existing
                     .as_ref()
@@ -311,11 +310,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 .as_array()
                 .filter(|turns| !turns.is_empty())
                 .or_else(|| resume_turns.as_ref().and_then(Value::as_array));
-            if !preview_of_active_owned_turn
-                && (*mode != ConnectMode::Create || turns_source.is_some())
-            {
-                self.enqueue_session_history_and_usage(&binding, turns_source);
-            }
+            let should_enqueue_history = enqueue_history
+                && !preview_of_active_owned_turn
+                && (*mode != ConnectMode::Create || turns_source.is_some());
 
             // Bound provider_response in receipt: IPC frame limit is MAX_DAEMON_FRAME_BYTES (1MB).
             // Retain thread summary (id, cwd, status) and discard large historical turns array.
@@ -326,9 +323,187 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             {
                 thread_obj.remove("turns");
             }
-            return Ok(json!({"binding": binding, "provider_response": sanitized_response}));
-        }
 
+            if let Some(init) = initial_prompt {
+                // Dispatch `turn/start` BEFORE loading disk transcript history so the
+                // Agent begins working immediately, then preserve exact event ordering
+                // (`history/snapshot` ahead of the new `userMessage`).
+                let effective_model = init.model.as_deref().or(model.as_deref());
+                let effective_perm = init
+                    .permission_mode
+                    .as_deref()
+                    .or(permission_mode.as_deref());
+                let pre_len = self.pending_historical_events.len();
+                match self.dispatch_turn_for_session(
+                    hub_id,
+                    &command.client_cmd_id,
+                    &init.text,
+                    init.effort.as_deref(),
+                    effective_model,
+                    effective_perm,
+                    &init.attachments,
+                    true,
+                ) {
+                    Ok(mut turn_result) => {
+                        if should_enqueue_history {
+                            let new_user_events: Vec<HostEvent> =
+                                self.pending_historical_events.drain(pre_len..).collect();
+                            self.enqueue_session_history_and_usage(&binding, turns_source);
+                            self.pending_historical_events.extend(new_user_events);
+                        }
+                        let updated_binding = self.sessions.get(hub_id).cloned().unwrap_or(binding);
+                        turn_result["binding"] = json!(updated_binding);
+                        turn_result["provider_response"] = sanitized_response;
+                        return Ok(turn_result);
+                    }
+                    Err(err) => {
+                        if *mode == ConnectMode::Create && !had_existing {
+                            self.sessions.remove(hub_id);
+                            self.native_to_hub.remove(&id);
+                            self.newly_created.remove(hub_id);
+                            self.control_idle_since.remove(hub_id);
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+
+            if should_enqueue_history {
+                self.enqueue_session_history_and_usage(&binding, turns_source);
+            }
+
+            Ok(json!({"binding": binding, "provider_response": sanitized_response}))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_turn_for_session(
+        &mut self,
+        hub_id: &str,
+        client_cmd_id: &str,
+        text: &str,
+        effort: Option<&str>,
+        model: Option<&str>,
+        permission_mode: Option<&str>,
+        attachments: &[PromptAttachment],
+        emit_user_message: bool,
+    ) -> Result<Value, NativeError> {
+        let session = self
+            .sessions
+            .get(hub_id)
+            .cloned()
+            .ok_or_else(|| NativeError::rejected("session_not_bound"))?;
+        if session.current_turn_id.is_some()
+            && matches!(
+                session.execution_state,
+                ExecutionState::Running
+                    | ExecutionState::AwaitingPermission
+                    | ExecutionState::AwaitingInput
+            )
+        {
+            return Err(NativeError::rejected("session_busy_or_unknown"));
+        }
+        if !session.workspace_path.is_dir() {
+            return Err(NativeError::rejected("workspace_unavailable"));
+        }
+        let prepared = prepare_prompt_input(hub_id, client_cmd_id, text, attachments)?;
+        if let Some(binding) = self.sessions.get_mut(hub_id) {
+            binding.current_turn_id = None;
+        }
+        let is_newly_created = self.newly_created.contains(hub_id);
+        let mut input_items = vec![json!({
+            "type": "text",
+            "text": prepared.effective_text,
+            "text_elements": []
+        })];
+        input_items.extend(prepared.codex_extra_inputs);
+        let mut turn_params = json!({
+            "threadId": session.provider_session_id,
+            "cwd": session.workspace_path.to_string_lossy(),
+            "input": input_items
+        });
+        if !prepared.image_blocks.is_empty() {
+            turn_params["imageBlocks"] = json!(prepared.image_blocks);
+        }
+        if is_newly_created {
+            turn_params["sessionExists"] = json!(false);
+        }
+        if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
+            turn_params["effort"] = json!(effort);
+        }
+        if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
+            turn_params["model"] = json!(model);
+        }
+        if let Some(mode) = permission_mode
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            turn_params["permissionMode"] = json!(mode);
+        }
+        let mut result = self
+            .transport
+            .request("turn/start", turn_params)
+            .inspect_err(|error| {
+                if error.outcome_unknown {
+                    self.newly_created.remove(hub_id);
+                    if let Some(binding) = self.sessions.get_mut(hub_id) {
+                        binding.execution_state = ExecutionState::Unknown;
+                    }
+                }
+            })?;
+        self.newly_created.remove(hub_id);
+        let turn_id = result["turn"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| NativeError::uncertain("provider_missing_turn_id"))?
+            .to_owned();
+        if let Some(since) = self.control_idle_since.get_mut(hub_id) {
+            *since = Instant::now();
+        }
+        let updated_binding = {
+            let binding = self.sessions.get_mut(hub_id).expect("binding checked");
+            binding.current_turn_id = Some(turn_id.clone());
+            binding.execution_state = turn_state(&result["turn"]["status"]);
+            binding.clone()
+        };
+        if (emit_user_message || !prepared.preview_images.is_empty())
+            && (!prepared.display_text.trim().is_empty() || !prepared.preview_images.is_empty())
+        {
+            let mut user_item = json!({
+                "id": format!("user:{turn_id}"),
+                "type": "userMessage",
+                "text": prepared.display_text
+            });
+            if !prepared.preview_images.is_empty() {
+                user_item["images"] = Value::Array(prepared.preview_images);
+            }
+            self.pending_historical_events.push_back(HostEvent {
+                event_id: uuid::Uuid::new_v4().to_string(),
+                host_generation: self.generation.clone(),
+                binding: Some(updated_binding.clone()),
+                hub_session_id: Some(hub_id.to_owned()),
+                provider_session_id: Some(updated_binding.provider_session_id.clone()),
+                kind: "item/completed".to_string(),
+                raw: json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": updated_binding.provider_session_id,
+                        "turnId": turn_id,
+                        "item": user_item
+                    }
+                }),
+                approval_id: None,
+                approval: None,
+                question_id: None,
+                question: None,
+            });
+        }
+        result["binding"] = json!(updated_binding);
+        Ok(result)
+    }
+
+    fn execute_bound_action(&mut self, command: &RemoteCommand) -> Result<Value, NativeError> {
+        let hub_id = &command.hub_session_id;
         let session = self
             .sessions
             .get(hub_id)
@@ -362,22 +537,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 permission_mode,
                 attachments,
             } => {
-                if (text.trim().is_empty() && attachments.is_empty()) || text.len() > 512 * 1024 {
-                    return Err(NativeError::rejected("invalid_prompt"));
-                }
-                if attachments.len() > MAX_PROMPT_ATTACHMENTS {
-                    return Err(NativeError::rejected("too_many_attachments"));
-                }
-                let total_attachment_bytes: usize = attachments
-                    .iter()
-                    .try_fold(0usize, |acc, att| acc.checked_add(att.data.len()))
-                    .unwrap_or(usize::MAX);
-                if total_attachment_bytes > MAX_TOTAL_ATTACHMENT_BYTES {
-                    return Err(NativeError::rejected("attachments_too_large"));
-                }
-                if text.trim_start().starts_with('/') {
-                    return Err(NativeError::rejected("slash_not_supported"));
-                }
+                validate_prompt_payload(text, attachments)?;
                 if session.current_turn_id.is_some()
                     && matches!(
                         session.execution_state,
@@ -391,8 +551,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 if !session.workspace_path.is_dir() {
                     return Err(NativeError::rejected("workspace_unavailable"));
                 }
-                let acquired = !session.control_connected && *acquire_control;
-                if acquired {
+                if !session.control_connected && *acquire_control {
                     self.take_control_for_prompt(
                         command,
                         &session,
@@ -400,207 +559,16 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                         permission_mode.clone(),
                     )?;
                 }
-                if let Some(binding) = self.sessions.get_mut(hub_id) {
-                    binding.current_turn_id = None;
-                }
-                let is_newly_created = self.newly_created.contains(hub_id);
-                let mut effective_text = text.clone();
-                let mut image_blocks: Vec<Value> = Vec::new();
-                let mut codex_extra_inputs: Vec<Value> = Vec::new();
-                if !attachments.is_empty() {
-                    let attach_base = crate::collectors::home_dir()
-                        .unwrap_or_else(std::env::temp_dir)
-                        .join(".agenthub")
-                        .join("tmp")
-                        .join("attachments");
-                    let attach_dir = attach_base.join(hub_id);
-                    let _ = std::fs::create_dir_all(&attach_dir);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(
-                            &attach_base,
-                            std::fs::Permissions::from_mode(0o700),
-                        );
-                        let _ = std::fs::set_permissions(
-                            &attach_dir,
-                            std::fs::Permissions::from_mode(0o700),
-                        );
-                    }
-                    // Prune stale temporary attachments older than 24 hours.
-                    if let Ok(entries) = std::fs::read_dir(&attach_dir) {
-                        let cutoff = std::time::SystemTime::now()
-                            .checked_sub(std::time::Duration::from_secs(24 * 3600));
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            if path.is_file()
-                                && let Some(cutoff_ts) = cutoff
-                                && entry
-                                    .metadata()
-                                    .and_then(|m| m.modified())
-                                    .is_ok_and(|mtime| mtime < cutoff_ts)
-                            {
-                                let _ = std::fs::remove_file(&path);
-                            }
-                        }
-                    }
-                    let cmd_prefix: String = command
-                        .client_cmd_id
-                        .chars()
-                        .filter(char::is_ascii_alphanumeric)
-                        .take(12)
-                        .collect();
-                    let cmd_prefix = if cmd_prefix.is_empty() {
-                        "turn".to_string()
-                    } else {
-                        cmd_prefix
-                    };
-                    let mut attachment_notes = Vec::new();
-                    for (idx, att) in attachments.iter().enumerate() {
-                        let safe_name: String = att
-                            .name
-                            .chars()
-                            .map(|c| {
-                                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                                    c
-                                } else {
-                                    '_'
-                                }
-                            })
-                            .take(96)
-                            .collect();
-                        let file_name = if safe_name.is_empty() {
-                            format!("{cmd_prefix}_attachment_{idx}")
-                        } else {
-                            format!("{cmd_prefix}_{idx}_{safe_name}")
-                        };
-                        let file_path = attach_dir.join(&file_name);
-                        let is_base64 = att.encoding.as_deref() == Some("base64");
-                        if is_base64 {
-                            let saved_ok = decode_base64_bytes(&att.data).is_some_and(|bytes| {
-                                write_private_attachment(&file_path, &bytes).is_ok()
-                            });
-                            if att.media_type.starts_with("image/") {
-                                image_blocks.push(json!({
-                                    "type": "image",
-                                    "source": {
-                                        "type": "base64",
-                                        "media_type": att.media_type,
-                                        "data": att.data.trim(),
-                                    }
-                                }));
-                                if saved_ok {
-                                    codex_extra_inputs.push(json!({
-                                        "type": "localImage",
-                                        "path": file_path.to_string_lossy(),
-                                    }));
-                                }
-                            }
-                            if saved_ok {
-                                attachment_notes.push(format!(
-                                    "[附件 {}: {} (已保存至本地临时路径: {})]",
-                                    att.name,
-                                    att.media_type,
-                                    file_path.display()
-                                ));
-                            } else {
-                                attachment_notes
-                                    .push(format!("[附件 {}: {}]", att.name, att.media_type));
-                            }
-                        } else {
-                            let saved_ok =
-                                write_private_attachment(&file_path, att.data.as_bytes()).is_ok();
-                            if att.data.len() <= 64 * 1024 {
-                                attachment_notes.push(format!(
-                                    "[附件 {} ({})]:\n```\n{}\n```",
-                                    att.name,
-                                    file_path.display(),
-                                    att.data
-                                ));
-                            } else if saved_ok {
-                                attachment_notes.push(format!(
-                                    "[附件 {}: 已保存至本地临时路径 {}]",
-                                    att.name,
-                                    file_path.display()
-                                ));
-                            }
-                        }
-                    }
-                    if !attachment_notes.is_empty() {
-                        let prefix = attachment_notes.join("\n\n");
-                        effective_text = if effective_text.trim().is_empty() {
-                            prefix
-                        } else {
-                            format!("{prefix}\n\n{effective_text}")
-                        };
-                    }
-                }
-                let mut input_items = vec![json!({
-                    "type": "text",
-                    "text": effective_text,
-                    "text_elements": []
-                })];
-                input_items.extend(codex_extra_inputs);
-                let mut turn_params = json!({
-                    "threadId": session.provider_session_id,
-                    "cwd": session.workspace_path.to_string_lossy(),
-                    "input": input_items
-                });
-                if !image_blocks.is_empty() {
-                    turn_params["imageBlocks"] = json!(image_blocks);
-                }
-                if is_newly_created {
-                    turn_params["sessionExists"] = json!(false);
-                }
-                // Reasoning effort is a per-turn override on Codex; omitting it
-                // keeps whatever the thread was started with.
-                if let Some(effort) = effort
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    turn_params["effort"] = json!(effort);
-                }
-                if let Some(model) = model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    turn_params["model"] = json!(model);
-                }
-                if let Some(mode) = permission_mode
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    turn_params["permissionMode"] = json!(mode);
-                }
-                let mut result = self
-                    .transport
-                    .request("turn/start", turn_params)
-                    .inspect_err(|error| {
-                        if error.outcome_unknown {
-                            self.newly_created.remove(hub_id);
-                            if let Some(binding) = self.sessions.get_mut(hub_id) {
-                                binding.execution_state = ExecutionState::Unknown;
-                            }
-                        }
-                    })?;
-                self.newly_created.remove(hub_id);
-                let turn_id = result["turn"]["id"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| NativeError::uncertain("provider_missing_turn_id"))?;
-                if let Some(since) = self.control_idle_since.get_mut(hub_id) {
-                    *since = Instant::now();
-                }
-                let binding = self.sessions.get_mut(hub_id).expect("binding checked");
-                binding.current_turn_id = Some(turn_id.to_string());
-                binding.execution_state = turn_state(&result["turn"]["status"]);
-                if acquired {
-                    result["binding"] = json!(binding);
-                }
-                Ok(result)
+                self.dispatch_turn_for_session(
+                    hub_id,
+                    &command.client_cmd_id,
+                    text,
+                    effort.as_deref(),
+                    model.as_deref(),
+                    permission_mode.as_deref(),
+                    attachments,
+                    false,
+                )
             }
             RemoteAction::ResolveApproval {
                 approval_id,
@@ -646,29 +614,54 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 {
                     return Err(NativeError::rejected("question_session_mismatch"));
                 }
-                // Build multi-provider compatible user-input answer payload (Claude + Codex v2 + Antigravity)
+                // Build provider-specific user-input answer payload:
+                // - Codex `item/tool/requestUserInput` expects strictly `{"answers": {qid: {"answers": [...]}}}`.
+                // - Claude `AskUserQuestion` expects `answers[question]` as a string (comma-joined for multi-select).
+                // - Antigravity daemon & CLI consume `"response"` (string or array) + `"answers"`.
+                let scalar_to_string = |v: &Value| -> Option<String> {
+                    match v {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Number(n) => Some(n.to_string()),
+                        Value::Bool(b) => Some(b.to_string()),
+                        _ => None,
+                    }
+                };
                 let answer_vec: Vec<Value> = if let Some(arr) = answer.as_array() {
-                    arr.clone()
-                } else if let Some(s) = answer.as_str() {
-                    vec![json!(s)]
+                    arr.iter()
+                        .filter_map(|v| scalar_to_string(v).map(Value::String))
+                        .collect()
+                } else if let Some(s) = scalar_to_string(answer) {
+                    vec![Value::String(s)]
                 } else {
                     vec![answer.clone()]
                 };
                 let mut answers_map = serde_json::Map::new();
-                if let Some(ref qid) = question.codex_question_id
+                let response_payload = if let Some(ref qid) = question.codex_question_id
                     && !qid.is_empty()
                 {
                     answers_map.insert(qid.clone(), json!({ "answers": answer_vec }));
+                    json!({ "answers": answers_map })
                 } else {
-                    answers_map.insert(question.prompt.clone(), answer.clone());
-                }
-                self.transport.respond(
-                    question.request_id.clone(),
+                    let answer_str = if let Some(arr) = answer.as_array() {
+                        Value::String(
+                            arr.iter()
+                                .filter_map(scalar_to_string)
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        )
+                    } else if let Some(s) = scalar_to_string(answer) {
+                        Value::String(s)
+                    } else {
+                        answer.clone()
+                    };
+                    answers_map.insert(question.prompt.clone(), answer_str);
                     json!({
                         "answers": answers_map,
                         "response": answer
-                    }),
-                )?;
+                    })
+                };
+                self.transport
+                    .respond(question.request_id.clone(), response_payload)?;
                 self.questions.remove(question_id);
                 self.mark_answered(&question_id.clone());
                 Ok(json!({"question_id": question_id, "response_sent": true}))

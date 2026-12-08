@@ -184,7 +184,7 @@ class AgentGatewayTest {
         val parser = SseLineParser()
         assertNull(parser.feedLine("event: remote"))
         assertNull(parser.feedLine("id: 42"))
-        assertNull(parser.feedLine("data: " + "x".repeat(260 * 1024)))
+        assertNull(parser.feedLine("data: " + "x".repeat(SseLineParser.MAX_SSE_LINE_CHARS + 4 * 1024)))
         val lineOverflow = parser.feedLine("")
         assertNotNull(lineOverflow)
         assertEquals(true, lineOverflow?.overflowed)
@@ -193,7 +193,7 @@ class AgentGatewayTest {
 
         assertNull(parser.feedLine("event: remote"))
         assertNull(parser.feedLine("id: 43"))
-        repeat(5) {
+        repeat(9) {
             assertNull(parser.feedLine("data: " + "y".repeat(60 * 1024)))
         }
         val dataOverflow = parser.feedLine("")

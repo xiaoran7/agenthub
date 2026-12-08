@@ -120,6 +120,13 @@ fun MarkdownProseBlocks(
                 idx++
                 continue
             }
+            if ((trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) ||
+                (trimmed.startsWith("\\[") && trimmed.endsWith("\\]") && trimmed.length > 4)
+            ) {
+                MathBlockSurface(latex = trimmed.substring(2, trimmed.length - 2).trim())
+                idx++
+                continue
+            }
             if (trimmed.startsWith("> ")) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -221,6 +228,38 @@ internal fun MarkdownDisplayBlockView(
         }
         is MarkdownDisplayBlock.Code -> {
             CodeBlockSurface(code = block.code, language = block.language, modifier = modifier)
+        }
+        is MarkdownDisplayBlock.MathBlock -> {
+            MathBlockSurface(latex = block.latex, modifier = modifier)
+        }
+    }
+}
+
+@Composable
+internal fun MathBlockSurface(
+    latex: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val scroll = rememberScrollState()
+    val rendered = remember(latex, colors.onSurface) {
+        renderLatexMathToAnnotatedString(latex, mathColor = colors.onSurface, displayMode = true)
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(vertical = OrcaSpace.xs),
+        shape = RoundedCornerShape(OrcaRadius.button),
+        color = OrcaColors.bgInset,
+        border = BorderStroke(0.75.dp, OrcaColors.borderSubtle),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 14.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = rendered,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
+                color = colors.onSurface,
+            )
         }
     }
 }

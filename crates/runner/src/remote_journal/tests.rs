@@ -376,6 +376,7 @@ mod inbound_journal_tests {
                 approval_policy: crate::remote_host::CodexApprovalPolicy::Untrusted,
                 agent_type: None,
                 permission_mode: None,
+                initial_prompt: None,
             },
         }
     }
@@ -1275,5 +1276,203 @@ mod inbound_journal_tests {
             size_after < size_before / 4,
             "compacted db should shrink substantially: before={size_before}, after={size_after}"
         );
+    }
+
+    #[test]
+    fn outbox_cache_serves_pending_and_handles_prune_and_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("outbox_cache.db");
+        let mut journal = RemoteJournal::open(&db).unwrap();
+
+        for i in 1..=10 {
+            let seq = journal
+                .enqueue_remote(&json!({"type": "tick", "i": i}))
+                .unwrap();
+            assert_eq!(seq, i);
+        }
+        assert_eq!(journal.pending(0, 64).unwrap().len(), 10);
+        assert_eq!(journal.pending(6, 64).unwrap().len(), 4);
+        assert_eq!(journal.pending(10, 64).unwrap().len(), 0);
+
+        journal.mark_sent_through(7).unwrap();
+        journal.acknowledge(5).unwrap();
+        let remaining = journal.pending(5, 64).unwrap();
+        assert_eq!(remaining.len(), 5);
+        assert_eq!(remaining[0].0, 6);
+        assert_eq!(remaining[4].0, 10);
+
+        for i in 11..=280 {
+            journal
+                .enqueue_remote(&json!({"type": "tick", "i": i}))
+                .unwrap();
+        }
+        let page1 = journal.pending(5, 512).unwrap();
+        assert_eq!(page1.len(), 256);
+        assert_eq!(page1.first().unwrap().0, 6);
+        assert_eq!(page1.last().unwrap().0, 261);
+        let page2 = journal.pending(261, 64).unwrap();
+        assert_eq!(page2.len(), 19);
+        assert_eq!(page2.first().unwrap().0, 262);
+        assert_eq!(page2.last().unwrap().0, 280);
+    }
+
+    #[test]
+    fn handle_inbound_command_and_poll_commits_atomically_with_single_binding() {
+        struct InstantEventTransport(Vec<Value>);
+        impl NativeTransport for InstantEventTransport {
+            fn request(
+                &mut self,
+                method: &str,
+                _params: Value,
+            ) -> std::result::Result<Value, NativeError> {
+                assert_eq!(method, "thread/start");
+                self.0.push(json!({
+                    "method": "turn/started",
+                    "params": {"threadId": "native-fast-1", "turn": {"id": "turn-1"}}
+                }));
+                Ok(json!({"thread": {"id": "native-fast-1", "status": {"type": "idle"}}}))
+            }
+            fn respond(&mut self, _: Value, _: Value) -> std::result::Result<(), NativeError> {
+                unreachable!()
+            }
+            fn drain(&mut self) -> std::result::Result<Vec<Value>, NativeError> {
+                Ok(std::mem::take(&mut self.0))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap();
+        let journal_path = workspace.join("atomic_poll.db");
+        let host =
+            NativeSessionHost::new(InstantEventTransport(Vec::new()), vec![workspace.clone()])
+                .unwrap();
+        let journal = RemoteJournal::open(&journal_path).unwrap();
+        let mut durable = DurableHost::new(host, journal).unwrap();
+
+        let mut cmd = command("cmd-atomic-1", durable.host.generation());
+        if let RemoteAction::Connect {
+            mode,
+            workspace_path,
+            provider_session_id,
+            agent_type,
+            ..
+        } = &mut cmd.command
+        {
+            *mode = ConnectMode::Create;
+            *workspace_path =
+                crate::privacy::workspace_id_for_path(&workspace.to_string_lossy()).into();
+            *provider_session_id = None;
+            *agent_type = Some("codex".into());
+        }
+
+        let receipt = durable
+            .handle_inbound_command_and_poll(1, cmd, true)
+            .unwrap();
+        assert_eq!(receipt.status, "accepted");
+        assert_eq!(durable.journal.received_command_seq().unwrap(), 1);
+        assert_eq!(durable.journal.bindings().unwrap().len(), 1);
+
+        let outbox = durable.journal.pending(0, 64).unwrap();
+        assert!(
+            outbox.len() >= 2,
+            "expected receipt + polled event in outbox, got {}",
+            outbox.len()
+        );
+        assert!(outbox.iter().any(|(_, p)| p["type"] == "receipt"));
+        assert!(outbox.iter().any(|(_, p)| p["type"] == "event"));
+    }
+
+    #[test]
+    fn projected_event_raw_keeps_plan_description_and_background() {
+        let plan_evt = crate::remote_host::HostEvent {
+            event_id: "e1".into(),
+            host_generation: "g1".into(),
+            hub_session_id: Some("h1".into()),
+            provider_session_id: Some("p1".into()),
+            kind: "turn/plan/updated".into(),
+            binding: None,
+            approval_id: None,
+            approval: None,
+            question_id: None,
+            question: None,
+            raw: json!({
+                "method": "turn/plan/updated",
+                "params": {
+                    "plan": [
+                        {"step": "Verify tests", "status": "completed"},
+                        {"step": "Deploy Web", "status": "in_progress"}
+                    ]
+                }
+            }),
+        };
+        let proj_plan = projected_event_raw(&plan_evt).expect("plan projected");
+        assert_eq!(proj_plan["params"]["plan"][0]["step"], "Verify tests");
+        assert_eq!(proj_plan["params"]["plan"][1]["status"], "in_progress");
+
+        let started_evt = crate::remote_host::HostEvent {
+            kind: "item/started".into(),
+            raw: json!({
+                "method": "item/started",
+                "params": {
+                    "item": {
+                        "id": "t1",
+                        "type": "commandExecution",
+                        "name": "run_command",
+                        "description": "Locate agenthub remote.db path",
+                        "background": true,
+                        "output": "Tool is running as a background task",
+                        "status": "running"
+                    }
+                }
+            }),
+            ..plan_evt.clone()
+        };
+        let proj_started = projected_event_raw(&started_evt).expect("started projected");
+        assert_eq!(
+            proj_started["params"]["item"]["description"],
+            "Locate agenthub remote.db path"
+        );
+        assert_eq!(proj_started["params"]["item"]["background"], true);
+        assert_eq!(
+            proj_started["params"]["item"]["output"],
+            "Tool is running as a background task"
+        );
+    }
+
+    #[test]
+    fn projected_remote_receipt_preserves_question_id_and_interrupt_flags() {
+        let q_receipt = CommandReceipt {
+            client_cmd_id: "cmd-q-1".into(),
+            hub_session_id: "hub-1".into(),
+            status: "accepted".into(),
+            code: None,
+            result: Some(json!({
+                "question_id": "q-42",
+                "response_sent": true,
+                "untrusted_extra": "dropped"
+            })),
+        };
+        let proj_q = super::projection::projected_remote_receipt(&q_receipt);
+        assert_eq!(proj_q["result"]["question_id"], "q-42");
+        assert_eq!(proj_q["result"]["response_sent"], true);
+        assert!(proj_q["result"].get("untrusted_extra").is_none());
+
+        let int_receipt = CommandReceipt {
+            client_cmd_id: "cmd-int-1".into(),
+            hub_session_id: "hub-1".into(),
+            status: "accepted".into(),
+            code: None,
+            result: Some(json!({
+                "ok": true,
+                "interrupted": false,
+                "already_completed": false,
+                "stale_turn": true
+            })),
+        };
+        let proj_int = super::projection::projected_remote_receipt(&int_receipt);
+        assert_eq!(proj_int["result"]["ok"], true);
+        assert_eq!(proj_int["result"]["interrupted"], false);
+        assert_eq!(proj_int["result"]["already_completed"], false);
+        assert_eq!(proj_int["result"]["stale_turn"], true);
     }
 }

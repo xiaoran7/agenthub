@@ -89,15 +89,6 @@ pub fn collect_antigravity_sessions_from(
         .map_err(|source| CollectorError::InvalidJson { program, source })
 }
 
-pub fn collect_antigravity_session_contexts(
-    limit: usize,
-) -> Result<Vec<LocalSessionContext>, CollectorError> {
-    let Some(home) = discover_antigravity_home()? else {
-        return Ok(Vec::new());
-    };
-    collect_antigravity_session_contexts_from(&home, limit)
-}
-
 pub fn collect_antigravity_session_contexts_from(
     home: &Path,
     limit: usize,

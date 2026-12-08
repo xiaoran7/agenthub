@@ -2,7 +2,7 @@ use super::*;
 use crate::remote_host::MultiProviderTransport;
 
 const CATALOG_RPC_TIMEOUT: Duration = Duration::from_secs(12);
-const CATALOG_IDLE_TTL: Duration = Duration::from_secs(60);
+const CATALOG_IDLE_TTL: Duration = Duration::from_secs(20);
 const MAX_CATALOG_WAITERS: usize = 32;
 
 pub(crate) struct CatalogDiscovery {
@@ -77,6 +77,7 @@ impl CatalogWorker {
                 if let Ok(mut guard) = idle_host.lock() {
                     *guard = None;
                 }
+                crate::memory_trim::trim_os_allocator();
             },
         )
     }
@@ -93,36 +94,41 @@ impl CatalogWorker {
     ) -> Self {
         let (send, requests) = mpsc::sync_channel(1);
         let (results, receive) = mpsc::sync_channel(1);
-        let worker = thread::spawn(move || {
-            let mut active = false;
-            loop {
-                let next = if active {
-                    requests.recv_timeout(idle_ttl)
-                } else {
-                    requests
-                        .recv()
-                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-                };
-                match next {
-                    Ok(()) => {
-                        active = true;
-                        if results.send(refresh()).is_err() {
+        let worker = thread::Builder::new()
+            .name("agenthub-catalog".into())
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let mut active = false;
+                loop {
+                    let next = if active {
+                        requests.recv_timeout(idle_ttl)
+                    } else {
+                        requests
+                            .recv()
+                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    };
+                    match next {
+                        Ok(()) => {
+                            active = true;
+                            if results.send(refresh()).is_err() {
+                                break;
+                            }
+                            crate::remote_host::wake::notify();
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            active = false;
+                            on_idle();
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            if active {
+                                on_idle();
+                            }
                             break;
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        active = false;
-                        on_idle();
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        if active {
-                            on_idle();
-                        }
-                        break;
-                    }
                 }
-            }
-        });
+            })
+            .expect("spawn catalog worker thread");
         Self {
             requests: Some(send),
             results: receive,
@@ -197,9 +203,22 @@ impl Drop for CatalogWorker {
 impl CatalogDiscovery {
     pub(crate) fn apply(&self, host: &mut NativeSessionHost<MultiProviderTransport>) {
         host.discovered_workspaces.clear();
+        let mut canon_cache: HashMap<PathBuf, bool> = HashMap::new();
+        let mut is_allowed = |path: &std::path::Path| -> bool {
+            if let Some(&allowed) = canon_cache.get(path) {
+                return allowed;
+            }
+            let allowed = if is_forbidden_workspace_dir(path) {
+                false
+            } else {
+                let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                !is_forbidden_workspace_dir(&resolved)
+            };
+            canon_cache.insert(path.to_path_buf(), allowed);
+            allowed
+        };
         for (key, path) in &self.workspaces {
-            let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
-            if !is_forbidden_workspace_dir(&resolved) && !is_forbidden_workspace_dir(path) {
+            if is_allowed(path) {
                 host.discovered_workspaces.insert(key.clone(), path.clone());
             }
         }
@@ -210,10 +229,7 @@ impl CatalogDiscovery {
                     item["workspace_path"].as_str(),
                 ) {
                     let cwd_path = std::path::Path::new(cwd);
-                    let resolved =
-                        dunce::canonicalize(cwd_path).unwrap_or_else(|_| cwd_path.to_path_buf());
-                    if is_forbidden_workspace_dir(&resolved) || is_forbidden_workspace_dir(cwd_path)
-                    {
+                    if !is_allowed(cwd_path) {
                         continue;
                     }
                     host.transport.remember_discovered_session(

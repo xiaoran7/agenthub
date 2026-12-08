@@ -11,8 +11,10 @@ use super::*;
 pub mod config;
 pub mod contexts;
 pub mod daemon;
+pub mod daemon_actions;
 pub mod daemon_turn;
-mod daemon_turn_stream;
+pub(crate) mod daemon_turn_stream;
+pub(crate) mod daemon_wire;
 pub mod models;
 pub mod process;
 pub mod store;
@@ -26,6 +28,7 @@ mod tests;
 pub use config::*;
 pub use contexts::*;
 pub use daemon::*;
+pub use daemon_actions::*;
 pub use daemon_turn::*;
 pub use models::*;
 pub use process::*;
@@ -220,7 +223,13 @@ pub(crate) fn collect_antigravity_sessions_detailed_from(
     }
 
     let mut by_id: HashMap<String, RawSession> = HashMap::new();
+    let ag_disk_cache =
+        super::meta_disk_cache::load_meta_kind(super::meta_disk_cache::KIND_ANTIGRAVITY_METRICS);
+    let mut ag_dirty: Vec<(String, u64, i64, String)> = Vec::new();
+    #[cfg(not(test))]
+    let live_trajectories = query_all_cascade_trajectories_arc();
 
+    let mut seen_transcript_keys: HashSet<String> = HashSet::new();
     for ag_home in ag_homes {
         let db = read_antigravity_db(ag_home, &projects_map);
         let brain_dir = ag_home.join("brain");
@@ -266,13 +275,27 @@ pub(crate) fn collect_antigravity_sessions_detailed_from(
                 continue;
             }
             let db_rec = db.get(&sid);
+            let is_live_running = db_rec.is_some_and(|r| r.is_running);
             let metrics = transcript
                 .as_deref()
-                .and_then(|p| read_antigravity_transcript_metrics(p).ok())
+                .and_then(|p| {
+                    seen_transcript_keys.insert(p.to_string_lossy().into_owned());
+                    read_antigravity_transcript_metrics_with_disk_cache(
+                        p,
+                        is_live_running,
+                        &ag_disk_cache,
+                        &mut ag_dirty,
+                    )
+                    .ok()
+                })
                 .unwrap_or_default();
 
             #[cfg(not(test))]
-            let daemon_model = if metrics.model.is_none() {
+            let daemon_model = if metrics.model.is_none()
+                && live_trajectories
+                    .as_ref()
+                    .is_some_and(|map| map.contains_key(&sid))
+            {
                 query_trajectory_model(&sid, db_rec.map(|r| r.step_count).unwrap_or(0))
             } else {
                 None
@@ -331,6 +354,24 @@ pub(crate) fn collect_antigravity_sessions_detailed_from(
             );
         }
     }
+
+    super::meta_disk_cache::upsert_meta_batch(
+        super::meta_disk_cache::KIND_ANTIGRAVITY_METRICS,
+        &ag_dirty,
+    );
+    let stale_ag_keys: Vec<String> = ag_disk_cache
+        .keys()
+        .filter(|k| !seen_transcript_keys.contains(k.as_str()))
+        .cloned()
+        .collect();
+    if stale_ag_keys.len() >= 32 {
+        super::meta_disk_cache::delete_meta_keys(
+            super::meta_disk_cache::KIND_ANTIGRAVITY_METRICS,
+            &stale_ag_keys,
+        );
+    }
+    drop(ag_dirty);
+    drop(ag_disk_cache);
 
     // Separate root conversations vs subagents whose parent exists in this store
     let known_ids: HashSet<String> = by_id.keys().cloned().collect();

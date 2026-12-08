@@ -5,7 +5,7 @@ import type { PendingFsCommandBroker } from "./remote-fs.js";
 import type { PendingInsightsCommandBroker } from "./remote-insights.js";
 import type { PendingPluginCommandBroker } from "./remote-plugins.js";
 import { RemoteContentStore, RemoteStoreError } from "./remote-store.js";
-import type { GatewayStore } from "./store.js";
+import type { DeviceView, GatewayStore, RegisteredDevice } from "./store.js";
 
 export interface QueryRouteConn {
   socket: WebSocket;
@@ -17,6 +17,7 @@ export interface QueryRouteConn {
   supportsRemoteFs?: boolean;
   supportsSessionRelease?: boolean;
   supportsRunnerInsights?: boolean;
+  supportsConnectInitialPrompt?: boolean;
 }
 
 export interface RemoteQueryRoutesDeps<C extends QueryRouteConn> {
@@ -30,7 +31,8 @@ export interface RemoteQueryRoutesDeps<C extends QueryRouteConn> {
   insightsBroker: PendingInsightsCommandBroker;
   isOnline: (runner: string) => boolean;
   resolveOwner: (request: FastifyRequest) => Promise<string>;
-  requireDevice: (owner: string, runner: string) => Promise<void>;
+  requireDevice: (owner: string, runner: string) => Promise<RegisteredDevice>;
+  listDevices?: (owner: string) => Promise<DeviceView[]>;
 }
 
 function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
@@ -39,6 +41,7 @@ function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
   remote_fs?: true;
   session_release?: true;
   runner_insights?: true;
+  connect_initial_prompt?: true;
 } {
   return {
     ...(conn?.supportsCodexSessionControl
@@ -50,6 +53,9 @@ function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
     ...(conn?.supportsRemoteFs ? { remote_fs: true as const } : {}),
     ...(conn?.supportsSessionRelease ? { session_release: true as const } : {}),
     ...(conn?.supportsRunnerInsights ? { runner_insights: true as const } : {}),
+    ...(conn?.supportsConnectInitialPrompt
+      ? { connect_initial_prompt: true as const }
+      : {}),
   };
 }
 
@@ -72,7 +78,9 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
 
   app.get("/v3/remote/sessions", async (request) => {
     const owner = await resolveOwner(request);
-    const registeredDevices = await devices.listDevices(owner);
+    const registeredDevices = await (deps.listDevices
+      ? deps.listDevices(owner)
+      : devices.listDevices(owner));
     for (const reg of registeredDevices) {
       if (!reg.revoked) {
         try {
@@ -178,7 +186,7 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
     async (request) => {
       const owner = await resolveOwner(request);
       const { runner, hub } = request.params;
-      await requireDevice(owner, runner);
+      const device = await requireDevice(owner, runner);
       const binding = content.session(owner, runner, hub);
       const cursor = content.sessionCursor(owner, runner, hub);
       const checkpoints = content.resumePoint(owner, runner, hub);
@@ -194,7 +202,6 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
       }
       const conn = connections.get(runner);
       const ownedConn = conn?.owner === owner ? conn : undefined;
-      const device = await devices.getRegisteredDevice(runner);
       const provider = content
         .runnerDiscoveryProviders(owner, runner)
         .get(binding.provider_session_id);
@@ -259,7 +266,7 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
       (!Number.isSafeInteger(parsedLimit) || parsedLimit <= 0)
     )
       throw new RemoteStoreError("invalid_cursor");
-    const rawEventsJson = content.eventsRawJson(
+    const page = content.eventsRawJsonPage(
       owner,
       cursor,
       runner,
@@ -270,9 +277,8 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
     const truncated =
       cursor > content.cursor(owner) ||
       (cursor > 0 && minCursor !== null && cursor < minCursor - 1);
-    const body = truncated
-      ? `{"events":[${rawEventsJson}],"truncated":true}`
-      : `{"events":[${rawEventsJson}]}`;
+    const extras = `${truncated ? ',"truncated":true' : ""}${page.hasMore ? ',"has_more":true' : ""}`;
+    const body = `{"events":[${page.rawJson}]${extras}}`;
     return reply.type("application/json; charset=utf-8").send(body);
   });
 }

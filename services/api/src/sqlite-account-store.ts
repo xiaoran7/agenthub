@@ -152,7 +152,7 @@ export class SqliteAccountStore implements AccountStore {
             input.email,
             input.displayName,
             input.passwordHash,
-            createdAt,
+            input.singleAdmin ? createdAt : null,
             createdAt,
           );
         upsertSqliteSubscription(
@@ -532,14 +532,46 @@ export class SqliteAccountStore implements AccountStore {
     expiresAt: string;
     minimumIntervalSeconds: number;
   }): Promise<LoginAttemptResult> {
-    return issueSqliteEmailVerification(this.#db, input);
+    const res = issueSqliteEmailVerification(this.#db, input);
+    if (res.allowed) {
+      recordSqliteAuditEvent(
+        this.#db,
+        {
+          scope: "account",
+          accountUserId: input.userId,
+          actorUserId: input.userId,
+          action: "auth.email_verification_requested",
+          metadata: {},
+          createdAt: input.createdAt,
+        },
+        input.createdAt,
+      );
+    }
+    return res;
   }
 
   async consumeEmailVerification(
     digest: string,
     now: string,
   ): Promise<AccountView | undefined> {
-    return consumeSqliteEmailVerification(this.#db, digest, now);
+    const view = consumeSqliteEmailVerification(this.#db, digest, now);
+    if (view) {
+      recordSqliteAuditEvent(
+        this.#db,
+        {
+          scope: "account",
+          accountUserId: view.user.user_id,
+          actorUserId: view.user.user_id,
+          action: "auth.email_verified",
+          targetType: "account",
+          targetId: view.user.user_id,
+          metadata: {},
+          createdAt: now,
+        },
+        now,
+      );
+    }
+    return view;
   }
 
   async deletePendingEmailVerification(digest: string): Promise<void> {
@@ -635,30 +667,6 @@ export class SqliteAccountStore implements AccountStore {
     _invitationId: string,
     _now: string,
   ): Promise<boolean> {
-    return false;
-  }
-
-  async updateMemberRole(_input: {
-    actorUserId: string;
-    workspaceOwnerId: string;
-    targetUserId: string;
-    role: InviteRole;
-  }): Promise<boolean> {
-    return false;
-  }
-
-  async removeMember(_input: {
-    actorUserId: string;
-    workspaceOwnerId: string;
-    targetUserId: string;
-  }): Promise<boolean> {
-    return false;
-  }
-
-  async leaveWorkspace(_input: {
-    userId: string;
-    workspaceOwnerId: string;
-  }): Promise<boolean> {
     return false;
   }
 

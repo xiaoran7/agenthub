@@ -2,7 +2,6 @@ export type SubscriptionPlan = "free" | "pro" | "team";
 export type SubscriptionStatus =
   "trialing" | "active" | "past_due" | "canceled" | "expired";
 export type WorkspaceRole = "owner" | "admin" | "member";
-export type InviteRole = "admin" | "member";
 
 export interface WorkspaceSummary {
   workspace_owner_id: string;
@@ -134,25 +133,11 @@ export async function currentAccount(): Promise<AccountView | undefined> {
   return accountResponse(response);
 }
 
-export async function registerAccount(input: {
-  email: string;
-  password: string;
-  display_name: string;
-}): Promise<AccountView> {
-  return accountRequest("/v1/auth/register", input);
-}
-
 export async function loginAccount(input: {
   email: string;
   password: string;
 }): Promise<AccountView> {
   return accountRequest("/v1/auth/login", input);
-}
-
-export async function requestPasswordReset(email: string): Promise<void> {
-  await accountRequest<{ accepted: boolean }>("/v1/auth/password-resets", {
-    email,
-  });
 }
 
 export async function confirmPasswordReset(input: {
@@ -358,25 +343,6 @@ async function accountRequest<T = AccountView>(
   });
   if (!response.ok) throw await accountError(response);
   return (await response.json()) as T;
-}
-
-async function accountMutation(
-  url: string,
-  method: "PATCH" | "DELETE",
-  body?: object,
-): Promise<void> {
-  const response = await fetch(url, {
-    method,
-    ...(body === undefined
-      ? {}
-      : {
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-  if (!response.ok) throw await accountError(response);
 }
 
 async function accountResponse(response: Response): Promise<AccountView> {

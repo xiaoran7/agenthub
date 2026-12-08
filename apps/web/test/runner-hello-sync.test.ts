@@ -413,3 +413,55 @@ test("mergeRunnerHelloEntries preserves null hello instead of resurrecting stale
   assert.equal(merged[0], offlineRunner);
   assert.equal(merged[0]?.hello, null);
 });
+
+test("invalidate triggers throttled hot-refresh within ttlMs on SSE ready frames", async () => {
+  let clock = 10_000;
+  let attempt = 0;
+  let latestEntries: Record<string, RunnerHelloEntry> = {};
+  const scheduled: Array<{ fn: () => void; ms: number }> = [];
+
+  const controller = new RunnerHelloSyncController({
+    fetcher: async (id) => {
+      attempt += 1;
+      return makeHelloResponse(id, "gen-1", attempt);
+    },
+    onChange: (snapshot) => {
+      latestEntries = snapshot;
+    },
+    ttlMs: 30_000,
+    now: () => clock,
+    scheduleTimer: (fn, ms) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: () => {},
+  });
+
+  controller.sync([
+    { runnerId: "dev_a", hasThinHello: true, hostGeneration: "gen-1" },
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempt, 1);
+
+  // Ready frame arrives 200ms later (within throttle window): defers via timer instead of storming.
+  clock = 10_200;
+  controller.invalidate(["dev_a"], 1_500);
+  assert.equal(attempt, 1);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0]?.ms, 1_300);
+
+  // Timer fires and fetches fresh discovery candidates without waiting 30s TTL.
+  clock = 11_500;
+  scheduled[0]?.fn();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempt, 2);
+  assert.equal(latestEntries.dev_a?.hello?.discovery?.candidates.length, 2);
+
+  // Ready frame arrives >1.5s later (still well inside 30s TTL): fetches immediately.
+  clock = 14_000;
+  controller.invalidate(["dev_a"], 1_500);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempt, 3);
+  assert.equal(latestEntries.dev_a?.hello?.discovery?.candidates.length, 3);
+  controller.dispose();
+});

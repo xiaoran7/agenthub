@@ -8,10 +8,11 @@ import {
   getDeviceLabel,
   getItemActivityMs,
   getProviderInfo,
-  getWorkspaceActivityMs,
   groupPendingApprovals,
+  groupPendingQuestions,
   isWaitingOnPerson,
   sanitizeSessionTitle,
+  workingSessionEntries,
   workspaceLabel,
   workspaceTooltip,
 } from "../src/lib/session-tree";
@@ -413,38 +414,6 @@ test("getItemActivityMs tiers active connected sessions above candidates regardl
       "Active Online Only",
       "Candidate Newer",
     ],
-  );
-});
-
-test("getWorkspaceActivityMs calculates max activity without array allocations", () => {
-  assert.equal(getWorkspaceActivityMs({ items: [] }), 0);
-
-  const older = {
-    kind: "candidate" as const,
-    key: "dev_a/c1",
-    runnerId: "dev_a",
-    providerSessionId: "c1",
-    workspaceId: "D:\\Work",
-    title: "Older",
-    provider: getProviderInfo("c1"),
-    candidate: { resumable: true },
-    lastActivityAtMs: 1700000010000,
-  };
-  const newer = {
-    kind: "candidate" as const,
-    key: "dev_a/c2",
-    runnerId: "dev_a",
-    providerSessionId: "c2",
-    workspaceId: "D:\\Work",
-    title: "Newer",
-    provider: getProviderInfo("c2"),
-    candidate: { resumable: true },
-    lastActivityAtMs: 1700000090000,
-  };
-
-  assert.equal(
-    getWorkspaceActivityMs({ items: [older, newer] }),
-    1700000090000,
   );
 });
 
@@ -996,4 +965,116 @@ test("filterDeviceGroups matches model names and full workspace paths and preser
     ["claude_cw"],
   );
   assert.equal(pathItems[0]?.cacheWriteTokens, 45000);
+});
+
+test("workingSessionEntries collects active running and desktop_running candidates across online devices", () => {
+  const tree = buildSessionTree({
+    discovered: new Map(),
+    devices: [
+      { runner_id: "dev_a", online: true, hello: { device_name: "主工作站" } },
+      { runner_id: "dev_b", online: true, hello: { device_name: "笔记本" } },
+      { runner_id: "dev_off", online: false, hello: { device_name: "离线机" } },
+    ],
+    activeSessions: [
+      active("dev_a", "codex-run", "D:\\Work\\App", {
+        execution_state: "running",
+        title: "远程执行中",
+      }),
+      active("dev_a", "codex-wait", "D:\\Work\\App", {
+        execution_state: "awaiting_permission",
+        title: "等待审批",
+      }),
+      active("dev_a", "codex-idle", "D:\\Work\\App", {
+        execution_state: "idle",
+        title: "空闲任务",
+      }),
+    ],
+    candidates: [
+      {
+        runner_id: "dev_b",
+        provider_session_id: "claude_desk",
+        workspace_path: "D:\\Work\\Lab",
+        title: "桌面正在跑",
+        provider: "claude_code",
+        execution_state: "running",
+        last_activity_at_ms: 1_700_000_500_000,
+      },
+      {
+        runner_id: "dev_off",
+        provider_session_id: "claude_off",
+        workspace_path: "D:\\Work\\Lab",
+        title: "离线残留",
+        provider: "claude_code",
+        execution_state: "running",
+        last_activity_at_ms: 1_700_000_900_000,
+      },
+    ],
+    providerFilter: "all",
+  });
+
+  const attention = attentionEntries(tree);
+  const working = workingSessionEntries(tree, attention);
+  assert.deepEqual(
+    working.map((entry) => [entry.kind, entry.title, entry.deviceLabel]),
+    [
+      ["running", "远程执行中", "主工作站"],
+      ["desktop_running", "桌面正在跑", "笔记本"],
+    ],
+  );
+  // Desktop-running candidate also keeps executionState in the session tree.
+  const devBFlat = flattenDeviceSessions(
+    tree.find((d) => d.runnerId === "dev_b"),
+  );
+  assert.equal(devBFlat[0]?.kind, "candidate");
+  assert.equal(
+    devBFlat[0]?.kind === "candidate"
+      ? devBFlat[0].candidate.executionState
+      : undefined,
+    "running",
+  );
+});
+test("groupPendingQuestions and attentionEntries surface pending questions and normalize executionState", () => {
+  const devices = [
+    {
+      runner_id: "dev_q",
+      online: true,
+      hello: {
+        device_name: "开发机",
+        pending_approvals: [
+          { approval_id: "ap_1", hub_session_id: "hub_appr" },
+        ],
+        pending_questions: [
+          { question_id: "q_1", hub_session_id: "hub_quest" },
+        ],
+      },
+    },
+  ];
+  const tree = buildSessionTree({
+    discovered: new Map(),
+    devices,
+    activeSessions: [
+      active("dev_q", "codex_q1", "/srv/app", {
+        hub_session_id: "hub_quest",
+        execution_state: "running",
+        title: "等待补充需求",
+      }),
+      active("dev_q", "codex_a1", "/srv/app", {
+        hub_session_id: "hub_appr",
+        execution_state: "running",
+        title: "等待命令授权",
+      }),
+    ],
+    candidates: [],
+    providerFilter: "all",
+  });
+
+  const approvalsMap = groupPendingApprovals(devices);
+  const questionsMap = groupPendingQuestions(devices);
+  const attention = attentionEntries(tree, approvalsMap, questionsMap);
+  const byHub = new Map(attention.map((e) => [e.hubSessionId, e]));
+  assert.equal(attention.length, 2);
+  assert.equal(byHub.get("hub_quest")?.executionState, "awaiting_input");
+  assert.equal(byHub.get("hub_quest")?.pendingApprovals, 0);
+  assert.equal(byHub.get("hub_appr")?.executionState, "awaiting_permission");
+  assert.equal(byHub.get("hub_appr")?.pendingApprovals, 1);
 });

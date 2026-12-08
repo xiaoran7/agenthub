@@ -1,5 +1,5 @@
 import type { PanelConfig } from "./config";
-import type { DeviceRecord, SessionRef } from "./types";
+import type { DeviceRecord } from "./types";
 
 /**
  * The identity a gateway request carries.
@@ -33,7 +33,6 @@ export function devicesUrl(base: string): string {
 
 import type {
   AgentPlugin,
-  AgentType,
   PluginActionRequest,
   RemotePluginsResponse,
 } from "@agent-pulse/contracts";
@@ -46,38 +45,12 @@ export function deviceUrl(base: string, deviceId: string): string {
   return `${base}/v1/devices/${encodeURIComponent(deviceId)}`;
 }
 
-export function sessionsUrl(base: string, agentType?: AgentType): string {
-  const query =
-    agentType === undefined
-      ? ""
-      : `?${new URLSearchParams({ agent_type: agentType }).toString()}`;
-  return `${base}/v1/sessions${query}`;
-}
-
-export function streamUrl(base: string): string {
-  return `${base}/v1/stream`;
-}
-
 export function pushKeyUrl(base: string): string {
   return `${base}/v1/push/key`;
 }
 
 export function pushSubscriptionsUrl(base: string): string {
   return `${base}/v1/push/subscriptions`;
-}
-
-export function sessionEventsUrl(
-  base: string,
-  ref: SessionRef,
-  limit: number,
-): string {
-  const query = new URLSearchParams({
-    device_id: ref.device_id,
-    agent_type: ref.agent_type,
-    agent_session_id: ref.agent_session_id,
-    limit: String(limit),
-  });
-  return `${base}/v1/sessions/events?${query.toString()}`;
 }
 
 export function describeApiError(error: unknown): string {

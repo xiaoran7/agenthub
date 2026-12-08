@@ -167,7 +167,7 @@ fn embedded_icon_bank_contains_all_twenty_seven_64x64_rgba_icons() {
 #[test]
 fn card_layout_hits_tabs_gear_rows_and_footer() {
     let menu = sample_menu();
-    let layout = CardLayout::compute(&menu, TrayView::Home, TrayTab::Config, menu.period, 144);
+    let layout = CardLayout::compute(&menu, TrayView::Home, TrayTab::Config, 144);
     let gear_mid = (
         (layout.gear_rect.left + layout.gear_rect.right) / 2,
         (layout.gear_rect.top + layout.gear_rect.bottom) / 2,
@@ -232,13 +232,7 @@ fn card_layout_hits_tabs_gear_rows_and_footer() {
 #[test]
 fn card_layout_usage_period_bar_and_detail_view_hit_targets() {
     let menu = sample_menu();
-    let usage_layout = CardLayout::compute(
-        &menu,
-        TrayView::Home,
-        TrayTab::Usage,
-        TrayUsagePeriod::Days7,
-        96,
-    );
+    let usage_layout = CardLayout::compute(&menu, TrayView::Home, TrayTab::Usage, 96);
     assert!(usage_layout.period_track.is_some());
     for (expected, rect) in usage_layout.period_rects {
         let cx = (rect.left + rect.right) / 2;
@@ -250,13 +244,7 @@ fn card_layout_usage_period_bar_and_detail_view_hit_targets() {
         );
     }
 
-    let detail_layout = CardLayout::compute(
-        &menu,
-        TrayView::Detail(0),
-        TrayTab::Config,
-        menu.period,
-        144,
-    );
+    let detail_layout = CardLayout::compute(&menu, TrayView::Detail(0), TrayTab::Config, 144);
     let back_rect = detail_layout.detail_back_rect.expect("back button exists");
     assert_eq!(
         detail_layout.hit(
@@ -295,7 +283,7 @@ fn card_layout_usage_period_bar_and_detail_view_hit_targets() {
 #[test]
 fn keyboard_navigation_covers_tabs_periods_detail_and_escape() {
     let menu = sample_menu();
-    let home_cfg = CardLayout::compute(&menu, TrayView::Home, TrayTab::Config, menu.period, 96);
+    let home_cfg = CardLayout::compute(&menu, TrayView::Home, TrayTab::Config, 96);
     assert_eq!(
         handle_key(
             KeyInput::Escape,
@@ -336,7 +324,7 @@ fn keyboard_navigation_covers_tabs_periods_detail_and_escape() {
         )
     );
 
-    let detail = CardLayout::compute(&menu, TrayView::Detail(0), TrayTab::Config, menu.period, 96);
+    let detail = CardLayout::compute(&menu, TrayView::Detail(0), TrayTab::Config, 96);
     assert_eq!(
         handle_key(
             KeyInput::Escape,
@@ -362,13 +350,7 @@ fn keyboard_navigation_covers_tabs_periods_detail_and_escape() {
         KeyCommand::Apply(TargetOutcome::BackHome, None)
     );
 
-    let home_usage = CardLayout::compute(
-        &menu,
-        TrayView::Home,
-        TrayTab::Usage,
-        TrayUsagePeriod::Today,
-        96,
-    );
+    let home_usage = CardLayout::compute(&menu, TrayView::Home, TrayTab::Usage, 96);
     assert_eq!(
         handle_key(
             KeyInput::Right,
@@ -648,7 +630,7 @@ fn codex_detail_ignores_unselected_model_provider_sections() {
 fn card_layout_empty_agents_renders_fallback_row_to_open_agents() {
     let mut menu = sample_menu();
     menu.agents.clear();
-    let layout = CardLayout::compute(&menu, TrayView::Home, TrayTab::Config, menu.period, 96);
+    let layout = CardLayout::compute(&menu, TrayView::Home, TrayTab::Config, 96);
     assert_eq!(layout.row_rects.len(), 1);
     let row_mid = (
         (layout.row_rects[0].0.left + layout.row_rects[0].0.right) / 2,

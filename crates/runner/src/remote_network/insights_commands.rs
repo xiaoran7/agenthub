@@ -3,7 +3,6 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
-const INSIGHTS_WORKER_THREADS: usize = 2;
 const INSIGHTS_WORKER_QUEUE_CAP: usize = 8;
 const MAX_INSIGHTS_SERIES: usize = 64;
 const MAX_INSIGHTS_RANK_ROWS: usize = 20;
@@ -39,10 +38,13 @@ struct InsightsWorkItem {
     cmd: RemoteInsightsCommand,
 }
 
-/// Bounded worker pool for on-demand usage & capability insight queries so
-/// disk/SQLite reads never block the Runner main loop or WebSocket heartbeats.
+const INSIGHTS_WORKER_IDLE_EXIT: Duration = Duration::from_secs(60);
+
+/// Bounded lazy worker pool for on-demand usage & capability insight queries.
 pub(crate) struct InsightsWorkerPool {
-    tx: SyncSender<InsightsWorkItem>,
+    worker: LazySingleWorker<InsightsWorkItem>,
+    result_tx: mpsc::Sender<InsightsCommandTaskResult>,
+    codex_binary: Arc<Option<PathBuf>>,
 }
 
 impl InsightsWorkerPool {
@@ -50,40 +52,16 @@ impl InsightsWorkerPool {
         result_tx: mpsc::Sender<InsightsCommandTaskResult>,
         codex_binary: Option<PathBuf>,
     ) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<InsightsWorkItem>(INSIGHTS_WORKER_QUEUE_CAP);
-        let shared_rx = Arc::new(Mutex::new(rx));
-        let shared_codex = Arc::new(codex_binary);
-        for idx in 0..INSIGHTS_WORKER_THREADS {
-            let rx_clone = shared_rx.clone();
-            let res_tx = result_tx.clone();
-            let codex_clone = shared_codex.clone();
-            let _ = thread::Builder::new()
-                .name(format!("runner-insights-{idx}"))
-                .spawn(move || {
-                    loop {
-                        let next = {
-                            let Ok(guard) = rx_clone.lock() else {
-                                break;
-                            };
-                            guard.recv()
-                        };
-                        let Ok(item) = next else {
-                            break;
-                        };
-                        let frame = execute_insights_command(&item.cmd, codex_clone.as_deref());
-                        if res_tx
-                            .send(InsightsCommandTaskResult {
-                                epoch: item.epoch,
-                                frame,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
+        Self {
+            worker: LazySingleWorker::new(
+                "runner-insights-0",
+                INSIGHTS_WORKER_QUEUE_CAP,
+                INSIGHTS_WORKER_IDLE_EXIT,
+                1024 * 1024,
+            ),
+            result_tx,
+            codex_binary: Arc::new(codex_binary),
         }
-        Self { tx }
     }
 
     pub(crate) fn submit(
@@ -91,11 +69,26 @@ impl InsightsWorkerPool {
         epoch: u64,
         cmd: RemoteInsightsCommand,
     ) -> Result<(), RemoteInsightsCommand> {
-        self.tx
-            .try_send(InsightsWorkItem { epoch, cmd })
-            .map_err(|err| match err {
-                mpsc::TrySendError::Full(item) | mpsc::TrySendError::Disconnected(item) => item.cmd,
+        let res_tx = self.result_tx.clone();
+        let codex_clone = Arc::clone(&self.codex_binary);
+        self.worker
+            .submit(InsightsWorkItem { epoch, cmd }, move || {
+                move |item: InsightsWorkItem| {
+                    let frame = execute_insights_command(&item.cmd, codex_clone.as_deref());
+                    if res_tx
+                        .send(InsightsCommandTaskResult {
+                            epoch: item.epoch,
+                            frame,
+                        })
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    crate::remote_host::wake::notify();
+                    true
+                }
             })
+            .map_err(|item| item.cmd)
     }
 }
 

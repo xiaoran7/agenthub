@@ -13,8 +13,8 @@
 .settings-section-heading p,
 .settings-hint {
   color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 .settings-section {
   border-bottom: 1px solid var(--border);
@@ -95,7 +95,7 @@
 }
 .settings-subheading {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12.5px;
 }
 .device-management-row {
   align-items: center;
@@ -118,20 +118,20 @@
 }
 .device-management-copy small {
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 .settings-receipt {
   background: rgb(131 214 155 / 8%);
   border: 1px solid rgb(131 214 155 / 20%);
-  border-radius: 7px;
+  border-radius: var(--radius-md, 10px);
   color: var(--success);
-  font-size: 11px;
+  font-size: 12.5px;
   margin: 12px 0 0;
-  padding: 9px;
+  padding: 9px 11px;
 }
 .error-text {
   color: var(--danger);
-  font-size: 11px;
+  font-size: 12.5px;
 }
 .settings-actions {
   border-top: 1px solid var(--border);
@@ -226,7 +226,7 @@
   color: var(--primary, #d97757);
   display: flex;
   font-size: 18px;
-  font-weight: 700;
+  font-weight: 600;
   height: 56px;
   justify-content: center;
   overflow: hidden;
@@ -277,7 +277,7 @@
 .audit-scope-switch button[aria-pressed="true"] {
   background: var(--surface-hover);
   color: var(--text-primary);
-  font-weight: 700;
+  font-weight: 600;
 }
 /* The switch clips its own overflow, so the focus ring has to sit inside it. */
 .audit-scope-switch button:focus-visible {
@@ -407,7 +407,8 @@
   background: var(--remote-selected);
   border: 2px solid var(--remote-terracotta);
   padding: 15px;
-  box-shadow: 0 2px 8px rgba(217, 119, 87, 0.15);
+  box-shadow: 0 2px 8px
+    color-mix(in srgb, var(--remote-terracotta) 15%, transparent);
 }
 .settings-theme-card-top {
   display: flex;
@@ -584,6 +585,7 @@
   max-width: 820px;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: var(--remote-line-strong) transparent;
   padding: 12px 36px 48px;

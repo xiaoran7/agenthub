@@ -150,15 +150,20 @@ export function RemoteSessionTree({
               const isSelected = item.sessionKey === selected;
               const pendingCount =
                 pendingApprovalCounts.get(item.sessionKey) ?? 0;
-              const liveStateClass =
-                !item.session.control_connected && activeSession?.online
-                  ? "reconnecting"
-                  : item.session.execution_state === "running"
-                    ? "running"
-                    : item.session.execution_state === "awaiting_permission" ||
-                        item.session.execution_state === "awaiting_input"
-                      ? "waiting"
-                      : "idle";
+              const isRunning =
+                Boolean(activeSession?.online) &&
+                item.session.execution_state === "running";
+              const isWaiting =
+                Boolean(activeSession?.online) &&
+                (item.session.execution_state === "awaiting_permission" ||
+                  item.session.execution_state === "awaiting_input");
+              const liveStateClass = isRunning
+                ? "running"
+                : isWaiting
+                  ? "waiting"
+                  : !item.session.control_connected && activeSession?.online
+                    ? "reconnecting"
+                    : "idle";
 
               return (
                 <div
@@ -187,18 +192,11 @@ export function RemoteSessionTree({
                       <span className="remote-session-title">{item.title}</span>
                     </span>
                     <span className="remote-session-meta">
-                      {!item.session.control_connected &&
-                      activeSession?.online ? (
-                        <span className="remote-session-badge reconnecting">
-                          {item.session.execution_state === "releasing_control"
-                            ? "正在归还"
-                            : busy && isSelected
-                              ? "处理中"
-                              : "只读"}
-                        </span>
-                      ) : item.session.execution_state === "running" ? (
-                        <span className="remote-session-badge running">
-                          正在工作
+                      {isRunning ? (
+                        <span className="remote-session-shimmer-label">
+                          {item.session.control_connected
+                            ? "正在工作"
+                            : "桌面端运行中"}
                         </span>
                       ) : item.session.execution_state ===
                         "awaiting_permission" ? (
@@ -208,6 +206,15 @@ export function RemoteSessionTree({
                       ) : item.session.execution_state === "awaiting_input" ? (
                         <span className="remote-session-badge waiting">
                           待输入
+                        </span>
+                      ) : !item.session.control_connected &&
+                        activeSession?.online ? (
+                        <span className="remote-session-badge reconnecting">
+                          {item.session.execution_state === "releasing_control"
+                            ? "正在归还"
+                            : busy && isSelected
+                              ? "处理中"
+                              : "只读"}
                         </span>
                       ) : null}
                       {wsName && (
@@ -279,6 +286,8 @@ export function RemoteSessionTree({
             }
 
             const isResumingThis = resumingCandidateKey === item.key;
+            const isDesktopRunning =
+              activeDeviceOnline && item.candidate.executionState === "running";
             const canPreview =
               supportsUniversalPreview?.(item.runnerId) === true ||
               (supportsCodexControl(item.runnerId) &&
@@ -286,7 +295,7 @@ export function RemoteSessionTree({
 
             return (
               <div
-                className={`remote-session candidate${isResumingThis ? " resuming" : ""}${deferredClass}`}
+                className={`remote-session candidate${isResumingThis ? " resuming" : ""}${isDesktopRunning ? " is-desktop-running" : ""}${deferredClass}`}
                 key={item.key}
               >
                 <button
@@ -316,21 +325,30 @@ export function RemoteSessionTree({
                       title={item.provider.name}
                     >
                       <AgentBrandIcon agent={item.provider.type} size={16} />
-                      {isResumingThis && (
+                      {isResumingThis ? (
                         <span
                           className="remote-session-state-dot reconnecting"
                           aria-hidden="true"
                         />
-                      )}
+                      ) : isDesktopRunning ? (
+                        <span
+                          className="remote-session-state-dot running"
+                          aria-hidden="true"
+                        />
+                      ) : null}
                     </span>
                     <span className="remote-session-title">{item.title}</span>
                   </span>
                   <span className="remote-session-meta">
-                    {isResumingThis && (
+                    {isResumingThis ? (
                       <span className="remote-session-badge reconnecting">
                         打开中…
                       </span>
-                    )}
+                    ) : isDesktopRunning ? (
+                      <span className="remote-session-shimmer-label">
+                        桌面端运行中
+                      </span>
+                    ) : null}
                     {wsName && (
                       <span
                         className="remote-session-ws-tag"

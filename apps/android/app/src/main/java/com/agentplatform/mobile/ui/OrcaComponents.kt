@@ -3,6 +3,7 @@ package com.agentplatform.mobile.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,8 +21,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -30,6 +33,10 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 // =========================================================================
@@ -63,10 +71,77 @@ fun OrcaStatusDot(
     )
 }
 
+/**
+ * Progressive-disclosure inline `?` help trigger that opens a crisp floating
+ * popover beside a label so rows stay clean without parentheticals or subtitle noise.
+ */
+@Composable
+fun OrcaHelpTip(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Box(
+            modifier =
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { expanded = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(17.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            shape = CircleShape,
+                        ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "?",
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(14.dp),
+            containerColor = OrcaColors.bgPanel,
+            tonalElevation = 0.dp,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, OrcaColors.borderSubtle),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier =
+                    Modifier
+                        .widthIn(max = 264.dp)
+                        .clickable { expanded = false }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
 @Composable
 fun OrcaSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    helpText: String? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -77,11 +152,19 @@ fun OrcaSectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = title,
-            style = OrcaType.section,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = OrcaType.section,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!helpText.isNullOrBlank()) {
+                OrcaHelpTip(text = helpText)
+            }
+        }
         trailing?.invoke()
     }
 }
@@ -229,6 +312,9 @@ fun OrcaSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    helpText: String? = null,
+    statusColor: Color? = null,
+    statusText: String? = null,
 ) {
     Row(
         modifier =
@@ -241,21 +327,30 @@ fun OrcaSwitchRow(
                     role = Role.Switch,
                     onValueChange = onCheckedChange,
                 )
-                .padding(horizontal = OrcaSpace.rowH, vertical = OrcaSpace.rowV),
+                .padding(
+                    horizontal = OrcaSpace.rowH,
+                    vertical = if (subtitle.isNullOrBlank()) 8.dp else OrcaSpace.rowV,
+                ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
+        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
     ) {
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
         ) {
-            Text(
-                text = title,
-                style = OrcaType.rowTitle,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = OrcaType.rowTitle,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!helpText.isNullOrBlank()) {
+                    OrcaHelpTip(text = helpText)
+                }
+            }
             subtitle?.takeIf { it.isNotBlank() }?.let {
                 Text(
                     text = it,
@@ -263,6 +358,23 @@ fun OrcaSwitchRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!statusText.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (statusColor != null) {
+                    OrcaStatusDot(statusColor, 6.dp)
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = statusColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -344,49 +456,6 @@ fun OrcaCompactBannerAction(
             )
         }
     }
-}
-
-@Composable
-fun OrcaChip(
-    text: String,
-    modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    background: Color = MaterialTheme.colorScheme.surfaceVariant,
-    onClick: (() -> Unit)? = null,
-) {
-    val shape = RoundedCornerShape(OrcaRadius.pill)
-    if (onClick != null) {
-        Surface(
-            onClick = onClick,
-            modifier = modifier.minimumInteractiveComponentSize(),
-            shape = shape,
-            color = background,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        ) {
-            OrcaChipLabel(text, color)
-        }
-    } else {
-        Surface(
-            modifier = modifier,
-            shape = shape,
-            color = background,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        ) {
-            OrcaChipLabel(text, color)
-        }
-    }
-}
-
-@Composable
-private fun OrcaChipLabel(text: String, color: Color) {
-    Text(
-        text = text,
-        style = OrcaType.mono,
-        color = color,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(horizontal = OrcaSpace.sm, vertical = 4.dp),
-    )
 }
 
 @Composable
@@ -584,39 +653,6 @@ fun OrcaInlineError(
     }
 }
 
-@Composable
-fun OrcaStepRow(index: Int, title: String, body: String) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = OrcaSpace.rowH, vertical = OrcaSpace.md),
-        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
-    ) {
-        Text(
-            text = "$index",
-            style = OrcaType.mono,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(16.dp).padding(top = 2.dp),
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
-        ) {
-            Text(
-                text = title,
-                style = OrcaType.rowTitle,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
 internal fun compactTokens(tokens: Long): String =
     when {
         tokens >= 1_000_000 -> {
@@ -627,54 +663,6 @@ internal fun compactTokens(tokens: Long): String =
         tokens >= 1_000 -> "${tokens / 1_000}k"
         else -> tokens.toString()
     }
-
-@Composable
-internal fun ContextCapacityRing(
-    usage: ContextUsage,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val window = usage.window
-    val fraction =
-        if (window != null && window > 0) {
-            (usage.used.toFloat() / window.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-    val tint =
-        when {
-            window == null -> OrcaColors.textMuted
-            fraction >= 0.9f -> OrcaColors.accentRed
-            fraction >= 0.7f -> OrcaColors.accentAmber
-            else -> OrcaColors.accentBlue
-        }
-    val track = OrcaColors.borderStrong
-    Box(
-        modifier =
-            modifier
-                .size(OrcaSize.iconButton)
-                .clip(CircleShape)
-                .clickable(onClick = onToggle),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(20.dp)) {
-            val stroke = 2.dp.toPx()
-            val radius = (size.minDimension - stroke) / 2f
-            drawCircle(track, radius = radius, style = Stroke(stroke))
-            if (window != null) {
-                drawArc(
-                    color = tint,
-                    startAngle = -90f,
-                    sweepAngle = 360f * fraction,
-                    useCenter = false,
-                    topLeft = Offset((size.width - radius * 2) / 2f, (size.height - radius * 2) / 2f),
-                    size = Size(radius * 2, radius * 2),
-                    style = Stroke(stroke, cap = StrokeCap.Round),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun ContextCapacityStrip(usage: ContextUsage, modifier: Modifier = Modifier) {

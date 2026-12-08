@@ -12,8 +12,10 @@ import {
   type DeviceGroup,
   type PluginTreeHint,
 } from "../../lib/session-tree";
-import type { LaunchAgentSpec } from "../remote-console-constants";
-import type { LaunchAgentType } from "../RemoteLaunchModal";
+import type {
+  LaunchAgentSpec,
+  LaunchAgentType,
+} from "../remote-console-constants";
 
 export const sessionKey = (session: RemoteSession): string =>
   `${session.runner_id}/${session.binding.hub_session_id}`;
@@ -23,7 +25,52 @@ export function isCodexThreadId(id: string): boolean {
 }
 
 const TEXT_ATTACHMENT_EXT_RE =
-  /\.(txt|md|markdown|json|jsonl|yaml|yml|toml|xml|csv|tsv|py|ts|tsx|js|jsx|mjs|cjs|rs|go|java|kt|c|cpp|h|hpp|cs|rb|php|swift|sh|bash|zsh|ps1|bat|cmd|sql|html|css|scss|less|vue|svelte|ini|conf|cfg|env|log)$/iu;
+  /\.(txt|md|markdown|json|jsonl|yaml|yml|toml|xml|svg|csv|tsv|py|ts|tsx|js|jsx|mjs|cjs|rs|go|java|kt|c|cpp|h|hpp|cs|rb|php|swift|sh|bash|zsh|ps1|bat|cmd|sql|html|css|scss|less|vue|svelte|ini|conf|cfg|env|log)$/iu;
+
+const COMPRESSIBLE_IMAGE_MIME_RE = /^image\/(?:jpe?g|png|webp)$/iu;
+const IMAGE_PREVIEW_SOFT_MAX_BYTES = 180 * 1024;
+
+async function compressOversizedImageIfNeeded(
+  file: File,
+): Promise<{ mediaType: string; base64: string } | null> {
+  if (
+    file.size <= IMAGE_PREVIEW_SOFT_MAX_BYTES ||
+    !COMPRESSIBLE_IMAGE_MIME_RE.test(file.type) ||
+    typeof createImageBitmap !== "function" ||
+    typeof document === "undefined"
+  ) {
+    return null;
+  }
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    for (const [maxEdge, quality] of [
+      [1440, 0.82],
+      [1080, 0.7],
+      [800, 0.62],
+    ] as const) {
+      const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height, 1));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      const comma = dataUrl.indexOf(",");
+      const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : "";
+      const estBytes = Math.floor((b64.length * 3) / 4);
+      if (b64.length > 0 && (estBytes <= IMAGE_PREVIEW_SOFT_MAX_BYTES || maxEdge === 800)) {
+        return { mediaType: "image/jpeg", base64: b64 };
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    bitmap?.close();
+  }
+  return null;
+}
 
 export async function readSelectedAttachments(
   fileList: FileList | File[],
@@ -47,6 +94,7 @@ export async function readSelectedAttachments(
       file.type === "application/json" ||
       file.type === "application/xml" ||
       file.type === "application/javascript" ||
+      file.type === "image/svg+xml" ||
       TEXT_ATTACHMENT_EXT_RE.test(file.name);
     try {
       if (isText) {
@@ -58,6 +106,16 @@ export async function readSelectedAttachments(
           encoding: "utf8",
         });
       } else {
+        const compressed = await compressOversizedImageIfNeeded(file);
+        if (compressed) {
+          loaded.push({
+            name: file.name || "image.jpg",
+            media_type: compressed.mediaType,
+            data: compressed.base64,
+            encoding: "base64",
+          });
+          continue;
+        }
         const base64 = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => {

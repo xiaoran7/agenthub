@@ -1,28 +1,59 @@
-import { useEffect, useMemo, useState, type MutableRefObject } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import type { AgentPlugin } from "@agent-pulse/contracts";
 import {
   captureNavigationIntent,
   shouldApplyAsyncSessionSwitch,
 } from "../../lib/remote-command-helpers";
+import { buildLaunchConnectCommand } from "../../lib/remote-ux-helpers";
 import { safeRandomUUID } from "../../lib/uuid";
 import {
+  extractCommandAttachmentImages,
+  type MessageImage,
+} from "@xiaoran7/agenthub-remote-core/fold";
+import {
   remoteError,
+  type RemoteAttachment,
   type RemotePermissionMode,
   type RemoteRequest,
   type RemoteRunner,
   type RemoteSnapshot,
 } from "../../lib/remote";
 import type { ProviderKind } from "../../lib/session-tree";
-import { CORE_LAUNCH_AGENTS } from "../remote-console-constants";
-import type { LaunchAgentType } from "../RemoteLaunchModal";
+import {
+  CORE_LAUNCH_AGENTS,
+  type LaunchAgentType,
+} from "../remote-console-constants";
 import {
   buildLaunchModelOptions,
   buildLaunchSessionOptions,
   buildLaunchWorkspaceOptions,
   buildOnlineDeviceOptions,
   isCodexThreadId,
+  readSelectedAttachments,
 } from "./remote-model-options";
+import type { EffortLevel } from "./useRemoteComposer";
+
+const MAX_LAUNCH_ATTACHMENTS = 16;
+
+function mapProviderFilterToAgent(
+  providerFilter: ProviderKind,
+): LaunchAgentType {
+  if (providerFilter === "claude" || providerFilter === "claude_desktop") {
+    return "claude_code";
+  }
+  if (providerFilter === "antigravity") return "antigravity";
+  if (providerFilter !== "all" && providerFilter !== "codex") {
+    return providerFilter;
+  }
+  return "codex";
+}
 
 export interface UseRemoteLaunchParams {
   snapshot: RemoteSnapshot;
@@ -30,8 +61,8 @@ export interface UseRemoteLaunchParams {
   plugins: AgentPlugin[];
   runner: string;
   setRunner: (id: string) => void;
-  launchModalOpen: boolean;
-  setLaunchModalOpen: (open: boolean) => void;
+  selected: string;
+  onSelectSession: (key: string) => void;
   activeRunnerId: string;
   providerFilter: ProviderKind;
   isMobile: boolean;
@@ -53,6 +84,21 @@ export interface UseRemoteLaunchParams {
     mode: RemotePermissionMode;
   } | null>;
   setMobileDrawerOpen: (open: boolean) => void;
+  onSeedSessionDraft?:
+    | ((
+        sessionKey: string,
+        text: string,
+        attachments?: RemoteAttachment[],
+      ) => void)
+    | undefined;
+  onSeedOptimisticPrompt?:
+    | ((
+        sessionKey: string,
+        clientCmdId: string,
+        text: string,
+        images?: MessageImage[],
+      ) => void)
+    | undefined;
 }
 
 export function useRemoteLaunch({
@@ -61,8 +107,8 @@ export function useRemoteLaunch({
   plugins,
   runner,
   setRunner,
-  launchModalOpen,
-  setLaunchModalOpen,
+  selected,
+  onSelectSession,
   activeRunnerId,
   providerFilter,
   isMobile,
@@ -81,20 +127,29 @@ export function useRemoteLaunch({
   setPermissionModeTouched,
   pendingLaunchPermissionRef,
   setMobileDrawerOpen,
+  onSeedSessionDraft,
+  onSeedOptimisticPrompt,
 }: UseRemoteLaunchParams) {
   const [workspace, setWorkspace] = useState("");
   const [agentType, setAgentType] = useState<LaunchAgentType>("codex");
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState<EffortLevel>("default");
   const [sandbox, setSandbox] = useState<"read-only" | "workspace-write">(
-    "read-only",
+    "workspace-write",
   );
   const [launchPermissionMode, setLaunchPermissionMode] =
     useState<RemotePermissionMode>("default");
   const [nativeId, setNativeId] = useState("");
+  const [initialPrompt, setInitialPrompt] = useState("");
+  const [attachments, setAttachments] = useState<RemoteAttachment[]>([]);
+  const [focusEpoch, setFocusEpoch] = useState(0);
   const [launchBusy, setLaunchBusy] = useState(false);
   const [resumingCandidateKey, setResumingCandidateKey] = useState<
     string | null
   >(null);
+
+  const prevActiveRunnerRef = useRef(activeRunnerId);
+  const prevProviderFilterRef = useRef(providerFilter);
 
   const runnerInfo = runners.find((item) => item.runner_id === runner);
 
@@ -188,6 +243,90 @@ export function useRemoteLaunch({
     [runnerInfo, agentType, availableLaunchAgents],
   );
 
+  // Auto-keep inline launch runner synced with online hosts and sidebar selection.
+  useEffect(() => {
+    const activeRunners = runners.filter((item) => !item.revoked);
+    if (activeRunners.length === 0) {
+      if (runner) setRunner("");
+      return;
+    }
+    const sidebarChanged = prevActiveRunnerRef.current !== activeRunnerId;
+    prevActiveRunnerRef.current = activeRunnerId;
+    if (sidebarChanged && activeRunnerId) {
+      const target = activeRunners.find(
+        (item) => item.runner_id === activeRunnerId,
+      );
+      if (target && target.runner_id !== runner) {
+        setRunner(target.runner_id);
+        setWorkspace(target.hello?.workspaces[0] ?? "");
+        setNativeId("");
+        setModel("");
+        return;
+      }
+    }
+    const current = activeRunners.find((item) => item.runner_id === runner);
+    const hasBetterOnline = activeRunners.find(
+      (item) => item.online && (item.hello?.workspaces.length ?? 0) > 0,
+    );
+    const anyOnline = activeRunners.find((item) => item.online);
+    if (!current || (!current.online && anyOnline)) {
+      const activeMatch = activeRunners.find(
+        (item) => item.runner_id === activeRunnerId && item.online,
+      );
+      const next =
+        activeMatch ?? hasBetterOnline ?? anyOnline ?? activeRunners[0];
+      if (next && next.runner_id !== runner) {
+        setRunner(next.runner_id);
+        setWorkspace(next.hello?.workspaces[0] ?? "");
+        setNativeId("");
+        setModel("");
+      }
+    }
+  }, [runners, activeRunnerId, runner, setRunner]);
+
+  // Auto-fill workspace when the selected host's hello workspaces arrive or change.
+  useEffect(() => {
+    const authorized = runnerInfo?.hello?.workspaces ?? [];
+    if (authorized.length === 0) {
+      if (workspace) setWorkspace("");
+      return;
+    }
+    if (!workspace || !authorized.includes(workspace)) {
+      setWorkspace(authorized[0] ?? "");
+    }
+  }, [runnerInfo, workspace]);
+
+  // Keep engine synced when switching sidebar Agent filter on the inline launch stage.
+  useEffect(() => {
+    const filterChanged = prevProviderFilterRef.current !== providerFilter;
+    prevProviderFilterRef.current = providerFilter;
+    if (!filterChanged || selected || providerFilter === "all") return;
+    const mapped = mapProviderFilterToAgent(providerFilter);
+    if (
+      mapped !== agentType &&
+      availableLaunchAgents.some((a) => a.value === mapped)
+    ) {
+      setAgentType(mapped);
+      setModel("");
+    }
+  }, [providerFilter, selected, agentType, availableLaunchAgents]);
+
+  const handleFilesSelected = async (fileList: FileList | File[]) => {
+    const loaded = await readSelectedAttachments(fileList, setError);
+    if (loaded.length === 0) return;
+    setAttachments((prev) => {
+      const merged = [...prev, ...loaded];
+      if (merged.length > MAX_LAUNCH_ATTACHMENTS) {
+        setError(`单条消息最多附带 ${MAX_LAUNCH_ATTACHMENTS} 个附件`);
+      }
+      return merged.slice(0, MAX_LAUNCH_ATTACHMENTS);
+    });
+  };
+
+  const removeAttachment = (index: number) => {
+    setAttachments((prev) => prev.filter((_, i) => i !== index));
+  };
+
   const openLaunchModal = (preferredWorkspace?: string) => {
     const available = runners.find(
       (item) => !item.revoked && item.online && item.hello?.workspaces.length,
@@ -201,15 +340,10 @@ export function useRemoteLaunch({
     const nextWorkspace =
       preferredWorkspace && authorized.includes(preferredWorkspace)
         ? preferredWorkspace
-        : (authorized[0] ?? "");
-    const mappedAgent: LaunchAgentType =
-      providerFilter === "claude" || providerFilter === "claude_desktop"
-        ? "claude_code"
-        : providerFilter === "antigravity"
-          ? "antigravity"
-          : providerFilter !== "all" && providerFilter !== "codex"
-            ? providerFilter
-            : "codex";
+        : workspace && nextRunnerId === runner && authorized.includes(workspace)
+          ? workspace
+          : (authorized[0] ?? "");
+    const mappedAgent = mapProviderFilterToAgent(providerFilter);
     if (availableLaunchAgents.some((a) => a.value === mappedAgent)) {
       setAgentType(mappedAgent);
     } else if (availableLaunchAgents[0]) {
@@ -219,14 +353,21 @@ export function useRemoteLaunch({
     setWorkspace(nextWorkspace);
     setNativeId("");
     setModel("");
+    setEffort("default");
+    setInitialPrompt("");
+    setAttachments([]);
+    setError("");
     if (isMobile) setMobileDrawerOpen(false);
-    setLaunchModalOpen(true);
+    if (selectedRef.current) {
+      onSelectSession("");
+    }
+    setFocusEpoch((n) => n + 1);
   };
 
   const launch = async () => {
     const launchRunner = runners.find((item) => item.runner_id === runner);
     const generation = launchRunner?.hello?.host_generation;
-    if (!runner || !workspace || !generation) return;
+    if (!runner || !workspace || !generation || !launchRunner?.online) return;
     navigationEpochRef.current += 1;
     const navIntent = captureNavigationIntent(
       selectedRef.current,
@@ -234,21 +375,23 @@ export function useRemoteLaunch({
     );
     setLaunchBusy(true);
     setError("");
-    const effectiveSandbox =
-      !nativeId && agentType !== "codex"
-        ? launchPermissionMode === "plan"
-          ? "read-only"
-          : "workspace-write"
-        : sandbox;
+    const trimmedPrompt = initialPrompt.trim();
+    const currentAttachments = [...attachments];
+    const attachmentSignature = currentAttachments.map(
+      (att) => `${att.name}:${att.media_type}:${att.data.length}`,
+    );
     const attemptKey = JSON.stringify([
       "launch",
       runner,
       workspace,
       nativeId,
       agentType,
-      effectiveSandbox,
+      sandbox,
       launchPermissionMode,
       model,
+      effort,
+      trimmedPrompt,
+      attachmentSignature,
       generation,
     ]);
     const existingSession = nativeId
@@ -258,38 +401,25 @@ export function useRemoteLaunch({
             s.binding.provider_session_id === nativeId,
         )
       : undefined;
-    const command =
-      attempts.current.get(attemptKey) ??
-      ({
-        client_cmd_id: safeRandomUUID(),
-        hub_session_id:
-          existingSession?.binding.hub_session_id ?? safeRandomUUID(),
-        host_generation: generation,
-        command: {
-          action: "connect",
-          mode: nativeId
-            ? launchRunner?.codex_session_control &&
-              isCodexThreadId(nativeId.trim())
-              ? "take_control"
-              : "resume"
-            : "create",
-          workspace_path: workspace,
-          sandbox: effectiveSandbox,
-          approval_policy:
-            launchPermissionMode === "bypassPermissions"
-              ? "never"
-              : launchPermissionMode === "acceptEdits"
-                ? "on-request"
-                : "untrusted",
-          ...(launchPermissionMode !== "default"
-            ? { permission_mode: launchPermissionMode }
-            : {}),
-          ...(model ? { model } : {}),
-          ...(nativeId
-            ? { provider_session_id: nativeId }
-            : { agent_type: agentType }),
-        },
-      } satisfies RemoteCommand);
+    const built = buildLaunchConnectCommand({
+      clientCmdId: safeRandomUUID(),
+      hubSessionId: existingSession?.binding.hub_session_id ?? safeRandomUUID(),
+      hostGeneration: generation,
+      workspacePath: workspace,
+      agentType,
+      nativeId,
+      isCodexThread: isCodexThreadId(nativeId.trim()),
+      supportsCodexControl: launchRunner?.codex_session_control === true,
+      supportsConnectInitialPrompt:
+        launchRunner?.connect_initial_prompt === true,
+      sandbox,
+      launchPermissionMode,
+      model,
+      effort,
+      initialPrompt: trimmedPrompt,
+      attachments: currentAttachments,
+    });
+    const command = attempts.current.get(attemptKey) ?? built.command;
     attempts.current.set(attemptKey, command);
     try {
       await requestWithIdentity(
@@ -297,7 +427,9 @@ export function useRemoteLaunch({
         command,
       );
       attempts.current.delete(attemptKey);
-      setLaunchModalOpen(false);
+      setInitialPrompt("");
+      setAttachments([]);
+      setNativeId("");
       if (
         !shouldApplyAsyncSessionSwitch(
           navIntent,
@@ -328,10 +460,37 @@ export function useRemoteLaunch({
       };
       setPermissionMode(launchPermissionMode);
       setPermissionModeTouched(launchPermissionMode !== "default");
+      if (
+        (built.fallbackDraftText ||
+          built.fallbackDraftAttachments.length > 0) &&
+        onSeedSessionDraft
+      ) {
+        onSeedSessionDraft(
+          launchedKey,
+          built.fallbackDraftText ?? "",
+          built.fallbackDraftAttachments,
+        );
+      } else if (
+        (trimmedPrompt || currentAttachments.length > 0) &&
+        command.command.action === "connect" &&
+        command.command.initial_prompt &&
+        onSeedOptimisticPrompt
+      ) {
+        const { images: optimisticImages, nonImageLabels } =
+          extractCommandAttachmentImages(currentAttachments);
+        const optimisticText =
+          trimmedPrompt ||
+          nonImageLabels.join(" ");
+        onSeedOptimisticPrompt(
+          launchedKey,
+          command.client_cmd_id,
+          optimisticText,
+          optimisticImages,
+        );
+      }
       setSelected(launchedKey);
       if (isMobile) setMobileDrawerOpen(false);
       refresh.current();
-      refreshSessionDetail.current();
     } catch (err) {
       if (!(err instanceof Error) || err.name === "RemoteRequestRejected") {
         attempts.current.delete(attemptKey);
@@ -433,13 +592,20 @@ export function useRemoteLaunch({
     setAgentType,
     model,
     setModel,
+    effort,
+    setEffort,
     sandbox,
     setSandbox,
     launchPermissionMode,
     setLaunchPermissionMode,
     nativeId,
     setNativeId,
-    launchModalOpen,
+    initialPrompt,
+    setInitialPrompt,
+    attachments,
+    handleFilesSelected,
+    removeAttachment,
+    focusEpoch,
     launchBusy,
     resumingCandidateKey,
     launchAgentOptions,

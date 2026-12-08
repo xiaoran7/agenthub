@@ -1,58 +1,46 @@
 import { preloadUsageSummary } from "../lib/remote-insights-client";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../lib/account";
 import type { PanelConfig } from "../lib/config";
-import { loadConfig, saveConfig } from "../lib/config";
+import { loadConfig } from "../lib/config";
 import {
   cleanBannerText,
-  conversationItems,
   groupConversationItems,
-  latestTurnFailure,
-  pendingApprovals,
-  pendingQuestions,
   remoteRequest,
-  settledConversationItems,
   type RemotePermissionMode,
   type RemoteRequest,
 } from "../lib/remote";
+import { latestPlanStepsForScope } from "../lib/remote-transcript-fold";
 import {
   computeEffectiveConversationItems,
   deriveConsoleSessionFlags,
   findLatestCommandFailure,
 } from "../lib/remote-command-helpers";
-import { getDeviceLabel } from "../lib/session-tree";
 import {
-  PERMISSION_MODE_OPTIONS,
-  SANDBOX_OPTIONS,
-} from "./remote-console-constants";
-import { RemoteLaunchModal } from "./RemoteLaunchModal";
+  formatDeclineFeedbackPrompt,
+  shouldShowContinueChip,
+} from "../lib/remote-ux-helpers";
+import { getProviderInfo } from "../lib/session-tree";
 import { useMobileConsoleLayout } from "./useMobileConsoleLayout";
 import {
   buildSessionModelOptions,
   sessionKey,
 } from "./remote/remote-model-options";
 import { RemoteComposer } from "./remote/RemoteComposer";
-import { RemoteFolderBrowserModal } from "./remote/RemoteFolderBrowserModal";
+import { RemoteConsoleModals } from "./remote/RemoteConsoleModals";
 import { RemoteHeader } from "./remote/RemoteHeader";
+import { RemoteInterventionDock } from "./remote/RemoteInterventionDock";
 import { RemoteSidebar } from "./remote/RemoteSidebar";
 import { RemoteTimeline } from "./remote/RemoteTimeline";
 import { RemoteWelcome } from "./remote/RemoteWelcome";
 import { useRemoteCommandDispatch } from "./remote/useRemoteCommandDispatch";
 import { useRemoteComposer } from "./remote/useRemoteComposer";
 import { useRemoteLaunch } from "./remote/useRemoteLaunch";
+import { useRemoteSessionItems } from "./remote/useRemoteSessionItems";
 import { useRemoteSidebarState } from "./remote/useRemoteSidebarState";
 import { useRemoteSync } from "./remote/useRemoteSync";
 import "./remote.css";
-
-const SettingsPage = lazy(() =>
-  import("./SettingsPage").then((m) => ({ default: m.SettingsPage })),
-);
-const RunnerInsightsPanel = lazy(() =>
-  import("./remote/RunnerInsightsPanel").then((m) => ({
-    default: m.RunnerInsightsPanel,
-  })),
-);
 
 export function RemoteConsole({
   request = remoteRequest,
@@ -68,9 +56,7 @@ export function RemoteConsole({
   account?: AccountView | null;
   onAccountUpdated?: (next: AccountView) => void;
   onLogout?: () => void;
-  /** Fired when Settings revokes the current session, so the page can sign out. */
   onLoggedOut?: () => void;
-  /** Gateway config the settings view reads and writes. */
   config?: PanelConfig | undefined;
 }) {
   const [selected, setSelected] = useState("");
@@ -83,8 +69,8 @@ export function RemoteConsole({
     setSelected(next);
   };
   const [runner, setRunner] = useState("");
-  const [launchModalOpen, setLaunchModalOpen] = useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [insightsRunnerId, setInsightsRunnerId] = useState<string | undefined>(
@@ -96,7 +82,7 @@ export function RemoteConsole({
   const [permissionMode, setPermissionMode] =
     useState<RemotePermissionMode>("default");
   const [permissionModeTouched, setPermissionModeTouched] = useState(false);
-  const [followBottom, setFollowBottom] = useState(true);
+  const [promptAnchorEpoch, setPromptAnchorEpoch] = useState(0);
   const [dismissedFailure, setDismissedFailure] = useState<string | null>(null);
 
   const attempts = useRef(new Map<string, RemoteCommand>());
@@ -104,6 +90,21 @@ export function RemoteConsole({
     sessionKey: string;
     mode: RemotePermissionMode;
   } | null>(null);
+  const seedSessionDraftRef = useRef<
+    (
+      sKey: string,
+      text: string,
+      attachments?: import("../lib/remote").RemoteAttachment[],
+    ) => void
+  >(() => {});
+  const seedOptimisticPromptRef = useRef<
+    (
+      sKey: string,
+      clientCmdId: string,
+      text: string,
+      images?: import("@xiaoran7/agenthub-remote-core/fold").MessageImage[],
+    ) => void
+  >(() => {});
   const timelineRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -113,7 +114,6 @@ export function RemoteConsole({
   }, [config]);
 
   useEffect(() => {
-    setFollowBottom(true);
     setDismissedFailure(null);
   }, [selected]);
 
@@ -169,6 +169,7 @@ export function RemoteConsole({
     closeMobileDrawer: mobile.closeMobileDrawer,
     settingsOpen,
     setSettingsOpen,
+    onOpenCommandPalette: () => setPaletteOpen((prev) => !prev),
   });
 
   const launchState = useRemoteLaunch({
@@ -177,8 +178,8 @@ export function RemoteConsole({
     plugins: sync.plugins,
     runner,
     setRunner,
-    launchModalOpen,
-    setLaunchModalOpen,
+    selected,
+    onSelectSession: selectUserSession,
     activeRunnerId: sidebar.activeRunnerId,
     providerFilter: sidebar.providerFilter,
     isMobile: mobile.isMobile,
@@ -197,6 +198,10 @@ export function RemoteConsole({
     setPermissionModeTouched,
     pendingLaunchPermissionRef,
     setMobileDrawerOpen: mobile.setMobileDrawerOpen,
+    onSeedSessionDraft: (sKey, text, atts) =>
+      seedSessionDraftRef.current(sKey, text, atts),
+    onSeedOptimisticPrompt: (sKey, clientCmdId, text, images) =>
+      seedOptimisticPromptRef.current(sKey, clientCmdId, text, images),
   });
 
   const {
@@ -208,6 +213,7 @@ export function RemoteConsole({
     canReleaseSession,
     canDetachSession,
     releasingControl,
+    isReadOnlyExternal,
     canTakeControl,
     hasInFlightPrompt,
     baseTurnExecuting,
@@ -221,34 +227,8 @@ export function RemoteConsole({
     runner,
   );
 
-  const activeTurnId = session?.binding.current_turn_id ?? null;
-  const items = useMemo(
-    () =>
-      conversationItems(
-        sync.events,
-        sync.commands,
-        `${selected}/`,
-        activeTurnId,
-      ),
-    [sync.events, sync.commands, selected, activeTurnId],
-  );
-  const settledItems = useMemo(
-    () =>
-      settledConversationItems(items, sync.events, sync.commands, activeTurnId),
-    [items, sync.events, sync.commands, activeTurnId],
-  );
-  const approvals = useMemo(
-    () => pendingApprovals(sync.events, session?.binding.hub_session_id ?? ""),
-    [sync.events, session?.binding.hub_session_id],
-  );
-  const questions = useMemo(
-    () => pendingQuestions(sync.events, session?.binding.hub_session_id ?? ""),
-    [sync.events, session?.binding.hub_session_id],
-  );
-  const turnFailure = useMemo(
-    () => latestTurnFailure(sync.events, session?.binding.hub_session_id ?? ""),
-    [sync.events, session?.binding.hub_session_id],
-  );
+  const { items, settledItems, approvals, questions, turnFailure } =
+    useRemoteSessionItems(sync.events, sync.commands, selected, session);
 
   const composerCallbacksRef = useRef({
     setTakeoverDrafts: (() => {}) as React.Dispatch<
@@ -306,9 +286,23 @@ export function RemoteConsole({
     pendingLaunchPermissionRef,
     submitRef: dispatch.submitRef,
     setError: sync.setError,
-    setFollowBottom,
+    onPromptSubmitted: () => setPromptAnchorEpoch((n) => n + 1),
     setDismissedFailure,
   });
+  seedSessionDraftRef.current = composer.seedSessionDraft;
+  seedOptimisticPromptRef.current = (sKey, clientCmdId, text, images) => {
+    composer.updateOptimisticForSession(sKey, (cur) => [
+      ...cur.filter((p) => p.id !== clientCmdId),
+      {
+        id: clientCmdId,
+        text,
+        ...(images && images.length > 0 ? { images } : {}),
+        createdAt: Date.now(),
+        neededUserRows: 1,
+        createdUnseeded: true,
+      },
+    ]);
+  };
   composerCallbacksRef.current = {
     setTakeoverDrafts: composer.setTakeoverDrafts as never,
     forgetTakeoverDraft: composer.forgetTakeoverDraft,
@@ -333,7 +327,6 @@ export function RemoteConsole({
       sync.sessionSeeded,
     ],
   );
-
   const itemGroups = useMemo(
     () => groupConversationItems(effectiveItems),
     [effectiveItems],
@@ -348,6 +341,15 @@ export function RemoteConsole({
       ),
     [session, sync.runners, sync.discovered, sync.allKnownPlugins],
   );
+  const sessionProviderName = session
+    ? getProviderInfo(
+        session.binding.provider_session_id,
+        sync.discovered.get(
+          `${session.runner_id}/${session.binding.provider_session_id}`,
+        )?.provider ?? session.provider,
+        sync.allKnownPlugins,
+      ).name
+    : getProviderInfo("", undefined, sync.allKnownPlugins).name;
 
   const lastUserIndex = effectiveItems.findLastIndex(
     (item) => item.kind === "user",
@@ -362,12 +364,73 @@ export function RemoteConsole({
     questions.length === 0,
   );
 
-  useEffect(() => {
-    const pane = timelineRef.current;
-    if (pane && followBottom) pane.scrollTop = pane.scrollHeight;
-  }, [effectiveItems, composer.isTurnExecuting, turnFailure, followBottom]);
-
   const latestFailure = findLatestCommandFailure(sync.commands);
+  const showContinueChip = shouldShowContinueChip({
+    connected,
+    canTakeControl,
+    isTurnExecuting: composer.isTurnExecuting,
+    executionState: session?.binding.execution_state,
+    hasTerminalFailure: Boolean(
+      (turnFailure && !turnFailure.retrying) || latestFailure,
+    ),
+    recentlyInterrupted: composer.recentlyInterrupted,
+    draftEmpty: !composer.text.trim() && composer.attachments.length === 0,
+    hasQueuedPrompt: Boolean(composer.activeQueuedPrompt),
+  });
+
+  const handleDetachSession = () => {
+    void dispatch.submit({ action: "detach_session" }).then((ok) => {
+      if (ok) {
+        selectUserSession("");
+        sync.refresh.current?.();
+      }
+    });
+  };
+
+  const closeMobileDrawer = () => {
+    if (mobile.isMobile) mobile.setMobileDrawerOpen(false);
+  };
+
+  const jumpToSession = (sKey: string, rId?: string) => {
+    if (rId) sidebar.setSelectedRunnerId(rId);
+    if (sKey !== selected) {
+      selectUserSession(sKey);
+      sync.setError("");
+    }
+    closeMobileDrawer();
+  };
+
+  const resumeCandidateAndClose = (
+    rId: string,
+    wsId: string,
+    providerSid: string,
+  ) => {
+    sidebar.setSelectedRunnerId(rId);
+    closeMobileDrawer();
+    void launchState.resumeCandidate(rId, wsId, providerSid);
+  };
+
+  const resolveAttentionApproval = (
+    entry: { sessionKey: string },
+    approval: { approval_id: string },
+    approved: boolean,
+  ) => {
+    const target = sync.snapshot.sessions.find(
+      (item) => sessionKey(item) === entry.sessionKey,
+    );
+    if (!target) {
+      sync.setError("该会话已不在当前快照中，请刷新后重试");
+      return;
+    }
+    void dispatch.submit(
+      {
+        action: "resolve_approval",
+        approval_id: approval.approval_id,
+        approved,
+      },
+      target,
+    );
+  };
 
   return (
     <div className="remote-console" ref={mobile.consoleRootRef}>
@@ -394,31 +457,22 @@ export function RemoteConsole({
         sessionSearchQuery={sidebar.sessionSearchQuery}
         setSessionSearchQuery={sidebar.setSessionSearchQuery}
         attention={sidebar.attention}
+        workingSessions={sidebar.workingSessions}
         pendingApprovalsBySessionKey={sidebar.pendingApprovalsBySessionKey}
         submittingApproval={dispatch.submittingApproval}
-        onOpenAttention={(entry) => {
-          sidebar.setSelectedRunnerId(entry.runnerId);
-          selectUserSession(entry.sessionKey);
-          sync.setError("");
-          if (mobile.isMobile) mobile.setMobileDrawerOpen(false);
-        }}
-        onResolveAttentionApproval={(entry, approval, approved) => {
-          const target = sync.snapshot.sessions.find(
-            (item) => sessionKey(item) === entry.sessionKey,
-          );
-          if (target === undefined) {
-            sync.setError("该会话已不在当前快照中，请刷新后重试");
-            return;
-          }
-          void dispatch.submit(
-            {
-              action: "resolve_approval",
-              approval_id: approval.approval_id,
-              approved,
-            },
-            target,
-          );
-        }}
+        onOpenAttention={(entry) =>
+          jumpToSession(entry.sessionKey, entry.runnerId)
+        }
+        onOpenWorking={(entry) =>
+          entry.sessionKey
+            ? jumpToSession(entry.sessionKey, entry.runnerId)
+            : resumeCandidateAndClose(
+                entry.runnerId,
+                entry.workspaceId,
+                entry.providerSessionId,
+              )
+        }
+        onResolveAttentionApproval={resolveAttentionApproval}
         deviceList={sidebar.deviceList}
         activeRunnerId={sidebar.activeRunnerId}
         activeDevice={sidebar.activeDevice}
@@ -465,26 +519,17 @@ export function RemoteConsole({
         supportsUniversalPreview={supportsUniversalPreview}
         onShowMore={sidebar.showMoreSessions}
         onOpenLaunchModal={launchState.openLaunchModal}
-        onSelectActiveSession={(sKey) => {
-          if (mobile.isMobile) mobile.setMobileDrawerOpen(false);
-          if (sKey !== selected) {
-            selectUserSession(sKey);
-            sync.setError("");
-          }
-        }}
-        onResumeCandidate={(rId, wsId, providerSid) => {
-          if (mobile.isMobile) mobile.setMobileDrawerOpen(false);
-          void launchState.resumeCandidate(rId, wsId, providerSid);
-        }}
+        onSelectActiveSession={jumpToSession}
+        onResumeCandidate={resumeCandidateAndClose}
         onCopySessionId={sidebar.handleCopySessionId}
         account={account}
         onOpenInsights={(targetRunner) => {
-          if (mobile.isMobile) mobile.setMobileDrawerOpen(false);
+          closeMobileDrawer();
           setInsightsRunnerId(targetRunner || "all");
           setInsightsOpen(true);
         }}
         onOpenSettings={() => {
-          if (mobile.isMobile) mobile.setMobileDrawerOpen(false);
+          closeMobileDrawer();
           setSettingsOpen(true);
         }}
         onLogout={onLogout}
@@ -503,6 +548,8 @@ export function RemoteConsole({
           sidebarCollapsed={sidebar.sidebarCollapsed}
           mobileMenuBtnRef={mobile.mobileMenuBtnRef}
           attention={sidebar.attention}
+          workingCount={sidebar.workingSessions.length}
+          isTurnExecuting={composer.isTurnExecuting}
           selected={selected}
           selectedSessionPath={sidebar.selectedSessionPath}
           session={session}
@@ -512,6 +559,12 @@ export function RemoteConsole({
           sessionLoading={sync.sessionLoading}
           itemsCount={items.length}
           connected={connected}
+          codexSession={codexSession}
+          canTakeControl={canTakeControl}
+          isReadOnlyExternal={isReadOnlyExternal}
+          canReleaseControl={canReleaseSession}
+          canDetachSession={canDetachSession}
+          busy={dispatch.busy}
           copiedSessionId={sidebar.copiedSessionId}
           onOpenMobileDrawer={mobile.openMobileDrawer}
           onToggleSidebar={sidebar.toggleSidebar}
@@ -526,11 +579,15 @@ export function RemoteConsole({
           onCloseMobileDrawer={() => mobile.setMobileDrawerOpen(false)}
           onCopySessionId={sidebar.handleCopySessionId}
           onNewSession={launchState.openLaunchModal}
-          onOpenAttentionSingle={(entry) => {
-            sidebar.setSelectedRunnerId(entry.runnerId);
-            selectUserSession(entry.sessionKey);
-            sync.setError("");
-          }}
+          onOpenAttentionSingle={(entry) =>
+            jumpToSession(entry.sessionKey, entry.runnerId)
+          }
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onReconnect={dispatch.reconnectActiveSession}
+          onReleaseControl={() =>
+            void dispatch.submit({ action: "release_control" })
+          }
+          onDetachSession={handleDetachSession}
         />
 
         {sync.error && (
@@ -546,8 +603,22 @@ export function RemoteConsole({
           <RemoteWelcome
             loading={sync.loading}
             isMobile={mobile.isMobile}
-            onNewSession={() => launchState.openLaunchModal()}
+            runner={runner}
+            launchState={launchState}
+            canBrowseRemoteFs={canBrowseRemoteFs}
+            onRunnerChange={(next) => {
+              setRunner(next);
+              sidebar.setSelectedRunnerId(next);
+              launchState.setWorkspace(
+                sync.runners.find((item) => item.runner_id === next)?.hello
+                  ?.workspaces[0] ?? "",
+              );
+              launchState.setNativeId("");
+              launchState.setModel("");
+            }}
+            onOpenFolderBrowser={() => setFolderBrowserOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
+            onError={sync.setError}
           />
         ) : (
           <div key={selected} className="remote-session-view remote-view-enter">
@@ -556,15 +627,15 @@ export function RemoteConsole({
               session={session}
               discovered={sync.discovered}
               allKnownPlugins={sync.allKnownPlugins}
+              isMobile={mobile.isMobile}
               connected={connected}
-              codexSession={codexSession}
-              canReleaseControl={canReleaseSession}
-              canDetachSession={canDetachSession}
+              isReadOnlyExternal={isReadOnlyExternal}
               releasingControl={releasingControl}
               busy={dispatch.busy}
               sessionLoading={sync.sessionLoading}
               itemsCount={items.length}
               itemGroups={itemGroups}
+              planSteps={latestPlanStepsForScope(`${selected}/`)}
               isTurnExecuting={composer.isTurnExecuting}
               isWaitingFirstAssistant={isWaitingFirstAssistant}
               optimisticPrompts={composer.optimisticPrompts}
@@ -572,39 +643,20 @@ export function RemoteConsole({
               turnFailure={turnFailure}
               latestFailure={latestFailure}
               dismissedFailure={dismissedFailure}
+              hasPendingInterventions={
+                approvals.length > 0 || questions.length > 0
+              }
+              promptAnchorEpoch={promptAnchorEpoch}
+              onDismissFailure={setDismissedFailure}
+            />
+            <RemoteInterventionDock
               approvals={approvals}
               questions={questions}
+              providerName={sessionProviderName}
+              connected={connected}
+              busy={dispatch.busy}
               submittingApproval={dispatch.submittingApproval}
               submittingQuestionId={dispatch.submittingQuestionId}
-              followBottom={followBottom}
-              onScroll={() => {
-                const pane = timelineRef.current;
-                if (!pane) return;
-                setFollowBottom(
-                  pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80,
-                );
-              }}
-              onScrollToBottom={() => {
-                const pane = timelineRef.current;
-                if (pane)
-                  pane.scrollTo({ top: pane.scrollHeight, behavior: "smooth" });
-                setFollowBottom(true);
-              }}
-              onDismissFailure={setDismissedFailure}
-              onReconnect={dispatch.reconnectActiveSession}
-              onReleaseControl={() =>
-                void dispatch.submit({ action: "release_control" })
-              }
-              onDetachSession={() => {
-                void dispatch
-                  .submit({ action: "detach_session" })
-                  .then((ok) => {
-                    if (ok) {
-                      selectUserSession("");
-                      sync.refresh.current?.();
-                    }
-                  });
-              }}
               onResolveApproval={(approvalId, approved) =>
                 void dispatch.submit({
                   action: "resolve_approval",
@@ -612,6 +664,16 @@ export function RemoteConsole({
                   approved,
                 })
               }
+              onDeclineWithFeedback={(approval, feedback) => {
+                void dispatch.submit({
+                  action: "resolve_approval",
+                  approval_id: approval.approval_id,
+                  approved: false,
+                });
+                composer.queueOrSendFeedback(
+                  formatDeclineFeedbackPrompt(approval.tool_name, feedback),
+                );
+              }}
               onAnswerQuestion={(questionId, answer) =>
                 dispatch.submit({
                   action: "answer_question",
@@ -634,10 +696,13 @@ export function RemoteConsole({
               isMobile={mobile.isMobile}
               connected={connected}
               canTakeControl={canTakeControl}
+              isReadOnlyExternal={isReadOnlyExternal}
               canSend={composer.canSend}
               busy={dispatch.busy}
               isTurnExecuting={composer.isTurnExecuting}
               submittingInterrupt={dispatch.submittingInterrupt}
+              showContinueChip={showContinueChip}
+              onContinueInterrupted={composer.sendContinuePrompt}
               text={composer.text}
               setText={composer.setText}
               attachments={composer.attachments}
@@ -683,110 +748,44 @@ export function RemoteConsole({
         )}
       </main>
 
-      <RemoteLaunchModal
-        open={launchModalOpen}
-        busy={launchState.launchBusy}
+      <RemoteConsoleModals
+        paletteOpen={paletteOpen}
+        setPaletteOpen={setPaletteOpen}
+        allDeviceGroups={sidebar.allDeviceGroups}
+        attention={sidebar.attention}
+        sessions={sync.snapshot.sessions}
+        discovered={sync.discovered}
+        selected={selected}
+        session={session}
+        isMobile={mobile.isMobile}
+        sidebarCollapsed={sidebar.sidebarCollapsed}
+        showDeviceLabel={sidebar.deviceList.length > 1}
+        activeRunnerId={sidebar.activeRunnerId}
+        onSelectActiveSession={jumpToSession}
+        onResumeCandidate={resumeCandidateAndClose}
+        onToggleSidebar={sidebar.toggleSidebar}
+        launchState={launchState}
         runner={runner}
-        workspace={launchState.workspace}
-        nativeId={launchState.nativeId}
-        agentType={launchState.agentType}
-        model={launchState.model}
-        sandbox={launchState.sandbox}
-        launchPermissionMode={launchState.launchPermissionMode}
-        onlineDeviceOptions={launchState.onlineDeviceOptions}
-        launchWorkspaceOptions={launchState.launchWorkspaceOptions}
-        launchSessionOptions={launchState.launchSessionOptions}
-        launchAgentOptions={launchState.launchAgentOptions}
-        launchModelOptions={launchState.launchModelOptions}
-        sandboxOptions={SANDBOX_OPTIONS}
-        permissionModeOptions={PERMISSION_MODE_OPTIONS}
-        onClose={() => setLaunchModalOpen(false)}
-        onSubmit={() => void launchState.launch()}
-        onRunnerChange={(next) => {
-          setRunner(next);
-          launchState.setWorkspace(
-            sync.runners.find((item) => item.runner_id === next)?.hello
-              ?.workspaces[0] ?? "",
-          );
-          launchState.setNativeId("");
-          launchState.setModel("");
-        }}
-        onWorkspaceChange={(next) => {
-          launchState.setWorkspace(next);
-          launchState.setNativeId("");
-        }}
-        onNativeIdChange={launchState.setNativeId}
-        onAgentTypeChange={(next) => {
-          launchState.setAgentType(next);
-          launchState.setModel("");
-        }}
-        canBrowseRemoteFs={canBrowseRemoteFs}
-        onOpenFolderBrowser={() => setFolderBrowserOpen(true)}
-        onModelChange={launchState.setModel}
-        onSandboxChange={launchState.setSandbox}
-        onPermissionModeChange={launchState.setLaunchPermissionMode}
-      />
-
-      <RemoteFolderBrowserModal
-        open={folderBrowserOpen && launchModalOpen && Boolean(runner)}
-        runnerId={runner}
-        runnerLabel={
-          selectedLaunchRunner
-            ? getDeviceLabel(
-                selectedLaunchRunner.runner_id,
-                selectedLaunchRunner.hello,
-              )
-            : runner
-        }
+        runners={sync.runners}
+        selectedLaunchRunner={selectedLaunchRunner}
+        folderBrowserOpen={folderBrowserOpen}
+        setFolderBrowserOpen={setFolderBrowserOpen}
         requestWithIdentity={requestWithIdentity}
-        onClose={() => setFolderBrowserOpen(false)}
-        onAuthorized={({ workspaceId, label }) => {
-          sync.authorizeWorkspaceLocally(runner, workspaceId, label);
-          launchState.setWorkspace(workspaceId);
-          launchState.setNativeId("");
-          setFolderBrowserOpen(false);
-          sync.refresh.current();
-        }}
+        onAuthorizedWorkspace={sync.authorizeWorkspaceLocally}
+        insightsOpen={insightsOpen}
+        setInsightsOpen={setInsightsOpen}
+        insightsRunnerId={insightsRunnerId}
+        setInsightsRunnerId={setInsightsRunnerId}
+        settingsOpen={settingsOpen}
+        setSettingsOpen={setSettingsOpen}
+        account={account}
+        panelConfig={panelConfig}
+        setPanelConfig={setPanelConfig}
+        notificationPresentedAt={sync.notificationPresentedAt}
+        onAccountUpdated={onAccountUpdated}
+        onLoggedOut={onLoggedOut}
+        onRefresh={() => sync.refresh.current()}
       />
-
-      {insightsOpen && (
-        <Suspense fallback={null}>
-          <RunnerInsightsPanel
-            open={insightsOpen}
-            initialRunnerId={insightsRunnerId}
-            runners={sync.runners}
-            requestWithIdentity={requestWithIdentity}
-            panelConfig={panelConfig}
-            identity={
-              account?.user ? { userId: account.user.user_id } : { userId: "" }
-            }
-            onClose={() => setInsightsOpen(false)}
-          />
-        </Suspense>
-      )}
-
-      {settingsOpen && panelConfig !== undefined && (
-        <Suspense fallback={null}>
-          <SettingsPage
-            account={account ?? undefined}
-            config={panelConfig}
-            notificationPresentedAt={sync.notificationPresentedAt}
-            onAccountUpdated={onAccountUpdated}
-            onClose={() => setSettingsOpen(false)}
-            onLoggedOut={() => {
-              setSettingsOpen(false);
-              onLoggedOut?.();
-            }}
-            onSave={(next) => {
-              saveConfig(window.localStorage, next);
-              setPanelConfig(next);
-              setSettingsOpen(false);
-              sync.refresh.current();
-            }}
-            onWorkspaceChanged={() => sync.refresh.current()}
-          />
-        </Suspense>
-      )}
     </div>
   );
 }

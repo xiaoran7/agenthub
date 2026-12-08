@@ -45,8 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +88,10 @@ import org.json.JSONObject
 // LaunchScreen: branded welcome + unified floating composer with attachments
 // =========================================================================
 
+internal fun launchDraftKey(runnerId: String, resumeProviderSessionId: String? = null): String =
+    if (!resumeProviderSessionId.isNullOrBlank()) "__launch_resume__/$runnerId/$resumeProviderSessionId"
+    else "__launch__/$runnerId"
+
 @Composable
 internal fun LaunchScreen(
     controller: AppController,
@@ -119,7 +125,18 @@ internal fun LaunchScreen(
     var manuallySelectedWorkspace by rememberSaveable(host.runnerId, draftKey) {
         mutableStateOf(false)
     }
-    var prompt by rememberSaveable(draftKey) { mutableStateOf("") }
+    val persistedDraftKey = launchDraftKey(host.runnerId, resumedHere?.providerSessionId)
+    var prompt by rememberSaveable(persistedDraftKey) {
+        mutableStateOf(controller.draftStore?.get(persistedDraftKey).orEmpty())
+    }
+    val latestPrompt by rememberUpdatedState(prompt)
+    LaunchedEffect(persistedDraftKey, prompt) {
+        kotlinx.coroutines.delay(250L)
+        controller.draftStore?.set(persistedDraftKey, prompt)
+    }
+    DisposableEffect(persistedDraftKey) {
+        onDispose { controller.draftStore?.set(persistedDraftKey, latestPrompt) }
+    }
     var effort by rememberSaveable(draftKey) { mutableStateOf(EffortLevel.DEFAULT) }
     var permissionMode by rememberSaveable(draftKey) { mutableStateOf(PermissionMode.DEFAULT) }
     var sandboxMode by rememberSaveable(draftKey) { mutableStateOf(SandboxMode.WORKSPACE_WRITE) }
@@ -262,7 +279,7 @@ internal fun LaunchScreen(
             if (permissionMode == PermissionMode.PLAN) SandboxMode.READ_ONLY
             else if (!isResumeIntent && currentEngine == EngineKind.CODEX) sandboxMode
             else SandboxMode.WORKSPACE_WRITE
-        val firstPrompt = firstPromptOf(prompt, effort, model, permissionMode, attachments)
+        val firstPrompt = firstPromptOf(prompt, effort, model, permissionMode, attachments, acquireControl = isResumeIntent)
         if (isResumeIntent) {
             val trimmedNativeId = nativeId.trim()
             val existing =

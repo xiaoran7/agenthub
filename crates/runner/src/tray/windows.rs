@@ -112,115 +112,112 @@ pub fn start_tray(web_url: String, stopped: Arc<AtomicBool>) {
         active_child: Mutex::new(None),
     });
 
-    thread::spawn(|| {
-        let _ = crate::claude_gateway::discover_all_client_route_summaries();
-        let _ = crate::usage_ledger::digest_cached(crate::usage_ledger::Period::Today, 20);
-    });
+    let _ = thread::Builder::new()
+        .name("agenthub-tray-win32".into())
+        .spawn(move || unsafe {
+            enable_per_monitor_dpi_awareness();
+            let hinstance: HINSTANCE = GetModuleHandleW(null());
+            let class_name: Vec<u16> = "AgentHubRunnerTrayClass\0".encode_utf16().collect();
 
-    thread::spawn(move || unsafe {
-        enable_per_monitor_dpi_awareness();
-        let hinstance: HINSTANCE = GetModuleHandleW(null());
-        let class_name: Vec<u16> = "AgentHubRunnerTrayClass\0".encode_utf16().collect();
-
-        let cx_big = GetSystemMetrics(SM_CXICON);
-        let cy_big = GetSystemMetrics(SM_CYICON);
-        let hicon_big = LoadImageW(
-            hinstance,
-            1 as _,
-            IMAGE_ICON,
-            cx_big,
-            cy_big,
-            LR_DEFAULTCOLOR,
-        );
-        let hicon_big = if !hicon_big.is_null() {
-            hicon_big as _
-        } else {
-            let fallback = crate::window_icon::create_hicon_from_embedded_ico(cx_big);
-            if !fallback.is_null() {
-                fallback as _
+            let cx_big = GetSystemMetrics(SM_CXICON);
+            let cy_big = GetSystemMetrics(SM_CYICON);
+            let hicon_big = LoadImageW(
+                hinstance,
+                1 as _,
+                IMAGE_ICON,
+                cx_big,
+                cy_big,
+                LR_DEFAULTCOLOR,
+            );
+            let hicon_big = if !hicon_big.is_null() {
+                hicon_big as _
             } else {
-                LoadIconW(hinstance, 1 as _)
-            }
-        };
+                let fallback = crate::window_icon::create_hicon_from_embedded_ico(cx_big);
+                if !fallback.is_null() {
+                    fallback as _
+                } else {
+                    LoadIconW(hinstance, 1 as _)
+                }
+            };
 
-        let cx_sm = GetSystemMetrics(SM_CXSMICON);
-        let cy_sm = GetSystemMetrics(SM_CYSMICON);
-        let hicon_sm = LoadImageW(hinstance, 1 as _, IMAGE_ICON, cx_sm, cy_sm, LR_DEFAULTCOLOR);
-        let hicon_sm = if !hicon_sm.is_null() {
-            hicon_sm as _
-        } else {
-            let fallback = crate::window_icon::create_hicon_from_embedded_ico(cx_sm);
-            if !fallback.is_null() {
-                fallback as _
+            let cx_sm = GetSystemMetrics(SM_CXSMICON);
+            let cy_sm = GetSystemMetrics(SM_CYSMICON);
+            let hicon_sm = LoadImageW(hinstance, 1 as _, IMAGE_ICON, cx_sm, cy_sm, LR_DEFAULTCOLOR);
+            let hicon_sm = if !hicon_sm.is_null() {
+                hicon_sm as _
             } else {
-                LoadIconW(hinstance, 1 as _)
+                let fallback = crate::window_icon::create_hicon_from_embedded_ico(cx_sm);
+                if !fallback.is_null() {
+                    fallback as _
+                } else {
+                    LoadIconW(hinstance, 1 as _)
+                }
+            };
+            TRAY_HICON.store(hicon_sm as usize, Ordering::SeqCst);
+
+            let wnd_class = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(tray_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: hicon_big,
+                hCursor: 0 as _,
+                hbrBackground: 0 as _,
+                lpszMenuName: null(),
+                lpszClassName: class_name.as_ptr(),
+            };
+
+            RegisterClassW(&wnd_class);
+
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                class_name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0 as _,
+                0 as _,
+                hinstance,
+                null(),
+            );
+
+            if hwnd == 0 as _ {
+                return;
             }
-        };
-        TRAY_HICON.store(hicon_sm as usize, Ordering::SeqCst);
+            TRAY_HWND.store(hwnd as usize, Ordering::SeqCst);
 
-        let wnd_class = WNDCLASSW {
-            style: 0,
-            lpfnWndProc: Some(tray_wnd_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinstance,
-            hIcon: hicon_big,
-            hCursor: 0 as _,
-            hbrBackground: 0 as _,
-            lpszMenuName: null(),
-            lpszClassName: class_name.as_ptr(),
-        };
-
-        RegisterClassW(&wnd_class);
-
-        let hwnd = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            class_name.as_ptr(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            0 as _,
-            0 as _,
-            hinstance,
-            null(),
-        );
-
-        if hwnd == 0 as _ {
-            return;
-        }
-        TRAY_HWND.store(hwnd as usize, Ordering::SeqCst);
-
-        let taskbar_msg_name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
-        let taskbar_created = RegisterWindowMessageW(taskbar_msg_name.as_ptr());
-        if taskbar_created != 0 {
-            WM_TASKBAR_CREATED.store(taskbar_created, Ordering::SeqCst);
-            allow_message_through_uipi(hwnd, taskbar_created);
-        }
-
-        let mut added = false;
-        for _ in 0..15 {
-            if install_or_refresh_tray_icon(hwnd) {
-                added = true;
-                break;
+            let taskbar_msg_name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+            let taskbar_created = RegisterWindowMessageW(taskbar_msg_name.as_ptr());
+            if taskbar_created != 0 {
+                WM_TASKBAR_CREATED.store(taskbar_created, Ordering::SeqCst);
+                allow_message_through_uipi(hwnd, taskbar_created);
             }
-            thread::sleep(std::time::Duration::from_millis(200));
-        }
-        if !added {
-            install_or_refresh_tray_icon(hwnd);
-        }
 
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+            let mut added = false;
+            for _ in 0..15 {
+                if install_or_refresh_tray_icon(hwnd) {
+                    added = true;
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(200));
+            }
+            if !added {
+                install_or_refresh_tray_icon(hwnd);
+            }
 
-        remove_tray_icon(hwnd);
-        TRAY_HWND.store(0, Ordering::SeqCst);
-    });
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            remove_tray_icon(hwnd);
+            TRAY_HWND.store(0, Ordering::SeqCst);
+        });
 }
 
 unsafe fn show_tray_popup() {
@@ -233,7 +230,7 @@ unsafe fn show_tray_popup() {
     unsafe {
         crate::tray_menu::show(
             GetModuleHandleW(null()),
-            crate::tray_menu::build_live_menu(display_host),
+            crate::tray_menu::build_instant_menu(display_host),
             tray_choice,
         );
     }

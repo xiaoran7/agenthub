@@ -60,7 +60,7 @@ pub fn note_activity() {
     bus().activity_seq.fetch_add(1, Ordering::Relaxed);
 }
 
-fn has_subscribers() -> bool {
+pub(crate) fn has_subscribers() -> bool {
     bus()
         .subscribers
         .lock()
@@ -152,13 +152,33 @@ where
     start_with_on_stop(stop, on_tick, || {});
 }
 
+fn antigravity_live_digest() -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let trajectories = crate::collectors::antigravity::query_all_cascade_trajectories_arc()?;
+    let mut keys: Vec<(&String, bool, &str)> = trajectories
+        .iter()
+        .map(|(id, info)| (id, info.is_running, info.status.as_str()))
+        .collect();
+    keys.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    keys.len().hash(&mut hasher);
+    for (id, running, status) in keys {
+        id.hash(&mut hasher);
+        running.hash(&mut hasher);
+        status.hash(&mut hasher);
+    }
+    Some(hasher.finish())
+}
+
 pub fn start_with_on_stop<F, S>(stop: Arc<AtomicBool>, on_tick: F, on_stop: S)
 where
     F: Fn() + Send + 'static,
     S: FnOnce() + Send + 'static,
 {
+    crate::live_watcher::start(stop.clone());
     let _ = thread::Builder::new()
         .name("agenthub-live-tick".into())
+        .stack_size(1024 * 1024)
         .spawn(move || {
             let b = bus();
             let mut last = Instant::now()
@@ -167,6 +187,8 @@ where
             let mut last_ver = version();
             let mut last_activity = b.activity_seq.load(Ordering::Relaxed);
             let mut last_plugin_gen = crate::plugins::state_generation();
+            let mut last_ag_digest = antigravity_live_digest();
+            let mut last_ag_check = Instant::now();
             let mut idle_scans = 0_u32;
             let mut interval = TICK_ACTIVE;
 
@@ -182,6 +204,21 @@ where
                     last_plugin_gen = current_plugin_gen;
                     publish();
                 }
+                let ag_poll_interval = if has_subscribers() {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_secs(30)
+                };
+                if last_ag_check.elapsed() >= ag_poll_interval {
+                    last_ag_check = Instant::now();
+                    let next_ag = antigravity_live_digest();
+                    if next_ag != last_ag_digest {
+                        last_ag_digest = next_ag;
+                        crate::live_watcher::mark_antigravity_live_change();
+                        publish();
+                        crate::remote_host::wake::notify();
+                    }
+                }
                 if last.elapsed() >= interval {
                     last = Instant::now();
                     on_tick();
@@ -196,6 +233,7 @@ where
                     }
                     interval = next_idle_interval(idle_scans, has_subscribers());
                 }
+                crate::memory_trim::maybe_reclaim_idle_memory();
                 thread::sleep(Duration::from_millis(100));
             }
             on_stop();

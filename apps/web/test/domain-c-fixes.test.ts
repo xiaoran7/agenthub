@@ -17,6 +17,7 @@ import {
 import {
   buildSendPromptPayload,
   captureNavigationIntent,
+  deriveConsoleSessionFlags,
   isIndeterminateCommandError,
   mergeAuthorizedWorkspaceIntoSnapshot,
   parseDirectSessionKey,
@@ -107,12 +108,32 @@ test("[M-8] optimistic prompt guard keeps unseeded prompts until detail.commands
       host_generation: "gen-1",
       command: { action: "send_prompt", text: "帮我检查日志" },
     },
-    receipt: { status: "accepted" },
+    receipt: { status: "accepted", result: { turn: { id: "turn-1" } } },
   };
+  // Accepted receipt BEFORE the transcript renders the user message must NOT drop the optimistic bubble
   assert.equal(
     pendingOptimisticPrompts([prompt], historicalUsers, {
       seeded: false,
       commands: [matchingCmd],
+    }).length,
+    1,
+  );
+  // Once rendered by appendUnansweredPrompts (`cmd-fast-1`) or item/completed (`user:turn-1`), it settles cleanly
+  assert.equal(
+    pendingOptimisticPrompts([prompt], historicalUsers, {
+      seeded: false,
+      commands: [matchingCmd],
+      renderedItemIds: new Set(["user:turn-1"]),
+    }).length,
+    0,
+  );
+  // Rejected receipt clears the optimistic bubble immediately
+  assert.equal(
+    pendingOptimisticPrompts([prompt], historicalUsers, {
+      seeded: false,
+      commands: [
+        { ...matchingCmd, receipt: { status: "rejected", code: "busy" } },
+      ],
     }).length,
     0,
   );
@@ -327,4 +348,91 @@ test("[L-4] select-session string branch validates runnerId/sessionId format and
     ),
     null,
   );
+});
+
+test("deriveConsoleSessionFlags unlocks settled binding even when stale candidate reports resumable=false", () => {
+  const ws = "ws-demo-" + "a".repeat(16);
+  const session: RemoteSession = {
+    runner_id: "runner-1",
+    online: true,
+    binding: {
+      hub_session_id: "hub-1",
+      provider_session_id: "antigravity_sess_1",
+      workspace_path: ws,
+      host_generation: "gen-1",
+      control_connected: false,
+      execution_state: "idle",
+      current_turn_id: null,
+    },
+  };
+  const staleRunners = [
+    {
+      runner_id: "runner-1",
+      online: true,
+      revoked: false,
+      universal_preview: true,
+      hello: {
+        host_generation: "gen-1",
+        workspaces: [ws],
+        discovery: {
+          candidates: [
+            {
+              provider_session_id: "antigravity_sess_1",
+              workspace_path: ws,
+              title: "stale running",
+              resumable: false,
+              execution_state: "running",
+            },
+          ],
+        },
+      },
+    },
+  ];
+  const flags = deriveConsoleSessionFlags(
+    "runner-1/hub-1",
+    [session],
+    staleRunners,
+    [],
+    "runner-1",
+  );
+  assert.equal(flags.isReadOnlyExternal, false);
+  assert.equal(flags.canTakeControl, true);
+
+  const runningFlags = deriveConsoleSessionFlags(
+    "runner-1/hub-1",
+    [
+      {
+        ...session,
+        binding: { ...session.binding, execution_state: "running" },
+      },
+    ],
+    staleRunners,
+    [],
+    "runner-1",
+  );
+  assert.equal(runningFlags.isReadOnlyExternal, true);
+  assert.equal(runningFlags.canTakeControl, false);
+});
+
+test("conversationItems renders awaiting user prompt from atomic connect.initial_prompt command", () => {
+  const cmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-atomic-fold-1",
+      hub_session_id: "hub-atomic-1",
+      host_generation: "gen-1",
+      command: {
+        action: "connect",
+        mode: "create",
+        workspace_path: "ws-demo-" + "a".repeat(16),
+        agent_type: "antigravity",
+        initial_prompt: { text: "atomic first prompt" },
+      },
+    },
+    receipt: null,
+  };
+  const items = conversationItems([], [cmd]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.id, "cmd-atomic-fold-1");
+  assert.equal(items[0]?.kind, "user");
+  assert.equal(items[0]?.text, "atomic first prompt");
 });

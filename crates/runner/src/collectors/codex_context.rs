@@ -12,18 +12,6 @@ use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use super::*;
 
-/// Reads Codex's metadata-only SQLite columns and a bounded tail of each
-/// rollout for configuration/token events. Message and command payloads are
-/// ignored, and the result is not part of the synchronized observation model.
-pub fn collect_codex_session_contexts(
-    limit: u32,
-) -> Result<Vec<LocalSessionContext>, CollectorError> {
-    let Some(database) = super::codex::discover_codex_state_database()? else {
-        return Ok(Vec::new());
-    };
-    collect_codex_session_contexts_from(&database, limit)
-}
-
 pub fn collect_codex_session_contexts_from(
     database: &Path,
     limit: u32,

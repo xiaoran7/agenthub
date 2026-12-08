@@ -2,14 +2,11 @@ import { randomBytes } from "node:crypto";
 import { parseRemoteCommand } from "@agent-pulse/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { AuthenticationError, type OwnerAuthenticator } from "./auth.js";
-import {
-  currentSessionDigest,
-  currentSessionIdentity,
-  type AccountStore,
-} from "./accounts.js";
+import type { OwnerAuthenticator } from "./auth.js";
+import type { AccountStore } from "./accounts.js";
+import { RemoteAuthCache } from "./remote-auth-cache.js";
 import { RunnerPresence } from "./presence.js";
-import type { GatewayStore } from "./store.js";
+import type { GatewayStore, RegisteredDevice } from "./store.js";
 import {
   PendingFsCommandBroker,
   dispatchFsResultFrame,
@@ -27,6 +24,8 @@ import {
 } from "./remote-plugins.js";
 import { enforceMemberCommandPolicy } from "./remote-member-policy.js";
 import { registerRemoteQueryRoutes } from "./remote-query-routes.js";
+import { RemoteFcmDispatcher } from "./remote-fcm.js";
+import { registerRemoteFcmRoutes } from "./remote-fcm-routes.js";
 import { RemoteContentStore, RemoteStoreError } from "./remote-store.js";
 import {
   createRemoteErrorHandler,
@@ -55,11 +54,13 @@ interface Connection {
   supportsRemoteFs?: boolean;
   supportsSessionRelease?: boolean;
   supportsRunnerInsights?: boolean;
+  supportsConnectInitialPrompt?: boolean;
 }
 
 export interface RemoteControlHooks {
   revokeRunner: (runner: string, expectedOwner?: string) => void;
   invalidateStreamAuth: () => void;
+  invalidateDevices?: (owner?: string, runner?: string) => void;
 }
 
 export interface RemoteRouteOptions {
@@ -78,6 +79,8 @@ export interface RemoteRouteOptions {
   streamAuthRevalidateMs?: number | undefined;
   /** Whether secure `__Host-` session cookies are strictly required. */
   secureCookies?: boolean | undefined;
+  /** Optional FCM dispatcher for zero-persistent-notification mobile pushes. */
+  fcmDispatcher?: RemoteFcmDispatcher | undefined;
   /** Receives hooks so revocation routes can evict live sockets/caches immediately. */
   onControlHooks?: ((hooks: RemoteControlHooks) => void) | undefined;
 }
@@ -116,6 +119,18 @@ export function registerRemoteRoutes(
   const isOnline = (runner: string): boolean => presence.isOnline(runner);
   const deviceRevalidateMs = options.deviceRevalidateMs ?? 0;
   const streamAuthRevalidateMs = options.streamAuthRevalidateMs ?? 0;
+  const authCache = new RemoteAuthCache(
+    options.accounts,
+    devices,
+    auth,
+    now,
+    options.secureCookies ?? false,
+    streamAuthRevalidateMs,
+    deviceRevalidateMs,
+  );
+  const insightsCache = content.insightsCache();
+  const fcm =
+    options.fcmDispatcher ?? new RemoteFcmDispatcher(content.fcmTokens(), null);
   let authEpoch = 0;
   options.onControlHooks?.({
     revokeRunner(runner: string, expectedOwner?: string): void {
@@ -127,11 +142,12 @@ export function registerRemoteRoutes(
           if (recordedOwner && recordedOwner !== expectedOwner) return;
         }
       }
+      authCache.invalidateDevice(runner, conn?.owner ?? expectedOwner);
       pluginBroker.rejectForRunner(runner, "runner_offline");
       fsBroker.rejectForRunner(runner, "runner_offline");
       insightsBroker.rejectForRunner(runner, "runner_offline");
       content.deleteRunnerPlugins(runner, expectedOwner);
-      content.insightsCache().deleteForRunner(runner, expectedOwner);
+      insightsCache.deleteForRunner(runner, expectedOwner);
       if (conn) {
         conn.verifiedAt = 0;
         conn.socket.close(1008, "device_revoked");
@@ -140,56 +156,31 @@ export function registerRemoteRoutes(
       presence.markOffline(runner, conn?.owner ?? expectedOwner);
     },
     invalidateStreamAuth(): void {
+      authCache.invalidateSessions();
       authEpoch += 1;
       for (const revalidate of [...streamRevalidators]) {
         revalidate();
       }
     },
+    invalidateDevices(owner?: string, runner?: string): void {
+      if (runner !== undefined) authCache.invalidateDevice(runner, owner);
+      else authCache.invalidateOwnerDevices(owner);
+    },
   });
-  /**
-   * Resolves the owner of a console request.
-   *
-   * The account session cookie wins, exactly as it does for the account
-   * routes: the workspace owner is the scope every device, session and
-   * command belongs to. The development `x-user-id` header stays a fallback
-   * for a Gateway running without accounts.
-   *
-   * A cookie that no longer resolves is a signed-out console, not a
-   * credential-free one: falling through to the deployment owner would answer
-   * the request from a different scope than the one the browser is signed in
-   * to, so an expired session would quietly show another scope's devices
-   * instead of asking the user to sign in again.
-   */
-  const resolveActor = async (
-    request: FastifyRequest,
-  ): Promise<{ owner: string; role: "owner" | "admin" | "member" }> => {
-    if (options.accounts !== undefined) {
-      const secure = options.secureCookies ?? false;
-      const identity = await currentSessionIdentity(
-        options.accounts,
-        request,
-        now(),
-        secure,
-      );
-      if (identity !== undefined) {
-        return { owner: identity.workspace_owner_id, role: identity.role };
-      }
-      if (currentSessionDigest(request, secure) !== undefined) {
-        throw new AuthenticationError();
-      }
-    }
-    return { owner: await auth.authenticate(request), role: "owner" };
-  };
+  const resolveActor = (request: FastifyRequest) =>
+    authCache.resolveActor(request);
   const resolveOwner = async (request: FastifyRequest): Promise<string> =>
     (await resolveActor(request)).owner;
   const requireDevice = async (
     owner: string,
     runner: string,
-  ): Promise<void> => {
-    const device = await devices.getRegisteredDevice(runner);
+  ): Promise<RegisteredDevice> => {
+    const device = await authCache.getRegisteredDevice(runner);
     if (!device || device.owner_id !== owner || device.revoked_at)
       throw new RemoteStoreError("device_not_found");
+    return device;
   };
+  const listOwnerDevices = (owner: string) => authCache.listDevices(owner);
   const assertCurrentConnection = (connection: Connection): void => {
     if (connections.get(connection.runner) !== connection)
       throw new RemoteStoreError("stale_connection");
@@ -226,6 +217,9 @@ export function registerRemoteRoutes(
       socket.once("close", () => clearTimeout(rejectTimer));
       return;
     }
+    (
+      socket as unknown as { _socket?: { setNoDelay?: (v: boolean) => void } }
+    )._socket?.setNoDelay?.(true);
     sockets.add(socket);
     unauthSockets.add(socket);
     unauthByIp.set(clientIp, ipUnauthCount + 1);
@@ -353,6 +347,9 @@ export function registerRemoteRoutes(
               supportsRemoteFs: caps.includes("remote_fs"),
               supportsSessionRelease: caps.includes("session_release"),
               supportsRunnerInsights: caps.includes("runner_insights"),
+              supportsConnectInitialPrompt: caps.includes(
+                "connect_initial_prompt",
+              ),
             };
             connection = nextConnection;
             releaseUnauth(socket, clientIp);
@@ -401,13 +398,15 @@ export function registerRemoteRoutes(
               Array.isArray(frame.payload)
             )
               throw new RemoteStoreError("invalid_payload");
+            const prevSeq = content.watermarks(connection.runner).received;
+            const framePayload = frame.payload as Record<string, unknown>;
             let ackSeq: number;
             try {
               ackSeq = content.receive(
                 connection.owner,
                 connection.runner,
                 Number(frame.seq),
-                frame.payload as Record<string, unknown>,
+                framePayload,
                 connection.generation,
               );
             } catch (err) {
@@ -420,10 +419,17 @@ export function registerRemoteRoutes(
                 throw err;
               }
             }
-            transmit(connection, {
-              type: "ack",
-              seq: ackSeq,
-            });
+            transmit(connection, { type: "ack", seq: ackSeq });
+            if (ackSeq > prevSeq) {
+              const fcmOwner = connection.owner;
+              const fcmRunner = connection.runner;
+              void fcm
+                .onRunnerFrame(fcmOwner, fcmRunner, framePayload, (hubId) => {
+                  const s = content.session(fcmOwner, fcmRunner, hubId);
+                  return s?.workspace_path?.split(/[\\/]/u).pop() || undefined;
+                })
+                .catch(() => {});
+            }
           } else if (frame.type === "command_ack") {
             const seq = Number(frame.seq);
             if (seq > connection.offered)
@@ -561,7 +567,7 @@ export function registerRemoteRoutes(
       content.listRunnerPlugins(owner, runner),
     listActiveRunners: async (owner) =>
       new Set(
-        (await devices.listDevices(owner))
+        (await listOwnerDevices(owner))
           .filter((d) => !d.revoked)
           .map((d) => d.device_id),
       ),
@@ -594,8 +600,9 @@ export function registerRemoteRoutes(
     transmit,
   });
 
-  const insightsCache = content.insightsCache();
   registerRemoteInsightsRoutes({
+    listDevices: listOwnerDevices,
+    insightsCache,
     app,
     devices,
     connections,
@@ -613,6 +620,7 @@ export function registerRemoteRoutes(
   registerRemoteQueryRoutes({
     app,
     devices,
+    listDevices: listOwnerDevices,
     content,
     connections,
     presence,
@@ -689,6 +697,8 @@ export function registerRemoteRoutes(
         action.action === "connect" &&
         action.mode === "preview" &&
         !isCodexUuid;
+      const needsConnectInitialPrompt =
+        action.action === "connect" && action.initial_prompt !== undefined;
       if (
         (needsCodexControl && !onlineConn.supportsCodexSessionControl) ||
         (needsReleaseControl &&
@@ -698,7 +708,8 @@ export function registerRemoteRoutes(
         (needsCodexPreview &&
           !onlineConn.supportsUniversalPreview &&
           !onlineConn.supportsCodexSessionControl) ||
-        (needsUniversalPreview && !onlineConn.supportsUniversalPreview)
+        (needsUniversalPreview && !onlineConn.supportsUniversalPreview) ||
+        (needsConnectInitialPrompt && !onlineConn.supportsConnectInitialPrompt)
       ) {
         throw new RemoteStoreError("runner_upgrade_required");
       }
@@ -729,7 +740,15 @@ export function registerRemoteRoutes(
       }
       const queued = content.submit(owner, runner, command);
       try {
-        pump(onlineConn);
+        const replayPending =
+          onlineConn.receiptReplay &&
+          onlineConn.receiptReplay.offered < onlineConn.receiptReplay.through;
+        if (!replayPending && onlineConn.offered === queued.seq - 1) {
+          transmit(onlineConn, { type: "command", seq: queued.seq, command });
+          onlineConn.offered = queued.seq;
+        } else {
+          pump(onlineConn);
+        }
       } catch (error) {
         if (
           !(error instanceof RemoteStoreError) ||
@@ -744,6 +763,12 @@ export function registerRemoteRoutes(
       });
     },
   );
+  registerRemoteFcmRoutes({
+    app,
+    tokenStore: content.fcmTokens(),
+    dispatcher: fcm,
+    resolveOwner,
+  });
   registerRemoteStreamEndpoint(
     app,
     content,

@@ -115,7 +115,7 @@ enum class EngineKind(
     val label: String,
 ) {
     CODEX("codex", "Codex"),
-    CLAUDE_CODE("claude_code", "Coding Assistant"),
+    CLAUDE_CODE("claude_code", "Claude Code"),
     CLAUDE_DESKTOP("claude_desktop", "Claude Desktop"),
     ANTIGRAVITY("antigravity", "Antigravity"),
     DEEPSEEK_HARNESS("deepseek_harness", "DeepSeek Harness"),
@@ -316,6 +316,14 @@ fun displayEngineLabel(
     reported: String? = null,
     plugins: List<AgentPlugin> = emptyList(),
 ): String {
+    if (plugins.isEmpty() &&
+        (reported == "codex" || reported == "claude_code" || reported == "claude" ||
+            reported == "antigravity" || reported == "claude_desktop" || reported == "deepseek_harness") &&
+        (providerSessionId.isEmpty() ||
+            (providerSessionId[0] != 'a' && providerSessionId[0] != 'g' && providerSessionId[0] != 'z' && providerSessionId[0] != 's'))
+    ) {
+        return engine.label
+    }
     val norm = reported?.trim()?.lowercase(Locale.US).orEmpty()
     val matchedPlugin =
         plugins.firstOrNull { p ->
@@ -346,6 +354,13 @@ fun engineOfSession(
     reported: String?,
     plugins: List<AgentPlugin> = emptyList(),
 ): EngineKind {
+    when (reported) {
+        "codex" -> return EngineKind.CODEX
+        "claude_code", "claude" -> return EngineKind.CLAUDE_CODE
+        "claude_desktop" -> return EngineKind.CLAUDE_DESKTOP
+        "antigravity" -> return EngineKind.ANTIGRAVITY
+        "deepseek_harness", "deepseek", "deepseek-harness" -> return EngineKind.DEEPSEEK_HARNESS
+    }
     val norm = reported?.trim()?.lowercase(Locale.US).orEmpty()
     return when (norm) {
         "codex" -> EngineKind.CODEX

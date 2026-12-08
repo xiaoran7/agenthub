@@ -377,7 +377,7 @@ export interface FsRoutesDeps<C extends FsRouteConn> {
   resolveActor: (
     request: FastifyRequest,
   ) => Promise<{ owner: string; role: "owner" | "admin" | "member" }>;
-  requireDevice: (owner: string, runner: string) => Promise<void>;
+  requireDevice: (owner: string, runner: string) => Promise<unknown>;
   registerAuthorizedWorkspace: (
     owner: string,
     runner: string,

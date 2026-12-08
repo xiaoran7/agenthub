@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { RemotePendingQuestion } from "@agent-pulse/contracts/remote";
 import { CheckIcon } from "../RemoteMessageCard";
 
@@ -22,6 +22,8 @@ export function RemoteQuestionCard({
 }: RemoteQuestionCardProps) {
   const [customAnswer, setCustomAnswer] = useState("");
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
+  const [collapsed, setCollapsed] = useState(false);
+  const inputId = useId();
   const isMulti = Boolean(q.multi_select);
 
   const submitCustomAnswer = async () => {
@@ -32,6 +34,24 @@ export function RemoteQuestionCard({
       setCustomAnswer("");
     }
   };
+
+  if (collapsed) {
+    return (
+      <section className="remote-intervention-collapsed question">
+        <span className="awaiting-dot question" aria-hidden="true" />
+        <span className="remote-intervention-collapsed-title">
+          待答复 · <strong>{q.header ?? "Agent 提问"}</strong>
+        </span>
+        <button
+          type="button"
+          className="remote-intervention-expand-btn"
+          onClick={() => setCollapsed(false)}
+        >
+          展开回答
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="remote-question mcp-tool-decision-card state-pending-question">
@@ -52,6 +72,14 @@ export function RemoteQuestionCard({
             <span className="awaiting-dot question" />
             等待答复
           </span>
+          <button
+            type="button"
+            className="remote-intervention-collapse-btn"
+            onClick={() => setCollapsed(true)}
+            title="先收起，继续查看上方对话"
+          >
+            先收起
+          </button>
         </div>
       </div>
 
@@ -131,8 +159,18 @@ export function RemoteQuestionCard({
         </div>
       )}
 
-      <div className="remote-question-input-row">
+      <form
+        className="remote-question-input-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submitCustomAnswer();
+        }}
+      >
+        <label htmlFor={inputId} className="sr-only">
+          输入自定义回答
+        </label>
         <input
+          id={inputId}
           type="text"
           className="remote-question-input"
           placeholder="或者输入自定义回答..."
@@ -140,25 +178,21 @@ export function RemoteQuestionCard({
           value={customAnswer}
           onChange={(e) => setCustomAnswer(e.target.value)}
           onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              !e.nativeEvent.isComposing &&
-              e.keyCode !== 229
-            ) {
+            if (e.key === "Enter") {
               e.preventDefault();
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               void submitCustomAnswer();
             }
           }}
         />
         <button
-          type="button"
+          type="submit"
           className="remote-primary"
           disabled={!connected || busy || isSubmitting || !customAnswer.trim()}
-          onClick={() => void submitCustomAnswer()}
         >
           {isSubmitting ? "提交中…" : "提交回答"}
         </button>
-      </div>
+      </form>
     </section>
   );
 }

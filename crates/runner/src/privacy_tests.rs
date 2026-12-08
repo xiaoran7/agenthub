@@ -338,3 +338,26 @@ fn workspace_display_path_never_panics_on_unicode_case_expansion_or_shrinkage() 
         assert!(!contains_absolute_filesystem_path(&out));
     }
 }
+
+#[test]
+fn redact_paths_inside_text_preserves_http_routes_comments_and_dev_null() {
+    let cases = [
+        "测试 `/api/dashboard` 和 `/api/usage/ledger` 稳态内存",
+        "POST /v3/remote/stream and GET /v1/models returned 200",
+        "//! Periodic idle memory reclamation",
+        "if (mbi.State == 0x1000) { // MEM_COMMIT",
+        "/// doc comment with /// slashes",
+        "--- /dev/null\n+++ b/src/lib.rs",
+    ];
+    for text in cases {
+        assert_eq!(
+            redact_paths_inside_text(text),
+            text,
+            "non-filesystem slash token must not be redacted: {text}"
+        );
+    }
+    assert_eq!(
+        redact_paths_inside_text("copy //fileserver/share/secret.txt and /Users/alice/app"),
+        "copy [local_path_redacted] and [local_path_redacted]"
+    );
+}

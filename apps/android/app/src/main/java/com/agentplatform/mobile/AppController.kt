@@ -17,6 +17,12 @@ import com.agentplatform.mobile.data.GatewayException
 import com.agentplatform.mobile.data.GatewayProbeResult
 import com.agentplatform.mobile.data.probeGatewayHealth
 import com.agentplatform.mobile.data.HostDevice
+import com.agentplatform.mobile.data.ApprovalSuppressionTracker
+import com.agentplatform.mobile.data.RemoteBinding
+import com.agentplatform.mobile.data.RemoteEvent
+import com.agentplatform.mobile.data.applyLiveApprovalEvent
+import com.agentplatform.mobile.data.removeSnapshotApproval
+import com.agentplatform.mobile.data.upsertSnapshotBinding
 import com.agentplatform.mobile.data.RemoteUsageSummaryResponse
 import com.agentplatform.mobile.data.RunnerPluginSnapshot
 import com.agentplatform.mobile.data.SecureConfigStore
@@ -26,8 +32,11 @@ import com.agentplatform.mobile.data.UsagePeriod
 import com.agentplatform.mobile.data.describeGatewayError
 import com.agentplatform.mobile.data.mergeHostHello
 import com.agentplatform.mobile.data.optNullableString
+import com.agentplatform.mobile.data.withCancellableGatewayCall
 import com.agentplatform.mobile.notify.NotificationPrefsStore
 import com.agentplatform.mobile.notify.NotificationSettings
+import com.agentplatform.mobile.ui.SessionPreloadStore
+import com.agentplatform.mobile.ui.preloadRecentSessionsAsync
 import java.io.Closeable
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
@@ -81,15 +90,15 @@ class AppController(
     private var pluginsFetchedAtMs = 0L
     private var activePluginsFetchSeq = 0L
     private var consecutiveRefreshFailures = 0
+    private val suppressedApprovals = ApprovalSuppressionTracker()
+    internal val sessionPreloadStore = SessionPreloadStore()
 
     internal fun bumpPluginsFetched(plugins: List<AgentPlugin>, runners: List<RunnerPluginSnapshot>) {
-        pluginsRequestSeq.incrementAndGet()
-        pluginsFetchedAtMs = System.currentTimeMillis()
+        pluginsRequestSeq.incrementAndGet(); pluginsFetchedAtMs = System.currentTimeMillis()
         state = state.copy(plugins = plugins, pluginRunners = runners)
     }
-    internal fun invalidateRunnerHelloCache(runnerId: String) {
-        helloFetchedAtMs.remove(runnerId)
-    }
+    internal fun invalidateRunnerHelloCache(runnerId: String) { helloFetchedAtMs.remove(runnerId) }
+    internal fun lastHelloFetchedAtMs(runnerId: String): Long = helloFetchedAtMs[runnerId] ?: 0L
     internal fun usageSummaryFetchedAt(period: UsagePeriod): Long = usageFetchedAtMs[period] ?: 0L
     internal fun isUsagePeriodInFlight(period: UsagePeriod): Boolean = period in usageInFlightPeriods
     internal fun hasAnyUsagePeriodInFlight(): Boolean = usageInFlightPeriods.isNotEmpty()
@@ -106,11 +115,14 @@ class AppController(
     }
 
     var state by mutableStateOf(
-        AppUiState(
-            config = configStore.load(),
-            appearancePrefs = appearanceStore?.loadPreferences() ?: AppearancePreferences(),
-            notificationSettings = notificationPrefsStore?.load() ?: NotificationSettings(),
-        ),
+        configStore.load().let { saved ->
+            AppUiState(
+                config = saved,
+                authenticating = saved != null && (saved.hasCredential || saved.developmentUserId.isNotBlank()),
+                appearancePrefs = appearanceStore?.loadPreferences() ?: AppearancePreferences(),
+                notificationSettings = notificationPrefsStore?.load() ?: NotificationSettings(),
+            )
+        },
     )
         private set
 
@@ -118,8 +130,7 @@ class AppController(
         get() = serverAddressStore?.loadGatewayBase()?.takeIf { it.isNotBlank() }
             ?: state.config?.gatewayBase.orEmpty()
 
-    val savedEmail: String
-        get() = serverAddressStore?.loadEmail().orEmpty()
+    val savedEmail: String get() = serverAddressStore?.loadEmail().orEmpty()
 
     val savedDevUser: String
         get() = serverAddressStore?.loadDevUser()?.takeIf { it.isNotBlank() }
@@ -131,8 +142,21 @@ class AppController(
         if (devUser.isNotBlank()) serverAddressStore?.saveDevUser(devUser)
     }
 
-    fun updateHostDevice(updated: HostDevice) =
-        mergeRunnerHelloIntoSnapshot(updated, preservePresence = false)
+    fun updateHostDevice(updated: HostDevice) = mergeRunnerHelloIntoSnapshot(updated, preservePresence = false)
+
+    fun applyLiveRemoteEvent(runnerId: String, event: RemoteEvent, liveBinding: RemoteBinding?) {
+        if (event.payloadType == "ready") scheduleReadyHelloRefresh(runnerId)
+        var next = state.snapshot
+        if (liveBinding != null) next = upsertSnapshotBinding(next, runnerId, liveBinding)
+        next = suppressedApprovals.filter(applyLiveApprovalEvent(next, runnerId, event))
+        if (next !== state.snapshot) { state = state.copy(snapshot = next, lastUpdatedAt = Instant.now()); onSnapshotUpdated?.invoke(next) }
+    }
+
+    fun markApprovalResolvedOptimistically(runnerId: String, approvalId: String) {
+        suppressedApprovals.markResolved(runnerId, approvalId)
+        val next = removeSnapshotApproval(state.snapshot, runnerId, approvalId)
+        if (next !== state.snapshot) { state = state.copy(snapshot = next, lastUpdatedAt = Instant.now()); onSnapshotUpdated?.invoke(next) }
+    }
 
     private fun mergeRunnerHelloIntoSnapshot(updated: HostDevice, preservePresence: Boolean) {
         val current = state.snapshot
@@ -176,7 +200,7 @@ class AppController(
             val startedPollGen = pollGeneration.get()
             helloSeqByRunner[runnerId] = -seq
             try {
-                val device = withContext(Dispatchers.IO) { gw.fetchRunnerHello(runnerId) }
+                val device = withCancellableGatewayCall { gw.fetchRunnerHello(runnerId, cancellation = it) }
                 if (epoch != sessionEpoch.get()) return@withContext null
                 if (kotlin.math.abs(helloSeqByRunner[runnerId] ?: 0L) != seq) {
                     return@withContext state.snapshot.host(runnerId)
@@ -184,11 +208,10 @@ class AppController(
                 helloFetchedAtMs[runnerId] = System.currentTimeMillis()
                 helloFetchedRunners.add(runnerId)
                 device?.also {
-                    mergeRunnerHelloIntoSnapshot(
-                        it,
-                        preservePresence = pollGeneration.get() != startedPollGen,
-                    )
+                    mergeRunnerHelloIntoSnapshot(it, preservePresence = pollGeneration.get() != startedPollGen)
                 }
+                preloadRecentSessionsAsync(force = false)
+                device
             } finally {
                 if (epoch == sessionEpoch.get() && helloSeqByRunner[runnerId] == -seq) {
                     helloSeqByRunner[runnerId] = seq
@@ -278,7 +301,7 @@ class AppController(
         activeRefresh = null
         pluginsFetchedAtMs = 0L
         activePluginsFetchSeq = 0L
-        consecutiveRefreshFailures = 0
+        consecutiveRefreshFailures = 0; suppressedApprovals.clear(); sessionPreloadStore.clear(); com.agentplatform.mobile.ui.clearDecodedImageCache()
         pluginsRequestSeq.incrementAndGet()
     }
 
@@ -305,7 +328,7 @@ class AppController(
     private suspend fun probeSavedCredential(config: AppConfig, epoch: Long) {
         val probeClient = AgentGateway(config)
         try {
-            val res = runCatching { withContext(Dispatchers.IO) { probeClient.account() } }
+            val res = runCatching { withCancellableGatewayCall { probeClient.account(cancellation = it) } }
             if (res.exceptionOrNull() is CancellationException || epoch != sessionEpoch.get()) return
             res
                 .onSuccess { account ->
@@ -376,7 +399,7 @@ class AppController(
                 try {
                     val res =
                         runCatching {
-                            withContext(Dispatchers.IO) { loginClient.login(trimmedEmail, password) }
+                            withCancellableGatewayCall { loginClient.login(trimmedEmail, password, cancellation = it) }
                         }
                     if (res.exceptionOrNull() is CancellationException || epoch != sessionEpoch.get()) {
                         return@launch
@@ -437,8 +460,8 @@ class AppController(
 
     fun logout(errorMessage: String? = null) {
         val config = state.config
-        authJob?.cancel()
-        authJob = null
+        authJob?.cancel(); authJob = null
+        authVerifyJob?.cancel(); authVerifyJob = null
         resetSessionState(clearStore = true)
         if (config != null && config.sessionCookie.isNotBlank()) {
             val logoutClient = AgentGateway(config)
@@ -564,7 +587,7 @@ class AppController(
             }
             var ok = false
             try {
-                val result = withContext(Dispatchers.IO) { runCatching { gw.fetchSnapshot() } }
+                val result = runCatching { withCancellableGatewayCall { gw.fetchSnapshot(cancellation = it) } }
                 if (generation != pollGeneration.get() || epoch != sessionEpoch.get()) {
                     return@withContext false
                 }
@@ -584,7 +607,7 @@ class AppController(
                                         hello = mergeHostHello(host.hello, previousHosts[host.runnerId]?.hello),
                                     )
                                 }
-                            val mergedSnapshot = snapshot.copy(hosts = mergedHosts)
+                            val mergedSnapshot = suppressedApprovals.filter(snapshot.copy(hosts = mergedHosts))
                             state =
                                 state.copy(
                                     snapshot = mergedSnapshot,
@@ -675,16 +698,14 @@ class AppController(
             scope.launch { loadPlugins(force = false) }
         }
         if (state.snapshot.hosts.any { !it.revoked }) {
-            if (newlyOnlineRunners.isNotEmpty()) {
-                usageFetchedAtMs.clear()
-            }
+            if (newlyOnlineRunners.isNotEmpty()) usageFetchedAtMs.clear()
             preloadUsageSummaryAsync(force = false)
+            val awaitingHello = state.snapshot.hosts.any { !it.revoked && it.online && it.runnerId !in helloFetchedRunners }
+            if (!awaitingHello) preloadRecentSessionsAsync(force = false)
         }
     }
 
-    internal fun forgetCommandClientId(clientCmdId: String) {
-        ledger.forgetClientCmdId(clientCmdId)
-    }
+    internal fun forgetCommandClientId(clientCmdId: String) = ledger.forgetClientCmdId(clientCmdId)
 
     fun dispatch(
         runnerId: String,
@@ -745,17 +766,9 @@ class AppController(
         }
     }
 
-    fun reportError(message: String) {
-        state = state.copy(error = message)
-    }
-
-    fun clearError() {
-        if (state.error != null) state = state.copy(error = null)
-    }
-
-    fun setAppearance(theme: AppearanceTheme) {
-        updateAppearancePrefs { it.copy(theme = theme) }
-    }
+    fun reportError(message: String) { state = state.copy(error = message) }
+    fun clearError() { if (state.error != null) state = state.copy(error = null) }
+    fun setAppearance(theme: AppearanceTheme) = updateAppearancePrefs { it.copy(theme = theme) }
 
     fun updateAppearancePrefs(transform: (AppearancePreferences) -> AppearancePreferences) {
         val next = transform(state.appearancePrefs)
@@ -773,11 +786,9 @@ class AppController(
     }
 
     override fun close() {
-        authJob?.cancel()
-        authJob = null
-        sessionEpoch.incrementAndGet()
-        pollGeneration.incrementAndGet()
-        scope.cancel()
+        authJob?.cancel(); authJob = null
+        sessionEpoch.incrementAndGet(); pollGeneration.incrementAndGet()
+        sessionPreloadStore.clear(); scope.cancel()
     }
 
     private companion object {

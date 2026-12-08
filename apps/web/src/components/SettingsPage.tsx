@@ -45,9 +45,11 @@ function ChevronRightGlyph() {
       height="16"
       viewBox="0 0 16 16"
       fill="none"
+      data-icon="chevron-right"
       aria-hidden="true"
     >
       <path
+        className="ah-p ah-chev-r"
         d="M6 3.5L10.5 8L6 12.5"
         stroke="currentColor"
         strokeWidth="1.6"

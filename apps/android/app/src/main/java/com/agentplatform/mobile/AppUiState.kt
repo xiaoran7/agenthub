@@ -42,9 +42,6 @@ data class AppUiState(
     val appearance: AppearanceTheme
         get() = appearancePrefs.theme
 
-    val needsLogin: Boolean
-        get() = config != null && account == null && !loggedOut && error == null
-
     val signedIn: Boolean
         get() = config != null && account != null
 

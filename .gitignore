@@ -50,3 +50,6 @@ apps/android/orca_screen_*.png
 .claude/settings.json
 .claude/settings.json.backup.*
 pnpm-workspace.yaml
+google-services.json
+fcm-service-account*.json
+*-firebase-adminsdk-*.json

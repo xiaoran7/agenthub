@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import { safeRandomUUID } from "../../lib/uuid";
 import {
+  extractCommandAttachmentImages,
   nextOptimisticPromptNeeded,
   pendingOptimisticPrompts,
   pruneOptimisticPrompts,
@@ -20,6 +21,7 @@ import {
   type BoundedSessionState,
 } from "../../lib/remote-session-state";
 import { buildSendPromptPayload } from "../../lib/remote-command-helpers";
+import { DEFAULT_CONTINUE_PROMPT } from "../../lib/remote-ux-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";
 import { readSelectedAttachments, sessionKey } from "./remote-model-options";
 
@@ -67,7 +69,7 @@ export interface UseRemoteComposerParams {
   } | null>;
   submitRef: MutableRefObject<SubmitCommandFn>;
   setError: (msg: string) => void;
-  setFollowBottom: (follow: boolean) => void;
+  onPromptSubmitted: () => void;
   setDismissedFailure: (val: string | null) => void;
 }
 
@@ -90,7 +92,7 @@ export function useRemoteComposer({
   pendingLaunchPermissionRef,
   submitRef,
   setError,
-  setFollowBottom,
+  onPromptSubmitted,
   setDismissedFailure,
 }: UseRemoteComposerParams) {
   const [text, setText] = useState("");
@@ -112,6 +114,8 @@ export function useRemoteComposer({
   const [takeoverDrafts, setTakeoverDrafts] = useState<
     Record<string, TakeoverDraft>
   >({});
+  const [recentlyInterruptedBySession, setRecentlyInterruptedBySession] =
+    useState<Record<string, boolean>>({});
 
   const [effort, setEffort] = useState<EffortLevel>("default");
   const [sessionModel, setSessionModel] = useState("");
@@ -167,6 +171,26 @@ export function useRemoteComposer({
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
       textareaRef.current.style.overflowY = "hidden";
+    }
+  };
+
+  const seedSessionDraft = (
+    targetKey: string,
+    initialText: string,
+    initialAttachments: RemoteAttachment[] = [],
+  ) => {
+    const clean = initialText.trim();
+    if (!targetKey || (!clean && initialAttachments.length === 0)) return;
+    const copiedAttachments = [...initialAttachments];
+    draftsBySessionRef.current[targetKey] = {
+      text: clean,
+      attachments: copiedAttachments,
+    };
+    if (selectedRef.current === targetKey) {
+      textRef.current = clean;
+      attachmentsRef.current = copiedAttachments;
+      setText(clean);
+      setAttachments(copiedAttachments);
     }
   };
 
@@ -422,6 +446,9 @@ export function useRemoteComposer({
     if (!session || (!rawText.trim() && rawAttachments.length === 0)) return;
     const targetKey = sessionKey(session);
     wasInterruptedBySessionRef.current[targetKey] = false;
+    setRecentlyInterruptedBySession((prev) =>
+      prev[targetKey] ? { ...prev, [targetKey]: false } : prev,
+    );
     void _runners;
     const { promptText, sentAttachments, command } = buildSendPromptPayload({
       rawText,
@@ -443,17 +470,25 @@ export function useRemoteComposer({
       }).map((opt) => opt.neededUserRows),
       userRowCount,
     );
+    const { images: optImages, nonImageLabels } =
+      extractCommandAttachmentImages(sentAttachments);
+    const optimisticDisplayText = optImages
+      ? [nonImageLabels.join(" "), rawText]
+          .filter((part) => part && part.trim().length > 0)
+          .join("\n")
+      : promptText;
     updateOptimisticForSession(targetKey, (prev) => [
       ...prev,
       {
         id: clientCmdId,
-        text: promptText,
+        text: optimisticDisplayText,
+        ...(optImages ? { images: optImages } : {}),
         createdAt: Date.now(),
         neededUserRows,
         createdUnseeded: !sessionSeeded,
       },
     ]);
-    setFollowBottom(true);
+    onPromptSubmitted();
     setDismissedFailure(null);
 
     void submitRef.current(command, session, clientCmdId, {
@@ -465,13 +500,14 @@ export function useRemoteComposer({
   const dispatchPromptPayloadRef = useRef(dispatchPromptPayload);
   dispatchPromptPayloadRef.current = dispatchPromptPayload;
 
-  const enqueueCurrentPrompt = () => {
-    if (!selected || !connected || (!text.trim() && attachments.length === 0))
+  const enqueuePromptText = (
+    draftText: string,
+    draftAttachments: RemoteAttachment[] = [],
+  ) => {
+    if (!selected || (!draftText.trim() && draftAttachments.length === 0)) {
       return;
+    }
     wasTurnExecutingBySessionRef.current[selected] = true;
-    const draftText = text;
-    const draftAttachments = [...attachments];
-    clearComposerInput();
     setQueuedPrompts((prev) => {
       const existing = prev[selected];
       const mergedText = existing
@@ -491,6 +527,15 @@ export function useRemoteComposer({
     });
   };
 
+  const enqueueCurrentPrompt = () => {
+    if (!selected || !connected || (!text.trim() && attachments.length === 0))
+      return;
+    const draftText = text;
+    const draftAttachments = [...attachments];
+    clearComposerInput();
+    enqueuePromptText(draftText, draftAttachments);
+  };
+
   const sendCurrentPrompt = () => {
     if (busy) return;
     if (!text.trim() && attachments.length === 0) return;
@@ -503,6 +548,21 @@ export function useRemoteComposer({
     const draftAttachments = [...attachments];
     if (!canTakeControl) clearComposerInput();
     dispatchPromptPayload(draftText, draftAttachments, canTakeControl);
+  };
+
+  const sendContinuePrompt = () => {
+    if (busy || !canSend || isTurnExecuting) return;
+    dispatchPromptPayload(DEFAULT_CONTINUE_PROMPT, [], canTakeControl);
+  };
+
+  const queueOrSendFeedback = (feedbackPrompt: string) => {
+    const clean = feedbackPrompt.trim();
+    if (!clean || !selected) return;
+    if (connected && !isTurnExecuting && canSend) {
+      dispatchPromptPayload(clean, [], false);
+      return;
+    }
+    enqueuePromptText(clean, []);
   };
 
   const activeQueuedPrompt = selected ? queuedPrompts[selected] : undefined;
@@ -596,6 +656,10 @@ export function useRemoteComposer({
   const interruptCurrentTurn = () => {
     if (selected) {
       wasInterruptedBySessionRef.current[selected] = true;
+      setRecentlyInterruptedBySession((prev) => ({
+        ...prev,
+        [selected]: true,
+      }));
     }
     void submitRef.current({ action: "interrupt" });
   };
@@ -607,10 +671,14 @@ export function useRemoteComposer({
     setAttachments,
     optimisticPrompts,
     isTurnExecuting,
+    recentlyInterrupted: Boolean(
+      selected && recentlyInterruptedBySession[selected],
+    ),
     updateOptimisticForSession,
     setTakeoverDrafts,
     forgetTakeoverDraft,
     restoreRollbackDraft,
+    seedSessionDraft,
     effort,
     setEffort,
     sessionModel,
@@ -630,6 +698,8 @@ export function useRemoteComposer({
     handleInsertCodeSnippet,
     enqueueCurrentPrompt,
     sendCurrentPrompt,
+    sendContinuePrompt,
+    queueOrSendFeedback,
     sendQueuedNow,
     editQueuedPrompt,
     cancelQueuedPrompt,

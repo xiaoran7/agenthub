@@ -61,6 +61,12 @@ pub(crate) use collector_magpie::*;
 pub mod collector_claude;
 pub(crate) use collector_claude::*;
 
+pub(crate) mod cold_rollup;
+pub(crate) use cold_rollup::*;
+
+pub(crate) mod cold_rollup_digest;
+pub(crate) use cold_rollup_digest::*;
+
 pub(crate) mod index_db;
 pub(crate) use index_db::*;
 
@@ -69,4 +75,4 @@ pub(crate) mod digest_agg;
 pub use digest::*;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

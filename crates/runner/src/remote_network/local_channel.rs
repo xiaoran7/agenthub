@@ -10,7 +10,10 @@ fn send_local_command(
     let deadline = Instant::now() + LOCAL_HOST_SEND_TIMEOUT;
     loop {
         match sender.try_send(command) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                crate::remote_host::wake::notify();
+                return Ok(());
+            }
             Err(mpsc::TrySendError::Full(returned)) if Instant::now() < deadline => {
                 command = returned;
                 thread::sleep(Duration::from_millis(5));
@@ -212,15 +215,6 @@ impl LocalHostClient {
         )?;
         rx.recv_timeout(LOCAL_HOST_QUERY_TIMEOUT)
             .map_err(|_| "query_timeout".to_string())
-    }
-
-    pub fn enable_remote(
-        &self,
-        server_url: String,
-        identity: DeviceIdentity,
-    ) -> Result<(), String> {
-        self.set_remote_enabled(Some(server_url), identity)
-            .map(|_| ())
     }
 
     pub fn subscribe(&self, capacity: usize) -> (LocalEventSubscription, Receiver<HostEvent>) {

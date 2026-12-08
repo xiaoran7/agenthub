@@ -666,7 +666,7 @@
 
         <label for="mcpFormName">服务标识</label>
         <div>
-          <input type="text" class="input mono" id="mcpFormName" placeholder="例如: filesystem, github, postgres, memory" required />
+          <input type="text" class="inp mono" id="mcpFormName" placeholder="例如: filesystem, github, postgres, memory" required />
           <span class="hint">唯一标识符，将用于智能体配置文件键名</span>
         </div>
 
@@ -681,13 +681,13 @@
         <div id="mcpStdioFields" style="display:contents;">
           <label for="mcpFormCommand">启动命令</label>
           <div>
-            <input type="text" class="input mono" id="mcpFormCommand" placeholder="例如: npx, node, python, C:\Tools\mcp-server.exe" />
+            <input type="text" class="inp mono" id="mcpFormCommand" placeholder="例如: npx, node, python, C:\Tools\mcp-server.exe" />
             <span class="hint">启动协议服务的宿主程序命令或绝对路径</span>
           </div>
 
           <label for="mcpFormArgs">命令参数</label>
           <div>
-            <input type="text" class="input mono" id="mcpFormArgs" placeholder="参数用空格分隔，例如: -y @modelcontextprotocol/server-filesystem C:\Projects\workspace" />
+            <input type="text" class="inp mono" id="mcpFormArgs" placeholder="参数用空格分隔，例如: -y @modelcontextprotocol/server-filesystem C:\Projects\workspace" />
             <span class="hint">传递给可执行程序的命令行参数</span>
           </div>
         </div>
@@ -695,7 +695,7 @@
         <div id="mcpHttpFields" style="display:none;">
           <label for="mcpFormUrl">远程 URL</label>
           <div>
-            <input type="url" class="input mono" id="mcpFormUrl" placeholder="例如: http://127.0.0.1:8000/sse 或 https://mcp.internal.net/sse" />
+            <input type="url" class="inp mono" id="mcpFormUrl" placeholder="例如: http://127.0.0.1:8000/sse 或 https://mcp.internal.net/sse" />
             <span class="hint">支持 SSE 流式协议与 HTTP POST 规范传输端点</span>
           </div>
         </div>

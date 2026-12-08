@@ -64,6 +64,7 @@ fun HostDetailScreen(
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableStateOf(HostDetailTab.USAGE) }
     var period by rememberSaveable { mutableStateOf(UsagePeriod.DAYS_7) }
+    var metric by rememberSaveable { mutableStateOf(UsageMetric.COST) }
 
     var usageByPeriod by remember(host.runnerId) {
         mutableStateOf<Map<UsagePeriod, RemoteRunnerUsageResponse>>(emptyMap())
@@ -305,12 +306,12 @@ fun HostDetailScreen(
                     }
                 } else if (digest != null) {
                     item(key = "usage_kpi") { UsageKpiGrid(digest) }
-                    item(key = "usage_chart") { UsageTrendChartCard(digest) }
-                    item(key = "usage_models") { UsageRankCard("模型消耗排行", digest.byModel, digest.cost) }
-                    item(key = "usage_agents") { UsageRankCard("智能体分布", digest.byAgent, digest.cost) }
+                    item(key = "usage_chart") { UsageTrendChartCard(digest, metric = metric, onMetricChange = { metric = it }) }
+                    item(key = "usage_models") { UsageRankCard("模型消耗排行", digest.byModel, digest.cost, metric = metric) }
+                    item(key = "usage_agents") { UsageRankCard("智能体分布", digest.byAgent, digest.cost, metric = metric) }
                     item(key = "usage_heat") { UsageHeatmapCard(digest) }
                     if (digest.sessionRows.isNotEmpty()) {
-                        item(key = "usage_sessions") { UsageTopSessionsCard(digest.sessionRows) }
+                        item(key = "usage_sessions") { UsageTopSessionsCard(digest.sessionRows, metric = metric) }
                     }
                 } else if (!usageLoading && usageError == null) {
                     item(key = "usage_empty") {

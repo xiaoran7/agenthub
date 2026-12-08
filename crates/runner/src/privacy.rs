@@ -268,6 +268,66 @@ fn is_single_level_unix_root(trimmed: &str) -> bool {
     )
 }
 
+fn is_known_unix_fs_root_prefix(first_segment: &str) -> bool {
+    if is_single_level_unix_root(first_segment)
+        || matches!(
+            first_segment,
+            "/lib64"
+                | "/run"
+                | "/boot"
+                | "/media"
+                | "/www"
+                | "/work"
+                | "/workspace"
+                | "/projects"
+                | "/repos"
+                | "/code"
+                | "/storage"
+                | "/sdcard"
+                | "/cygdrive"
+                | "/Library"
+                | "/System"
+                | "/private"
+                | "/c"
+                | "/d"
+                | "/e"
+                | "/f"
+                | "/g"
+        )
+    {
+        return true;
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home_str = home.to_string_lossy();
+        let home_trimmed = home_str.trim();
+        if let Some(rest) = home_trimmed.strip_prefix('/') {
+            let home_root_end = rest.find('/').unwrap_or(rest.len());
+            if home_root_end > 0 && first_segment == &home_trimmed[..=home_root_end] {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_unc_double_slash_path(trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix("//") else {
+        return false;
+    };
+    if rest.starts_with("?/") || rest.starts_with("./") {
+        return true;
+    }
+    let Some((host, share_and_rest)) = rest.split_once('/') else {
+        return false;
+    };
+    !host.is_empty()
+        && !share_and_rest.is_empty()
+        && host.as_bytes()[0].is_ascii_alphanumeric()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 pub fn is_absolute_filesystem_path(s: &str) -> bool {
     let trimmed = s.trim();
     if trimmed.starts_with("ws-") || trimmed.is_empty() {
@@ -290,13 +350,21 @@ pub fn is_absolute_filesystem_path(s: &str) -> bool {
     {
         return true;
     }
-    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+    if trimmed.starts_with("\\\\") || is_unc_double_slash_path(trimmed) {
         return true;
     }
-    if trimmed.starts_with('/')
-        && (trimmed[1..].contains('/') || is_single_level_unix_root(trimmed))
-    {
-        return true;
+    if let Some(after_slash) = trimmed.strip_prefix('/') {
+        if matches!(
+            trimmed,
+            "/dev/null" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr"
+        ) {
+            return false;
+        }
+        if let Some(second_slash) = after_slash.find('/') {
+            let first_segment = &trimmed[..1 + second_slash];
+            return is_known_unix_fs_root_prefix(first_segment);
+        }
+        return is_single_level_unix_root(trimmed);
     }
     false
 }
@@ -307,7 +375,11 @@ pub fn is_absolute_filesystem_path(s: &str) -> bool {
 pub fn sanitize_workspace_paths_in_json(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
+            let is_image_object = crate::conversation::images::is_verified_image_object(map);
             for (key, val) in map.iter_mut() {
+                if is_image_object && key == "data" {
+                    continue;
+                }
                 let normalized_key = key
                     .chars()
                     .filter(|character| character.is_ascii_alphanumeric())

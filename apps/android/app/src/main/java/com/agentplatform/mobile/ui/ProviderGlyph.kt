@@ -50,12 +50,6 @@ enum class ProviderGlyph {
     }
 }
 
-enum class SessionGlyphTone {
-    ACTIVE,
-    RESUMABLE,
-    ;
-}
-
 internal data class BrandIconSpec(
     @DrawableRes val resId: Int,
     val monochrome: Boolean = false,
@@ -85,7 +79,7 @@ internal fun resolveBrandIcon(
             norm.contains("codex") -> BrandIconSpec(R.drawable.ic_brand_codex)
             norm.contains("openai") -> BrandIconSpec(R.drawable.ic_brand_openai, monochrome = true)
             norm.contains("antigravity") -> BrandIconSpec(R.drawable.ic_brand_antigravity)
-            else -> BrandIconSpec(R.drawable.ic_agent_platform, monochrome = true)
+            else -> BrandIconSpec(R.drawable.ic_notification_agenthub, monochrome = true)
         }
     }
     return when (engine) {
@@ -94,7 +88,7 @@ internal fun resolveBrandIcon(
         EngineKind.CLAUDE_DESKTOP -> BrandIconSpec(R.drawable.ic_brand_claude)
         EngineKind.ANTIGRAVITY -> BrandIconSpec(R.drawable.ic_brand_antigravity)
         EngineKind.DEEPSEEK_HARNESS -> BrandIconSpec(R.drawable.ic_brand_deepseek)
-        EngineKind.PLUGIN -> BrandIconSpec(R.drawable.ic_agent_platform, monochrome = true)
+        EngineKind.PLUGIN -> BrandIconSpec(R.drawable.ic_notification_agenthub, monochrome = true)
     }
 }
 
@@ -166,27 +160,6 @@ fun AgentHubBrandMark(
         shape = RoundedCornerShape(corner),
         modifier = modifier,
     )
-}
-
-/** Backwards-compatible entry point delegating to real brand icons. */
-@Composable
-fun ProviderGlyphIcon(
-    engine: EngineKind,
-    tone: SessionGlyphTone,
-    tint: Color,
-    modifier: Modifier = Modifier,
-    size: Dp = 18.dp,
-    reportedProvider: String? = null,
-) {
-    val unusedTone = tone
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
-        AgentBrandIcon(
-            engine = engine,
-            reportedProvider = reportedProvider,
-            size = size,
-            monochromeTint = tint,
-        )
-    }
 }
 
 /** Session row tile always displays the Agent's real brand icon; status lives in the subtitle. */

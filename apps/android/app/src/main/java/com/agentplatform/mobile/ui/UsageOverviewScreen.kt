@@ -61,6 +61,7 @@ fun UsageOverviewScreen(
     val scope = rememberCoroutineScope()
     var period by rememberSaveable { mutableStateOf(UsagePeriod.DAYS_7) }
     var selectedRunnerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var metric by rememberSaveable { mutableStateOf(UsageMetric.COST) }
     val summaryByPeriod = controller.state.usageSummaryByPeriod
     var usageJob by remember { mutableStateOf<Job?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -290,7 +291,11 @@ fun UsageOverviewScreen(
             val runnerRows = summary?.runners.orEmpty()
             if (selectedRunnerId == null && runnerRows.isNotEmpty()) {
                 item(key = "runner_shares") {
-                    val totalCost = displayedDigest.cost.coerceAtLeast(1e-6)
+                    val shareMetric =
+                        if (metric == UsageMetric.COST && displayedDigest.cost <= 0.0) UsageMetric.TOKENS else metric
+                    val totalMetric =
+                        usageMetricValue(displayedDigest.cost, displayedDigest.tokens, displayedDigest.calls, shareMetric)
+                            .coerceAtLeast(1e-6)
                     OrcaCard {
                         Column(
                             modifier = Modifier.padding(OrcaSpace.md),
@@ -304,12 +309,17 @@ fun UsageOverviewScreen(
                                 Text("点按进入单机", style = OrcaType.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             runnerRows
-                                .sortedByDescending { it.usage?.cost ?: -1.0 }
+                                .sortedByDescending {
+                                    val u = it.usage
+                                    if (u == null) -1.0 else usageMetricValue(u.cost, u.tokens, u.calls, shareMetric)
+                                }
                                 .forEach { item ->
-                                    val cost = item.usage?.cost ?: 0.0
+                                    val u = item.usage
+                                    val rowMetric =
+                                        if (u == null) 0.0 else usageMetricValue(u.cost, u.tokens, u.calls, shareMetric)
                                     val frac =
-                                        if (displayedDigest.cost > 0.0 && cost > 0.0) {
-                                            (cost / totalCost).toFloat().coerceIn(0.04f, 1f)
+                                        if (rowMetric > 0.0) {
+                                            (rowMetric / totalMetric).toFloat().coerceIn(0.04f, 1f)
                                         } else {
                                             0f
                                         }
@@ -342,7 +352,7 @@ fun UsageOverviewScreen(
                                                 }
                                                 Text(
                                                     text =
-                                                        if (item.usage != null) "${formatUsd(item.usage.cost)} · ${formatCompactTokens(item.usage.tokens)}"
+                                                        if (u != null) formatUsageMetricPair(u.cost, u.tokens, u.calls, shareMetric)
                                                         else staleReasonLabel(item.staleReason),
                                                     style = OrcaType.mono,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -374,9 +384,9 @@ fun UsageOverviewScreen(
                 }
             }
 
-            item(key = "trend") { UsageTrendChartCard(displayedDigest) }
-            item(key = "models") { UsageRankCard("模型消耗排行", displayedDigest.byModel, displayedDigest.cost) }
-            item(key = "agents") { UsageRankCard("智能体分布", displayedDigest.byAgent, displayedDigest.cost) }
+            item(key = "trend") { UsageTrendChartCard(displayedDigest, metric = metric, onMetricChange = { metric = it }) }
+            item(key = "models") { UsageRankCard("模型消耗排行", displayedDigest.byModel, displayedDigest.cost, metric = metric) }
+            item(key = "agents") { UsageRankCard("智能体分布", displayedDigest.byAgent, displayedDigest.cost, metric = metric) }
             item(key = "heat") { UsageHeatmapCard(displayedDigest) }
 
         } else if (!loading && error == null) {

@@ -88,12 +88,21 @@ export function AccountGate({
       <main className="account-entry">
         <section className="account-panel">
           <div
-            className="account-panel-inner"
-            style={{ textAlign: "center", padding: "48px 24px" }}
+            className="account-panel-inner account-skeleton-card"
+            role="status"
+            aria-label="正在检测服务器初始化状态"
           >
-            <p style={{ color: "var(--remote-muted)", fontSize: "14px" }}>
-              正在检测服务器初始化状态…
-            </p>
+            <div className="account-brand">
+              <AgentHubLogoMark size={34} />
+              <span>AgentHub</span>
+            </div>
+            <div className="account-skel-line is-kicker" aria-hidden="true" />
+            <div className="account-skel-line is-heading" aria-hidden="true" />
+            <div className="account-skel-line is-sub" aria-hidden="true" />
+            <div className="account-skel-field" aria-hidden="true" />
+            <div className="account-skel-field" aria-hidden="true" />
+            <div className="account-skel-btn" aria-hidden="true" />
+            <span className="sr-only">正在检测服务器初始化状态…</span>
           </div>
         </section>
       </main>

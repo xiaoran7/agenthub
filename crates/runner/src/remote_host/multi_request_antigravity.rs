@@ -13,6 +13,27 @@ fn format_antigravity_turn_error(err: &crate::collectors::CollectorError) -> Str
     }
 }
 
+fn map_antigravity_prepare_error(err: crate::collectors::CollectorError) -> NativeError {
+    match err {
+        crate::collectors::CollectorError::Protocol { code, .. }
+            if matches!(
+                code.as_str(),
+                "external_session_not_resumable" | "antigravity_session_not_found"
+            ) =>
+        {
+            NativeError::rejected(code)
+        }
+        crate::collectors::CollectorError::Cancelled { .. } => {
+            NativeError::rejected("turn_cancelled")
+        }
+        crate::collectors::CollectorError::Io { .. }
+        | crate::collectors::CollectorError::Timeout { .. } => {
+            NativeError::rejected("antigravity_daemon_unreachable")
+        }
+        _ => NativeError::rejected("antigravity_turn_start_failed"),
+    }
+}
+
 impl MultiProviderTransport {
     fn resolve_antigravity_cwd_with_detail(
         &mut self,
@@ -250,32 +271,34 @@ impl MultiProviderTransport {
                     .unwrap_or("")
                     .to_string();
                 let turn_id = format!("turn_{}", uuid::Uuid::new_v4());
-                self.antigravity_turn_emitted_text.remove(&session_id);
-                self.antigravity_turn_streamed_deltas.remove(&session_id);
-                self.antigravity_active_turns
-                    .insert(session_id.clone(), turn_id.clone());
-
-                let cancel = Arc::new(AtomicBool::new(false));
-                self.antigravity_cancels
-                    .insert(session_id.clone(), cancel.clone());
-
                 let events_tx = self.antigravity_buffered_events.clone();
-                if let Ok(mut q) = events_tx.lock() {
-                    q.push_back(json!({
-                        "method": "turn/started",
-                        "params": {
-                            "threadId": session_id,
-                            "turn": {
-                                "id": turn_id.clone(),
-                                "status": { "type": "inProgress" }
-                            }
-                        }
-                    }));
-                }
+                let cancel = Arc::new(AtomicBool::new(false));
 
                 let cwd = self
-                    .resolve_antigravity_cwd(&session_id, params["cwd"].as_str())
-                    .map(|(c, _, _)| c);
+                    .antigravity_cached_cwds
+                    .get(&session_id)
+                    .or_else(|| self.antigravity_cached_cwds.get(&raw_id))
+                    .filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."))
+                    .cloned()
+                    .or_else(|| {
+                        params["cwd"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != ".")
+                            .map(|s| {
+                                let p = PathBuf::from(s);
+                                let resolved = dunce::canonicalize(&p).unwrap_or(p);
+                                self.antigravity_cached_cwds
+                                    .insert(session_id.clone(), resolved.clone());
+                                self.antigravity_cached_cwds
+                                    .insert(raw_id.clone(), resolved.clone());
+                                resolved
+                            })
+                    })
+                    .or_else(|| {
+                        self.resolve_antigravity_cwd(&session_id, params["cwd"].as_str())
+                            .map(|(c, _, _)| c)
+                    });
                 let model = params["model"]
                     .as_str()
                     .map(str::trim)
@@ -320,6 +343,24 @@ impl MultiProviderTransport {
                                 .send_prompt_with_blocks(&turn_id, &text, &image_blocks)
                                 .is_ok()
                             {
+                                self.antigravity_turn_emitted_text.remove(&session_id);
+                                self.antigravity_turn_streamed_deltas.remove(&session_id);
+                                self.antigravity_active_turns
+                                    .insert(session_id.clone(), turn_id.clone());
+                                self.antigravity_cancels.insert(session_id.clone(), cancel);
+                                if let Ok(mut q) = events_tx.lock() {
+                                    q.push_back(json!({
+                                        "method": "turn/started",
+                                        "params": {
+                                            "threadId": session_id,
+                                            "turn": {
+                                                "id": turn_id.clone(),
+                                                "status": { "type": "inProgress" }
+                                            }
+                                        }
+                                    }));
+                                }
+                                crate::remote_host::wake::notify();
                                 return Ok(json!({
                                     "turn": {
                                         "id": turn_id,
@@ -335,10 +376,52 @@ impl MultiProviderTransport {
                     }
                 }
 
-                // Native Antigravity 2.0 Desktop daemon (`language_server` ConnectRPC) path
+                // Native Antigravity 2.0 Desktop daemon (`language_server` ConnectRPC) path:
+                // Synchronously validate and deliver the user prompt BEFORE returning `accepted`,
+                // then spawn the unbounded liveness-driven observer thread.
                 if let Some(daemon) = daemon.or_else(|| self.antigravity_daemon()) {
+                    let prepared =
+                        crate::collectors::antigravity::prepare_and_send_antigravity_daemon_turn(
+                            &daemon,
+                            &crate::collectors::antigravity::DaemonTurnSpec {
+                                session_id: &session_id,
+                                raw_id: &raw_id,
+                                turn_id: &turn_id,
+                                cwd: cwd.as_deref(),
+                                text: &text,
+                                image_blocks: &image_blocks,
+                                model: model.as_deref(),
+                                session_exists,
+                                cancel: &cancel,
+                                events_queue: &events_tx,
+                            },
+                        )
+                        .map_err(map_antigravity_prepare_error)?;
+
+                    let real_native = format!("antigravity_{}", prepared.real_raw_id);
+                    self.antigravity_known_real_ids.insert(real_native);
+                    self.antigravity_turn_emitted_text.remove(&session_id);
+                    self.antigravity_turn_streamed_deltas.remove(&session_id);
+                    self.antigravity_active_turns
+                        .insert(session_id.clone(), turn_id.clone());
+                    self.antigravity_cancels
+                        .insert(session_id.clone(), cancel.clone());
+                    if let Ok(mut q) = events_tx.lock() {
+                        q.push_back(json!({
+                            "method": "turn/started",
+                            "params": {
+                                "threadId": session_id,
+                                "turn": {
+                                    "id": turn_id.clone(),
+                                    "status": { "type": "inProgress" }
+                                }
+                            }
+                        }));
+                    }
+                    crate::remote_host::wake::notify();
+
                     let s_id = session_id.clone();
-                    let r_id = raw_id.clone();
+                    let r_id = prepared.real_raw_id.clone();
                     let t_id = turn_id.clone();
                     let cwd_clone = cwd.clone();
                     let model_clone = model.clone();
@@ -346,8 +429,8 @@ impl MultiProviderTransport {
                     std::thread::spawn(move || {
                         let outcome =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                crate::collectors::antigravity::run_antigravity_daemon_turn(
-                                    &daemon,
+                                crate::collectors::antigravity::observe_antigravity_daemon_turn(
+                                    prepared,
                                     crate::collectors::antigravity::DaemonTurnSpec {
                                         session_id: &s_id,
                                         raw_id: &r_id,
@@ -356,7 +439,7 @@ impl MultiProviderTransport {
                                         text: &text,
                                         image_blocks: &img_clone,
                                         model: model_clone.as_deref(),
-                                        session_exists,
+                                        session_exists: Some(true),
                                         cancel: &cancel,
                                         events_queue: &events_tx,
                                     },
@@ -406,6 +489,7 @@ impl MultiProviderTransport {
                                 "params": completed_params
                             }));
                         }
+                        crate::remote_host::wake::notify();
                     });
                     return Ok(json!({
                         "turn": {
@@ -414,6 +498,27 @@ impl MultiProviderTransport {
                         }
                     }));
                 }
+
+                // Record active state for the single-turn CLI fallback path below.
+                self.antigravity_turn_emitted_text.remove(&session_id);
+                self.antigravity_turn_streamed_deltas.remove(&session_id);
+                self.antigravity_active_turns
+                    .insert(session_id.clone(), turn_id.clone());
+                self.antigravity_cancels
+                    .insert(session_id.clone(), cancel.clone());
+                if let Ok(mut q) = events_tx.lock() {
+                    q.push_back(json!({
+                        "method": "turn/started",
+                        "params": {
+                            "threadId": session_id,
+                            "turn": {
+                                "id": turn_id.clone(),
+                                "status": { "type": "inProgress" }
+                            }
+                        }
+                    }));
+                }
+                crate::remote_host::wake::notify();
 
                 // Fallback: single-turn streaming child process.
                 let binary = self.antigravity_binary.clone();
@@ -497,7 +602,7 @@ impl MultiProviderTransport {
                                 session_exists,
                                 claude_desktop: false,
                             },
-                            Duration::from_secs(600),
+                            crate::collectors::NO_TURN_TIMEOUT,
                             &cancel,
                             on_update,
                         )

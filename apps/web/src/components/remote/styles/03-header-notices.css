@@ -53,7 +53,7 @@
   border-radius: 50%;
   background: var(--cds-clay-soft, rgba(217, 119, 87, 0.15));
   color: var(--cds-clay, #d97757);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 11px;
   display: flex;
   align-items: center;

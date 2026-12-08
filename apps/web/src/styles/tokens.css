@@ -54,14 +54,11 @@
 
   /* Legacy Bridge Tokens */
   --background: var(--remote-bg);
-  --sidebar: var(--remote-sidebar);
   --surface: var(--remote-surface);
   --surface-hover: var(--remote-hover);
-  --surface-raised: var(--remote-raised);
   --border: var(--remote-line);
   --border-strong: var(--remote-line-strong);
   --primary: var(--remote-terracotta);
-  --primary-soft: var(--remote-terracotta-soft);
   --success: var(--remote-green);
   --warning: var(--remote-amber);
   --danger: var(--remote-red);
@@ -70,14 +67,12 @@
   --text-muted: var(--remote-muted);
 
   --remote-composer-bg: #ffffff;
-  --remote-composer-border: #dce7e2;
   --remote-composer-shadow:
     0 6px 22px -4px rgba(22, 34, 28, 0.07),
     0 2px 6px -1px rgba(22, 34, 28, 0.03);
   --remote-user-msg-bg: #e6f4ee;
   --remote-user-msg-border: #cbe4da;
   --remote-code-bg: #eff5f2;
-  --remote-tool-bg: #ffffff;
   --remote-modal-shadow: 0 20px 60px rgba(22, 34, 28, 0.14);
 }
 /* Dark Theme: Qoder Obsidian-Forest Dark */
@@ -105,14 +100,11 @@
 
   /* Legacy Bridge Tokens */
   --background: var(--remote-bg);
-  --sidebar: var(--remote-sidebar);
   --surface: var(--remote-surface);
   --surface-hover: var(--remote-hover);
-  --surface-raised: var(--remote-raised);
   --border: var(--remote-line);
   --border-strong: var(--remote-line-strong);
   --primary: var(--remote-terracotta);
-  --primary-soft: var(--remote-terracotta-soft);
   --success: var(--remote-green);
   --warning: var(--remote-amber);
   --danger: var(--remote-red);
@@ -121,11 +113,9 @@
   --text-muted: var(--remote-muted);
 
   --remote-composer-bg: #1f2421;
-  --remote-composer-border: #2c3530;
   --remote-composer-shadow: 0 10px 32px rgba(0, 0, 0, 0.48);
   --remote-user-msg-bg: #1a2b22;
   --remote-user-msg-border: #2c4637;
   --remote-code-bg: #141816;
-  --remote-tool-bg: #171a18;
   --remote-modal-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
 }

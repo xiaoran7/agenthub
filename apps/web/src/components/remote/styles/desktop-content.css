@@ -84,13 +84,6 @@
 .remote-activity-group-summary:hover {
   background: var(--remote-raised);
 }
-.remote-activity-group-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--remote-muted);
-  flex-shrink: 0;
-}
 .remote-activity-group-title {
   font-weight: 600;
   color: var(--remote-ink);
@@ -186,7 +179,7 @@
 [data-theme="dark"] .remote-approval,
 :root[data-theme="dark"] .remote-approval {
   background: var(--cds-surface-2, #1a1a19);
-  border-color: rgba(217, 119, 87, 0.35);
+  border-color: color-mix(in srgb, var(--remote-terracotta) 35%, transparent);
 }
 .remote-approval h3 {
   color: var(--cds-text-primary, var(--remote-ink));

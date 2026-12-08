@@ -1,11 +1,7 @@
 import { ContractError } from "./contract-error.js";
 import { expectKeys, expectObject } from "./expect.js";
 import { expectAgentType } from "./plugins.js";
-import {
-  deviceIdForPublicKey,
-  verifyDeviceSignature,
-  verifyEd25519,
-} from "./device-sync.js";
+import { deviceIdForPublicKey, verifyEd25519 } from "./device-sync.js";
 import {
   authStates,
   credentialSources,
@@ -21,7 +17,6 @@ import {
   expectEnum,
   expectHex,
   expectInteger,
-  expectProtocolVersion,
   expectString,
   expectTimestamp,
 } from "./sync-validators.js";

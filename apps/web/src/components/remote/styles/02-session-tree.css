@@ -19,22 +19,7 @@
   padding: 10px 10px;
   margin: 0;
 }
-/* ================= 四层文件夹树：折叠指示与发丝导轨 ================= */
-.remote-tree-caret {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  font-size: 9px;
-  line-height: 1;
-  color: var(--cds-text-muted, var(--remote-muted));
-  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.remote-tree-caret.collapsed {
-  transform: rotate(-90deg);
-}
+/* ================= 四层文件夹树：发丝导轨 ================= */
 .remote-node-sessions {
   display: flex;
   flex-direction: column;
@@ -100,79 +85,6 @@
 :root[data-theme="dark"] .remote-node-sessions {
   border-left-color: rgba(255, 255, 255, 0.08);
 }
-.remote-workspace-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: 8px;
-}
-.remote-workspace-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 4px 6px;
-  border-radius: var(--radius-md, 6px);
-  transition: background 0.12s ease;
-}
-.remote-workspace-header:hover {
-  background: var(--cds-alpha-1, var(--remote-hover));
-}
-.remote-console .remote-workspace-title-btn,
-.remote-workspace-title-btn {
-  display: flex !important;
-  align-items: center !important;
-  gap: 6px !important;
-  flex: 1 !important;
-  min-width: 0 !important;
-  border: none !important;
-  background: transparent !important;
-  padding: 0 !important;
-  margin: 0 !important;
-  text-align: left !important;
-  cursor: pointer !important;
-  color: inherit !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-  font: inherit !important;
-  height: auto !important;
-}
-.remote-console .remote-workspace-quick-add,
-.remote-workspace-quick-add {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 22px !important;
-  height: 22px !important;
-  min-width: 22px !important;
-  max-width: 22px !important;
-  min-height: 22px !important;
-  max-height: 22px !important;
-  padding: 0 !important;
-  margin: 0 !important;
-  border-radius: 6px !important;
-  border: 1px solid transparent !important;
-  background: transparent !important;
-  color: var(--cds-text-muted, var(--remote-muted)) !important;
-  font-size: 15px !important;
-  line-height: 1 !important;
-  font-weight: 500 !important;
-  cursor: pointer !important;
-  flex-shrink: 0 !important;
-  box-shadow: none !important;
-  transition: all 0.14s ease !important;
-}
-.remote-console .remote-workspace-quick-add:hover,
-.remote-workspace-quick-add:hover {
-  color: var(--cds-clay, #d97757) !important;
-  background: var(--cds-clay-soft, rgba(217, 119, 87, 0.12)) !important;
-  border-color: var(--cds-clay-soft, rgba(217, 119, 87, 0.2)) !important;
-}
-.remote-workspace-empty-hint {
-  font-size: 12px;
-  color: var(--cds-text-muted, var(--remote-muted));
-  padding: 4px 10px 6px 14px;
-}
 .remote-workspace-more-row {
   display: flex;
   align-items: center;
@@ -226,33 +138,6 @@
   border: 1px solid var(--cds-clay-soft, rgba(217, 119, 87, 0.25));
   cursor: pointer;
 }
-/* 状态指示圆点（图三指示样式：运行中绿点，等待黄点，休眠灰点，历史圆环） */
-.remote-session-bullet {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  margin-right: 6px;
-  flex-shrink: 0;
-  background: var(--cds-text-muted, #9ca3af);
-  transition: all 0.15s ease;
-}
-.remote-session-bullet.running {
-  background: var(--remote-green, #22c55e);
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
-}
-.remote-session-bullet.waiting {
-  background: #f59e0b;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
-}
-.remote-session-bullet.idle {
-  background: var(--cds-text-muted, #9ca3af);
-}
-.remote-session-bullet.reconnecting {
-  background: #f59e0b;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
-  animation: remote-bullet-pulse 1.6s infinite;
-}
 @keyframes remote-bullet-pulse {
   0%,
   100% {
@@ -263,23 +148,6 @@
     opacity: 0.5;
     transform: scale(0.85);
   }
-}
-.remote-session-bullet.candidate {
-  background: transparent;
-  border: 1.5px solid var(--cds-text-muted, #9ca3af);
-  box-sizing: border-box;
-}
-.remote-workspace-name {
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--cds-text-primary, var(--remote-ink));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.remote-workspace-icon {
-  color: var(--cds-text-muted, var(--remote-muted));
-  flex-shrink: 0;
 }
 /* ================= CDS 风格会话卡片 (.remote-session) ================= */
 /* The row is a grid: the clickable body in column one, the copy control and
@@ -432,7 +300,7 @@
 }
 .remote-sidebar .remote-session.candidate.resuming {
   background: var(--cds-clay-soft, rgba(217, 119, 87, 0.12));
-  border-color: rgba(217, 119, 87, 0.35);
+  border-color: color-mix(in srgb, var(--remote-terracotta) 35%, transparent);
 }
 .remote-session-action-btn:hover {
   opacity: 1 !important;
@@ -446,7 +314,7 @@
 .remote-session-action-btn.copied {
   opacity: 1 !important;
   color: var(--remote-green, #3b8a5a) !important;
-  font-weight: 700;
+  font-weight: 600;
 }
 .remote-tree-badge-pending {
   display: inline-flex;
@@ -456,7 +324,7 @@
   height: 18px;
   border-radius: 6px;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   font-family: var(--font-mono);
   background: var(--cds-clay, #d97757);
   color: var(--cds-on-clay, #ffffff);
@@ -498,7 +366,7 @@
 }
 .remote-session-badge.reconnecting {
   color: var(--cds-clay, #d97757);
-  background: rgba(217, 119, 87, 0.12);
+  background: color-mix(in srgb, var(--remote-terracotta) 12%, transparent);
 }
 .remote-session-badge.candidate {
   color: var(--cds-text-muted, var(--remote-muted));
@@ -530,19 +398,20 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 9.5px;
-  line-height: 14px;
-  border-radius: 3px;
+  font-size: 10.5px;
+  line-height: 15px;
+  border-radius: 4px;
   background: var(--cds-alpha-1, var(--remote-hover));
   color: var(--cds-text-muted, var(--remote-muted));
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   border: 1px solid var(--cds-border, var(--remote-line));
 }
 .remote-session-tokens {
   margin-left: auto;
-  font-size: 9.5px;
-  line-height: 14px;
-  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 15px;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--cds-text-muted, var(--remote-muted));
   opacity: 0.85;
   white-space: nowrap;
@@ -550,6 +419,12 @@
 .remote-sidebar .remote-session.candidate .remote-session-title {
   color: var(--cds-text-muted, var(--remote-muted));
   font-weight: 400;
+}
+.remote-sidebar
+  .remote-session.candidate.is-desktop-running
+  .remote-session-title {
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  font-weight: 550;
 }
 .remote-sidebar .remote-session.candidate:disabled {
   opacity: 0.55;

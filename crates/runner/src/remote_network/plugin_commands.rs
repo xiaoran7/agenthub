@@ -13,10 +13,17 @@ struct PluginWorkItem {
     cmd: Box<RemotePluginCommand>,
 }
 
-/// Single-threaded bounded worker pool (capacity 8) for remote plugin operations
-/// so bursts or slow downloads never spawn unbounded OS threads or stall the Runner loop.
+const PLUGIN_WORKER_IDLE_EXIT: Duration = Duration::from_secs(60);
+
+type PluginWorkFn =
+    Arc<Mutex<Box<dyn FnMut(u64, &RemotePluginCommand) -> PluginCommandTaskResult + Send>>>;
+
+/// Single-threaded lazy bounded worker pool (capacity 8) for remote plugin
+/// operations; spawns on first command and exits when idle.
 pub(crate) struct PluginWorkerPool {
-    tx: SyncSender<PluginWorkItem>,
+    worker: LazySingleWorker<PluginWorkItem>,
+    result_tx: mpsc::Sender<PluginCommandTaskResult>,
+    runner: PluginWorkFn,
 }
 
 impl PluginWorkerPool {
@@ -26,20 +33,18 @@ impl PluginWorkerPool {
 
     fn start_with_runner(
         result_tx: mpsc::Sender<PluginCommandTaskResult>,
-        runner: impl Fn(u64, &RemotePluginCommand) -> PluginCommandTaskResult + Send + 'static,
+        runner: impl FnMut(u64, &RemotePluginCommand) -> PluginCommandTaskResult + Send + 'static,
     ) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<PluginWorkItem>(PLUGIN_WORKER_QUEUE_CAP);
-        let _ = thread::Builder::new()
-            .name("runner-plugin-0".to_string())
-            .spawn(move || {
-                while let Ok(item) = rx.recv() {
-                    let result = runner(item.epoch, &item.cmd);
-                    if result_tx.send(result).is_err() {
-                        break;
-                    }
-                }
-            });
-        Self { tx }
+        Self {
+            worker: LazySingleWorker::new(
+                "runner-plugin-0",
+                PLUGIN_WORKER_QUEUE_CAP,
+                PLUGIN_WORKER_IDLE_EXIT,
+                1024 * 1024,
+            ),
+            result_tx,
+            runner: Arc::new(Mutex::new(Box::new(runner))),
+        }
     }
 
     pub(crate) fn submit(
@@ -47,11 +52,23 @@ impl PluginWorkerPool {
         epoch: u64,
         cmd: Box<RemotePluginCommand>,
     ) -> std::result::Result<(), Box<RemotePluginCommand>> {
-        self.tx
-            .try_send(PluginWorkItem { epoch, cmd })
-            .map_err(|err| match err {
-                mpsc::TrySendError::Full(item) | mpsc::TrySendError::Disconnected(item) => item.cmd,
+        let result_tx = self.result_tx.clone();
+        let runner = Arc::clone(&self.runner);
+        self.worker
+            .submit(PluginWorkItem { epoch, cmd }, move || {
+                move |item: PluginWorkItem| {
+                    let result = {
+                        let mut f = runner.lock().unwrap_or_else(|e| e.into_inner());
+                        f(item.epoch, &item.cmd)
+                    };
+                    if result_tx.send(result).is_err() {
+                        return false;
+                    }
+                    crate::remote_host::wake::notify();
+                    true
+                }
             })
+            .map_err(|item| item.cmd)
     }
 }
 

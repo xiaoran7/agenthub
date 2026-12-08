@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { ChevronDownIcon } from "../remote-console-constants";
@@ -12,6 +12,8 @@ export interface RemoteApprovalCardProps {
   busy: boolean;
   submittingApproval: { id: string; action: "approve" | "decline" } | null;
   onResolve: (approvalId: string, approved: boolean) => void;
+  onDeclineWithFeedback?:
+    ((approval: RemotePendingApproval, feedback: string) => void) | undefined;
 }
 
 export function RemoteApprovalCard({
@@ -21,9 +23,15 @@ export function RemoteApprovalCard({
   busy,
   submittingApproval,
   onResolve,
+  onDeclineWithFeedback,
 }: RemoteApprovalCardProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [diffCollapsed, setDiffCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackText, setFeedbackText] = useState("");
+  const feedbackInputId = useId();
+  const feedbackInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -56,6 +64,44 @@ export function RemoteApprovalCard({
   const isCopied = copiedId === approval.approval_id;
   const diffStats = approval.diff ? parseDiffStats(approval.diff) : null;
   const isDiffCopied = copiedId === `${approval.approval_id}-diff`;
+  const toolLabel = approval.tool_name ?? "系统工具";
+  const canDecline =
+    connected && !busy && approval.can_decline && !isSubmittingThis;
+
+  const submitFeedbackDecline = () => {
+    const clean = feedbackText.trim();
+    if (!clean || !canDecline || !onDeclineWithFeedback) return;
+    onDeclineWithFeedback(approval, clean);
+    setFeedbackText("");
+    setFeedbackOpen(false);
+  };
+
+  if (collapsed) {
+    return (
+      <section className="remote-intervention-collapsed approval">
+        <span className="awaiting-dot" aria-hidden="true" />
+        <span className="remote-intervention-collapsed-title">
+          待授权 · <strong>{toolLabel}</strong>
+        </span>
+        {approval.risk_level && (
+          <span className={`remote-approval-badge ${approval.risk_level}`}>
+            {approval.risk_level === "high"
+              ? "高风险"
+              : approval.risk_level === "medium"
+                ? "中风险"
+                : "受控"}
+          </span>
+        )}
+        <button
+          type="button"
+          className="remote-intervention-expand-btn"
+          onClick={() => setCollapsed(false)}
+        >
+          展开处理
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="remote-approval mcp-tool-decision-card state-pending-approval">
@@ -76,9 +122,7 @@ export function RemoteApprovalCard({
             </svg>
           </span>
           <h3>权限与工具执行审批</h3>
-          <span className="remote-approval-tool-badge">
-            {approval.tool_name ?? "系统工具"}
-          </span>
+          <span className="remote-approval-tool-badge">{toolLabel}</span>
         </div>
         <div className="remote-approval-meta-right">
           {approval.risk_level && (
@@ -94,12 +138,19 @@ export function RemoteApprovalCard({
             <span className="awaiting-dot" />
             等待决策
           </span>
+          <button
+            type="button"
+            className="remote-intervention-collapse-btn"
+            onClick={() => setCollapsed(true)}
+            title="先收起，继续查看上方对话"
+          >
+            先收起
+          </button>
         </div>
       </div>
 
       <div className="remote-approval-desc">
-        <strong>{providerName}</strong> 请求在当前工作区执行 "
-        {approval.tool_name ?? "系统工具"}"
+        <strong>{providerName}</strong> 请求在当前工作区执行 "{toolLabel}"
         {approval.description && `：${approval.description}`}
       </div>
 
@@ -295,28 +346,91 @@ export function RemoteApprovalCard({
         </div>
       )}
 
-      <div className="remote-approval-actions">
-        <button
-          type="button"
-          className="remote-approval-btn-decline"
-          disabled={
-            !connected || busy || !approval.can_decline || isSubmittingThis
-          }
-          onClick={() => onResolve(approval.approval_id, false)}
+      {feedbackOpen && onDeclineWithFeedback ? (
+        <form
+          className="remote-approval-feedback-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitFeedbackDecline();
+          }}
         >
-          {isDeclining ? "正在拒绝…" : "拒绝授权"}
-        </button>
-        <button
-          type="button"
-          className="remote-primary remote-approval-btn-approve"
-          disabled={
-            !connected || busy || !approval.can_approve || isSubmittingThis
-          }
-          onClick={() => onResolve(approval.approval_id, true)}
-        >
-          {isApproving ? "正在授权…" : "允许此次执行"}
-        </button>
-      </div>
+          <label htmlFor={feedbackInputId} className="sr-only">
+            告诉 Agent 应该怎么调整
+          </label>
+          <input
+            ref={feedbackInputRef}
+            id={feedbackInputId}
+            type="text"
+            className="remote-approval-feedback-input"
+            placeholder="告诉 Agent 为什么拒绝以及希望如何调整…"
+            disabled={!canDecline}
+            value={feedbackText}
+            onChange={(e) => setFeedbackText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setFeedbackOpen(false);
+                return;
+              }
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                submitFeedbackDecline();
+              }
+            }}
+          />
+          <div className="remote-approval-feedback-actions">
+            <button
+              type="button"
+              className="remote-approval-btn-decline"
+              onClick={() => setFeedbackOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="remote-primary remote-approval-btn-approve"
+              disabled={!canDecline || !feedbackText.trim()}
+            >
+              {isDeclining ? "提交中…" : "拒绝并提意见"}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="remote-approval-actions">
+          {onDeclineWithFeedback && (
+            <button
+              type="button"
+              className="remote-approval-btn-feedback"
+              disabled={!canDecline}
+              onClick={() => {
+                setFeedbackOpen(true);
+                requestAnimationFrame(() => feedbackInputRef.current?.focus());
+              }}
+            >
+              拒绝并提意见
+            </button>
+          )}
+          <button
+            type="button"
+            className="remote-approval-btn-decline"
+            disabled={!canDecline}
+            onClick={() => onResolve(approval.approval_id, false)}
+          >
+            {isDeclining ? "正在拒绝…" : "拒绝授权"}
+          </button>
+          <button
+            type="button"
+            className="remote-primary remote-approval-btn-approve"
+            disabled={
+              !connected || busy || !approval.can_approve || isSubmittingThis
+            }
+            onClick={() => onResolve(approval.approval_id, true)}
+          >
+            {isApproving ? "正在授权…" : "允许此次执行"}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

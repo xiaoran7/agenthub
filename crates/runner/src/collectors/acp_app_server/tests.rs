@@ -568,3 +568,213 @@ fn prompt_completion_flushes_pending_acp_tools_and_skips_empty_chunks() {
     assert_eq!(evs[1]["method"], "turn/completed");
     assert_eq!(evs[1]["params"]["turn"]["status"], "completed");
 }
+
+#[test]
+fn acp_segments_messages_across_tools_parses_plan_and_keeps_bg_tools_running() {
+    let mut prompts = HashMap::new();
+    let mut permissions = HashMap::new();
+    let mut turns = HashMap::new();
+    let mut tools = HashMap::new();
+    let mut segments = HashMap::new();
+    turns.insert("s-acp".to_string(), "turn-1".to_string());
+    prompts.insert(
+        99,
+        PendingPromptInfo {
+            turn_id: "turn-1".into(),
+            session_id: "s-acp".into(),
+        },
+    );
+
+    let msg1 = json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-acp",
+            "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before tool." } }
+        }
+    });
+    let ev1 = normalize_acp_message_full(
+        msg1,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+    assert_eq!(ev1[0]["params"]["itemId"], "acp_msg:turn-1");
+
+    let plan_msg = json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-acp",
+            "update": {
+                "sessionUpdate": "plan",
+                "entries": [
+                    { "content": "Inspect code", "status": "completed" },
+                    { "content": "Run tests", "status": "in_progress" }
+                ]
+            }
+        }
+    });
+    let ev_plan = normalize_acp_message_full(
+        plan_msg,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+    assert_eq!(ev_plan[0]["method"], "turn/plan/updated");
+    assert_eq!(ev_plan[0]["params"]["plan"][1]["status"], "in_progress");
+
+    let bg_call = json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-acp",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "bg-call-1",
+                "kind": "execute",
+                "title": "Run suite",
+                "rawInput": { "command": "pytest", "run_in_background": true }
+            }
+        }
+    });
+    let ev_call = normalize_acp_message_full(
+        bg_call,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+    assert_eq!(ev_call[0]["method"], "item/started");
+    assert_eq!(ev_call[0]["params"]["item"]["background"], true);
+
+    let msg2 = json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-acp",
+            "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "After tool." } }
+        }
+    });
+    let ev2 = normalize_acp_message_full(
+        msg2,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+    assert_eq!(ev2[0]["params"]["itemId"], "acp_msg:turn-1:1");
+
+    // Prompt ends while bg-call-1 is still running in background -> must NOT force-complete bg-call-1
+    let done = json!({ "id": 99, "result": { "stopReason": "end_turn" } });
+    let ev_done = normalize_acp_message_full(
+        done,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+    assert!(ev_done.iter().any(|e| e["method"] == "turn/completed"));
+    assert!(ev_done.iter().any(|e| {
+        e["method"] == "thread/status/changed" && e["params"]["status"]["type"] == "active"
+    }));
+    assert!(
+        !ev_done
+            .iter()
+            .any(|e| e["method"] == "item/completed" && e["params"]["itemId"] == "bg-call-1")
+    );
+
+    // Later background tool finishes after turn ended -> closes tool and transitions thread to idle
+    let bg_done = json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-acp",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "bg-call-1",
+                "status": "completed",
+                "rawOutput": "finished"
+            }
+        }
+    });
+    let ev_bg_done = normalize_acp_message_full(
+        bg_done,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+    assert!(ev_bg_done.iter().any(|e| {
+        e["method"] == "item/completed"
+            && e["params"]["itemId"] == "bg-call-1"
+            && e["params"]["item"]["background"] == false
+    }));
+    assert!(ev_bg_done.iter().any(|e| {
+        e["method"] == "thread/status/changed" && e["params"]["status"]["type"] == "idle"
+    }));
+}
+
+#[test]
+fn completed_acp_tool_echoing_run_in_background_closes_cleanly() {
+    let mut prompts = HashMap::new();
+    let mut permissions = HashMap::new();
+    let mut turns = HashMap::from([("s-acp2".to_string(), "turn-2".to_string())]);
+    let mut tools = HashMap::new();
+    let mut segments = HashMap::new();
+
+    let bg_call = json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-acp2",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "bg-call-2",
+                "kind": "execute",
+                "title": "Run build",
+                "rawInput": { "command": "npm test", "run_in_background": true }
+            }
+        }
+    });
+    let _ = normalize_acp_message_full(
+        bg_call,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+
+    // Server echoes rawInput.run_in_background=true on completion -> must complete, not loop running!
+    let bg_done = json!({
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-acp2",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "bg-call-2",
+                "status": "completed",
+                "rawInput": { "command": "npm test", "run_in_background": true },
+                "rawOutput": "all 42 tests passed"
+            }
+        }
+    });
+    let ev_done = normalize_acp_message_full(
+        bg_done,
+        &mut prompts,
+        &mut permissions,
+        &mut turns,
+        &mut tools,
+        &mut segments,
+    );
+    assert!(ev_done.iter().any(|e| {
+        e["method"] == "item/completed"
+            && e["params"]["itemId"] == "bg-call-2"
+            && e["params"]["item"]["status"] == "completed"
+            && e["params"]["item"]["background"] == false
+    }));
+    assert!(tools.is_empty());
+}

@@ -158,7 +158,7 @@ pub(crate) struct IncrementalTranscriptState {
     pub(crate) omitted: bool,
     pub(crate) items: Vec<Value>,
     pub(crate) item_sizes: Vec<usize>,
-    pub(crate) tools: HashMap<String, String>,
+    pub(crate) claude_trackers: super::claude::ClaudeTranscriptTrackers,
     pub(crate) codex_call_map: HashMap<String, usize>,
     pub(crate) seen_uuids: HashSet<String>,
 }
@@ -173,34 +173,19 @@ pub(crate) fn read_head_sample(path: &Path) -> Option<Vec<u8>> {
 
 pub(crate) fn process_record_into_items(
     value: &Value,
-    tools: &mut HashMap<String, String>,
+    claude_trackers: &mut super::claude::ClaudeTranscriptTrackers,
     codex_call_map: &mut HashMap<String, usize>,
     items: &mut Vec<Value>,
     item_sizes: &mut Vec<usize>,
 ) {
-    if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
-        for block in blocks {
-            if block["type"] == "tool_use"
-                && let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
-            {
-                tools.insert(id.to_owned(), name.to_owned());
-            }
-        }
-    }
-    let mut normalized = normalize_local_conversation_items(value);
-    if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
-        let mut results = blocks.iter().filter(|b| b["type"] == "tool_result");
-        for item in normalized
-            .iter_mut()
-            .filter(|i| i["role"] == "system" && i["kind"] == "tool")
-        {
-            if let Some(block) = results.next()
-                && let Some(name) = block["tool_use_id"].as_str().and_then(|id| tools.get(id))
-            {
-                item["label"] = Value::String(format!("{name} · 结果"));
-            }
-        }
-    }
+    let normalized = normalize_local_conversation_items(value);
+    let normalized = super::claude::apply_claude_record_state(
+        claude_trackers,
+        value,
+        items,
+        item_sizes,
+        normalized,
+    );
     let before_len = items.len();
     let payload = value.get("payload").unwrap_or(value);
     let payload_type = payload
@@ -222,6 +207,7 @@ pub(crate) fn process_record_into_items(
     };
 
     super::codex::merge_codex_call_outputs(codex_call_map, value, items, normalized);
+    super::claude::record_appended_claude_tools(claude_trackers, value, items, before_len);
 
     if let Some(idx) = maybe_updated_idx
         && idx < item_sizes.len()
@@ -336,7 +322,7 @@ pub(crate) fn try_advance_incremental(
         }
         process_record_into_items(
             value,
-            &mut state.tools,
+            &mut state.claude_trackers,
             &mut state.codex_call_map,
             &mut state.items,
             &mut state.item_sizes,
@@ -348,6 +334,31 @@ pub(crate) fn try_advance_incremental(
         &state.item_sizes,
         state.omitted,
     ))
+}
+
+pub(crate) fn json_serialized_len_without_images(item: &Value) -> usize {
+    let total = json_serialized_len(item);
+    let Some(images) = item.get("images") else {
+        return total;
+    };
+    total.saturating_sub(json_serialized_len(images) + 10).max(32)
+}
+
+pub(crate) fn trim_conversation_images_to_budget(output: &mut [Value], mut max_image_bytes: usize) {
+    for item in output.iter_mut().rev() {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        let Some(imgs_val) = obj.get("images") else {
+            continue;
+        };
+        let img_bytes = json_serialized_len(imgs_val);
+        if img_bytes <= max_image_bytes {
+            max_image_bytes = max_image_bytes.saturating_sub(img_bytes);
+        } else {
+            obj.remove("images");
+        }
+    }
 }
 
 /// Applies the exact same user-dedup and byte/message budgeting as
@@ -366,8 +377,12 @@ pub(crate) fn budget_conversation_with_sizes(
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
+        let has_images = item
+            .get("images")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
         if is_user
-            && !content.is_empty()
+            && (!content.is_empty() || has_images)
             && let Some(&prev_idx) = kept_indices.last()
         {
             let prev = &items[prev_idx];
@@ -377,7 +392,7 @@ pub(crate) fn budget_conversation_with_sizes(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if prev_is_user && prev_content == content {
+            if prev_is_user && prev_content == content && prev.get("images") == item.get("images") {
                 *kept_indices.last_mut().unwrap() = idx;
                 continue;
             }
@@ -403,10 +418,14 @@ pub(crate) fn budget_conversation_with_sizes(
             return true;
         }
         let orig_idx = kept_indices[pos];
-        let size = sizes
-            .get(orig_idx)
-            .copied()
-            .unwrap_or_else(|| json_serialized_len(&items[orig_idx]) + 1);
+        let size = if items[orig_idx].get("images").is_some() {
+            json_serialized_len_without_images(&items[orig_idx]) + 1
+        } else {
+            sizes
+                .get(orig_idx)
+                .copied()
+                .unwrap_or_else(|| json_serialized_len(&items[orig_idx]) + 1)
+        };
         if bytes + size <= budget {
             selected[pos] = true;
             selected_count += 1;
@@ -454,6 +473,7 @@ pub(crate) fn budget_conversation_with_sizes(
             output.push(items[kept_indices[pos]].clone());
         }
     }
+    trim_conversation_images_to_budget(&mut output, 900 * 1024);
     if truncated {
         output.insert(
             output.len().min(1),

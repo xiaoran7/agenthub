@@ -90,17 +90,6 @@ pub fn collect_claude_transcripts_from(
     .map_err(|source| CollectorError::InvalidJson { program, source })
 }
 
-/// Reads only explicit, bounded session metadata for the desktop detail view.
-/// Titles prefer provider-owned title events and fall back to a bounded local
-/// summary of the first meaningful user request. They remain separate from
-/// SessionObservation so neither the title nor prompt enters the sync outbox.
-pub fn collect_claude_session_contexts(
-    limit: usize,
-) -> Result<Vec<LocalSessionContext>, CollectorError> {
-    let config_dir = discover_claude_config_dir()?;
-    collect_claude_session_contexts_from(&config_dir, limit)
-}
-
 pub fn collect_claude_session_contexts_from(
     config_dir: &Path,
     limit: usize,
@@ -156,7 +145,16 @@ pub(crate) fn session_context_cache()
     static CACHE: OnceLock<
         RwLock<BoundedLruCache<PathBuf, (u64, u128, Option<LocalSessionContext>)>>,
     > = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(4_000)))
+    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(128)))
+}
+
+pub(crate) fn clear_claude_idle_caches() {
+    if let Ok(mut guard) = session_context_cache().write() {
+        guard.clear_and_shrink();
+    }
+    if let Ok(mut idx) = transcript_session_id_index().write() {
+        *idx = std::collections::HashMap::new();
+    }
 }
 
 pub(crate) fn discover_claude_config_dir() -> Result<PathBuf, CollectorError> {
@@ -213,9 +211,16 @@ pub fn is_claude_session_running(session_id: &str) -> bool {
     let Some(path) = path else {
         return false;
     };
-    let running = is_claude_jsonl_running(&path);
+    is_claude_transcript_path_running(&path, target_id)
+}
+
+pub(crate) fn is_claude_transcript_path_running(path: &Path, target_id: &str) -> bool {
+    let running =
+        is_claude_jsonl_running(path) || super::claude_subagent::has_running_claude_subagent(path);
     #[cfg(windows)]
-    let running = super::claude_liveness::reconcile_registered_writer(&path, target_id, running);
+    let running = super::claude_liveness::reconcile_registered_writer(path, target_id, running);
+    #[cfg(not(windows))]
+    let _ = target_id;
     running
 }
 
@@ -229,6 +234,18 @@ pub(crate) fn is_claude_jsonl_running(path: &Path) -> bool {
         return true;
     };
     let length = meta.len();
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let recently_modified = modified_ms == 0
+        || now_ms.saturating_sub(modified_ms) <= super::claude_subagent::CLAUDE_BG_MAX_STALE_MS;
     let mut tail = Vec::new();
     for limit in [32 * 1024, LOCAL_CONTEXT_TAIL_BYTES] {
         let start = length.saturating_sub(limit);
@@ -245,7 +262,22 @@ pub(crate) fn is_claude_jsonl_running(path: &Path) -> bool {
         }
         let running = claude_tail_running(&tail, start == 0);
         if running.is_some() || start == 0 {
+            let active_bg = running == Some(false)
+                && recently_modified
+                && super::claude_subagent::claude_tail_has_active_background_task(
+                    &tail,
+                    start == 0,
+                );
+            if running == Some(false)
+                && recently_modified
+                && !active_bg
+                && start > 0
+                && limit < LOCAL_CONTEXT_TAIL_BYTES
+            {
+                continue;
+            }
             return running.unwrap_or(false)
+                || active_bg
                 || !file.metadata().is_ok_and(|latest| {
                     latest.len() == length && latest.modified().ok() == meta.modified().ok()
                 });
@@ -406,6 +438,12 @@ pub fn collect_claude_sessions_for_remote() -> Result<Vec<ClaudeRemoteSessionEnt
     let program = "Claude transcript store".to_owned();
     let mut entries = Vec::new();
     let mut seen_paths = HashSet::new();
+    let session_disk_cache =
+        super::meta_disk_cache::load_meta_kind(super::meta_disk_cache::KIND_CLAUDE_SESSION);
+    let subagent_disk_cache =
+        super::meta_disk_cache::load_meta_kind(super::meta_disk_cache::KIND_CLAUDE_SUBAGENT);
+    let mut session_dirty: Vec<(String, u64, i64, String)> = Vec::new();
+    let mut subagent_dirty: Vec<(String, u64, i64, String)> = Vec::new();
 
     for (config_dir, default_agent) in roots {
         let projects_dir = config_dir.join("projects");
@@ -429,21 +467,60 @@ pub fn collect_claude_sessions_for_remote() -> Result<Vec<ClaudeRemoteSessionEnt
                 {
                     continue;
                 }
-                let Some((_, modified_i64)) = crate::usage_ledger::live_file_mark(&path) else {
+                let entry_meta = file.metadata().ok();
+                let Some((file_len, modified_i64)) =
+                    super::meta_disk_cache::fast_file_mark(&path, entry_meta.as_ref())
+                else {
                     continue;
                 };
-                let modified = modified_i64.max(0) as u128;
-                project_candidates.push((modified, path));
+                project_candidates.push((modified_i64, file_len, path));
             }
             // Limit scanning to most recent files per project to prevent unbounded I/O
-            project_candidates.sort_by_key(|(m, _)| std::cmp::Reverse(*m));
+            project_candidates.sort_by_key(|(m, _, _)| std::cmp::Reverse(*m));
             project_candidates.truncate(2000);
 
-            for (_, path) in project_candidates {
-                if let Some(entry) = read_claude_transcript_metadata(&path, &program)?
+            for (idx, (mut modified_i64, mut file_len, path)) in
+                project_candidates.into_iter().enumerate()
+            {
+                // Refresh live NTFS handle mark on the top 4 most recent files per project
+                // so a resumed session (>2h old dir entry) never hides open-handle appends.
+                if idx < 4
+                    && let Some((live_len, live_mod)) =
+                        super::meta_disk_cache::fast_file_mark_with_live(&path, None, true)
+                {
+                    file_len = live_len;
+                    modified_i64 = live_mod;
+                }
+                let path_key = path.to_string_lossy();
+                let cached_entry = session_disk_cache
+                    .get(path_key.as_ref())
+                    .filter(|(c_len, c_mod, _)| *c_len == file_len && *c_mod == modified_i64)
+                    .and_then(|(_, _, payload)| {
+                        serde_json::from_str::<Option<ClaudeTranscriptEntry>>(payload).ok()
+                    });
+                let maybe_entry = match cached_entry {
+                    Some(hit) => hit,
+                    None => {
+                        let parsed = read_claude_transcript_metadata(&path, &program)?;
+                        if let Ok(serialized) = serde_json::to_string(&parsed) {
+                            session_dirty.push((
+                                path_key.into_owned(),
+                                file_len,
+                                modified_i64,
+                                serialized,
+                            ));
+                        }
+                        parsed
+                    }
+                };
+                if let Some(entry) = maybe_entry
                     && entry.has_activity
                 {
-                    let subagents = collect_claude_subagents(&path);
+                    let subagents = collect_claude_subagents_with_disk_cache(
+                        &path,
+                        &subagent_disk_cache,
+                        &mut subagent_dirty,
+                    );
                     let mut input_tokens = entry.input_tokens;
                     let mut prompt_tokens = entry.prompt_tokens;
                     let mut completion_tokens = entry.completion_tokens;
@@ -483,6 +560,25 @@ pub fn collect_claude_sessions_for_remote() -> Result<Vec<ClaudeRemoteSessionEnt
                 }
             }
         }
+    }
+    super::meta_disk_cache::upsert_meta_batch(
+        super::meta_disk_cache::KIND_CLAUDE_SESSION,
+        &session_dirty,
+    );
+    super::meta_disk_cache::upsert_meta_batch(
+        super::meta_disk_cache::KIND_CLAUDE_SUBAGENT,
+        &subagent_dirty,
+    );
+    let stale_session_keys: Vec<String> = session_disk_cache
+        .keys()
+        .filter(|k| !seen_paths.contains(Path::new(k.as_str())))
+        .cloned()
+        .collect();
+    if stale_session_keys.len() >= 32 {
+        super::meta_disk_cache::delete_meta_keys(
+            super::meta_disk_cache::KIND_CLAUDE_SESSION,
+            &stale_session_keys,
+        );
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_activity_at_ms));
     entries.truncate(5000);

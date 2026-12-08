@@ -228,6 +228,7 @@ impl AntigravityProcessSession {
                             if sender.send(ProtocolRead::Message(msg)).is_err() {
                                 break;
                             }
+                            crate::remote_host::wake::notify();
                         }
                         Err(source) => {
                             let _ = sender.send(ProtocolRead::InvalidJson(source));

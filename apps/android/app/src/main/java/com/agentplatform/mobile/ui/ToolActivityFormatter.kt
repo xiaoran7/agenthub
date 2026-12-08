@@ -84,6 +84,14 @@ private val HIDDEN_PARAM_KEYS =
     setOf("waitmsbeforeasync", "notificationtimeoutseconds", "isdaemon", "byteoffset")
 
 private val TOOL_HEAD_REGEX = Regex("^[a-zA-Z0-9_.-]+(?:\\s*·\\s*[a-zA-Z0-9_.-]+)?$")
+private val COMMAND_TOOLS = setOf("run_command", "bash", "shell", "exec_command", "terminal", "powershell")
+private val READ_TOOLS = setOf("read_file", "view_file", "read", "view_file_outline", "view_code_item")
+private val EDIT_TOOLS = setOf("edit_file", "write_file", "edit", "write", "replace_file_content", "multi_replace_file_content", "apply_patch", "notebookedit")
+private val SEARCH_TOOLS = setOf("grep_search", "find_by_name", "grep", "glob", "list_dir", "ls", "search")
+private val WEB_TOOLS = setOf("search_web", "read_url_content", "websearch", "webfetch", "fetch")
+private val FOCUS_TOOLS = setOf("update_focus", "update_steps", "todowrite", "todo_write")
+private val SUBAGENT_TOOLS = setOf("invoke_subagent", "define_subagent", "send_message", "agent", "task")
+private val TRIVIAL_OK_OUTPUTS = setOf("ok", "done", "true", "success")
 
 internal fun formatToolActivity(item: TranscriptItem): FormattedToolActivity {
     val rawTitle = item.title?.trim().orEmpty()
@@ -136,7 +144,7 @@ internal fun formatToolActivity(item: TranscriptItem): FormattedToolActivity {
     val trivialOk =
         rawOutput != null &&
             rawOutput.length <= 8 &&
-            rawOutput.lowercase() in setOf("ok", "done", "true", "success")
+            rawOutput.lowercase() in TRIVIAL_OK_OUTPUTS
 
     val normalizedToolBadge =
         toolKey.takeIf { it.isNotEmpty() && !it.equals(friendlyTitle, ignoreCase = true) }
@@ -159,24 +167,6 @@ internal fun formatToolActivity(item: TranscriptItem): FormattedToolActivity {
     )
 }
 
-internal fun summarizeToolGroup(items: List<TranscriptItem>): String {
-    if (items.isEmpty()) return "工具调用"
-    val running = items.count { it.state == ToolState.RUNNING }
-    val failed = items.count { it.state == ToolState.FAILED }
-    val sampleNames =
-        items
-            .map { formatToolActivity(it).title }
-            .distinct()
-            .take(2)
-            .joinToString("、")
-    return buildString {
-        append("执行工具 ${items.size} 次")
-        if (sampleNames.isNotEmpty()) append(" · $sampleNames")
-        if (running > 0) append(" · ${running} 项执行中")
-        if (failed > 0) append(" · ${failed} 项失败")
-    }
-}
-
 private fun extractToolKeyAndInlineArg(rawTitle: String): Pair<String, String?> {
     if (rawTitle.isEmpty()) return "" to null
     val colonIdx = rawTitle.indexOf(':')
@@ -190,33 +180,30 @@ private fun extractToolKeyAndInlineArg(rawTitle: String): Pair<String, String?> 
     return rawTitle to null
 }
 
+private fun fastToolTitle(item: TranscriptItem): String {
+    val rawTitle = item.title?.trim().orEmpty()
+    val rawCommand = item.command?.trim()?.takeIf { it.isNotEmpty() }
+    val (toolKey, _) = extractToolKeyAndInlineArg(rawTitle)
+    val category = classifyTool(toolKey, rawTitle, rawCommand)
+    val json =
+        if (category == ToolCategory.COMMAND && rawCommand != null && rawCommand.contains("toolSummary")) {
+            parseJsonObject(rawCommand)
+        } else null
+    return buildFriendlyTitle(category, toolKey, rawTitle, json)
+}
+
 private fun classifyTool(toolKey: String, rawTitle: String, rawCommand: String?): ToolCategory {
     val norm = toolKey.lowercase().substringAfterLast("·").trim()
     val titleNorm = rawTitle.lowercase()
     return when {
-        norm in setOf("run_command", "bash", "shell", "exec_command", "terminal", "powershell") ||
-            titleNorm.startsWith("命令执行") -> ToolCategory.COMMAND
-        norm in setOf("read_file", "view_file", "read", "view_file_outline", "view_code_item") ||
-            titleNorm.startsWith("读取文件") -> ToolCategory.FILE_READ
-        norm in setOf(
-            "edit_file",
-            "write_file",
-            "edit",
-            "write",
-            "replace_file_content",
-            "multi_replace_file_content",
-            "apply_patch",
-            "notebookedit",
-        ) || titleNorm.startsWith("文件修改") || (rawCommand != null && isDiffPayload(rawCommand)) ->
+        norm in COMMAND_TOOLS || titleNorm.startsWith("命令执行") -> ToolCategory.COMMAND
+        norm in READ_TOOLS || titleNorm.startsWith("读取文件") -> ToolCategory.FILE_READ
+        norm in EDIT_TOOLS || titleNorm.startsWith("文件修改") || (rawCommand != null && isDiffPayload(rawCommand)) ->
             ToolCategory.FILE_EDIT
-        norm in setOf("grep_search", "find_by_name", "grep", "glob", "list_dir", "ls", "search") ->
-            ToolCategory.SEARCH
-        norm in setOf("search_web", "read_url_content", "websearch", "webfetch", "fetch") ->
-            ToolCategory.WEB
-        norm in setOf("update_focus", "update_steps", "todowrite", "todo_write") ->
-            ToolCategory.FOCUS
-        norm in setOf("invoke_subagent", "define_subagent", "send_message", "agent", "task") ->
-            ToolCategory.SUBAGENT
+        norm in SEARCH_TOOLS -> ToolCategory.SEARCH
+        norm in WEB_TOOLS -> ToolCategory.WEB
+        norm in FOCUS_TOOLS -> ToolCategory.FOCUS
+        norm in SUBAGENT_TOOLS -> ToolCategory.SUBAGENT
         norm.startsWith("mcp_") || toolKey.contains("·") -> ToolCategory.MCP
         else -> ToolCategory.OTHER
     }

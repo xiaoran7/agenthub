@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: AgentHub Version
-      description: What version of AgentHub are you using? (e.g., 2.7.7)
-      placeholder: "2.7.7"
+      description: What version of AgentHub are you using? (e.g., 2.8.59)
+      placeholder: "2.8.59"
     validations:
       required: true
   - type: dropdown

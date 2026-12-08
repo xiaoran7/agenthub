@@ -1,22 +1,16 @@
-## Description
+## Summary
 
-Please include a summary of the change, related issues, and motivation/context.
-
-Fixes # (issue)
+Briefly describe the change, motivation, and linked issue (`Fixes #`).
 
 ## Type of Change
 
-- [ ] Bug fix (non-breaking change which fixes an issue)
-- [ ] New feature (non-breaking change which adds functionality)
-- [ ] Breaking change (fix or feature that would cause existing functionality to not work as expected)
+- [ ] Bug fix / security hardening
+- [ ] Feature / protocol extension
+- [ ] Performance / memory optimization
 - [ ] Documentation update
-- [ ] Performance improvement
 
 ## Checklist
 
-- [ ] My code follows the engineering style guidelines of this project.
-- [ ] I have performed a self-review of my own code.
-- [ ] I have commented my code where necessary, particularly in hard-to-understand areas.
-- [ ] I have updated corresponding documentation (`docs/` or `README.md`).
-- [ ] My changes pass full workspace checks (`cargo test --workspace` and `npm test`).
-- [ ] If this PR touches deliverables or binary protocols, version bumps follow project rules.
+- [ ] Adheres to `scripts/check-line-limits.py` (`<=800` lines per source file).
+- [ ] Updated `docs/CHANGELOG.md` and affected docs (`README.md` / `docs/`).
+- [ ] Passed `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `npm run typecheck`, and `npm test`.

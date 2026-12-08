@@ -387,11 +387,6 @@ function toggleSideNav() {
   setSideNav(document.documentElement.classList.contains("no-side"), true);
 }
 
-function followWindow() {
-  sidePinned = null;
-  setSideNav(sidebarFits(), false);
-}
-
 // the rail's width is shared with the page: a rail turned on in a window
 // too narrow for both takes a quarter of it and leaves the rest to the page
 function clampSideWidth() {

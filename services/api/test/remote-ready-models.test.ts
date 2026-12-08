@@ -226,3 +226,64 @@ test("validateRemoteEventRaw accepts nested Codex error info with null httpStatu
     );
   });
 });
+
+test("validateRemoteEventRaw accepts turn/plan/updated and tool description/background fields", async () => {
+  const { validateRemoteEventRaw } =
+    await import("../src/remote-event-validation.js");
+  assert.doesNotThrow(() =>
+    validateRemoteEventRaw(
+      {
+        kind: "turn/plan/updated",
+        raw: {
+          params: {
+            plan: [
+              { step: "Run unit tests", status: "completed" },
+              { step: "Build release APK", status: "in_progress" },
+            ],
+          },
+        },
+      },
+      false,
+    ),
+  );
+  assert.doesNotThrow(() =>
+    validateRemoteEventRaw(
+      {
+        kind: "item/started",
+        raw: {
+          params: {
+            item: {
+              id: "t1",
+              type: "commandExecution",
+              name: "run_command",
+              description: "Locate agenthub remote.db path",
+              background: true,
+              output: "Tool is running as a background task",
+              status: "running",
+            },
+          },
+        },
+      },
+      false,
+    ),
+  );
+  assert.doesNotThrow(() =>
+    validateRemoteEventRaw(
+      {
+        kind: "item/completed",
+        raw: {
+          params: {
+            item: {
+              id: "t1",
+              type: "commandExecution",
+              description: "Locate agenthub remote.db path",
+              background: false,
+              status: "completed",
+            },
+          },
+        },
+      },
+      false,
+    ),
+  );
+});

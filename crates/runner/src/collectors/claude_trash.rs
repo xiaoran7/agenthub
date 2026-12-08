@@ -140,6 +140,13 @@ pub(crate) fn delete_claude_session_in(
         guard.remove(&main);
         guard.remove(&raw_main);
     }
+    super::meta_disk_cache::delete_meta_keys(
+        super::meta_disk_cache::KIND_CLAUDE_SESSION,
+        &[
+            main.to_string_lossy().into_owned(),
+            raw_main.to_string_lossy().into_owned(),
+        ],
+    );
     Ok(trash)
 }
 

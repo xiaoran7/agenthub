@@ -21,10 +21,12 @@ use super::{
 
 pub(super) mod catalog_cache;
 mod catalog_scan;
+mod liveness;
 mod schema;
 mod session_index;
 pub(crate) use catalog_scan::should_defer_large_zst_rollout;
 use catalog_scan::{catalog_record, try_scan_large_rollout_head_tail, visit_catalog_lines};
+pub(crate) use liveness::{codex_rollout_running_state, is_codex_rollout_running};
 use schema::{RolloutLine, RolloutUsage};
 pub(crate) use session_index::load_codex_session_index;
 
@@ -64,14 +66,14 @@ type RolloutSummaryCache = BoundedLruCache<PathBuf, (FileMark, CodexRolloutSumma
 
 fn rollout_summary_cache() -> &'static RwLock<RolloutSummaryCache> {
     static CACHE: OnceLock<RwLock<RolloutSummaryCache>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(4_096)))
+    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(512)))
 }
 
 type IncrementalCache = BoundedLruCache<PathBuf, (u64, RolloutCheckpoint, RolloutSummaryState)>;
 
 fn incremental_cache() -> &'static RwLock<IncrementalCache> {
     static CACHE: OnceLock<RwLock<IncrementalCache>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(64)))
+    CACHE.get_or_init(|| RwLock::new(BoundedLruCache::new(16)))
 }
 
 type RolloutFileIndexCache = Option<(Instant, PathBuf, HashMap<String, PathBuf>)>;
@@ -83,10 +85,31 @@ fn rollout_file_index_cache() -> &'static RwLock<RolloutFileIndexCache> {
 
 pub(crate) fn clear_codex_rollout_caches() {
     if let Ok(mut g) = rollout_summary_cache().write() {
-        g.clear();
+        g.clear_and_shrink();
     }
     if let Ok(mut g) = incremental_cache().write() {
-        g.clear();
+        g.clear_and_shrink();
+    }
+    session_index::clear();
+    if let Ok(mut g) = rollout_file_index_cache().write() {
+        *g = None;
+    }
+}
+
+pub(crate) fn clear_codex_rollout_caches_retaining_hot(hot_cutoff_ms: i64, max_hot: usize) {
+    if let Ok(mut g) = rollout_summary_cache().write() {
+        g.clear_and_shrink();
+    }
+    if let Ok(mut g) = incremental_cache().write() {
+        let mut kept = 0usize;
+        g.retain_entries(|_, (_, _, state)| {
+            if kept < max_hot && state.summary.last_activity_at_ms >= hot_cutoff_ms {
+                kept += 1;
+                true
+            } else {
+                false
+            }
+        });
     }
     session_index::clear();
     if let Ok(mut g) = rollout_file_index_cache().write() {

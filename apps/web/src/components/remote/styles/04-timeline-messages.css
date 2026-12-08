@@ -242,67 +242,7 @@
 .remote-message.user .remote-md-content > *:last-child {
   margin-bottom: 0;
 }
-/* 会话流内实时执行状态条与错误卡片 */
-.remote-turn-live {
-  max-width: var(--remote-measure);
-  width: 100%;
-  margin: 2px auto 14px;
-  padding: 4px 2px;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  animation: message-fade-up 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.remote-turn-live-main {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-}
-.remote-turn-live-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 3.5px;
-  flex-shrink: 0;
-}
-.remote-turn-live-dots i {
-  display: block;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--cds-clay, var(--remote-terracotta));
-  will-change: transform, opacity;
-  transform: translateZ(0);
-  animation: remote-pulse 1.3s ease-in-out infinite;
-}
-.remote-turn-live-dots i:nth-child(2) {
-  animation-delay: 0.18s;
-}
-.remote-turn-live-dots i:nth-child(3) {
-  animation-delay: 0.36s;
-}
-.remote-turn-live-label {
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--cds-text-primary, var(--remote-ink));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.remote-turn-live-provider {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  color: var(--cds-text-muted, var(--remote-muted));
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--cds-border, var(--remote-line));
-  background: var(--cds-alpha-1, var(--remote-hover));
-  flex-shrink: 0;
-}
+/* 会话流内错误卡片 */
 .remote-timeline-error {
   max-width: var(--remote-measure);
   width: 100%;
@@ -417,7 +357,8 @@
   vertical-align: -0.18em;
   background-color: var(--remote-terracotta);
   border-radius: 1px;
-  box-shadow: 0 0 6px rgba(217, 119, 87, 0.45);
+  box-shadow: 0 0 6px
+    color-mix(in srgb, var(--remote-terracotta) 45%, transparent);
   animation: remote-blink 0.9s infinite ease-in-out;
 }
 @keyframes remote-blink {
@@ -433,21 +374,21 @@
 .remote-message.user.sending > .remote-message-body {
   border-color: var(--remote-terracotta, #d97757) !important;
   box-shadow:
-    0 0 0 1px rgba(217, 119, 87, 0.25),
-    0 2px 8px rgba(217, 119, 87, 0.12);
+    0 0 0 1px color-mix(in srgb, var(--remote-terracotta) 25%, transparent),
+    0 2px 8px color-mix(in srgb, var(--remote-terracotta) 12%, transparent);
   animation: remote-user-sending-breathe 2.4s ease-in-out infinite;
 }
 @keyframes remote-user-sending-breathe {
   0%,
   100% {
     box-shadow:
-      0 0 0 1px rgba(217, 119, 87, 0.2),
-      0 2px 6px rgba(217, 119, 87, 0.08);
+      0 0 0 1px color-mix(in srgb, var(--remote-terracotta) 20%, transparent),
+      0 2px 6px color-mix(in srgb, var(--remote-terracotta) 8%, transparent);
   }
   50% {
     box-shadow:
-      0 0 0 2px rgba(217, 119, 87, 0.45),
-      0 4px 14px rgba(217, 119, 87, 0.22);
+      0 0 0 2px color-mix(in srgb, var(--remote-terracotta) 45%, transparent),
+      0 4px 14px color-mix(in srgb, var(--remote-terracotta) 22%, transparent);
   }
 }
 .remote-sending-indicator {
@@ -506,4 +447,144 @@
 }
 .remote-tool-summary:hover {
   background: var(--remote-hover);
+}
+
+/* ================= 消息内图片预览与灯箱 ================= */
+.remote-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.remote-msg-images:last-child {
+  margin-bottom: 0;
+}
+.remote-message.user .remote-msg-images {
+  justify-content: flex-end;
+}
+.remote-msg-image-btn {
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--cds-border, var(--remote-line));
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--remote-surface);
+  cursor: zoom-in;
+  line-height: 0;
+  transition:
+    transform 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+.remote-msg-image-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--cds-border-strong, var(--remote-line-strong));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+.remote-msg-image-btn:focus-visible {
+  outline: 2px solid var(--cds-clay, var(--remote-terracotta));
+  outline-offset: 2px;
+}
+.remote-msg-image-btn:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.remote-msg-image-fallback {
+  display: inline-block;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--remote-secondary);
+}
+.remote-msg-images.is-single .remote-msg-image-thumb {
+  display: block;
+  max-width: min(260px, 100%);
+  max-height: 220px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+}
+.remote-msg-images.is-grid .remote-msg-image-thumb {
+  display: block;
+  width: 112px;
+  height: 112px;
+  object-fit: cover;
+}
+.remote-image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  box-sizing: border-box;
+  font-family: var(--font-sans);
+  height: var(--vvh, 100dvh);
+  overscroll-behavior: contain;
+  background: rgba(10, 12, 16, 0.88);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(56px + env(safe-area-inset-top, 0px)) 24px
+    calc(64px + env(safe-area-inset-bottom, 0px));
+  gap: 16px;
+}
+.remote-image-lightbox-toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 20px 14px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+}
+.remote-image-lightbox-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 75vw;
+}
+.remote-image-lightbox-close {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.remote-image-lightbox-close:focus-visible,
+.remote-image-lightbox-nav button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.remote-image-lightbox-img {
+  max-width: min(92vw, 1200px);
+  max-height: calc(
+    var(--vvh, 100dvh) - 140px - env(safe-area-inset-top, 0px) -
+      env(safe-area-inset-bottom, 0px)
+  );
+  border-radius: 10px;
+  object-fit: contain;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.remote-image-lightbox-nav {
+  position: fixed;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  gap: 12px;
+}
+.remote-image-lightbox-nav button {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
 }

@@ -48,6 +48,8 @@ fn claude_tool_item_obeys_gateway_allowlist_for_file_change_and_tool_call() {
         command: None,
         path: Some("src/lib.rs".into()),
         input: Some("{\"file_path\":\"src/lib.rs\"}".into()),
+        description: None,
+        background: false,
     };
     let item = build_claude_tool_item(&edit_tool, "completed", Some("Applied edit"));
     assert_eq!(item["type"], "fileChange");
@@ -66,6 +68,8 @@ fn claude_tool_item_obeys_gateway_allowlist_for_file_change_and_tool_call() {
         command: None,
         path: None,
         input: Some("{\"file_path\":\"Cargo.toml\"}".into()),
+        description: None,
+        background: false,
     };
     let read_item = build_claude_tool_item(&read_tool, "completed", Some("[package]"));
     assert_eq!(read_item["type"], "toolCall");
@@ -104,6 +108,8 @@ fn flush_claude_pending_tools_closes_open_tools_and_clears_bucket() {
             command: Some("ls".into()),
             path: None,
             input: None,
+            description: None,
+            background: false,
         }],
     );
     let mut out = Vec::new();
@@ -137,6 +143,8 @@ fn promote_claude_real_session_id_migrates_state_without_orphans() {
             command: None,
             path: None,
             input: None,
+            description: None,
+            background: false,
         }],
     );
     transport.claude_pending_requests.insert(
@@ -254,4 +262,374 @@ fn projection_accepts_both_string_and_object_turn_status_and_output_field() {
     );
     let proj_cmd = projected_event_raw(&cmd_done).expect("commandExecution projects");
     assert_eq!(proj_cmd["params"]["item"]["output"], "hi");
+}
+
+#[test]
+fn promote_claude_real_session_id_migrates_active_turn_state_mid_turn() {
+    let mut transport = MultiProviderTransport::new(None);
+    let temp = "claude_temp_midturn".to_string();
+    let real = "claude_real_midturn".to_string();
+    transport
+        .claude_active_turns
+        .insert(temp.clone(), "turn_42".to_string());
+    transport
+        .claude_cancels
+        .insert(temp.clone(), Arc::new(AtomicBool::new(false)));
+    transport.claude_turn_emitted_text.insert(temp.clone());
+    transport.claude_turn_streamed_deltas.insert(temp.clone());
+    transport.claude_pending_tools.insert(
+        temp.clone(),
+        vec![ClaudePendingTool {
+            id: "tool_old".into(),
+            turn_id: "turn_42".into(),
+            item_type: "toolCall".into(),
+            name: "Read".into(),
+            command: None,
+            path: None,
+            input: None,
+            description: None,
+            background: false,
+        }],
+    );
+    transport.claude_pending_tools.insert(
+        real.clone(),
+        vec![ClaudePendingTool {
+            id: "tool_new".into(),
+            turn_id: "turn_42".into(),
+            item_type: "fileChange".into(),
+            name: "Write".into(),
+            command: None,
+            path: Some("pelican.html".into()),
+            input: None,
+            description: None,
+            background: false,
+        }],
+    );
+
+    transport.promote_claude_real_session_id(&temp, &real);
+
+    assert!(!transport.claude_active_turns.contains_key(&temp));
+    assert_eq!(
+        transport.claude_active_turns.get(&real).map(String::as_str),
+        Some("turn_42")
+    );
+    assert!(!transport.claude_cancels.contains_key(&temp));
+    assert!(transport.claude_cancels.contains_key(&real));
+    assert!(!transport.claude_turn_emitted_text.contains(&temp));
+    assert!(transport.claude_turn_emitted_text.contains(&real));
+    assert!(!transport.claude_turn_streamed_deltas.contains(&temp));
+    assert!(transport.claude_turn_streamed_deltas.contains(&real));
+    let tools = transport.claude_pending_tools.get(&real).unwrap();
+    let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, vec!["tool_old", "tool_new"]);
+}
+
+#[test]
+fn thread_reconciled_updates_binding_provider_id_mid_turn_without_ending_turn() {
+    struct NoopTransport;
+    impl NativeTransport for NoopTransport {
+        fn request(&mut self, _method: &str, _params: Value) -> Result<Value, NativeError> {
+            Ok(json!({}))
+        }
+        fn respond(&mut self, _id: Value, _result: Value) -> Result<(), NativeError> {
+            Ok(())
+        }
+        fn drain(&mut self) -> Result<Vec<Value>, NativeError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let ws = std::env::temp_dir();
+    let mut host = NativeSessionHost::new(NoopTransport, vec![ws.clone()]).expect("host");
+    let temp = "claude_temp_1".to_string();
+    let real = "claude_real_1".to_string();
+    let binding = SessionBinding {
+        hub_session_id: "hub_claude_1".into(),
+        provider_session_id: temp.clone(),
+        workspace_path: ws,
+        host_generation: host.generation().to_string(),
+        control_connected: true,
+        execution_state: ExecutionState::Running,
+        current_turn_id: Some("turn_1".into()),
+    };
+    host.sessions.insert("hub_claude_1".into(), binding);
+    host.native_to_hub
+        .insert(temp.clone(), "hub_claude_1".into());
+
+    let evt = host.consume(json!({
+        "method": "thread/reconciled",
+        "params": {
+            "threadId": temp,
+            "realSessionId": real
+        }
+    }));
+
+    assert_eq!(evt.kind, "thread/reconciled");
+    assert_eq!(evt.provider_session_id.as_deref(), Some("claude_real_1"));
+    let updated = evt.binding.expect("reconciled binding");
+    assert_eq!(updated.provider_session_id, "claude_real_1");
+    assert_eq!(updated.execution_state, ExecutionState::Running);
+    assert_eq!(updated.current_turn_id.as_deref(), Some("turn_1"));
+    assert_eq!(
+        host.native_to_hub.get("claude_real_1").map(String::as_str),
+        Some("hub_claude_1")
+    );
+    assert!(!host.native_to_hub.contains_key("claude_temp_1"));
+
+    // Subsequent approval event using the promoted real ID must resolve to the same hub session!
+    let appr_evt = host.consume(json!({
+        "id": "claude_req_1",
+        "method": "item/fileChange/requestApproval",
+        "params": {
+            "threadId": "claude_real_1",
+            "turnId": "turn_1",
+            "toolName": "Write",
+            "filePath": "pelican.html",
+            "availableDecisions": ["accept", "decline"]
+        }
+    }));
+    assert_eq!(appr_evt.kind, "approval_requested");
+    assert_eq!(appr_evt.hub_session_id.as_deref(), Some("hub_claude_1"));
+    assert_eq!(host.pending_approvals().len(), 1);
+}
+
+#[test]
+fn flush_claude_pending_tools_preserves_running_background_task() {
+    let mut map = HashMap::new();
+    map.insert(
+        "claude_bg".to_string(),
+        vec![ClaudePendingTool {
+            id: "toolu_bg".into(),
+            turn_id: "t1".into(),
+            item_type: "commandExecution".into(),
+            name: "Bash".into(),
+            command: Some("sleep 60".into()),
+            path: None,
+            input: None,
+            description: None,
+            background: true,
+        }],
+    );
+    let mut out = Vec::new();
+    flush_claude_pending_tools(&mut map, "claude_bg", false, &mut out);
+    assert!(
+        out.is_empty(),
+        "running background tools must stay running after turn end"
+    );
+}
+
+#[test]
+fn claude_segmented_item_ids_and_bg_task_completion_lifecycle() {
+    assert_eq!(
+        claude_segmented_item_id("claude_msg", "t1", 0),
+        "claude_msg:t1"
+    );
+    assert_eq!(
+        claude_segmented_item_id("claude_msg", "t1", 1),
+        "claude_msg:t1:1"
+    );
+
+    let mut bg_map = HashMap::new();
+    let active_turns = HashMap::new();
+    let tool = ClaudePendingTool {
+        id: "toolu_bg_1".into(),
+        turn_id: "t1".into(),
+        item_type: "commandExecution".into(),
+        name: "Bash".into(),
+        command: Some("cargo bench".into()),
+        path: None,
+        input: None,
+        description: Some("Run bench".into()),
+        background: true,
+    };
+    record_claude_bg_launch(
+        &mut bg_map,
+        "claude_s1",
+        tool,
+        Some("Command running in background with ID: b_99"),
+    );
+    assert!(has_active_claude_bg_tools(
+        &bg_map,
+        "claude_s1",
+        "claude_s1"
+    ));
+
+    let sys_event = json!({
+        "type": "system",
+        "subtype": "task_notification",
+        "task_id": "b_99",
+        "status": "completed",
+        "summary": "Benchmark finished"
+    });
+    let (tid, failed, summary) = parse_claude_system_task_event(&sys_event).expect("parsed");
+    assert_eq!(tid.as_deref(), Some("b_99"));
+    assert!(!failed);
+
+    let mut out = Vec::new();
+    let closed = handle_claude_task_completion(
+        &mut bg_map,
+        &active_turns,
+        "claude_s1",
+        "claude_s1",
+        tid.as_deref(),
+        failed,
+        summary.as_deref(),
+        &mut out,
+    );
+    assert!(closed);
+    assert!(!has_active_claude_bg_tools(
+        &bg_map,
+        "claude_s1",
+        "claude_s1"
+    ));
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0]["method"], "item/completed");
+    assert_eq!(out[0]["params"]["item"]["status"], "completed");
+    assert_eq!(out[0]["params"]["item"]["background"], false);
+    assert_eq!(out[1]["method"], "thread/status/changed");
+    assert_eq!(out[1]["params"]["status"]["type"], "idle");
+}
+
+#[test]
+fn codex_live_bg_process_rewrites_started_keeps_active_and_closes_on_exit() {
+    let mut bg_map = HashMap::new();
+    let active_turns = HashMap::new();
+
+    // 1. Codex app-server emits item/completed with "Process running with session ID 4455" + turn/completed
+    let mut batch1 = vec![
+        json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "cx-1",
+                "turnId": "turn-1",
+                "itemId": "cmd-1",
+                "item": {
+                    "id": "cmd-1",
+                    "type": "commandExecution",
+                    "command": "cargo test --release",
+                    "status": "completed",
+                    "aggregatedOutput": "Process running with session ID 4455"
+                }
+            }
+        }),
+        json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": "cx-1",
+                "turn": { "id": "turn-1", "status": "completed" }
+            }
+        }),
+    ];
+    super::multi_drain::normalize_codex_live_bg_events(&mut bg_map, &active_turns, &mut batch1);
+    assert_eq!(batch1[0]["method"], "item/started");
+    assert_eq!(batch1[0]["params"]["item"]["status"], "running");
+    assert_eq!(batch1[0]["params"]["item"]["background"], true);
+    assert_eq!(batch1.last().unwrap()["method"], "thread/status/changed");
+    assert_eq!(batch1.last().unwrap()["params"]["status"]["type"], "active");
+
+    // 2. Subsequent write_stdin reports exit code 0 -> closes cmd-1 and marks thread idle
+    let mut batch2 = vec![json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": "cx-1",
+            "turnId": "turn-2",
+            "itemId": "cmd-2",
+            "item": {
+                "id": "cmd-2",
+                "type": "commandExecution",
+                "command": "{\"session_id\": 4455}",
+                "status": "completed",
+                "aggregatedOutput": "Process exited with code 0"
+            }
+        }
+    })];
+    super::multi_drain::normalize_codex_live_bg_events(&mut bg_map, &active_turns, &mut batch2);
+    assert!(bg_map.is_empty());
+    assert!(batch2.iter().any(|e| {
+        e["method"] == "item/completed"
+            && e["params"]["itemId"] == "cmd-1"
+            && e["params"]["item"]["status"] == "completed"
+            && e["params"]["item"]["background"] == false
+    }));
+    assert!(batch2.iter().any(|e| {
+        e["method"] == "thread/status/changed" && e["params"]["status"]["type"] == "idle"
+    }));
+}
+
+#[test]
+fn codex_enrich_propagates_active_child_subagent_status_to_parent() {
+    let mut items = vec![
+        json!({
+            "id": "parent-1",
+            "provider": "codex",
+            "status": { "type": "idle" }
+        }),
+        json!({
+            "id": "child-1",
+            "provider": "codex",
+            "parentThreadId": "parent-1",
+            "status": { "type": "active" }
+        }),
+    ];
+    crate::collectors::codex_enrich::enrich_codex_thread_items_with_index(
+        &mut items,
+        &HashMap::new(),
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "parent-1");
+    assert_eq!(items[0]["status"]["type"], "active");
+}
+
+#[test]
+fn codex_live_bg_closes_on_json_object_input_and_updates_output() {
+    let mut bg_map = HashMap::new();
+    let active_turns = HashMap::new();
+    let mut batch1 = vec![json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": "thr-obj",
+            "turnId": "t1",
+            "itemId": "cmd-obj-1",
+            "item": {
+                "id": "cmd-obj-1",
+                "type": "commandExecution",
+                "command": ["bash", "-lc", "sleep 30"],
+                "status": "completed",
+                "aggregatedOutput": "Process running with session ID 9091"
+            }
+        }
+    })];
+    super::multi_drain::normalize_codex_live_bg_events(&mut bg_map, &active_turns, &mut batch1);
+    assert_eq!(batch1[0]["method"], "item/started");
+    assert_eq!(bg_map.get("thr-obj").map(Vec::len), Some(1));
+
+    // write_stdin with JSON object input (not string)
+    let mut batch2 = vec![json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": "thr-obj",
+            "turnId": "t2",
+            "itemId": "ws-obj-1",
+            "item": {
+                "id": "ws-obj-1",
+                "type": "toolCall",
+                "input": { "session_id": 9091, "chars": "" },
+                "status": "completed",
+                "output": "Process exited with code 0\nall green"
+            }
+        }
+    })];
+    super::multi_drain::normalize_codex_live_bg_events(&mut bg_map, &active_turns, &mut batch2);
+    assert!(bg_map.is_empty());
+    let closed = batch2
+        .iter()
+        .find(|e| e["method"] == "item/completed" && e["params"]["itemId"] == "cmd-obj-1")
+        .expect("paired background item closed");
+    assert_eq!(closed["params"]["item"]["background"], false);
+    assert!(
+        closed["params"]["item"]["output"]
+            .as_str()
+            .is_some_and(|s| s.contains("Process exited with code 0"))
+    );
+    assert!(closed["params"]["item"].get("aggregatedOutput").is_none());
 }

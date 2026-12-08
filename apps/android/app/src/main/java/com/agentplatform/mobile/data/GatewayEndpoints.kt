@@ -1,6 +1,69 @@
 package com.agentplatform.mobile.data
 
+import java.io.EOFException
+import java.io.IOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+
+/**
+ * Cooperative socket cancellation handle for blocking [java.net.HttpURLConnection] calls.
+ * Dispatches `disconnect()` on [Dispatchers.IO] so coroutine cancellation on the Main thread
+ * immediately tears down stalled sockets without `NetworkOnMainThreadException` or zombie retries.
+ */
+class RequestCancellation {
+    private val cancelled = AtomicBoolean(false)
+    private val activeDisconnect = AtomicReference<(() -> Unit)?>(null)
+
+    val isCancelled: Boolean
+        get() = cancelled.get()
+
+    fun bind(disconnect: () -> Unit) {
+        activeDisconnect.set(disconnect)
+        if (cancelled.get()) {
+            dispatchDisconnect(activeDisconnect.getAndSet(null))
+        }
+    }
+
+    fun unbind() {
+        activeDisconnect.set(null)
+    }
+
+    fun cancelAsync() {
+        cancelled.set(true)
+        dispatchDisconnect(activeDisconnect.getAndSet(null))
+    }
+
+    private fun dispatchDisconnect(fn: (() -> Unit)?) {
+        if (fn == null) return
+        Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { runCatching { fn() } })
+    }
+}
+
+internal suspend fun <T> withCancellableGatewayCall(
+    block: (RequestCancellation) -> T,
+): T =
+    coroutineScope {
+        val token = RequestCancellation()
+        val handle =
+            coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) token.cancelAsync()
+            }
+        try {
+            withContext(Dispatchers.IO) { block(token) }
+        } finally {
+            handle?.dispose()
+        }
+    }
 
 /**
  * Manages ordered Gateway endpoints (e.g. Tailnet/LAN primary + public HTTPS
@@ -82,4 +145,50 @@ internal class GatewayEndpointSelector(
         const val PRIMARY_REPROBE_MS = 60_000L
         const val PRIVATE_FAILOVER_CONNECT_TIMEOUT_MS = 4_000
     }
+}
+
+data class LoginResult(
+    val account: AccountView,
+    val sessionCookie: String,
+)
+
+data class RemoteEventPage(
+    val events: List<RemoteEvent>,
+    val truncated: Boolean = false,
+    val mayHaveMore: Boolean = false,
+)
+
+private val NON_RETRYABLE_GATEWAY_CODES =
+    setOf(
+        "runner_offline",
+        "connection_replaced",
+        "insights_action_timeout",
+        "fs_action_timeout",
+        "plugin_action_timeout",
+        "invalid_fs_result",
+        "invalid_insights_result",
+    )
+
+private fun isTransientGatewayStatus(status: Int): Boolean =
+    status == 502 || status == 503 || status == 504
+
+internal fun isRetryableGatewayFailure(failure: GatewayException): Boolean =
+    isTransientGatewayStatus(failure.status) && failure.code !in NON_RETRYABLE_GATEWAY_CODES
+
+internal fun isStaleSocketReset(error: IOException): Boolean =
+    when (error) {
+        is SocketTimeoutException, is ConnectException -> false
+        is EOFException, is ProtocolException, is SocketException -> true
+        else -> false
+    }
+
+internal fun filterCompatibleGatewayBases(config: AppConfig): List<String> {
+    val all = config.candidateGatewayBases()
+    val requiresHttpsForCookie =
+        config.sessionCookie.startsWith(AgentGateway.SECURE_COOKIE) &&
+            config.accessToken.isBlank() &&
+            config.developmentUserId.isBlank()
+    if (!requiresHttpsForCookie) return all
+    val httpsOnly = all.filter { it.startsWith("https://", ignoreCase = true) }
+    return httpsOnly.ifEmpty { all }
 }

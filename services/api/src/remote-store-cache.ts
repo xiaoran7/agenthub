@@ -1,6 +1,24 @@
 import type { StatementSync } from "node:sqlite";
 import type { RemoteBinding } from "@agent-pulse/contracts";
 import { safeJsonParse } from "./remote-store-bounds.js";
+import {
+  LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES,
+  MAX_EVENTS_PAGE_BYTES,
+  SSE_COMPACT_SNAPSHOT_THRESHOLD_BYTES,
+  formatRawEventJson,
+  formatSseRemoteFrame,
+  formatSseRemoteFrameForPayload,
+  isNonEmptyHistorySnapshotPayloadJson,
+  isReadyPayloadJson,
+  queryRemoteEventsRawPageInSqlite,
+} from "./remote-store-events-page.js";
+
+export {
+  SSE_COMPACT_SNAPSHOT_THRESHOLD_BYTES,
+  formatRawEventJson,
+  formatSseRemoteFrame,
+  formatSseRemoteFrameForPayload,
+};
 
 export interface CachedRemoteSession {
   runner_id: string;
@@ -22,25 +40,10 @@ interface RingEventEntry {
   bytes: number;
 }
 
-const MAX_RING_EVENTS_PER_OWNER = 512;
-const MAX_RING_BYTES_PER_OWNER = 16 * 1024 * 1024;
+const MAX_RING_EVENTS_PER_OWNER = 1024;
+const MAX_RING_BYTES_PER_OWNER = 32 * 1024 * 1024;
 const MAX_RING_OWNERS = 64;
 const MAX_RESUME_CACHE_ENTRIES = 4096;
-
-export function formatRawEventJson(
-  cursor: number,
-  runner: string,
-  rawPayload: string,
-): string {
-  return `{"cursor":${cursor},"runner_id":${JSON.stringify(runner)},"payload":${rawPayload}}`;
-}
-
-export function formatSseRemoteFrame(
-  cursor: number,
-  rawEventJson: string,
-): string {
-  return `id: ${cursor}\nevent: remote\ndata: ${rawEventJson}\n\n`;
-}
 
 export function isResumeTranscriptPayload(
   payload: Record<string, unknown>,
@@ -102,6 +105,30 @@ class OwnerEventRing {
     this.oldestContinuousCursor = null;
   }
 
+  /**
+   * Evicts only entries with `cursor <= prunedThrough` from the head of the
+   * ring instead of wiping all hot events when SQLite retention trims old rows.
+   */
+  pruneThrough(prunedThrough: number): void {
+    while (
+      this.head < this.entries.length &&
+      this.entries[this.head]!.cursor <= prunedThrough
+    ) {
+      const removed = this.entries[this.head]!;
+      this.head += 1;
+      this.totalBytes = Math.max(0, this.totalBytes - removed.bytes);
+    }
+    if (this.head >= this.entries.length) {
+      this.clear();
+      return;
+    }
+    this.oldestContinuousCursor = this.entries[this.head]!.cursor;
+    if (this.head >= 256 && this.head * 2 >= this.entries.length) {
+      this.entries.splice(0, this.head);
+      this.head = 0;
+    }
+  }
+
   private lowerBound(after: number): number | null {
     const start = this.head;
     const end = this.entries.length;
@@ -127,24 +154,95 @@ class OwnerEventRing {
     return this.entries.slice(idx, end);
   }
 
+  readRawEventJsonsPage(
+    after: number,
+    runner: string | undefined,
+    hub: string | undefined,
+    limit: number,
+    maxBytes = MAX_EVENTS_PAGE_BYTES,
+  ): { items: string[]; hasMore: boolean } | null {
+    const idx = this.lowerBound(after);
+    if (idx === null) return null;
+    const sessionScoped = runner !== undefined && hub !== undefined;
+    const matched: RingEventEntry[] = [];
+    let pendingReady: RingEventEntry | null = null;
+    let scannedAll = true;
+    for (let i = idx; i < this.entries.length; i++) {
+      const entry = this.entries[i]!;
+      if (runner !== undefined && entry.runner_id !== runner) continue;
+      if (hub !== undefined && entry.hub !== null && entry.hub !== hub) {
+        continue;
+      }
+      if (
+        sessionScoped &&
+        entry.hub === null &&
+        isReadyPayloadJson(entry.rawPayload)
+      ) {
+        pendingReady = entry;
+        continue;
+      }
+      if (pendingReady !== null) {
+        matched.push(pendingReady);
+        pendingReady = null;
+      }
+      matched.push(entry);
+      if (matched.length >= limit) {
+        if (i + 1 < this.entries.length) scannedAll = false;
+        break;
+      }
+    }
+    if (pendingReady !== null && matched.length < limit) {
+      matched.push(pendingReady);
+    }
+
+    let filtered = matched;
+    if (sessionScoped && matched.length > 1) {
+      let lastSnap = -1;
+      let snapCount = 0;
+      for (let i = matched.length - 1; i >= 0; i--) {
+        if (isNonEmptyHistorySnapshotPayloadJson(matched[i]!.rawPayload)) {
+          if (lastSnap < 0) lastSnap = i;
+          snapCount += 1;
+        }
+      }
+      if (snapCount > 1 && lastSnap > 0) {
+        filtered = matched.filter(
+          (entry, i) =>
+            !(
+              i < lastSnap &&
+              entry.rawPayload.length >= LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES &&
+              isNonEmptyHistorySnapshotPayloadJson(entry.rawPayload)
+            ),
+        );
+      }
+    }
+
+    const out: string[] = [];
+    let totalBytes = 0;
+    let hasMore = false;
+    for (const entry of filtered) {
+      if (out.length >= limit) break;
+      const entryBytes = Buffer.byteLength(entry.rawEventJson, "utf8") + 1;
+      if (out.length > 0 && totalBytes + entryBytes > maxBytes) {
+        hasMore = true;
+        break;
+      }
+      totalBytes += entryBytes;
+      out.push(entry.rawEventJson);
+    }
+    if (!scannedAll && out.length < limit) {
+      hasMore = true;
+    }
+    return { items: out, hasMore };
+  }
+
   readRawEventJsons(
     after: number,
     runner: string | undefined,
     hub: string | undefined,
     limit: number,
   ): string[] | null {
-    const idx = this.lowerBound(after);
-    if (idx === null) return null;
-    const out: string[] = [];
-    for (let i = idx; i < this.entries.length && out.length < limit; i++) {
-      const entry = this.entries[i]!;
-      if (runner !== undefined && entry.runner_id !== runner) continue;
-      if (hub !== undefined && entry.hub !== null && entry.hub !== hub) {
-        continue;
-      }
-      out.push(entry.rawEventJson);
-    }
-    return out;
+    return this.readRawEventJsonsPage(after, runner, hub, limit)?.items ?? null;
   }
 }
 
@@ -158,6 +256,10 @@ export interface FrameCommitNotification {
   isTranscriptResume: boolean;
   isApprovalsResume: boolean;
   prunedThrough?: number | undefined;
+  runnerSeq?: number | undefined;
+  deviceName?: string | undefined;
+  receiptCommandId?: string | undefined;
+  receiptValue?: unknown;
 }
 
 export class RemoteStoreHotCache {
@@ -223,7 +325,7 @@ export class RemoteStoreHotCache {
       if (appCur !== undefined && appCur !== null && appCur <= prunedThrough) {
         this.approvalsResume.set(runnerMinKey, null);
       }
-      this.ownerRings.get(owner)?.clear();
+      this.ownerRings.get(owner)?.pruneThrough(prunedThrough);
     } else {
       const prevOwnerMin = this.minCursors.get(ownerMinKey);
       if (prevOwnerMin === null) {
@@ -245,7 +347,12 @@ export class RemoteStoreHotCache {
       this.setBounded(this.approvalsResume, runnerMinKey, eventId);
     }
     const rawEventJson = formatRawEventJson(eventId, runner, rawPayload);
-    const sseFrame = formatSseRemoteFrame(eventId, rawEventJson);
+    const sseFrame = formatSseRemoteFrameForPayload(
+      eventId,
+      runner,
+      rawPayload,
+      rawEventJson,
+    );
     const entryBytes =
       payloadBytes + sseFrame.length + rawEventJson.length + 128;
     this.getOrCreateRing(owner).push({
@@ -269,6 +376,18 @@ export class RemoteStoreHotCache {
     return ring.readStreamFrames(after, limit);
   }
 
+  readRawEventJsonsPageFromRing(
+    owner: string,
+    after: number,
+    runner: string | undefined,
+    hub: string | undefined,
+    limit: number,
+  ): { items: string[]; hasMore: boolean } | null {
+    const ring = this.ownerRings.get(owner);
+    if (!ring) return null;
+    return ring.readRawEventJsonsPage(after, runner, hub, limit);
+  }
+
   readRawEventJsonsFromRing(
     owner: string,
     after: number,
@@ -276,9 +395,10 @@ export class RemoteStoreHotCache {
     hub: string | undefined,
     limit: number,
   ): string[] | null {
-    const ring = this.ownerRings.get(owner);
-    if (!ring) return null;
-    return ring.readRawEventJsons(after, runner, hub, limit);
+    return (
+      this.readRawEventJsonsPageFromRing(owner, after, runner, hub, limit)
+        ?.items ?? null
+    );
   }
 
   invalidateSessionsForOwner(owner: string): void {
@@ -352,47 +472,14 @@ export function queryRemoteEventsRawInSqlite(
   hub?: string,
   limit = 256,
 ): Array<{ id: number; runner: string; payload: string }> {
-  const boundedLimit = Math.min(Math.max(1, Number(limit) || 256), 1000);
-  if (runner !== undefined && hub !== undefined) {
-    return stmt(
-      `SELECT id,runner,payload FROM (
-         SELECT id,runner,payload FROM remote_events
-           WHERE owner=? AND runner=? AND hub=? AND id>?
-         UNION ALL
-         SELECT id,runner,payload FROM remote_events
-           WHERE owner=? AND runner=? AND hub IS NULL AND id>?
-       ) ORDER BY id LIMIT ?`,
-    ).all(
-      owner,
-      runner,
-      hub,
-      after,
-      owner,
-      runner,
-      after,
-      boundedLimit,
-    ) as Array<{
-      id: number;
-      runner: string;
-      payload: string;
-    }>;
-  }
-  if (runner !== undefined) {
-    return stmt(
-      "SELECT id,runner,payload FROM remote_events WHERE owner=? AND runner=? AND id>? ORDER BY id LIMIT ?",
-    ).all(owner, runner, after, boundedLimit) as Array<{
-      id: number;
-      runner: string;
-      payload: string;
-    }>;
-  }
-  return stmt(
-    "SELECT id,runner,payload FROM remote_events WHERE owner=? AND id>? ORDER BY id LIMIT ?",
-  ).all(owner, after, boundedLimit) as Array<{
-    id: number;
-    runner: string;
-    payload: string;
-  }>;
+  return queryRemoteEventsRawPageInSqlite(
+    stmt,
+    owner,
+    after,
+    runner,
+    hub,
+    limit,
+  ).rows;
 }
 
 export function upsertTranscriptResumeInSqlite(
@@ -521,20 +608,23 @@ export function readStreamFramesCached(
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     const cursor = Number(row.id);
-    const rawEventJson = formatRawEventJson(
-      cursor,
-      String(row.runner),
-      String(row.payload),
-    );
+    const runnerId = String(row.runner);
+    const payloadStr = String(row.payload);
+    const rawEventJson = formatRawEventJson(cursor, runnerId, payloadStr);
     out[i] = {
       cursor,
-      sseFrame: formatSseRemoteFrame(cursor, rawEventJson),
+      sseFrame: formatSseRemoteFrameForPayload(
+        cursor,
+        runnerId,
+        payloadStr,
+        rawEventJson,
+      ),
     };
   }
   return out;
 }
 
-export function readEventsRawJsonCached(
+export function readEventsRawJsonPageCached(
   cache: RemoteStoreHotCache,
   stmt: (sql: string) => StatementSync,
   owner: string,
@@ -542,17 +632,19 @@ export function readEventsRawJsonCached(
   runner?: string,
   hub?: string,
   limit = 256,
-): string {
+): { rawJson: string; hasMore: boolean } {
   const boundedLimit = Math.min(Math.max(1, Number(limit) || 256), 1000);
-  const fromRing = cache.readRawEventJsonsFromRing(
+  const fromRing = cache.readRawEventJsonsPageFromRing(
     owner,
     after,
     runner,
     hub,
     boundedLimit,
   );
-  if (fromRing !== null) return fromRing.join(",");
-  const rows = queryRemoteEventsRawInSqlite(
+  if (fromRing !== null) {
+    return { rawJson: fromRing.items.join(","), hasMore: fromRing.hasMore };
+  }
+  const page = queryRemoteEventsRawPageInSqlite(
     stmt,
     owner,
     after,
@@ -560,17 +652,17 @@ export function readEventsRawJsonCached(
     hub,
     boundedLimit,
   );
-  if (rows.length === 0) return "";
-  const parts: string[] = new Array(rows.length);
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
+  if (page.rows.length === 0) return { rawJson: "", hasMore: page.hasMore };
+  const parts: string[] = new Array(page.rows.length);
+  for (let i = 0; i < page.rows.length; i++) {
+    const row = page.rows[i]!;
     parts[i] = formatRawEventJson(
       Number(row.id),
       String(row.runner),
       String(row.payload),
     );
   }
-  return parts.join(",");
+  return { rawJson: parts.join(","), hasMore: page.hasMore };
 }
 
 export function readSessionsCached(

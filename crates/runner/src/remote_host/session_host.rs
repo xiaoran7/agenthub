@@ -91,6 +91,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
     pub fn sessions(&self) -> Vec<SessionBinding> {
         self.sessions.values().cloned().collect()
     }
+    pub fn session_binding(&self, hub_id: &str) -> Option<SessionBinding> {
+        self.sessions.get(hub_id).cloned()
+    }
     pub fn pending_approvals(&self) -> Vec<PendingApprovalSnapshot> {
         let mut approvals = self
             .approvals

@@ -150,7 +150,6 @@
         html.no-side .sidebar { display: none; }
         .side-top { height: var(--top-h); padding: 0 14px; justify-content: flex-start; }
         .side-top .rail-toggle { margin-left: 0; margin-right: auto; }
-        .side-scroll { padding: 4px 12px 12px; }
         .side-slot { padding: 6px 12px 12px; }
         .side-foot { padding: 10px 12px 12px; }
 
@@ -414,8 +413,6 @@
           font-family: var(--code); font-size: var(--fs-note); color: var(--faint); text-align: right;
         }
         #sessionsContainer .row .model + .when { margin-left: 12px; }
-        #sessionsContainer .session-facts { gap: 7px; }
-        #sessionsContainer .session-facts .tokens { color: var(--faint); font-size: calc(var(--fs-note) - 1px); }
         /* when the rail leaves the page narrow, the model note goes first and the
            clock keeps its line whole */
         @container view-q (max-width: 640px) {
@@ -531,12 +528,6 @@
         /* the folder reads as one line: the parent is context, the leaf is the name */
         .ws-loc { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--code); font-size: calc(var(--fs-note) - 1px); color: var(--faint); margin-top: 2px; }
         .ws-loc .ws-leaf { color: var(--fg-2); }
-        /* a workspace's leading mark is its own initials, not a repeated folder icon */
-        .ws-ini {
-          width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
-          background: var(--card-2); border: var(--rule); color: var(--muted); font-size: calc(var(--fs-note) - 3px); letter-spacing: .02em;
-        }
-
         /* Workspace avatar badge: modern squircle with friendly project/git icon */
         .ws-avatar {
           width: 32px; height: 32px; border-radius: var(--r-s);

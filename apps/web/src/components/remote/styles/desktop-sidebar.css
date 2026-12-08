@@ -3,7 +3,6 @@
 .remote-launch {
   /* Reading measure is the product's core typographic decision */
   --remote-measure: 760px;
-  --remote-wide: 900px;
   font-family: var(--font-sans);
 }
 .remote-console {
@@ -15,8 +14,6 @@
 .remote-console
   :where(
     button:not(
-      .remote-workspace-title-btn,
-      .remote-workspace-quick-add,
       .remote-workspace-more-btn,
       .remote-session-main,
       .remote-session-action-btn,
@@ -53,8 +50,6 @@
 .remote-console
   :where(
     button:not(
-      .remote-workspace-title-btn,
-      .remote-workspace-quick-add,
       .remote-workspace-more-btn,
       .remote-session-main,
       .remote-session-action-btn,
@@ -115,11 +110,11 @@
   flex: 1 1 auto !important;
   min-width: 0 !important;
   overflow: hidden !important;
-  gap: 8px !important;
+  gap: 6px !important;
   font-family: var(--font-serif) !important;
-  font-size: 19px !important;
-  font-weight: 700 !important;
-  letter-spacing: -0.025em !important;
+  font-size: 17px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
   color: var(--remote-ink) !important;
   line-height: 1 !important;
   margin: 0 !important;
@@ -127,20 +122,22 @@
 .remote-brand span {
   display: inline-flex !important;
   align-items: center !important;
+  flex-shrink: 0 !important;
   border-color: var(--remote-line) !important;
   color: var(--remote-muted) !important;
-  font-family: var(--font-mono) !important;
-  font-size: 11px !important;
+  font-family: var(--font-sans) !important;
+  font-size: 10.5px !important;
+  font-weight: 500 !important;
   line-height: 1 !important;
-  letter-spacing: 0.04em !important;
-  padding: 1px 6px !important;
+  letter-spacing: 0.02em !important;
+  padding: 2px 6px !important;
   border-radius: 999px !important;
 }
 .remote-header-actions {
   display: flex !important;
   align-items: center !important;
   flex-shrink: 0 !important;
-  gap: 4px !important;
+  gap: 2px !important;
 }
 .remote-header-icon-btn {
   display: inline-flex !important;
@@ -232,7 +229,8 @@
 .remote-selector-btn.active:not(:disabled) {
   background: var(--remote-surface, #ffffff) !important;
   border-color: var(--remote-terracotta, #d97757) !important;
-  box-shadow: 0 0 0 2px rgba(217, 119, 87, 0.15) !important;
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--remote-terracotta) 15%, transparent) !important;
 }
 .remote-selector-btn:disabled,
 .remote-selector-btn.disabled {
@@ -283,11 +281,12 @@
   height: 18px !important;
   padding: 0 5px !important;
   border-radius: 999px !important;
-  background: rgba(217, 119, 87, 0.12) !important;
-  color: var(--remote-terracotta, #d97757) !important;
+  background: var(--remote-terracotta-soft) !important;
+  color: var(--remote-terracotta) !important;
   font-size: 11px !important;
-  font-weight: 700 !important;
-  font-family: var(--font-mono) !important;
+  font-weight: 600 !important;
+  font-family: var(--font-sans) !important;
+  font-variant-numeric: tabular-nums !important;
   line-height: 1 !important;
 }
 .remote-selector-arrow {
@@ -331,8 +330,8 @@
   align-items: center !important;
   justify-content: space-between !important;
   padding: 6px 10px 7px !important;
-  font-size: 11px !important;
-  font-weight: 700 !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
   color: var(--remote-muted, #71717a) !important;
   text-transform: uppercase !important;
   letter-spacing: 0.04em !important;
@@ -386,9 +385,13 @@
   border-color: transparent !important;
 }
 .remote-popover-item.selected {
-  background: rgba(217, 119, 87, 0.08) !important;
-  border-color: rgba(217, 119, 87, 0.2) !important;
-  color: var(--remote-terracotta, #d97757) !important;
+  background: var(--remote-selected) !important;
+  border-color: color-mix(
+    in srgb,
+    var(--remote-terracotta) 24%,
+    transparent
+  ) !important;
+  color: var(--remote-terracotta) !important;
   font-weight: 600 !important;
 }
 .remote-popover-item-name {
@@ -402,16 +405,17 @@
   font-size: 11px !important;
   padding: 1.5px 7px !important;
   border-radius: 999px !important;
-  background: rgba(0, 0, 0, 0.05) !important;
+  background: var(--remote-surface-muted) !important;
   color: var(--remote-muted, #71717a) !important;
-  font-family: var(--font-mono) !important;
+  font-family: var(--font-sans) !important;
+  font-variant-numeric: tabular-nums !important;
   font-weight: 500 !important;
   line-height: 1.2 !important;
 }
 .remote-popover-item-badge.active-count {
-  background: rgba(217, 119, 87, 0.12) !important;
-  color: var(--remote-terracotta, #d97757) !important;
-  font-weight: 700 !important;
+  background: var(--remote-terracotta-soft) !important;
+  color: var(--remote-terracotta) !important;
+  font-weight: 600 !important;
 }
 .remote-popover-check {
   color: var(--remote-terracotta, #d97757) !important;
@@ -469,20 +473,6 @@
 }
 .remote-session-tree::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.24);
-}
-.remote-workspace-name {
-  color: var(--cds-text-primary, var(--remote-ink));
-  font-size: 13.5px;
-  font-weight: 620;
-}
-.remote-workspace-icon {
-  color: var(--remote-muted);
-  flex: 0 0 auto;
-}
-.remote-workspace-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .remote-sidebar .remote-session {
   border: 0;
@@ -561,8 +551,9 @@
 }
 .remote-eyebrow {
   color: var(--remote-amber);
-  font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
   letter-spacing: 0.04em;
 }
 .remote-welcome h2 {

@@ -11,7 +11,7 @@ import type {
 } from "@agent-pulse/contracts";
 
 import type { PushSubscription } from "./push.js";
-import type { AccountStore, AuditRecordInput } from "./account-types.js";
+import type { AccountStore } from "./account-types.js";
 
 export interface StoredPushSubscription extends PushSubscription {
   subscriber_user_id?: string;

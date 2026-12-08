@@ -156,6 +156,7 @@ impl AcpAppServer {
             pending_permissions: HashMap::new(),
             active_turns: HashMap::new(),
             active_tools: HashMap::new(),
+            turn_segments: HashMap::new(),
             eof_reached: false,
             deferred_read_error: None,
         };
@@ -194,10 +195,6 @@ impl AcpAppServer {
         )
     }
 
-    pub fn session_new(&mut self, cwd: impl AsRef<Path>) -> Result<String, CollectorError> {
-        self.session_new_with_options(cwd, None, None)
-    }
-
     pub fn session_new_with_options(
         &mut self,
         cwd: impl AsRef<Path>,
@@ -231,10 +228,6 @@ impl AcpAppServer {
                 message: "session/new response did not contain sessionId".into(),
             })?;
         Ok(session_id.to_string())
-    }
-
-    pub fn session_load(&mut self, session_id: &str) -> Result<Value, CollectorError> {
-        self.session_load_with_cwd(session_id, None)
     }
 
     pub fn session_load_with_cwd(
@@ -287,26 +280,6 @@ impl AcpAppServer {
                 "sessionId": session_id
             }),
         )
-    }
-
-    pub fn send_tracked_prompt(
-        &mut self,
-        session_id: &str,
-        text: &str,
-        turn_id: &str,
-    ) -> Result<u64, CollectorError> {
-        self.send_tracked_prompt_full(session_id, text, turn_id, None, None, None, &[])
-    }
-
-    pub fn send_tracked_prompt_with_options(
-        &mut self,
-        session_id: &str,
-        text: &str,
-        turn_id: &str,
-        model: Option<&str>,
-        permission_mode: Option<&str>,
-    ) -> Result<u64, CollectorError> {
-        self.send_tracked_prompt_full(session_id, text, turn_id, model, permission_mode, None, &[])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -363,6 +336,7 @@ impl AcpAppServer {
         );
         self.active_turns
             .insert(session_id.to_string(), turn_id.to_string());
+        self.turn_segments.remove(session_id);
         Ok(request_id)
     }
 
@@ -453,6 +427,20 @@ impl AcpAppServer {
             "id": id,
             "result": result
         }))
+    }
+
+    pub fn respond_by_key(&mut self, lookup_key: &str, result: Value) -> Result<(), CollectorError> {
+        let target_id = self
+            .pending_permissions
+            .remove(lookup_key)
+            .map(|req| req.raw_id)
+            .unwrap_or_else(|| {
+                lookup_key
+                    .parse::<i64>()
+                    .map(Value::from)
+                    .unwrap_or_else(|_| Value::String(lookup_key.to_owned()))
+            });
+        self.respond(target_id, result)
     }
 
     pub fn send_notification(&mut self, method: &str, params: Value) -> Result<(), CollectorError> {
@@ -551,12 +539,13 @@ impl AcpAppServer {
 
         let mut normalized = Vec::new();
         for msg in incoming {
-            normalized.extend(normalize_acp_message_with_tools(
+            normalized.extend(normalize_acp_message_full(
                 msg,
                 &mut self.pending_prompts,
                 &mut self.pending_permissions,
                 &mut self.active_turns,
                 &mut self.active_tools,
+                &mut self.turn_segments,
             ));
         }
 
@@ -653,6 +642,7 @@ fn read_acp_protocol(stdout: impl Read, sender: mpsc::Sender<ProtocolRead>) {
                         if sender.send(ProtocolRead::Message(message)).is_err() {
                             return;
                         }
+                        crate::remote_host::wake::notify();
                     }
                     Err(error) => {
                         let _ = sender.send(ProtocolRead::InvalidJson(error));

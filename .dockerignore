@@ -36,3 +36,6 @@ Deliverables
 deploy/docker.env
 local-identity.json
 pulse.bundle
+google-services.json
+fcm-service-account*.json
+*-firebase-adminsdk-*.json

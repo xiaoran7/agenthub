@@ -45,23 +45,9 @@ pub fn load_session_conversation_if_changed(
         return None;
     }
 
-    let cache_key = (
-        home.to_path_buf(),
-        agent_type.clone(),
-        session_id.to_string(),
-    );
-    let items = load_session_conversation_with_workspace(home, agent_type, session_id, workspace);
-    let fresh_fingerprints = conversation_cache()
-        .read()
-        .ok()
-        .and_then(|guard| {
-            guard
-                .get(&cache_key)
-                .map(|entry| entry.fingerprints.clone())
-        })
-        .unwrap_or_default();
-
-    Some((fresh_fingerprints, items))
+    Some(load_session_conversation_inner(
+        home, agent_type, session_id, workspace,
+    ))
 }
 
 /// Loads a bounded conversation preview for one session with optional workspace path
@@ -72,8 +58,17 @@ pub fn load_session_conversation_with_workspace(
     session_id: &str,
     workspace: Option<&Path>,
 ) -> Vec<Value> {
+    load_session_conversation_inner(home, agent_type, session_id, workspace).1
+}
+
+fn load_session_conversation_inner(
+    home: &Path,
+    agent_type: AgentType,
+    session_id: &str,
+    workspace: Option<&Path>,
+) -> (Vec<TranscriptFileFingerprint>, Vec<Value>) {
     if validate_session_id(session_id).is_err() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     // Remote sessions often arrive prefixed with provider namespaces (e.g. claude_<uuid>, antigravity_<id>, grok_<id>).
     // Strip provider-specific prefixes so on-disk transcript matching finds the raw file name / UUID.
@@ -83,7 +78,10 @@ pub fn load_session_conversation_with_workspace(
         .unwrap_or(session_id);
 
     if let AgentType::Plugin(ref plugin_id) = agent_type {
-        return crate::plugins::load_plugin_conversation(plugin_id, session_id, workspace);
+        return (
+            Vec::new(),
+            crate::plugins::load_plugin_conversation(plugin_id, session_id, workspace),
+        );
     }
 
     let cache_key = (
@@ -102,7 +100,7 @@ pub fn load_session_conversation_with_workspace(
             let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             let mtime = meta.and_then(|m| m.modified().ok());
             if len == *c_len && mtime == *c_mtime {
-                return entry.messages.as_ref().clone();
+                return (entry.fingerprints.clone(), entry.messages.as_ref().clone());
             }
             if entry.incremental.is_some() && len > *c_len && len <= MAX_CONVERSATION_BYTES {
                 can_try_incremental = Some((p.clone(), len, mtime));
@@ -113,7 +111,7 @@ pub fn load_session_conversation_with_workspace(
             let mtime = meta.and_then(|m| m.modified().ok());
             len == *c_len && mtime == *c_mtime
         }) {
-            return entry.messages.as_ref().clone();
+            return (entry.fingerprints.clone(), entry.messages.as_ref().clone());
         }
     }
     if let Some((inc_path, new_len, new_mtime)) = can_try_incremental
@@ -128,19 +126,21 @@ pub fn load_session_conversation_with_workspace(
             session_id,
         )
     {
-        entry.fingerprints = vec![(inc_path, new_len, new_mtime)];
+        let fresh_fps = vec![(inc_path, new_len, new_mtime)];
+        entry.fingerprints = fresh_fps.clone();
         let shared = std::sync::Arc::new(updated);
         entry.messages = std::sync::Arc::clone(&shared);
-        return std::sync::Arc::try_unwrap(shared).unwrap_or_else(|arc| arc.as_ref().clone());
+        let items = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|arc| arc.as_ref().clone());
+        return (fresh_fps, items);
     }
 
     let mut paths = Vec::new();
     match agent_type {
         AgentType::Codex => {
             let codex_root = home.join(".codex");
-            ensure_codex_path_index(&codex_root);
+            let fresh_index = ensure_codex_path_index(&codex_root);
             if let Ok(guard) = codex_path_index().read()
-                && let Some((_, ref cached_root, ref index)) = *guard
+                && let Some((_, _, ref cached_root, ref index)) = *guard
                 && cached_root == &codex_root
             {
                 if let Some(matched) = index.by_id.get(raw_session_id) {
@@ -158,7 +158,7 @@ pub fn load_session_conversation_with_workspace(
                     }
                 }
             }
-            if paths.is_empty() {
+            if paths.is_empty() && !fresh_index {
                 let sessions_dir = codex_root.join("sessions");
                 let archived_dir = codex_root.join("archived_sessions");
                 if sessions_dir.is_dir() {
@@ -166,6 +166,15 @@ pub fn load_session_conversation_with_workspace(
                 }
                 if archived_dir.is_dir() {
                     collect_provider_transcripts(&archived_dir, raw_session_id, 0, &mut paths);
+                }
+                if !paths.is_empty()
+                    && let Ok(mut guard) = codex_path_index().write()
+                    && let Some((_, _, ref cached_root, ref mut index)) = *guard
+                    && cached_root == &codex_root
+                {
+                    for p in &paths {
+                        index.insert_path(p.clone());
+                    }
                 }
             }
             if paths.is_empty() {
@@ -196,11 +205,13 @@ pub fn load_session_conversation_with_workspace(
             }
             if paths.is_empty() {
                 let projects_root = home.join(".claude").join("projects");
-                ensure_claude_path_index(&projects_root);
+                let fresh_index = ensure_claude_path_index(&projects_root);
                 let mut found = false;
                 if let Ok(guard) = claude_path_index().read() {
-                    if let Some((_, _, ref map)) = *guard {
-                        if let Some(p) = map.get(raw_session_id) {
+                    if let Some((_, _, ref cached_root, ref map)) = *guard {
+                        if cached_root == &projects_root
+                            && let Some(p) = map.get(raw_session_id)
+                        {
                             if p.is_file() {
                                 paths.push(p.clone());
                                 found = true;
@@ -208,12 +219,14 @@ pub fn load_session_conversation_with_workspace(
                         }
                     }
                 }
-                if !found {
+                if !found && !fresh_index {
                     collect_transcript_files(&projects_root, raw_session_id, 0, &mut paths);
                     if let Some(first) = paths.first() {
                         if let Ok(mut guard) = claude_path_index().write() {
-                            if let Some((_, _, ref mut map)) = *guard {
-                                map.insert(raw_session_id.to_string(), first.clone());
+                            if let Some((_, _, ref cached_root, ref mut map)) = *guard {
+                                if cached_root == &projects_root {
+                                    map.insert(raw_session_id.to_string(), first.clone());
+                                }
                             }
                         }
                     }
@@ -239,7 +252,7 @@ pub fn load_session_conversation_with_workspace(
         && let Some(entry) = guard.get(&cache_key)
         && entry.fingerprints == fingerprints
     {
-        return entry.messages.as_ref().clone();
+        return (fingerprints, entry.messages.as_ref().clone());
     }
     let mut omitted = paths.len() > 8;
     if paths.len() > 8 {
@@ -312,23 +325,23 @@ pub fn load_session_conversation_with_workspace(
             guard.insert(
                 cache_key,
                 CachedConversationEntry {
-                    fingerprints,
+                    fingerprints: fingerprints.clone(),
                     messages: std::sync::Arc::new(output.clone()),
                     incremental: None,
                 },
             );
         }
-        return output;
+        return (fingerprints, output);
     }
 
     let mut items = Vec::new();
     let mut item_sizes = Vec::new();
-    let mut tools = HashMap::<String, String>::new();
+    let mut claude_trackers = super::claude::ClaudeTranscriptTrackers::default();
     let mut codex_call_map = HashMap::<String, usize>::new();
     for value in &records {
         super::incremental::process_record_into_items(
             value,
-            &mut tools,
+            &mut claude_trackers,
             &mut codex_call_map,
             &mut items,
             &mut item_sizes,
@@ -354,7 +367,7 @@ pub fn load_session_conversation_with_workspace(
                 omitted,
                 items,
                 item_sizes,
-                tools,
+                claude_trackers,
                 codex_call_map,
                 seen_uuids,
             }
@@ -366,13 +379,13 @@ pub fn load_session_conversation_with_workspace(
         guard.insert(
             cache_key,
             CachedConversationEntry {
-                fingerprints,
+                fingerprints: fingerprints.clone(),
                 messages: std::sync::Arc::new(output.clone()),
                 incremental,
             },
         );
     }
-    output
+    (fingerprints, output)
 }
 
 /// Reads the bounded head/tail windows of one transcript and returns the parsed
@@ -560,7 +573,7 @@ pub(crate) fn budget_conversation(items: Vec<Value>, omitted: bool) -> Vec<Value
         if selected.contains(&i) {
             continue;
         }
-        let size = super::incremental::json_serialized_len(&items[i]) + 1;
+        let size = super::incremental::json_serialized_len_without_images(&items[i]) + 1;
         if selected.len() < MAX_CONVERSATION_MESSAGES - 1 && bytes + size <= budget {
             selected.insert(i);
             bytes += size;
@@ -568,6 +581,7 @@ pub(crate) fn budget_conversation(items: Vec<Value>, omitted: bool) -> Vec<Value
     }
     let truncated = selected.len() < items.len() || omitted;
     let mut output: Vec<Value> = selected.into_iter().map(|i| items[i].clone()).collect();
+    super::incremental::trim_conversation_images_to_budget(&mut output, 900 * 1024);
     if truncated {
         output.insert(output.len().min(1), conversation_item("system", "status", "历史记录折叠", "当前为有界会话预览，部分记录未载入或已省略；展示已读取的开场与最新对话，原始历史未修改。", "completed"));
     }

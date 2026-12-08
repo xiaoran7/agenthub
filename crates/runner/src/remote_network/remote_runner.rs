@@ -15,15 +15,15 @@ const PROVIDER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The `ready` frame is the only channel that carries discovered sessions, so
 /// a discovery failure — or a session created after the last one — stayed
 /// invisible in the web console for the life of the process.
-const DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+const DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
 
 /// The shortest gap between two discovery republishes that a scan change can
 /// ask for. The snapshot is the whole session list, so a store that grows on
 /// every tick must not turn the stream into a broadcast.
-const DISCOVERY_CHANGE_FLOOR: Duration = Duration::from_secs(5);
+const DISCOVERY_CHANGE_FLOOR: Duration = Duration::from_secs(15);
 
 /// Refresh device labels and engine capabilities independently of catalog scans.
-const READY_METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const READY_METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub fn run(
     binary: PathBuf,
@@ -65,13 +65,18 @@ const MAX_PENDING_CONTROL_FRAMES: usize = 128;
 fn enqueue_control_frame(
     control_tx: &SyncSender<NetworkSend>,
     pending_control: &mut std::collections::VecDeque<NetworkSend>,
+    net_waker: &NetWaker,
     frame: NetworkSend,
 ) {
     if pending_control.is_empty() {
         match control_tx.try_send(frame) {
-            Ok(()) => return,
+            Ok(()) => {
+                net_waker.wake();
+                return;
+            }
             Err(mpsc::TrySendError::Full(unsent)) => {
                 pending_control.push_back(unsent);
+                net_waker.wake();
                 return;
             }
             Err(mpsc::TrySendError::Disconnected(_)) => return,
@@ -86,6 +91,7 @@ fn enqueue_control_frame(
 fn flush_pending_control(
     control_tx: &SyncSender<NetworkSend>,
     pending_control: &mut std::collections::VecDeque<NetworkSend>,
+    net_waker: &NetWaker,
 ) -> bool {
     let mut sent = false;
     while let Some(frame) = pending_control.pop_front() {
@@ -100,6 +106,9 @@ fn flush_pending_control(
                 break;
             }
         }
+    }
+    if sent {
+        net_waker.wake();
     }
     sent
 }
@@ -186,8 +195,8 @@ pub fn run_with_local_control_and_endpoints(
     );
     let mut durable = DurableHost::new(host, journal)?;
     let mut catalog = CatalogWorker::new(Some(binary.clone()), durable.host.workspaces().to_vec());
-    let mut cached_models: Option<Value> = None;
-    let mut cached_discovery: Option<Value> = None;
+    let mut cached_models: Option<CompressedJsonCache> = None;
+    let mut cached_discovery: Option<CompressedJsonCache> = None;
     // The last discovery actually published to the Gateway. Starting at `None`
     // guarantees the first background `CatalogWorker` result immediately
     // publishes the full models + discovery + workspace_labels snapshot.
@@ -200,19 +209,15 @@ pub fn run_with_local_control_and_endpoints(
     // even when the session list is unchanged.
     let mut published_device_name = device_name.resolve();
     let mut last_discovery_refresh = Instant::now();
-    // The scan version this loop last republished for. The scan pass bumps it
-    // when a store changed, which is what turns the 60 s floor below into
-    // "as soon as there is something new".
-    let mut published_scan_version = crate::live::version();
+    // The local-store scan generation + Codex fs watermark this loop last
+    // republished for. Only an actual session-list change triggers early
+    // catalog discovery instead of every raw filesystem write tick.
+    let mut published_scan_gen = crate::remote_host::local_store_structural_generation();
+    let mut published_codex_fs = crate::live_watcher::fs_change_seq_codex();
     let mut last_metadata_refresh = Instant::now();
+    let mut last_journal_shrink = Instant::now();
     if url.is_some() {
-        let ready_payload = remote_ready_payload(
-            &durable,
-            Some(&binary),
-            cached_models.as_ref(),
-            cached_discovery.as_ref(),
-            device_name,
-        );
+        let ready_payload = remote_ready_payload(&durable, Some(&binary), None, None, device_name);
         published_agents = ready_payload
             .get("available_agents")
             .map(crate::collectors::json_sha256);
@@ -221,8 +226,15 @@ pub fn run_with_local_control_and_endpoints(
     control.ready.store(true, Ordering::Release);
     let command_seq = Arc::new(AtomicI64::new(durable.journal.received_command_seq()?));
     let (events_tx, events) = mpsc::sync_channel(1024);
+    let _wake_guard = crate::remote_host::wake::register({
+        let tx = events_tx.clone();
+        move || {
+            let _ = tx.try_send(NetworkEvent::ProviderWake);
+        }
+    });
     let (mut control_tx, control_rx) = mpsc::sync_channel(64);
     let (mut send_tx, send_rx) = mpsc::sync_channel(64);
+    let (mut net_waker, net_wake_rx) = net_wake_pair();
     let mut pending_control = std::collections::VecDeque::<NetworkSend>::new();
     let host_generation = durable.host.generation().to_owned();
     let remote_generation = Arc::new(AtomicU64::new(u64::from(url.is_some())));
@@ -235,24 +247,28 @@ pub fn run_with_local_control_and_endpoints(
         let worker_remote_generation = remote_generation.clone();
         let worker_preferred = preferred_servers.clone();
         let worker_fallbacks = fallback_servers.clone();
-        thread::spawn(move || {
-            network_loop(
-                NetworkLoopContext {
-                    url: target_url,
-                    preferred_urls: worker_preferred,
-                    fallback_urls: worker_fallbacks,
-                    identity,
-                    host_generation,
-                    command_seq: worker_seq,
-                    control: worker_stop,
-                    remote_generation: worker_remote_generation,
-                    expected_generation: 1,
-                },
-                events_tx_clone,
-                control_rx,
-                send_rx,
-            )
-        });
+        let _ = thread::Builder::new()
+            .name("agenthub-net-ws".into())
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                network_loop(
+                    NetworkLoopContext {
+                        url: target_url,
+                        preferred_urls: worker_preferred,
+                        fallback_urls: worker_fallbacks,
+                        identity,
+                        host_generation,
+                        command_seq: worker_seq,
+                        control: worker_stop,
+                        remote_generation: worker_remote_generation,
+                        expected_generation: 1,
+                    },
+                    events_tx_clone,
+                    control_rx,
+                    send_rx,
+                    net_wake_rx,
+                )
+            });
     }
     let mut active = None;
     let mut offered = 0;
@@ -319,11 +335,17 @@ pub fn run_with_local_control_and_endpoints(
                                 .is_ok_and(|receipt| receipt.status == "accepted")
                             && current_server.is_some()
                         {
+                            let models_val = cached_models
+                                .as_ref()
+                                .and_then(CompressedJsonCache::inflate);
+                            let discovery_val = cached_discovery
+                                .as_ref()
+                                .and_then(CompressedJsonCache::inflate);
                             let ready = remote_ready_payload(
                                 &durable,
                                 Some(&binary),
-                                cached_models.as_ref(),
-                                cached_discovery.as_ref(),
+                                models_val.as_ref(),
+                                discovery_val.as_ref(),
                                 device_name,
                             );
                             if let Err(err) = durable.journal.enqueue_remote(&ready) {
@@ -371,11 +393,17 @@ pub fn run_with_local_control_and_endpoints(
                             eprintln!("[Runner] Failed to persist authorized workspace: {err}");
                         }
                         if result.is_ok() && current_server.is_some() {
+                            let models_val = cached_models
+                                .as_ref()
+                                .and_then(CompressedJsonCache::inflate);
+                            let discovery_val = cached_discovery
+                                .as_ref()
+                                .and_then(CompressedJsonCache::inflate);
                             let ready = remote_ready_payload(
                                 &durable,
                                 Some(&binary),
-                                cached_models.as_ref(),
-                                cached_discovery.as_ref(),
+                                models_val.as_ref(),
+                                discovery_val.as_ref(),
                                 device_name,
                             );
                             if let Err(error) = durable.journal.enqueue_remote(&ready) {
@@ -411,6 +439,7 @@ pub fn run_with_local_control_and_endpoints(
                             active = None;
                             offered = 0;
                             let Some(validated) = validated else {
+                                net_waker.wake();
                                 current_server = None;
                                 if let Err(err) = durable.journal.unbind_server() {
                                     eprintln!("[Runner] Failed to unbind journal server: {err}");
@@ -423,20 +452,23 @@ pub fn run_with_local_control_and_endpoints(
                             )?;
                             command_seq.store(0, Ordering::Release);
                             refresh_requested = true;
+                            let models_val = cached_models
+                                .as_ref()
+                                .and_then(CompressedJsonCache::inflate);
+                            let discovery_val = cached_discovery
+                                .as_ref()
+                                .and_then(CompressedJsonCache::inflate);
                             let ready_payload = remote_ready_payload(
                                 &durable,
                                 Some(&binary),
-                                cached_models.as_ref(),
-                                cached_discovery.as_ref(),
+                                models_val.as_ref(),
+                                discovery_val.as_ref(),
                                 device_name,
                             );
                             durable.journal.enqueue_remote(&ready_payload)?;
-                            current_server = Some(validated.clone());
                             let (new_control_tx, new_control_rx) = mpsc::sync_channel(64);
                             let (new_send_tx, new_send_rx) = mpsc::sync_channel(64);
-                            control_tx = new_control_tx;
-                            send_tx = new_send_tx;
-                            pending_control.clear();
+                            let (new_waker, new_wake_rx) = net_wake_pair();
                             let events_tx_clone = events_tx.clone();
                             let worker_stop = control.clone();
                             let worker_seq = command_seq.clone();
@@ -444,24 +476,35 @@ pub fn run_with_local_control_and_endpoints(
                             let host_generation = durable.host.generation().to_owned();
                             let worker_preferred = preferred_servers.clone();
                             let worker_fallbacks = fallback_servers.clone();
-                            thread::spawn(move || {
-                                network_loop(
-                                    NetworkLoopContext {
-                                        url: validated,
-                                        preferred_urls: worker_preferred,
-                                        fallback_urls: worker_fallbacks,
-                                        identity: remote_identity,
-                                        host_generation,
-                                        command_seq: worker_seq,
-                                        control: worker_stop,
-                                        remote_generation: worker_remote_generation,
-                                        expected_generation: next_generation,
-                                    },
-                                    events_tx_clone,
-                                    new_control_rx,
-                                    new_send_rx,
-                                )
-                            });
+                            let spawn_url = validated.clone();
+                            thread::Builder::new()
+                                .name("agenthub-net-ws".into())
+                                .stack_size(1024 * 1024)
+                                .spawn(move || {
+                                    network_loop(
+                                        NetworkLoopContext {
+                                            url: spawn_url,
+                                            preferred_urls: worker_preferred,
+                                            fallback_urls: worker_fallbacks,
+                                            identity: remote_identity,
+                                            host_generation,
+                                            command_seq: worker_seq,
+                                            control: worker_stop,
+                                            remote_generation: worker_remote_generation,
+                                            expected_generation: next_generation,
+                                        },
+                                        events_tx_clone,
+                                        new_control_rx,
+                                        new_send_rx,
+                                        new_wake_rx,
+                                    )
+                                })?;
+                            current_server = Some(validated);
+                            net_waker.wake();
+                            control_tx = new_control_tx;
+                            send_tx = new_send_tx;
+                            net_waker = new_waker;
+                            pending_control.clear();
                             Ok(true)
                         })();
                         let _ = respond_to.send(res.map_err(|e| e.to_string()));
@@ -487,7 +530,7 @@ pub fn run_with_local_control_and_endpoints(
         let had_net = !net_batch.is_empty();
         for event in net_batch {
             let mut queue_control = |frame: NetworkSend| {
-                enqueue_control_frame(&control_tx, &mut pending_control, frame);
+                enqueue_control_frame(&control_tx, &mut pending_control, &net_waker, frame);
             };
             handle_network_event_inner(
                 event,
@@ -507,12 +550,14 @@ pub fn run_with_local_control_and_endpoints(
                 Some(&insights_pool),
             )?;
         }
-        let mut sent_plugin_any = flush_pending_control(&control_tx, &mut pending_control);
+        let mut sent_plugin_any =
+            flush_pending_control(&control_tx, &mut pending_control, &net_waker);
         while let Ok(res) = plugin_rx.try_recv() {
             if active == Some(res.epoch) {
                 enqueue_control_frame(
                     &control_tx,
                     &mut pending_control,
+                    &net_waker,
                     NetworkSend::Control(res.epoch, res.frame),
                 );
                 sent_plugin_any = true;
@@ -523,6 +568,7 @@ pub fn run_with_local_control_and_endpoints(
                 enqueue_control_frame(
                     &control_tx,
                     &mut pending_control,
+                    &net_waker,
                     NetworkSend::InsightsResponse(res.epoch, res.frame),
                 );
                 sent_plugin_any = true;
@@ -536,11 +582,17 @@ pub fn run_with_local_control_and_endpoints(
                 let (payload, authorized) =
                     finalize_select_workspace(&mut durable, &res.request_id, canonical);
                 if authorized && current_server.is_some() {
+                    let models_val = cached_models
+                        .as_ref()
+                        .and_then(CompressedJsonCache::inflate);
+                    let discovery_val = cached_discovery
+                        .as_ref()
+                        .and_then(CompressedJsonCache::inflate);
                     let ready = remote_ready_payload(
                         &durable,
                         Some(&binary),
-                        cached_models.as_ref(),
-                        cached_discovery.as_ref(),
+                        models_val.as_ref(),
+                        discovery_val.as_ref(),
                         device_name,
                     );
                     if let Err(err) = durable.journal.enqueue_remote(&ready) {
@@ -555,6 +607,7 @@ pub fn run_with_local_control_and_endpoints(
                 enqueue_control_frame(
                     &control_tx,
                     &mut pending_control,
+                    &net_waker,
                     NetworkSend::FsResponse(res.epoch, payload),
                 );
                 sent_plugin_any = true;
@@ -562,6 +615,7 @@ pub fn run_with_local_control_and_endpoints(
                 enqueue_control_frame(
                     &control_tx,
                     &mut pending_control,
+                    &net_waker,
                     NetworkSend::FsResponse(res.epoch, frame),
                 );
                 sent_plugin_any = true;
@@ -572,11 +626,17 @@ pub fn run_with_local_control_and_endpoints(
             published_plugin_gen = current_plugin_gen;
             refresh_requested = true;
             if current_server.is_some() {
+                let models_val = cached_models
+                    .as_ref()
+                    .and_then(CompressedJsonCache::inflate);
+                let discovery_val = cached_discovery
+                    .as_ref()
+                    .and_then(CompressedJsonCache::inflate);
                 let ready_payload = remote_ready_payload(
                     &durable,
                     Some(&binary),
-                    cached_models.as_ref(),
-                    cached_discovery.as_ref(),
+                    models_val.as_ref(),
+                    discovery_val.as_ref(),
                     device_name,
                 );
                 published_agents = ready_payload
@@ -590,6 +650,7 @@ pub fn run_with_local_control_and_endpoints(
                 enqueue_control_frame(
                     &control_tx,
                     &mut pending_control,
+                    &net_waker,
                     NetworkSend::Control(epoch, frame),
                 );
                 sent_plugin_any = true;
@@ -606,7 +667,10 @@ pub fn run_with_local_control_and_endpoints(
         // on every pass (a live transcript) is still bounded by the shorter
         // discovery floor below, so a busy session cannot push a full
         // snapshot to the Gateway once per tick.
-        let scan_advanced = crate::live::version() != published_scan_version;
+        let cur_scan_gen = crate::remote_host::local_store_structural_generation();
+        let cur_codex_fs = crate::live_watcher::fs_change_seq_codex();
+        let scan_advanced =
+            cur_scan_gen != published_scan_gen || cur_codex_fs != published_codex_fs;
         let due = if scan_advanced {
             last_discovery_refresh.elapsed() >= DISCOVERY_CHANGE_FLOOR
         } else {
@@ -615,7 +679,8 @@ pub fn run_with_local_control_and_endpoints(
         if current_server.is_some() && (due || refresh_requested) && catalog.request() {
             refresh_requested = false;
             last_discovery_refresh = Instant::now();
-            published_scan_version = crate::live::version();
+            published_scan_gen = cur_scan_gen;
+            published_codex_fs = cur_codex_fs;
         }
         let catalog_updated = if let Some(snapshot) = catalog.take_result() {
             if let Ok(discovery) = &snapshot.discovery {
@@ -623,10 +688,11 @@ pub fn run_with_local_control_and_endpoints(
             }
             catalog.reply(&snapshot);
             if let Ok(models) = snapshot.models {
-                cached_models = Some(models);
+                cached_models = Some(CompressedJsonCache::from_value(&models, false));
             }
             if let Ok(discovery) = snapshot.discovery {
-                cached_discovery = sanitize_remote_discovery(Some(discovery.raw));
+                cached_discovery = sanitize_remote_discovery(Some(discovery.raw))
+                    .map(|val| CompressedJsonCache::from_value(&val, true));
             }
             true
         } else {
@@ -638,10 +704,12 @@ pub fn run_with_local_control_and_endpoints(
             let current_name = device_name.resolve();
             let (plugins_view, _) = crate::plugins::list_local_plugins_view_cached();
             let next_agents = Value::Array(probe_available_agents(Some(&binary), &plugins_view));
-            let decision = evaluate_ready_publish(
-                cached_models.as_ref(),
-                cached_discovery.as_ref(),
-                Some(&next_agents),
+            let next_agents_hash = Some(crate::collectors::json_sha256(&next_agents));
+            let decision = evaluate_ready_publish_hashes(
+                cached_models.as_ref().map(|c| c.content_hash),
+                cached_discovery.as_ref().map(|c| c.content_hash),
+                cached_discovery.as_ref().and_then(|c| c.structural_hash),
+                next_agents_hash,
                 &published_models,
                 &published_discovery,
                 &published_structural,
@@ -650,11 +718,17 @@ pub fn run_with_local_control_and_endpoints(
             );
             if decision.publish || current_name != published_device_name {
                 published_device_name = current_name;
+                let models_val = cached_models
+                    .as_ref()
+                    .and_then(CompressedJsonCache::inflate);
+                let discovery_val = cached_discovery
+                    .as_ref()
+                    .and_then(CompressedJsonCache::inflate);
                 let ready_payload = remote_ready_payload(
                     &durable,
                     Some(&binary),
-                    cached_models.as_ref(),
-                    cached_discovery.as_ref(),
+                    models_val.as_ref(),
+                    discovery_val.as_ref(),
                     device_name,
                 );
                 published_models = decision.next_models_hash;
@@ -666,8 +740,19 @@ pub fn run_with_local_control_and_endpoints(
                 last_ready_publish = Instant::now();
                 durable.journal.enqueue_remote(&ready_payload)?;
             }
+            if catalog_updated {
+                let _ = crate::remote_host::local_store_scanner::release_idle_decoded_cache(
+                    Duration::ZERO,
+                );
+                durable.journal.shrink_memory();
+                crate::memory_trim::trim_os_allocator();
+            }
         }
-        sent_plugin_any |= flush_pending_control(&control_tx, &mut pending_control);
+        if idle_ticks >= 8 && last_journal_shrink.elapsed() >= Duration::from_secs(30) {
+            last_journal_shrink = Instant::now();
+            durable.journal.shrink_memory();
+        }
+        sent_plugin_any |= flush_pending_control(&control_tx, &mut pending_control, &net_waker);
         let mut sent_any = false;
         if let Some(epoch) = active {
             let pending = durable.journal.pending(offered, OUTBOUND_DRAIN_LIMIT)?;
@@ -681,6 +766,9 @@ pub fn run_with_local_control_and_endpoints(
                 offered = seq;
                 sent_any = true;
             }
+            if sent_any {
+                net_waker.wake();
+            }
         }
         let pause = if !polled_events.is_empty() || had_net || sent_any || sent_plugin_any {
             idle_ticks = 0;
@@ -689,8 +777,10 @@ pub fn run_with_local_control_and_endpoints(
             idle_ticks = idle_ticks.saturating_add(1);
             if idle_ticks < 8 {
                 Duration::from_millis(12)
-            } else {
+            } else if idle_ticks < 32 {
                 Duration::from_millis(25)
+            } else {
+                Duration::from_millis(50)
             }
         };
         if let Ok(first) = events.recv_timeout(pause) {

@@ -5,20 +5,17 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +47,8 @@ import com.agentplatform.mobile.data.GatewayStreamSignal
 import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.Snapshot
 import com.agentplatform.mobile.data.describeGatewayError
+import com.agentplatform.mobile.data.liveBindingOrNull
+import com.agentplatform.mobile.data.shouldWakeSnapshotRefresh
 import com.agentplatform.mobile.data.newHubSessionId
 import com.agentplatform.mobile.data.optNullableString
 import com.agentplatform.mobile.data.optStringOrEmpty
@@ -82,7 +81,6 @@ fun AgentPlatformApp(
     val ui = controller.state
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    val sessionScreenState = key(ui.signedIn, ui.account?.userId) { rememberSaveableStateHolder() }
 
     var navigationEpoch by rememberSaveable { mutableLongStateOf(0L) }
     var destination by rememberSaveable { mutableStateOf(DEST_SESSIONS) }
@@ -111,6 +109,8 @@ fun AgentPlatformApp(
 
     LaunchedEffect(ui.signedIn, ui.config == null, ui.loggedOut) {
         if (!ui.signedIn && (ui.config == null || ui.loggedOut)) {
+            destination = DEST_SESSIONS
+            hostsFromSettings = false
             openSessionKey = null
             launchHostId = null
             inspectHostId = null
@@ -144,6 +144,7 @@ fun AgentPlatformApp(
     }
 
     val appCtx = LocalContext.current.applicationContext
+    SyncNotificationsAndPermissionEffect(signedIn = ui.signedIn, settings = ui.notificationSettings)
     val appVisible by AppVisibility.visible.collectAsState()
     LaunchedEffect(appVisible, ui.signedIn, ui.notificationSettings, ui.config == null) {
         if (appVisible && ui.signedIn) {
@@ -153,27 +154,31 @@ fun AgentPlatformApp(
         }
     }
 
-    LaunchedEffect(controller, lifecycle, ui.signedIn, ui.config) {
+    // Keep the shared SSE connection subscribed across background transitions so
+    // switching apps never drops the socket or loses live binding/event updates.
+    LaunchedEffect(controller, ui.signedIn, ui.config) {
         val cfg = ui.config?.takeIf { ui.signedIn && it.gatewayError() == null } ?: return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            GatewayStreamHub.subscribe(cfg).collect { signal ->
-                when (signal) {
-                    is GatewayStreamSignal.Frame -> {
-                        signal.frame.remoteEvent?.let { notificationMonitor?.onRemoteEvent(it, cfg) }
-                        val ev = signal.frame.event
-                        if (ev == "presence" || signal.frame.remoteEvent?.payloadType == "ready") {
-                            refreshWake.trySend(Unit)
-                        } else if (ev == "plugins") {
-                            scope.launch { controller.loadPlugins(force = true) }
-                        }
+        GatewayStreamHub.subscribe(cfg).collect { signal ->
+            when (signal) {
+                is GatewayStreamSignal.Frame -> {
+                    val rev = signal.frame.remoteEvent
+                    rev?.let { notificationMonitor?.onRemoteEvent(it, cfg) }
+                    val liveRunnerId = signal.frame.runnerId ?: rev?.runnerId
+                    if (rev != null && !liveRunnerId.isNullOrBlank()) {
+                        controller.applyLiveRemoteEvent(liveRunnerId, rev, rev.liveBindingOrNull())
                     }
-                    GatewayStreamSignal.Resync -> refreshWake.trySend(Unit)
-                    is GatewayStreamSignal.AuthFailure ->
-                        if (signal.status == 401) {
-                            controller.handleSuspectedAuthExpired(describeGatewayError(signal.error))
-                        }
-                    else -> Unit
+                    if (shouldWakeSnapshotRefresh(signal.frame)) {
+                        refreshWake.trySend(Unit)
+                    } else if (signal.frame.event == "plugins") {
+                        scope.launch { controller.loadPlugins(force = true) }
+                    }
                 }
+                GatewayStreamSignal.Resync -> refreshWake.trySend(Unit)
+                is GatewayStreamSignal.AuthFailure ->
+                    if (signal.status == 401) {
+                        controller.handleSuspectedAuthExpired(describeGatewayError(signal.error))
+                    }
+                else -> Unit
             }
         }
     }
@@ -368,8 +373,15 @@ fun AgentPlatformApp(
             )
         navigationEpoch += 1L
         val launchEpoch = navigationEpoch
-        resumingCandidateKey = entry.key
+        val openNow = connectMode == ConnectMode.PREVIEW
         controller.clearError()
+        if (openNow) {
+            resumeDraft = null
+            pendingMeta = meta
+            openSessionKey = meta.key
+        } else {
+            resumingCandidateKey = entry.key
+        }
         dispatchQuickResumeWithFallback(
             controller = controller,
             scope = scope,
@@ -381,13 +393,18 @@ fun AgentPlatformApp(
             meta = meta,
             launchEpoch = launchEpoch,
             currentEpoch = { navigationEpoch },
+            openedImmediately = openNow,
             onClearResuming = { resumingCandidateKey = null },
             onApplyOpen = { resolvedMeta ->
                 resumeDraft = null
                 pendingMeta = resolvedMeta
                 openSessionKey = resolvedMeta.key
             },
-            onFallbackDraft = { fallback -> resumeDraft = fallback },
+            onFallbackDraft = { fallback ->
+                openSessionKey = null
+                pendingMeta = null
+                resumeDraft = fallback
+            },
         )
     }
 
@@ -407,51 +424,69 @@ fun AgentPlatformApp(
                 ) { res ->
                     resolvingApprovalId = null
                     res
-                        .onSuccess { scope.launch { controller.refresh() } }
-                        .onFailure { if (it !is CancellationException) controller.reportError(describeGatewayError(it)) }
+                        .onSuccess {
+                            controller.markApprovalResolvedOptimistically(entry.runnerId, approval.approvalId)
+                            scope.launch {
+                                controller.refresh()
+                                kotlinx.coroutines.delay(900L)
+                                controller.refresh()
+                            }
+                        }
+                        .onFailure { err ->
+                            if ((err as? com.agentplatform.mobile.data.GatewayException)?.code == "approval_not_pending") {
+                                controller.markApprovalResolvedOptimistically(entry.runnerId, approval.approvalId)
+                            }
+                            if (err !is CancellationException) controller.reportError(describeGatewayError(err))
+                        }
                 }
             }
         }
 
-    val targetState =
-        when {
-            !ui.signedIn -> "gate"
-            openSessionKey != null -> "session"
-            launchHostId != null || resumeDraft != null -> "launch"
-            inspectHostId != null -> "host_detail"
-            else -> destination
-        }
+    if (!ui.signedIn) {
+        Box(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                .ambientHalo(strength = if (ui.appearancePrefs.acrylicGlass) 1.75f else 1f),
+        ) { AuthGate(controller) }
+    } else {
+        key(ui.account?.userId) {
+        val sessionScreenState = rememberSaveableStateHolder()
+        val targetState =
+            when {
+                openSessionKey != null -> "session"
+                launchHostId != null || resumeDraft != null -> "launch"
+                inspectHostId != null -> "host_detail"
+                else -> destination
+            }
 
-    BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-    ) {
-        val useSideRail = maxWidth >= 720.dp
-        val drawerState = rememberDrawerState(DrawerValue.Closed)
-        val openNavigation: (() -> Unit)? =
-            if (useSideRail) null else ({ scope.launch { drawerState.open() } })
-
-        BackHandler(
-            enabled = ui.signedIn && !useSideRail && drawerState.isOpen,
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         ) {
-            scope.launch { drawerState.close() }
-        }
+        val useSideRail = maxWidth >= 720.dp
+        val showBottomBar = ui.signedIn && !useSideRail && targetState in TOP_LEVEL_DESTINATIONS
 
         BackHandler(
             enabled =
-                ui.signedIn && !useSideRail && !drawerState.isOpen &&
+                ui.signedIn && !useSideRail &&
                     (targetState == DEST_ACTIVE || targetState == DEST_HOSTS || targetState == DEST_USAGE || targetState == DEST_SETTINGS),
             onBack = backFromDestination,
         )
 
-        val screenContent: @Composable () -> Unit = {
-            Row(Modifier.fillMaxSize()) {
-                if (useSideRail && ui.signedIn) {
-                    SideNavigationRail(
-                        destinations = destinations,
-                        current = destination,
-                        onSelect = selectDestination,
-                    )
-                }
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(
+                        if (showBottomBar) {
+                            Modifier.consumeWindowInsets(
+                                WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                if (useSideRail) SideNavigationRail(destinations = destinations, current = destination, onSelect = selectDestination)
 
                 Box(
                     Modifier.weight(1f).fillMaxHeight(),
@@ -482,7 +517,6 @@ fun AgentPlatformApp(
                                     ),
                         ) {
                             when (target) {
-                            "gate" -> AuthGate(controller)
                             "session" -> {
                                 val client = controller.gateway
                                 val activeRow = pendingSelected
@@ -506,6 +540,16 @@ fun AgentPlatformApp(
                                                 navigationEpoch += 1L
                                                 pendingMeta = null
                                                 openSessionKey = nextKey
+                                            },
+                                            onOpenCandidate = quickResumeCandidate,
+                                            onResolveInlineApproval = resolveInlineApproval,
+                                            resolvingApprovalId = resolvingApprovalId,
+                                            onLaunchNew = { targetRunnerId ->
+                                                navigationEpoch += 1L
+                                                openSessionKey = null
+                                                pendingMeta = null
+                                                launchHostId = targetRunnerId
+                                                controller.clearError()
                                             },
                                             pendingReadOnly =
                                                 pendingMeta?.takeIf { it.key == activeRow.key }?.readOnly == true,
@@ -556,6 +600,7 @@ fun AgentPlatformApp(
                                         onLaunch = { targetRunnerId, command, hubId, firstPrompt, seed ->
                                             val targetHost = ui.snapshot.host(targetRunnerId) ?: host
                                             val launchedKey = "${targetHost.runnerId}/$hubId"
+                                            val draftKeyToClear = launchDraftKey(targetHost.runnerId, resumeDraft?.providerSessionId)
                                             navigationEpoch += 1L
                                             val launchEpoch = navigationEpoch
                                             launching = true
@@ -569,25 +614,23 @@ fun AgentPlatformApp(
                                             ) { result ->
                                                 launching = false
                                                 result
-                                                    .onSuccess {
+                                                    .onSuccess { receipt ->
+                                                        controller.draftStore?.clear(draftKeyToClear)
                                                         if (!shouldApplyAsyncNavigation(launchEpoch, navigationEpoch)) {
                                                             scope.launch { controller.refresh() }
                                                             return@onSuccess
                                                         }
-                                                        launchHostId = null
-                                                        resumeDraft = null
-                                                        seedTurn = seed.copy(targetSessionKey = launchedKey)
-                                                        val launchMode = command.optStringOrEmpty("mode")
-                                                        pendingMeta =
-                                                            PendingSessionMeta(
-                                                                runnerId = targetHost.runnerId,
-                                                                hubSessionId = hubId,
-                                                                providerSessionId = command.optStringOrEmpty("provider_session_id"),
-                                                                workspacePath = command.optStringOrEmpty("workspace_path"),
-                                                                providerWire = command.optNullableString("agent_type"),
-                                                                readOnly = launchMode == "preview",
-                                                                controlConnected = launchMode != "preview",
+                                                        launchHostId = null; resumeDraft = null
+                                                        seedTurn =
+                                                            buildLaunchTurnSeed(
+                                                                seed = seed,
+                                                                launchedKey = launchedKey,
+                                                                command = command,
+                                                                firstPrompt = firstPrompt,
+                                                                supportsConnectInitialPrompt = targetHost.connectInitialPrompt,
+                                                                clientCmdId = receipt.clientCmdId,
                                                             )
+                                                        pendingMeta = buildLaunchPendingMeta(targetHost.runnerId, hubId, command)
                                                         openSessionKey = launchedKey
                                                         scope.launch { controller.refresh() }
                                                     }
@@ -637,7 +680,7 @@ fun AgentPlatformApp(
                                                 onResolveApproval = resolveInlineApproval,
                                                 onLaunchNew = { runnerId -> launchHostId = runnerId; controller.clearError() },
                                                 onOpenHost = { selectDestination(DEST_HOSTS) },
-                                                onOpenNavigation = openNavigation,
+                                                onOpenNavigation = null,
                                                 onOpenActive = { selectDestination(DEST_ACTIVE) },
                                             onRefresh = refreshNow,
                                             plugins = ui.plugins.orEmpty(),
@@ -645,24 +688,26 @@ fun AgentPlatformApp(
                                     }
                                 }
                             DEST_ACTIVE ->
-                                ActiveSessionsDestination(
-                                    snapshot = ui.snapshot,
-                                    attention = attention,
-                                    plugins = ui.plugins.orEmpty(),
-                                    refreshing = refreshing,
-                                    resumingKey = resumingCandidateKey,
-                                    resolvingApprovalId = resolvingApprovalId,
-                                    error = ui.error,
-                                    onOpenEntry = { entry ->
-                                        if (entry is TreeEntry.Active) {
-                                            navigationEpoch += 1L; controller.clearError(); openSessionKey = entryKeyOf(entry)
-                                        } else if (entry is TreeEntry.Candidate) quickResumeCandidate(entry)
-                                    },
-                                    onResolveApproval = resolveInlineApproval,
-                                    onOpenAllSessions = { selectDestination(DEST_SESSIONS) },
-                                    onRefresh = refreshNow,
-                                    onBack = if (useSideRail) null else backFromDestination,
-                                )
+                                sessionScreenState.SaveableStateProvider(DEST_ACTIVE) {
+                                    ActiveSessionsDestination(
+                                        snapshot = ui.snapshot,
+                                        attention = attention,
+                                        plugins = ui.plugins.orEmpty(),
+                                        refreshing = refreshing,
+                                        resumingKey = resumingCandidateKey,
+                                        resolvingApprovalId = resolvingApprovalId,
+                                        error = ui.error,
+                                        onOpenEntry = { entry ->
+                                            if (entry is TreeEntry.Active) {
+                                                navigationEpoch += 1L; controller.clearError(); openSessionKey = entryKeyOf(entry)
+                                            } else if (entry is TreeEntry.Candidate) quickResumeCandidate(entry)
+                                        },
+                                        onResolveApproval = resolveInlineApproval,
+                                        onOpenAllSessions = { selectDestination(DEST_SESSIONS) },
+                                        onRefresh = refreshNow,
+                                        onBack = null,
+                                    )
+                                }
                             "host_detail" -> {
                                 val host = inspectHostId?.let { ui.snapshot.host(it) }
                                 if (host != null) {
@@ -683,110 +728,71 @@ fun AgentPlatformApp(
                             }
                             DEST_USAGE ->
                                 CenteredDestinationBox(920.dp) {
-                                    UsageOverviewScreen(
-                                        controller = controller,
-                                        snapshot = ui.snapshot,
-                                        onOpenHostDetail = { runnerId -> inspectHostId = runnerId },
-                                        onBack = if (useSideRail) null else backFromDestination,
-                                    )
+                                    sessionScreenState.SaveableStateProvider(DEST_USAGE) {
+                                        UsageOverviewScreen(
+                                            controller = controller,
+                                            snapshot = ui.snapshot,
+                                            onOpenHostDetail = { runnerId -> inspectHostId = runnerId },
+                                            onBack = null,
+                                        )
+                                    }
                                 }
                             DEST_HOSTS ->
                                 CenteredDestinationBox(920.dp) {
-                                    HostsScreen(
-                                        controller = controller,
-                                        snapshot = ui.snapshot,
-                                        loading = ui.loading && ui.snapshot === Snapshot.Empty,
-                                        resumingKey = resumingCandidateKey,
-                                        error = ui.error,
-                                        onOpenSession = { key ->
-                                            navigationEpoch += 1L
-                                            pendingMeta = null
-                                            openSessionKey = key
-                                        },
-                                        onOpenCandidate = quickResumeCandidate,
-                                        onOpenAllSessions = { selectDestination(DEST_SESSIONS) },
-                                        onOpenDetail = { runnerId -> inspectHostId = runnerId },
-                                        onLaunch = { runnerId -> launchHostId = runnerId },
-                                        onRefresh = refreshNow,
-                                        onBack = if (useSideRail) null else backFromDestination,
-                                    )
+                                    sessionScreenState.SaveableStateProvider(DEST_HOSTS) {
+                                        HostsScreen(
+                                            controller = controller,
+                                            snapshot = ui.snapshot,
+                                            loading = ui.loading && ui.snapshot === Snapshot.Empty,
+                                            resumingKey = resumingCandidateKey,
+                                            error = ui.error,
+                                            onOpenSession = { key ->
+                                                navigationEpoch += 1L
+                                                pendingMeta = null
+                                                openSessionKey = key
+                                            },
+                                            onOpenCandidate = quickResumeCandidate,
+                                            onOpenAllSessions = { selectDestination(DEST_SESSIONS) },
+                                            onOpenDetail = { runnerId -> inspectHostId = runnerId },
+                                            onLaunch = { runnerId -> launchHostId = runnerId },
+                                            onRefresh = refreshNow,
+                                            onBack = if (!useSideRail && hostsFromSettings) backFromDestination else null,
+                                        )
+                                    }
                                 }
                             else ->
                                 CenteredDestinationBox(840.dp) {
-                                    SettingsScreen(
-                                        controller = controller,
-                                        account = ui.account,
-                                        config = ui.config,
-                                        appearance = ui.appearance,
-                                        onBack = if (useSideRail) null else backFromDestination,
-                                        onOpenHosts = {
-                                            selectDestination(DEST_HOSTS)
-                                            hostsFromSettings = true
-                                        },
-                                    )
+                                    sessionScreenState.SaveableStateProvider(DEST_SETTINGS) {
+                                        SettingsScreen(
+                                            controller = controller,
+                                            account = ui.account,
+                                            config = ui.config,
+                                            appearance = ui.appearance,
+                                            onBack = null,
+                                            onOpenHosts = {
+                                                selectDestination(DEST_HOSTS)
+                                                hostsFromSettings = true
+                                            },
+                                        )
+                                    }
                                 }
                         }
                         }
                     }
                 }
             }
-        }
-
-        LaunchedEffect(ui.signedIn) {
-            if (!ui.signedIn && drawerState.isOpen) {
-                drawerState.close()
-            }
-        }
-        if (useSideRail) {
-            screenContent()
-        } else {
-            val openDestination: (String) -> Unit = {
-                selectDestination(it)
-                scope.launch { drawerState.close() }
-            }
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                gesturesEnabled = ui.signedIn && drawerState.isOpen,
-                scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.22f),
-                drawerContent = {
-                    if (ui.signedIn) {
-                        MobileNavigationSheet(
-                            drawerState = drawerState,
-                            width = (maxWidth * 0.85f).coerceAtMost(360.dp),
-                            current = destination,
-                            waitingCount = attention.size,
-                            workingCount = activeOverview.liveWorkCount,
-                            deviceCount = ui.snapshot.hosts.count { !it.revoked },
-                            account = ui.account,
-                            onSelect = openDestination,
-                        )
-                    }
-                },
-                content = screenContent,
-            )
+            if (showBottomBar) MobileBottomBar(destinations = destinations, current = destination, onSelect = selectDestination)
         }
 
         InAppAttentionToast(
             alert = activeToast,
-            onOpenSession = { targetKey ->
-                navigationEpoch += 1L
-                launchHostId = null
-                resumeDraft = null
-                openSessionKey = targetKey
-            },
+            onOpenSession = { targetKey -> navigationEpoch += 1L; launchHostId = null; resumeDraft = null; openSessionKey = targetKey },
             onDismiss = { activeToast = null },
             modifier = Modifier.align(Alignment.TopCenter),
         )
-    }
-}
-@Composable
-private fun CenteredDestinationBox(
-    maxWidth: androidx.compose.ui.unit.Dp,
-    content: @Composable () -> Unit,
-) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Box(Modifier.widthIn(max = maxWidth).fillMaxSize()) { content() }
+        }
+        }
     }
 }
 
-// AuthGate, GatewayField, and ScreenHeader live in AuthGateScreen.kt
+// AuthGate and GatewayField live in AuthGateScreen.kt
