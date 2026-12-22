@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.8.81] - 2026-12-23
 
 - 完善 Web 端 ARIA 控件与键盘交互：新增 `useMenuKeyboard`、`useRovingTablist` 与 `sidebar-resizer` 共享模块，为下拉菜单（`Select`、`RemoteHeaderMenu`、`RemoteSidebarSelectors`）、洞察与能力分页（`RunnerInsightsPanel`、`RunnerInsightsUsageTab`、`RunnerInsightsCapabilitiesTab`）、命令面板（`RemoteCommandPalette`）和可拖拽侧边栏分隔条补齐方向键/Home/End/Escape 导航、IME 守卫与语义 ARIA 属性，并新增 `apps/web/test/aria-hooks.test.ts` 单测。
 - 补齐 Web 端共享焦点环令牌、模态焦点管理与 Escape 关闭：定义 `--cds-focus-ring-*` 与 `--remote-focus-ring-*` 令牌，为侧边栏选择器、搜索框、命令面板、目录浏览器与洞察搜索框恢复贴合圆角的 `:focus-visible` 焦点环（含 Forced Colors 兜底）；扩展 `useDialogFocus` 支持 `onEscape`、IME 组合态守卫、顶层模态栈与保留外部原有 `inert` 状态的祖先级兄弟遍历，接入 `RunnerInsightsPanel`、移动端抽屉与 `SettingsPage`/`SettingsActionSheets`，补充行为单测（`apps/web/src/lib/dialog-focus.ts`, `apps/web/src/components/{SettingsPage,SettingsActionSheets}.tsx`, `apps/web/src/components/remote/{RunnerInsightsPanel,RemoteSidebar,useRemoteSidebarState}.ts*`, `apps/web/test/dialog-focus-behavior.test.ts`）。

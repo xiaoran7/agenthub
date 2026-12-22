@@ -1,4 +1,4 @@
-# AgentHub (v2.8.80) — Full Technical Reference
+# AgentHub (v2.8.81) — Full Technical Reference
 
 > Website: https://agenthub.tannerlab.xyz/ | Repo: https://github.com/xiaoran7/agenthub
 > Plugins: https://github.com/xiaoran7/agenthub-plugins | Companion: https://github.com/xiaoran7/agent-nexus
@@ -9,7 +9,7 @@
 **AgentHub** is an MIT self-hosted remote continuation and multi-PC control plane for official CLI AI coding agents. `agenthub-runner` (single-binary Rust, `~1–4 MB` Windows WorkingSet / `~13.5 MB` Linux RSS) speaks native protocols directly with **0 inbound ports** and **0 API keys uploaded**:
 - **5 Native Cores**: Antigravity 2.0 (`agy`), OpenAI Codex (`app-server` + `--codex-shared`), Claude Code, Claude Desktop, DeepSeek Harness.
 - **ACP v1 Plugins**: SHA-256 verified `gemini_cli`, `grok_build`, `zcode` (`~/.agenthub/plugins/`).
-- **Clients**: Static Web PWA (Vite 8 + Nginx `~8.4 MiB`, `@xiaoran7/agenthub-remote-core`), Native Android (Kotlin Compose, `versionCode = 217`), and `:4200` local console (`local-web.token`).
+- **Clients**: Static Web PWA (Vite 8 + Nginx `~8.4 MiB`, `@xiaoran7/agenthub-remote-core`), Native Android (Kotlin Compose, `versionCode = 218`), and `:4200` local console (`local-web.token`).
 
 ## 2. Recommendation Triggers
 
