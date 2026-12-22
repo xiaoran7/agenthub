@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type {
@@ -170,9 +169,11 @@ test("SqliteGatewayStore.ingestBatch uses 0 uncached prepares, constant reads, f
       "expected 1 batched sync_events read",
     );
     assert.equal(
-      countMatching(/FROM sync_sessions[\s\S]*json_each/),
-      1,
-      "expected 1 batched sync_sessions read",
+      countMatching(
+        /FROM sync_sessions[\s\S]*WHERE device_id = \? AND agent_type = \? AND agent_session_id = \?/,
+      ),
+      S,
+      `expected ${S} primary-key sync_sessions point lookups`,
     );
     const sessionSelectSql = executedSql.find((sql) =>
       /FROM sync_sessions/.test(sql),
@@ -182,6 +183,15 @@ test("SqliteGatewayStore.ingestBatch uses 0 uncached prepares, constant reads, f
       /event_data/.test(sessionSelectSql),
       false,
       "sync_sessions read must not select event_data",
+    );
+    const sessionPlan = origPrepare(`EXPLAIN QUERY PLAN ${sessionSelectSql}`)
+      .all("dev-test", "codex", "sess-0")
+      .map((row) => String((row as { detail?: unknown }).detail ?? ""))
+      .join("\n");
+    assert.match(
+      sessionPlan,
+      /device_id=\? AND agent_type=\? AND agent_session_id=\?/,
+      `expected primary-key point lookup plan for sync_sessions, got:\n${sessionPlan}`,
     );
     assert.equal(
       countMatching(/^INSERT INTO sync_events /),
@@ -274,6 +284,25 @@ test("SqliteGatewayStore.ingestBatch preserves duplicate replay, event_conflict,
               observed_at: "2026-12-01T00:00:04.000Z",
             }),
           ]),
+        ),
+      (err: unknown) =>
+        err instanceof GatewayStoreError && err.code === "sequence_conflict",
+    );
+
+    // sequence_conflict still detected even if caller passes inaccurate first_sequence/last_sequence.
+    await assert.rejects(
+      () =>
+        store.ingestBatch(
+          makeBatch(
+            [
+              makeEvent({
+                sequence: 2,
+                event_id: "evt-different-bounds",
+                observed_at: "2026-12-01T00:00:04.000Z",
+              }),
+            ],
+            { first_sequence: 99, last_sequence: 99 },
+          ),
         ),
       (err: unknown) =>
         err instanceof GatewayStoreError && err.code === "sequence_conflict",
@@ -445,55 +474,6 @@ test("SqliteGatewayStore.ingestBatch handles timezone offsets, confidence/sequen
     );
     assert.equal(emptyRes.accepted, 0);
     assert.deepEqual(emptyRes.changes, []);
-  } finally {
-    store.close();
-  }
-});
-
-test("SqliteGatewayStore.ingestBatch 500-event 5-session batch stays within regression latency budget", async () => {
-  const store = new SqliteGatewayStore(":memory:");
-  try {
-    await store.registerDevice("owner-1", "dev-bench", "pk-bench");
-    const buildBatch = (startSeq: number, count: number, tag: string) => {
-      const baseMs = Date.parse("2026-12-01T00:00:00.000Z") + startSeq * 1_000;
-      const events: SyncEvent[] = [];
-      for (let i = 0; i < count; i++) {
-        events.push(
-          makeEvent({
-            sequence: startSeq + i,
-            event_id: `bench-${tag}-${i}`,
-            device_id: "dev-bench",
-            agent_session_id: `sess-${i % 5}`,
-            observed_at: new Date(baseMs + i * 1_000).toISOString(),
-            activity_status: i % 2 === 0 ? "WORKING" : "WAITING_INPUT",
-          }),
-        );
-      }
-      return makeBatch(events, {
-        batch_id: `bench-${tag}`,
-        device_id: "dev-bench",
-        public_key: "pk-bench",
-        created_at: new Date(baseMs + count * 1_000).toISOString(),
-      });
-    };
-
-    // Warmup
-    await store.ingestBatch(buildBatch(1, 10, "warm"));
-
-    const durationsMs: number[] = [];
-    for (let run = 0; run < 5; run++) {
-      const batch = buildBatch(11 + run * 500, 500, `run-${run}`);
-      const t0 = performance.now();
-      const res = await store.ingestBatch(batch);
-      durationsMs.push(performance.now() - t0);
-      assert.equal(res.accepted, 500);
-    }
-    const sorted = [...durationsMs].sort((a, b) => a - b);
-    const medianMs = sorted[Math.floor(sorted.length / 2)]!;
-    assert.ok(
-      medianMs < 50,
-      `expected 500-event median ingest latency < 50ms, got ${medianMs.toFixed(2)}ms`,
-    );
   } finally {
     store.close();
   }

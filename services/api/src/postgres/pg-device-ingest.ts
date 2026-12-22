@@ -13,7 +13,6 @@ import {
   type SubscriptionRecord,
 } from "../accounts.js";
 import {
-  bestSessionEvents,
   classifyPostgresConflict,
   isoTimestamp,
   normalizeSubscription,
@@ -21,7 +20,7 @@ import {
   syncEvent,
   type DeviceRow,
 } from "../postgres-helpers.js";
-import { isBatchTimestampFresh } from "../store-schemas.js";
+import { bestSessionEvents, isBatchTimestampFresh } from "../store-schemas.js";
 import {
   GatewayStoreError,
   sessionStatusChange,
