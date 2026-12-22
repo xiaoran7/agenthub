@@ -767,7 +767,7 @@ export function registerRemoteRoutes(
     app,
     tokenStore: content.fcmTokens(),
     dispatcher: fcm,
-    resolveOwner,
+    resolveActor,
   });
   registerRemoteStreamEndpoint(
     app,

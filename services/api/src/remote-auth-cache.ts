@@ -28,6 +28,12 @@ interface CachedDeviceList {
   cachedAt: number;
 }
 
+export interface ResolvedRemoteActor {
+  readonly owner: string;
+  readonly role: "owner" | "admin" | "member";
+  readonly actorUserId?: string;
+}
+
 /**
  * Short-TTL read-through RAM cache for remote-endpoint authentication and
  * device lookup, avoiding repetitive PostgreSQL roundtrips on hot
@@ -53,9 +59,7 @@ export class RemoteAuthCache {
     private readonly deviceTtlMs: number,
   ) {}
 
-  async resolveActor(
-    request: FastifyRequest,
-  ): Promise<{ owner: string; role: "owner" | "admin" | "member" }> {
+  async resolveActor(request: FastifyRequest): Promise<ResolvedRemoteActor> {
     if (this.accounts !== undefined) {
       const digest = currentSessionDigest(request, this.secureCookies);
       if (digest !== undefined) {
@@ -68,6 +72,7 @@ export class RemoteAuthCache {
               return {
                 owner: hit.identity.workspace_owner_id,
                 role: hit.identity.role,
+                actorUserId: hit.identity.actor_user_id,
               };
             }
             throw new AuthenticationError();
@@ -99,6 +104,7 @@ export class RemoteAuthCache {
           return {
             owner: identity.workspace_owner_id,
             role: identity.role,
+            actorUserId: identity.actor_user_id,
           };
         }
         throw new AuthenticationError();

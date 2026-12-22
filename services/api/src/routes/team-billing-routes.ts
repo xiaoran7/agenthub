@@ -373,6 +373,9 @@ export function registerTeamBillingRoutes(ctx: GatewayRouteContext): void {
       identity.workspace_owner_id,
       userId,
     );
+    options.remoteContent
+      ?.fcmTokens()
+      .deleteForSubscriber(identity.workspace_owner_id, userId);
     invalidateAllStreamAuth();
     return reply.status(204).send();
   });
