@@ -671,12 +671,33 @@ export function settledConversationItems(
   commands: RemoteCommandRecord[],
   activeTurnId: string | null = null,
 ): ConversationItem[] {
+  if (commands.length === 0) return items;
+  let needsSeenTurnIds = false;
+  let hasNullReceipt = false;
+  for (const command of commands) {
+    if (commandPromptPayload(command) === null) continue;
+    const receipt = command.receipt;
+    if (receipt === null) {
+      hasNullReceipt = true;
+    } else if (
+      activeTurnId !== null &&
+      receipt.status === "accepted" &&
+      receipt.result?.turn?.id === activeTurnId
+    ) {
+      needsSeenTurnIds = true;
+      break;
+    }
+  }
+  if (!needsSeenTurnIds && !hasNullReceipt) return items;
+
   const seenTurnIds = new Set<string>();
-  const start = lastHistoryIndexIn(events) + 1;
-  for (let i = start; i < events.length; i++) {
-    const p = events[i]!.payload.event?.raw?.params ?? {};
-    const tid = extractEventTurnId(p);
-    if (tid) seenTurnIds.add(tid);
+  if (needsSeenTurnIds) {
+    const start = lastHistoryIndexIn(events) + 1;
+    for (let i = start; i < events.length; i++) {
+      const p = events[i]!.payload.event?.raw?.params ?? {};
+      const tid = extractEventTurnId(p);
+      if (tid) seenTurnIds.add(tid);
+    }
   }
   const pendingIds = new Set<string>();
   for (const command of commands) {

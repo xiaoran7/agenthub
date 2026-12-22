@@ -23,6 +23,7 @@ import {
   parseDirectSseBatch,
   reviveContentStreams,
   resolveLiveActivityLabelFromItems,
+  settledConversationItems,
   shouldShowLowerLiveShimmer,
   splitMarkdownBlocks,
   upsertSnapshotSessions,
@@ -30,8 +31,10 @@ import {
   validateAcpPluginManifest,
   validateAcpSessionUpdateNotification,
   type AgentPlugin,
+  type ConversationItem,
   type RemoteBinding,
   type RemoteCommand,
+  type RemoteCommandRecord,
   type RemoteEvent,
   type RemotePendingApproval,
   type RemotePendingQuestion,
@@ -729,4 +732,122 @@ test("formatOutputSpeed prefers measured decode speed and falls back to floor", 
 
   const empty = formatOutputSpeed({});
   assert.equal(empty.value, "--");
+});
+
+test("settledConversationItems early-returns without scanning events when no command awaits turn start", () => {
+  const items: ConversationItem[] = [
+    { id: "cmd-null", kind: "user", text: "pending" },
+    { id: "cmd-turn1", kind: "user", text: "turn 1" },
+    { id: "msg-1", kind: "assistant", text: "reply" },
+  ];
+  const makePromptCmd = (
+    id: string,
+    receipt: RemoteCommandRecord["receipt"],
+  ): RemoteCommandRecord => ({
+    command: {
+      client_cmd_id: id,
+      hub_session_id: "hub-1",
+      host_generation: "1",
+      command: { action: "send_prompt", text: "hi" },
+    },
+    receipt,
+  });
+  const nullReceiptCmd = makePromptCmd("cmd-null", null);
+  const acceptedTurn1Cmd = makePromptCmd("cmd-turn1", {
+    status: "accepted",
+    result: { turn: { id: "turn-1" } },
+  });
+
+  // 1. Empty commands: returns same items reference without touching events.
+  const throwingEvents = new Proxy([] as RemoteEvent[], {
+    get(_target, prop) {
+      if (prop === "length") throw new Error("events should not be scanned");
+      return undefined;
+    },
+  });
+  assert.equal(
+    settledConversationItems(items, throwingEvents, [], "turn-1"),
+    items,
+  );
+
+  // 2. Accepted command for a different turn (or activeTurnId === null): no event scan.
+  assert.equal(
+    settledConversationItems(
+      items,
+      throwingEvents,
+      [acceptedTurn1Cmd],
+      "turn-2",
+    ),
+    items,
+  );
+  assert.equal(
+    settledConversationItems(items, throwingEvents, [acceptedTurn1Cmd], null),
+    items,
+  );
+
+  // 3. Only receipt === null commands: filters without scanning events.
+  const nullOnly = settledConversationItems(
+    items,
+    throwingEvents,
+    [nullReceiptCmd],
+    "turn-1",
+  );
+  assert.deepEqual(
+    nullOnly.map((i) => i.id),
+    ["cmd-turn1", "msg-1"],
+  );
+
+  // 4. Mixed null-receipt + accepted active-turn command: scans events and filters both before turn starts.
+  const beforeStart = settledConversationItems(
+    items,
+    [],
+    [nullReceiptCmd, acceptedTurn1Cmd],
+    "turn-1",
+  );
+  assert.deepEqual(
+    beforeStart.map((i) => i.id),
+    ["msg-1"],
+  );
+
+  // 5. Once turn-1 appears after the latest non-empty history/snapshot, acceptedTurn1Cmd is settled.
+  const turnEvent: RemoteEvent = {
+    cursor: 1,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        hub_session_id: "hub-1",
+        kind: "item/agentMessage/delta",
+        raw: { params: { turnId: "turn-1", delta: "hi" } },
+      },
+    } as RemoteEvent["payload"],
+  };
+  assert.equal(
+    settledConversationItems(items, [turnEvent], [acceptedTurn1Cmd], "turn-1"),
+    items,
+  );
+
+  // 6. A newer non-empty history/snapshot resets seenTurnIds.
+  const snapshotEvent: RemoteEvent = {
+    cursor: 2,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        hub_session_id: "hub-1",
+        kind: "history/snapshot",
+        raw: { params: { items: [{ id: "h1" }] } },
+      },
+    } as RemoteEvent["payload"],
+  };
+  const afterSnapshot = settledConversationItems(
+    items,
+    [turnEvent, snapshotEvent],
+    [acceptedTurn1Cmd],
+    "turn-1",
+  );
+  assert.deepEqual(
+    afterSnapshot.map((i) => i.id),
+    ["cmd-null", "msg-1"],
+  );
 });
