@@ -220,7 +220,17 @@
   transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1) !important;
   box-sizing: border-box !important;
   user-select: none !important;
-  outline: none !important;
+}
+.remote-selector-btn:focus-visible {
+  outline: var(--remote-focus-ring-width, 2px) solid
+    var(--remote-focus-ring-color, var(--remote-terracotta)) !important;
+  outline-offset: var(--remote-focus-ring-offset, 2px) !important;
+}
+@media (forced-colors: active) {
+  .remote-selector-btn:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
 }
 .remote-selector-btn:hover:not(:disabled) {
   background: var(--remote-hover, rgba(0, 0, 0, 0.04)) !important;

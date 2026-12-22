@@ -18,6 +18,9 @@
   --cds-on-clay: #ffffff; /* 品牌主色上的高对比前景 */
   --cds-clay-light: #e6f5f0; /* 极浅薄荷背景色 */
   --cds-clay-soft: rgba(38, 120, 97, 0.11);
+  --cds-focus-ring-color: var(--cds-clay);
+  --cds-focus-ring-width: 2px;
+  --cds-focus-ring-offset: 2px;
 
   /* 2. Alpha 透明度与边框色系 */
   --cds-alpha-1: hsla(0, 0%, 8%, 0.05); /* Ghost hover, skeleton */
@@ -121,6 +124,12 @@
   --cds-text-secondary: #b4bcb7;
   --cds-text-muted: #858e88;
   --cds-bg-tint-blue: #1a2b22;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --cds-focus-ring-color: Highlight;
+  }
 }
 
 /* ==========================================================================

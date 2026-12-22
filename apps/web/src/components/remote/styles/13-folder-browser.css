@@ -60,8 +60,21 @@
 }
 
 .remote-fs-input:focus {
-  outline: none;
   border-color: var(--remote-terracotta);
+}
+
+.remote-fs-input:focus-visible {
+  outline: var(--remote-focus-ring-width, 2px) solid
+    var(--remote-focus-ring-color, var(--remote-terracotta));
+  outline-offset: var(--remote-focus-ring-offset, 2px);
+  border-color: var(--remote-terracotta);
+}
+
+@media (forced-colors: active) {
+  .remote-fs-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 .remote-fs-btn {

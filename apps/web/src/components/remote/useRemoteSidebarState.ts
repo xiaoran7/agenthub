@@ -57,7 +57,6 @@ export function useRemoteSidebarState({
   isMobile,
   mobileDrawerOpen,
   openMobileDrawer,
-  closeMobileDrawer,
   settingsOpen,
   setSettingsOpen,
   onOpenCommandPalette,
@@ -136,34 +135,6 @@ export function useRemoteSidebarState({
       if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (!isMobile || !mobileDrawerOpen) return;
-    const drawer = mobileDrawerRef.current;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeMobileDrawer(true);
-        return;
-      }
-      if (event.key !== "Tab" || drawer === null) return;
-      const focusable = drawer.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      if (focusable.length === 0) return;
-      const first = focusable[0]!;
-      const last = focusable[focusable.length - 1]!;
-      const active = document.activeElement;
-      if (event.shiftKey && (active === first || !drawer.contains(active))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isMobile, mobileDrawerOpen, closeMobileDrawer]);
 
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {

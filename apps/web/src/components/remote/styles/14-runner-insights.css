@@ -212,8 +212,21 @@
 }
 
 .ri-search-input:focus {
-  outline: none;
   border-color: var(--cds-clay-ink);
+}
+
+.ri-search-input:focus-visible {
+  outline: var(--cds-focus-ring-width, 2px) solid
+    var(--cds-focus-ring-color, var(--cds-clay));
+  outline-offset: var(--cds-focus-ring-offset, 2px);
+  border-color: var(--cds-clay-ink);
+}
+
+@media (forced-colors: active) {
+  .ri-search-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 .ri-banner {
