@@ -21,6 +21,14 @@ import {
   workingSessionEntries,
   type ProviderKind,
 } from "../../lib/session-tree";
+import {
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  clampSidebarWidth,
+  nextSidebarPresetWidth,
+  nextSidebarWidthForKey,
+} from "../../lib/sidebar-resizer";
 import { filterDeviceGroups, sessionKey } from "./remote-model-options";
 
 export interface SessionBreadcrumb {
@@ -68,13 +76,19 @@ export function useRemoteSidebarState({
         const saved = localStorage.getItem("agenthub_remote_sidebar_width");
         if (saved) {
           const parsed = parseInt(saved, 10);
-          if (!isNaN(parsed) && parsed >= 180 && parsed <= 520) return parsed;
+          if (
+            !isNaN(parsed) &&
+            parsed >= SIDEBAR_WIDTH_MIN &&
+            parsed <= SIDEBAR_WIDTH_MAX
+          ) {
+            return parsed;
+          }
         }
       } catch {
         // ignore storage errors in restricted contexts
       }
     }
-    return 280;
+    return SIDEBAR_WIDTH_DEFAULT;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     if (typeof window !== "undefined") {
@@ -92,6 +106,7 @@ export function useRemoteSidebarState({
   const currentSidebarWidthRef = useRef(sidebarWidth);
   currentSidebarWidthRef.current = sidebarWidth;
   const isResizingRef = useRef(false);
+  const didDragResizerRef = useRef(false);
   const cleanResizerListenersRef = useRef<(() => void) | null>(null);
   const mobileDrawerRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -177,9 +192,20 @@ export function useRemoteSidebarState({
     });
   };
 
+  const persistSidebarWidth = (nextWidth: number) => {
+    const clamped = clampSidebarWidth(nextWidth);
+    setSidebarWidth(clamped);
+    try {
+      localStorage.setItem("agenthub_remote_sidebar_width", String(clamped));
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
+  };
+
   const handleResizerMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     isResizingRef.current = true;
+    didDragResizerRef.current = false;
     const startX = e.clientX;
     const startWidth = currentSidebarWidthRef.current;
     let latestWidth = startWidth;
@@ -187,7 +213,10 @@ export function useRemoteSidebarState({
     const onMouseMove = (moveEvent: MouseEvent) => {
       if (!isResizingRef.current) return;
       const delta = moveEvent.clientX - startX;
-      latestWidth = Math.min(Math.max(startWidth + delta, 180), 520);
+      if (Math.abs(delta) >= 3) {
+        didDragResizerRef.current = true;
+      }
+      latestWidth = clampSidebarWidth(startWidth + delta);
       setSidebarWidth(latestWidth);
     };
 
@@ -196,13 +225,8 @@ export function useRemoteSidebarState({
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
       cleanResizerListenersRef.current = null;
-      try {
-        localStorage.setItem(
-          "agenthub_remote_sidebar_width",
-          String(latestWidth),
-        );
-      } catch {
-        // ignore storage errors in restricted contexts
+      if (didDragResizerRef.current) {
+        persistSidebarWidth(latestWidth);
       }
     };
 
@@ -213,6 +237,28 @@ export function useRemoteSidebarState({
 
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
+  };
+
+  const handleResizerKeyDown = (e: React.KeyboardEvent) => {
+    const nextWidth = nextSidebarWidthForKey(
+      currentSidebarWidthRef.current,
+      e.key,
+    );
+    if (nextWidth === null) return;
+    e.preventDefault();
+    persistSidebarWidth(nextWidth);
+  };
+
+  const cycleSidebarWidthPreset = () => {
+    persistSidebarWidth(nextSidebarPresetWidth(currentSidebarWidthRef.current));
+  };
+
+  const handleResizerClick = () => {
+    if (didDragResizerRef.current) {
+      didDragResizerRef.current = false;
+      return;
+    }
+    cycleSidebarWidthPreset();
   };
 
   useEffect(() => {
@@ -592,25 +638,6 @@ export function useRemoteSidebarState({
   }, [deviceMenuOpen, agentMenuOpen]);
 
   useEffect(() => {
-    if (!deviceMenuOpen && !agentMenuOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (deviceMenuOpen) {
-        setDeviceMenuOpen(false);
-        deviceMenuButtonRef.current?.focus();
-      }
-      if (agentMenuOpen) {
-        setAgentMenuOpen(false);
-        agentMenuButtonRef.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [deviceMenuOpen, agentMenuOpen]);
-
-  useEffect(() => {
     if (!selected) {
       lastSelectedForSyncRef.current = "";
       return;
@@ -726,6 +753,9 @@ export function useRemoteSidebarState({
     sidebarCollapsed,
     toggleSidebar,
     handleResizerMouseDown,
+    handleResizerKeyDown,
+    handleResizerClick,
+    cycleSidebarWidthPreset,
     mobileDrawerRef,
     searchInputRef,
     providerFilter,

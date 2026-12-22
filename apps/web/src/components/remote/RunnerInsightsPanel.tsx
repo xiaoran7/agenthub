@@ -14,6 +14,7 @@ import { remoteError } from "../../lib/remote-client";
 import type { RemoteRunner } from "../../lib/remote-types";
 import type { DeviceRecord } from "../../lib/types";
 import { getDeviceLabel } from "../../lib/session-tree";
+import { useRovingTablist } from "../../lib/useRovingTablist";
 import {
   fetchRunnerCapabilities,
   fetchRunnerUsage,
@@ -27,6 +28,12 @@ import { RunnerInsightsUsageTab } from "./RunnerInsightsUsageTab";
 import { RunnerInsightsCapabilitiesTab } from "./RunnerInsightsCapabilitiesTab";
 
 type InsightsTab = "usage" | "plugins" | "capabilities";
+
+const INSIGHTS_TAB_ORDER: readonly InsightsTab[] = [
+  "usage",
+  "capabilities",
+  "plugins",
+];
 
 export interface RunnerInsightsPanelProps {
   open: boolean;
@@ -54,6 +61,11 @@ export function RunnerInsightsPanel({
     [runners],
   );
   const [tab, setTab] = useState<InsightsTab>(initialTab);
+  const { getTabProps, getPanelProps } = useRovingTablist<InsightsTab>({
+    tabs: INSIGHTS_TAB_ORDER,
+    activeTab: tab,
+    onSelectTab: setTab,
+  });
   const [selectedRunner, setSelectedRunner] = useState<string>(
     initialRunnerId || "all",
   );
@@ -345,8 +357,8 @@ export function RunnerInsightsPanel({
         </div>
       </header>
 
-      <nav className="ri-tabs-bar" role="tablist" aria-label="洞察功能标签">
-        <div className="ri-tabs-inner">
+      <nav className="ri-tabs-bar" aria-label="洞察功能导航">
+        <div className="ri-tabs-inner" role="tablist" aria-label="洞察功能标签">
           {(
             [
               ["usage", "用量统计"],
@@ -357,8 +369,7 @@ export function RunnerInsightsPanel({
             <button
               key={key}
               type="button"
-              role="tab"
-              aria-selected={tab === key}
+              {...getTabProps(key)}
               className={`ri-tab-btn${tab === key ? " active" : ""}`}
               onClick={() => setTab(key)}
             >
@@ -371,37 +382,41 @@ export function RunnerInsightsPanel({
       <main className="ri-body">
         <div className="ri-container">
           {tab === "usage" && (
-            <RunnerInsightsUsageTab
-              period={period}
-              onPeriodChange={setPeriod}
-              digest={activeDigest}
-              summaryRunners={matchedSummary?.runners}
-              selectedRunnerId={selectedRunner}
-              onSelectRunner={(rid) => setSelectedRunner(rid)}
-              stale={usageStale}
-              staleReason={usageStaleReason}
-              cachedAt={usageCachedAt}
-              loading={usageLoading}
-              indexing={usageIndexing}
-              error={usageError}
-              onRefresh={() => void loadUsage(true)}
-            />
+            <div {...getPanelProps("usage")}>
+              <RunnerInsightsUsageTab
+                period={period}
+                onPeriodChange={setPeriod}
+                digest={activeDigest}
+                summaryRunners={matchedSummary?.runners}
+                selectedRunnerId={selectedRunner}
+                onSelectRunner={(rid) => setSelectedRunner(rid)}
+                stale={usageStale}
+                staleReason={usageStaleReason}
+                cachedAt={usageCachedAt}
+                loading={usageLoading}
+                indexing={usageIndexing}
+                error={usageError}
+                onRefresh={() => void loadUsage(true)}
+              />
+            </div>
           )}
 
           {tab === "capabilities" && (
-            <RunnerInsightsCapabilitiesTab
-              capabilities={effectiveCaps}
-              stale={Boolean(matchedCapResp?.stale)}
-              staleReason={matchedCapResp?.stale_reason}
-              cachedAt={matchedCapResp?.cached_at}
-              loading={capLoading}
-              error={capError}
-              onRefresh={() => void loadCapabilities(true)}
-            />
+            <div {...getPanelProps("capabilities")}>
+              <RunnerInsightsCapabilitiesTab
+                capabilities={effectiveCaps}
+                stale={Boolean(matchedCapResp?.stale)}
+                staleReason={matchedCapResp?.stale_reason}
+                cachedAt={matchedCapResp?.cached_at}
+                loading={capLoading}
+                error={capError}
+                onRefresh={() => void loadCapabilities(true)}
+              />
+            </div>
           )}
 
           {tab === "plugins" && (
-            <div className="ri-stack">
+            <div className="ri-stack" {...getPanelProps("plugins")}>
               <section className="ri-card">
                 <div className="ri-card-head">
                   <h3>原生智能体运行时</h3>

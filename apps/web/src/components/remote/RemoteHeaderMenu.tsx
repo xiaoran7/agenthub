@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RemoteSession } from "../../lib/remote-types";
+import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { Confirm } from "../Confirm";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
 
@@ -39,6 +40,16 @@ export function RemoteHeaderMenu({
   const [open, setOpen] = useState(false);
   const [confirmDetachOpen, setConfirmDetachOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const closeMenu = useCallback(() => setOpen(false), []);
+  const { onMenuKeyDown } = useMenuKeyboard({
+    open,
+    menuRef,
+    triggerRef,
+    onClose: closeMenu,
+  });
 
   useEffect(() => {
     setOpen(false);
@@ -52,18 +63,9 @@ export function RemoteHeaderMenu({
         setOpen(false);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-      }
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
 
@@ -81,6 +83,7 @@ export function RemoteHeaderMenu({
     <>
       <div className="remote-header-overflow-wrap" ref={wrapRef}>
         <button
+          ref={triggerRef}
           type="button"
           className={`remote-header-overflow-btn ${open ? "open" : ""}`}
           title="会话操作"
@@ -104,9 +107,11 @@ export function RemoteHeaderMenu({
 
         {open && (
           <div
+            ref={menuRef}
             className="remote-header-overflow-menu"
             role="menu"
             aria-label="会话控制操作"
+            onKeyDown={onMenuKeyDown}
           >
             <button
               type="button"

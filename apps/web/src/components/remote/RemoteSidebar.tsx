@@ -8,6 +8,11 @@ import type {
   TreeSessionItem,
   WorkingSessionEntry,
 } from "../../lib/session-tree";
+import {
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  getSidebarWidthPresetLabel,
+} from "../../lib/sidebar-resizer";
 import { AttentionQueue } from "../AttentionQueue";
 import { SettingsIcon } from "../remote-console-constants";
 import { RemoteSessionTree } from "./RemoteSessionTree";
@@ -35,6 +40,9 @@ export interface RemoteSidebarProps {
   onCloseMobileDrawer: (restoreFocus?: boolean) => void;
   onToggleSidebar: () => void;
   onResizerMouseDown: (e: React.MouseEvent) => void;
+  onResizerKeyDown: (e: React.KeyboardEvent) => void;
+  onResizerClick: () => void;
+  onCycleSidebarWidth: () => void;
   searchOpen: boolean;
   setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>;
   sessionSearchQuery: string;
@@ -108,6 +116,9 @@ export function RemoteSidebar({
   onCloseMobileDrawer,
   onToggleSidebar,
   onResizerMouseDown,
+  onResizerKeyDown,
+  onResizerClick,
+  onCycleSidebarWidth,
   searchOpen,
   setSearchOpen,
   sessionSearchQuery,
@@ -276,36 +287,61 @@ export function RemoteSidebar({
                 </svg>
               </button>
             ) : (
-              <button
-                type="button"
-                className="remote-header-icon-btn"
-                title="收起侧边栏 (Ctrl+B)"
-                aria-label="收起侧边栏"
-                onClick={onToggleSidebar}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  data-icon="sidebar-collapse"
-                  aria-hidden="true"
+              <>
+                <button
+                  type="button"
+                  className="remote-header-icon-btn"
+                  title={`切换侧边栏宽度（当前 ${getSidebarWidthPresetLabel(sidebarWidth)} · ${sidebarWidth}px）`}
+                  aria-label="切换侧边栏宽度"
+                  onClick={onCycleSidebarWidth}
                 >
-                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                  <line
-                    className="ah-p ah-sb-rail"
-                    x1="9"
-                    y1="3"
-                    x2="9"
-                    y2="21"
-                  />
-                  <path className="ah-p ah-sb-chev" d="M15 9l-3 3 3 3" />
-                </svg>
-              </button>
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 7l-5 5 5 5" />
+                    <path d="M16 7l5 5-5 5" />
+                    <line x1="3" y1="12" x2="21" y2="12" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="remote-header-icon-btn"
+                  title="收起侧边栏 (Ctrl+B)"
+                  aria-label="收起侧边栏"
+                  onClick={onToggleSidebar}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    data-icon="sidebar-collapse"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                    <line
+                      className="ah-p ah-sb-rail"
+                      x1="9"
+                      y1="3"
+                      x2="9"
+                      y2="21"
+                    />
+                    <path className="ah-p ah-sb-chev" d="M15 9l-3 3 3 3" />
+                  </svg>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -330,6 +366,7 @@ export function RemoteSidebar({
               type="text"
               className="remote-sidebar-search-input"
               placeholder="搜索会话、Agent、模型或目录…"
+              aria-label="搜索会话、Agent、模型或目录"
               value={sessionSearchQuery}
               autoFocus
               onChange={(e) => setSessionSearchQuery(e.target.value)}
@@ -501,11 +538,21 @@ export function RemoteSidebar({
           )}
         </div>
       </aside>
-      {!sidebarCollapsed && (
+      {!sidebarCollapsed && !isMobile && (
         <div
           className="remote-sidebar-resizer"
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label="调整侧边栏宽度"
+          aria-valuemin={SIDEBAR_WIDTH_MIN}
+          aria-valuemax={SIDEBAR_WIDTH_MAX}
+          aria-valuenow={sidebarWidth}
+          aria-valuetext={`${sidebarWidth}px`}
           onMouseDown={onResizerMouseDown}
-          title="拖拽调整侧边栏宽度"
+          onKeyDown={onResizerKeyDown}
+          onClick={onResizerClick}
+          title="拖拽、按左右方向键或点击切换侧边栏宽度"
         />
       )}
     </>

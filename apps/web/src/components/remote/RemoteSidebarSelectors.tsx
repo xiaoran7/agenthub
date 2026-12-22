@@ -1,5 +1,6 @@
-import type { KeyboardEvent, RefObject } from "react";
+import { useCallback, useRef, type RefObject } from "react";
 import type { ProviderKind } from "../../lib/session-tree";
+import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { ChevronDownIcon } from "../remote-console-constants";
 import { AgentBrandIcon } from "./AgentBrandIcon";
 
@@ -57,36 +58,29 @@ export function RemoteSidebarSelectors({
   onSelectDevice,
   onSelectAgent,
 }: RemoteSidebarSelectorsProps) {
-  const handleMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (
-      e.key !== "ArrowDown" &&
-      e.key !== "ArrowUp" &&
-      e.key !== "Home" &&
-      e.key !== "End"
-    ) {
-      return;
-    }
-    const items = Array.from(
-      e.currentTarget.querySelectorAll<HTMLButtonElement>(
-        'button[role="menuitemradio"]:not(:disabled)',
-      ),
-    );
-    if (items.length === 0) return;
-    e.preventDefault();
-    const currentIdx = items.indexOf(
-      document.activeElement as HTMLButtonElement,
-    );
-    let nextIdx = 0;
-    if (e.key === "ArrowDown") {
-      nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
-    } else if (e.key === "ArrowUp") {
-      nextIdx =
-        currentIdx <= 0 ? items.length - 1 : (currentIdx - 1) % items.length;
-    } else if (e.key === "End") {
-      nextIdx = items.length - 1;
-    }
-    items[nextIdx]?.focus();
-  };
+  const devicePopoverRef = useRef<HTMLDivElement>(null);
+  const agentPopoverRef = useRef<HTMLDivElement>(null);
+  const closeDeviceMenu = useCallback(
+    () => setDeviceMenuOpen(false),
+    [setDeviceMenuOpen],
+  );
+  const closeAgentMenu = useCallback(
+    () => setAgentMenuOpen(false),
+    [setAgentMenuOpen],
+  );
+  const { onMenuKeyDown: onDeviceMenuKeyDown } = useMenuKeyboard({
+    open: deviceMenuOpen,
+    menuRef: devicePopoverRef,
+    triggerRef: deviceMenuButtonRef,
+    onClose: closeDeviceMenu,
+  });
+  const { onMenuKeyDown: onAgentMenuKeyDown } = useMenuKeyboard({
+    open:
+      agentMenuOpen && Boolean(activeRunnerId) && !isActiveRunnerHelloPending,
+    menuRef: agentPopoverRef,
+    triggerRef: agentMenuButtonRef,
+    onClose: closeAgentMenu,
+  });
 
   const isAgentSelectorDisabled =
     !activeRunnerId ||
@@ -171,9 +165,10 @@ export function RemoteSidebarSelectors({
 
           {deviceMenuOpen && (
             <div
+              ref={devicePopoverRef}
               className="remote-selector-popover remote-device-popover"
               role="menu"
-              onKeyDown={handleMenuKeyDown}
+              onKeyDown={onDeviceMenuKeyDown}
             >
               <div className="remote-popover-header">选择电脑</div>
               <div className="remote-popover-list">
@@ -288,9 +283,10 @@ export function RemoteSidebarSelectors({
 
         {agentMenuOpen && activeRunnerId && !isActiveRunnerHelloPending && (
           <div
+            ref={agentPopoverRef}
             className="remote-selector-popover remote-agent-popover"
             role="menu"
-            onKeyDown={handleMenuKeyDown}
+            onKeyDown={onAgentMenuKeyDown}
           >
             <div className="remote-popover-header">
               <span>选择 Agent</span>

@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useCallback, useRef, type RefObject } from "react";
 import type {
   DiscoveryCandidate,
   RemoteAttachment,
@@ -6,6 +6,7 @@ import type {
   RemotePermissionMode,
   RemoteSession,
 } from "../../lib/remote-types";
+import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { QueuedPromptBar, type QueuedPrompt } from "../QueuedPromptBar";
 import {
   ChevronDownIcon,
@@ -109,6 +110,18 @@ export function RemoteComposer({
   onInterrupt,
 }: RemoteComposerProps) {
   const canComposeControls = (connected || canTakeControl) && !busy;
+  const attachTriggerRef = useRef<HTMLButtonElement>(null);
+  const attachPopoverRef = useRef<HTMLDivElement>(null);
+  const closeAttachMenu = useCallback(() => {
+    setAttachMenuOpen(false);
+    setAttachQuickPromptsOpen(false);
+  }, [setAttachMenuOpen, setAttachQuickPromptsOpen]);
+  const { onMenuKeyDown: onAttachMenuKeyDown } = useMenuKeyboard({
+    open: attachMenuOpen,
+    menuRef: attachPopoverRef,
+    triggerRef: attachTriggerRef,
+    onClose: closeAttachMenu,
+  });
   return (
     <div className="remote-composer-region">
       {showContinueChip && (
@@ -291,6 +304,7 @@ export function RemoteComposer({
             />
             <div className="remote-attach-menu-wrap" ref={attachMenuRef}>
               <button
+                ref={attachTriggerRef}
                 type="button"
                 className={`remote-attach-btn ${attachMenuOpen ? "open" : ""}`}
                 title="添加内容或附件"
@@ -322,9 +336,11 @@ export function RemoteComposer({
               </button>
               {attachMenuOpen && (
                 <div
+                  ref={attachPopoverRef}
                   className="remote-attach-popover"
                   role="menu"
                   aria-label="添加附件或快捷内容"
+                  onKeyDown={onAttachMenuKeyDown}
                 >
                   <button
                     type="button"
