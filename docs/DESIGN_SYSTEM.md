@@ -2,7 +2,7 @@
 
 ## 1. 双表面与色彩令牌（Qoder 青岚 / 森墨）
 - **跨端表面（`apps/web` & `apps/android`）**：桌面三栏、移动五栏底导 + 侧栏置顶 `"正在工作"` 队列；**本机表面（`:4200` & `tray_menu/`）**：沿用 [yetone/magpie](https://github.com/yetone/magpie) 原语与纯 Win32 GDI 托盘卡片。
-- **令牌**：青岚 Mint Light（背景 `#F7FAF8`、表面 `#FFFFFF`、主文 `#16221C`、强调 `#1F6A57` `6.2:1`）/ 森墨 Forest Dark（背景 `#0F1110`、表面 `#171A18`、主文 `#F4F5F3`、强调 `#8EE5A1` `13.2:1`），状态兼具颜色与文字，禁装饰 Emoji，热区 `>=44px/dp`，数字 `tabular-nums`。
+- **令牌与无障碍**：青岚 Mint Light（背景 `#F7FAF8`、表面 `#FFFFFF`、主文 `#16221C`、强调 `#1F6A57` `6.2:1`）/ 森墨 Forest Dark（背景 `#0F1110`、表面 `#171A18`、主文 `#F4F5F3`、强调 `#8EE5A1` `13.2:1`），状态兼具颜色与文字，禁装饰 Emoji，数字 `tabular-nums`；Web 端通过 `--remote-on-danger`、`--remote-control-border`、`--cds-focus-ring-*` 与 `--a11y-target-min: 24px`（粗指针/移动端热区 `>=44px/dp`）配合单测守卫 WCAG 2.2 AA 对比度、焦点环、模态 Escape/IME 守卫与键盘 ARIA 导航。
 
 ## 2. 60 FPS 与拇指区人机工程
 - 禁用 `background-attachment: fixed` 与滚动多层 `backdrop-filter`；动效仅绑 `transform`/`opacity`；流式采用 20%/80% 视口舞台、尾部增量折叠与单行动作 Text Shimmer。
