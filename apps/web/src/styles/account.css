@@ -394,7 +394,7 @@ select:focus-visible {
 }
 .secondary {
   background: var(--surface-hover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--remote-control-border, var(--border-strong));
   color: var(--text-secondary);
 }
 .secondary:hover {

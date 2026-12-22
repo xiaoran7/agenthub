@@ -7,7 +7,7 @@
   min-width: 0;
   padding: 0 10px 0 12px !important;
   background: var(--cds-surface-1, var(--remote-surface)) !important;
-  border: 1px solid var(--cds-border, var(--remote-line)) !important;
+  border: 1px solid var(--remote-control-border) !important;
   border-radius: var(--radius-lg, 10px) !important;
   color: var(--cds-text-primary, var(--remote-ink)) !important;
   font: inherit !important;
@@ -36,7 +36,7 @@
 }
 .cds-select-trigger:hover:not(:disabled) {
   background: var(--cds-surface-2, #ffffff) !important;
-  border-color: var(--cds-border-strong, var(--remote-line-strong)) !important;
+  border-color: var(--remote-secondary) !important;
 }
 .cds-select-trigger.open {
   background: var(--cds-surface-2, #ffffff) !important;
@@ -163,7 +163,7 @@
   height: 38px;
   padding: 0 12px;
   border-radius: 9px;
-  border: 1px solid var(--cds-border, var(--remote-line));
+  border: 1px solid var(--remote-control-border);
   background: var(--cds-surface-1, var(--remote-bg));
   color: var(--cds-text-primary, var(--remote-ink));
   font: inherit;
@@ -210,7 +210,7 @@
   height: 32px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--remote-control-border);
   background: var(--remote-surface);
   color: var(--remote-secondary);
   font-size: 12px;
@@ -221,7 +221,7 @@
 .remote-header-copy-id:hover {
   background: var(--remote-hover);
   color: var(--remote-ink);
-  border-color: var(--remote-line-strong);
+  border-color: var(--remote-secondary);
 }
 .remote-header-copy-id.copied {
   color: var(--remote-green);
@@ -586,7 +586,7 @@
   height: 36px;
   padding: 0 15px;
   border-radius: 9px;
-  border: 1px solid var(--cds-border, var(--remote-line));
+  border: 1px solid var(--remote-control-border);
   background: var(--cds-surface-1, var(--remote-surface));
   color: var(--cds-text-primary, var(--remote-ink));
   font: inherit;
@@ -600,7 +600,7 @@
 }
 .cds-confirm-btn:hover:not(:disabled) {
   background: var(--cds-alpha-1, var(--remote-hover));
-  border-color: var(--cds-border-strong, var(--remote-line-strong));
+  border-color: var(--remote-secondary);
 }
 .cds-confirm-btn:focus-visible {
   outline: 2px solid var(--cds-clay, #d97757);
@@ -619,19 +619,15 @@
   background: var(--cds-clay-hover, #cc5a36);
   border-color: transparent;
 }
-/* The token flips to a light red in dark mode, which is a text colour: on a
-   filled button it needs a dark label, and the hover shade has to stay in the
-   same family rather than fall back to a light-mode value. */
+/* The token flips to a light red in dark mode, so use the contrast-paired
+   --remote-on-danger foreground token and keep the hover shade in the same
+   family rather than falling back to a light-mode value. */
 .cds-confirm-primary.danger {
   background: var(--remote-red, #dc2626);
-  color: #fff;
+  color: var(--remote-on-danger, #ffffff);
 }
 .cds-confirm-primary.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--remote-red, #dc2626) 85%, #000);
-}
-[data-theme="dark"] .cds-confirm-primary.danger,
-:root[data-theme="dark"] .cds-confirm-primary.danger {
-  color: #1c1c1a;
 }
 @media (max-width: 700px) {
   .cds-confirm-backdrop {

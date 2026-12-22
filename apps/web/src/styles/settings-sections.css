@@ -183,7 +183,7 @@
 }
 .reset-password-form input {
   background: var(--background);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--remote-control-border, var(--border-strong));
   border-radius: 6px;
   color: var(--text-primary);
   min-height: 44px;
@@ -476,7 +476,7 @@
 .settings-page-nav .settings-direct-action {
   align-items: center;
   background: var(--remote-surface);
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--remote-control-border);
   border-radius: 12px;
   color: var(--remote-ink);
   cursor: pointer;

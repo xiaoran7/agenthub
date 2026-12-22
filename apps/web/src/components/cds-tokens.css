@@ -26,7 +26,6 @@
 
   --cds-border: var(--cds-alpha-2);
   --cds-border-strong: var(--cds-alpha-3);
-  --cds-control-border: hsla(0, 0%, 8%, 0.48);
 
   /* 4. 阴影系统 (Elevation Shadows) */
   --cds-shadow-color: rgba(0, 0, 0, 0.08);
@@ -97,7 +96,6 @@
 
   --cds-border: var(--cds-alpha-2);
   --cds-border-strong: var(--cds-alpha-3);
-  --cds-control-border: hsla(0, 0%, 100%, 0.38);
 
   --cds-shadow-color: rgba(0, 0, 0, 0.4);
   --cds-shadow-sm:

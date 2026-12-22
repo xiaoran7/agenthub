@@ -29,18 +29,76 @@ function stripCssComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
 }
 
-function parseThemeTokens(
-  files: string[],
+interface TopLevelBlock {
+  prelude: string;
+  body: string;
+}
+
+function extractTopLevelBlocks(css: string): TopLevelBlock[] {
+  const blocks: TopLevelBlock[] = [];
+  let depth = 0;
+  let preludeStart = 0;
+  let bodyStart = 0;
+  let currentPrelude = "";
+  let inString: '"' | "'" | null = null;
+
+  for (let i = 0; i < css.length; i += 1) {
+    const ch = css[i]!;
+    if (inString) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === inString) {
+        inString = null;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      continue;
+    }
+
+    if (depth === 0) {
+      if (ch === ";") {
+        preludeStart = i + 1;
+      } else if (ch === "{") {
+        currentPrelude = css.slice(preludeStart, i).trim();
+        bodyStart = i + 1;
+        depth = 1;
+      }
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        blocks.push({
+          prelude: currentPrelude,
+          body: css.slice(bodyStart, i),
+        });
+        preludeStart = i + 1;
+      }
+    }
+  }
+
+  return blocks;
+}
+
+function parseThemeTokensFromCssSources(
+  sources: string[],
 ): Record<ThemeName, Map<string, string>> {
   const light = new Map<string, string>();
   const darkOverrides = new Map<string, string>();
 
-  for (const file of files) {
-    const css = stripCssComments(fs.readFileSync(file, "utf8"));
-    const blockRe = /([^{}]+)\{([^{}]+)\}/g;
-    for (const match of css.matchAll(blockRe)) {
-      const selector = match[1]!.trim();
-      const body = match[2]!;
+  for (const source of sources) {
+    const css = stripCssComments(source);
+    for (const block of extractTopLevelBlocks(css)) {
+      const selector = block.prelude;
+      // Ignore nested at-rules such as @media (forced-colors: active) { :root { ... } }
+      // and @supports (...) { ... } so conditional overrides never pollute base theme tokens.
+      if (!selector || selector.startsWith("@")) continue;
+
       const isDark =
         selector.includes('data-theme="dark"') ||
         selector.split(",").some((part) => part.trim() === ".dark");
@@ -51,7 +109,9 @@ function parseThemeTokens(
       if (!isLight && !isDark) continue;
 
       const target = isDark ? darkOverrides : light;
-      for (const decl of body.matchAll(/(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g)) {
+      for (const decl of block.body.matchAll(
+        /(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g,
+      )) {
         target.set(decl[1]!.trim(), decl[2]!.trim());
       }
     }
@@ -63,6 +123,14 @@ function parseThemeTokens(
   }
 
   return { light, dark };
+}
+
+function parseThemeTokens(
+  files: string[],
+): Record<ThemeName, Map<string, string>> {
+  return parseThemeTokensFromCssSources(
+    files.map((file) => fs.readFileSync(file, "utf8")),
+  );
 }
 
 function resolveTokenValue(
@@ -323,20 +391,15 @@ const TEXT_CHECKS: ContrastCheck[] = [
 ];
 
 const BORDER_CHECKS: ContrastCheck[] = [
-  ...["--remote-bg", "--remote-surface", "--remote-raised"].map((bg) => ({
-    label: `--remote-control-border against ${bg}`,
-    fgToken: "--remote-control-border",
-    bgToken: bg,
-    minRatio: 3.0,
-  })),
   ...[
-    "--cds-surface-0",
-    "--cds-surface-1",
-    "--cds-surface-2",
+    "--remote-bg",
+    "--remote-sidebar",
+    "--remote-surface",
+    "--remote-raised",
     "--cds-surface-popover",
   ].map((bg) => ({
-    label: `--cds-control-border against ${bg}`,
-    fgToken: "--cds-control-border",
+    label: `--remote-control-border against ${bg}`,
+    fgToken: "--remote-control-border",
     bgToken: bg,
     minRatio: 3.0,
   })),
@@ -400,4 +463,57 @@ test("ConsoleEntryGuard avoids translucent opacity on active buttons and danger 
   );
   assert.ok(dangerBlock, "Expected .settings-sheet-danger rule");
   assert.match(dangerBlock[1]!, /color\s*:\s*var\(--remote-on-danger\)/);
+
+  const controlsCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/11-controls-responsive.css"),
+    "utf8",
+  );
+  const confirmDangerBlock = controlsCss.match(
+    /\.cds-confirm-primary\.danger\s*\{([^}]+)\}/,
+  );
+  assert.ok(confirmDangerBlock, "Expected .cds-confirm-primary.danger rule");
+  assert.match(
+    confirmDangerBlock[1]!,
+    /color\s*:\s*var\(--remote-on-danger(?:\s*,\s*[^)]+)?\)/,
+  );
+  assert.equal(
+    /#1c1c1a/i.test(controlsCss),
+    false,
+    "11-controls-responsive.css should not hardcode #1c1c1a for .cds-confirm-primary.danger",
+  );
+});
+
+test("parseThemeTokens ignores nested @media and @supports :root overrides", () => {
+  const parsed = parseThemeTokensFromCssSources([
+    `
+    @import "./other.css";
+    :root {
+      --remote-ink: #16221c;
+      --remote-bg: #f7faf8;
+    }
+    :root[data-theme="dark"] {
+      --remote-ink: #f4f5f3;
+      --remote-bg: #0f1110;
+    }
+    @media (forced-colors: active) {
+      :root {
+        --remote-ink: CanvasText;
+        --remote-bg: Canvas;
+      }
+      :root[data-theme="dark"] {
+        --remote-ink: HighlightText;
+      }
+    }
+    @supports (color: oklch(0 0 0)) {
+      :root {
+        --remote-bg: oklch(1 0 0);
+      }
+    }
+    `,
+  ]);
+
+  assert.equal(parsed.light.get("--remote-ink"), "#16221c");
+  assert.equal(parsed.light.get("--remote-bg"), "#f7faf8");
+  assert.equal(parsed.dark.get("--remote-ink"), "#f4f5f3");
+  assert.equal(parsed.dark.get("--remote-bg"), "#0f1110");
 });

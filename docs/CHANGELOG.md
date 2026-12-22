@@ -1,7 +1,7 @@
 # Changelog
 ## [Unreleased]
 ### Changed
-- 引入浅/深双主题对比度配对语义令牌（`--remote-on-danger`、`--remote-control-border`、`--cds-control-border`，并调优浅色 `--remote-amber`/`--remote-red` 与深色 `--remote-muted`/`--cds-text-muted`），移除 `ConsoleEntryGuard` 次级按钮内联 `opacity: 0.8` 改用 `.account-submit-secondary`，更新 `.settings-sheet-danger`/`.settings-sheet-cancel` 与登录表单边框令牌，并新增 `apps/web/test/css-contrast.test.ts` 在 `npm test` 中自动校验 WCAG 2.2 AA 对比度阈值。
+- 引入浅/深双主题对比度配对语义令牌（`--remote-on-danger`、`--remote-control-border`，并调优浅色 `--remote-amber`/`--remote-red` 与深色 `--remote-muted`/`--cds-text-muted`），移除 `ConsoleEntryGuard` 次级按钮内联 `opacity: 0.8` 改用 `.account-submit-secondary`，将 `.settings-sheet-danger` 与 `.cds-confirm-primary.danger` 统一到 `var(--remote-on-danger)`，统一登录表单、设置页输入框与控制台核心交互控件边框到 `var(--remote-control-border)`，并新增 `apps/web/test/css-contrast.test.ts` 在 `npm test` 中自动校验 WCAG 2.2 AA 对比度阈值。
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
 ## [2.8.66] - 2026-12-08
 ### Changed
