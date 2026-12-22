@@ -69,6 +69,9 @@
   --radius-2xl: 18px;
   --cds-radius-composer: 22px;
   --df-radius-pill: 999px;
+
+  /* 9. 无障碍最小目标尺寸 (WCAG 2.2 SC 2.5.8 Target Size Minimum) */
+  --a11y-target-min: 24px;
 }
 
 /* ==========================================================================
@@ -297,7 +300,10 @@
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;

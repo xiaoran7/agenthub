@@ -251,8 +251,8 @@
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  width: 22px !important;
-  height: 22px !important;
+  min-width: var(--a11y-target-min) !important;
+  min-height: var(--a11y-target-min) !important;
   padding: 0 !important;
   border-radius: 6px !important;
   background: transparent !important;

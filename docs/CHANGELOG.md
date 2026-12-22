@@ -1,6 +1,7 @@
 # Changelog
 ## [Unreleased]
 ### Changed
+- **Web 端紧凑控件统一接入 `24px` 最小指针目标令牌（`apps/web/src/components/cds-tokens.css`, `apps/web/src/components/remote/styles/{01-sidebar-shell,02-session-tree,03-header-notices,04-timeline-messages,08-composer-popovers}.css`, `apps/web/test/a11y-target-size.test.ts`）**：在 `:root` 定义 `--a11y-target-min: 24px` 并在附件移除、搜索清空、会话操作、提示/错误关闭、消息复制及思考复制按钮统一启用 `min-width`/`min-height`，满足 WCAG 2.2 SC 2.5.8（AA）同时保留 `.copied` 自适应宽度与粗指针热区扩展。
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
 ## [2.8.66] - 2026-12-08
 ### Changed
