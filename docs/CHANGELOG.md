@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 引入浅/深双主题对比度配对语义令牌（`--remote-on-danger`、`--remote-control-border`，调优浅色 `--remote-amber`/`--remote-red` 与深色 `--remote-muted`/`--cds-text-muted`），移除 `ConsoleEntryGuard` 次级按钮内联 `opacity: 0.8` 改用 `.account-submit-secondary`，统一危险按钮与表单/控制台交互控件边框语义令牌，并新增 `apps/web/test/css-contrast.test.ts` 自动校验 WCAG 2.2 AA 对比度阈值。
 - 在 `RemoteSessionTree` 中使用 `useMemo` 构建 `sessionsByKey` `Map` 替代渲染循环内的 `sessions.find(...)` 线性扫描，降低侧边栏会话查找复杂度，补齐索引单测（`apps/web/src/components/remote/RemoteSessionTree.tsx`, `apps/web/test/remote-session-tree-index.test.ts`）。
 - Web 端紧凑控件统一接入 `24px` 最小指针目标令牌 `--a11y-target-min`（WCAG 2.2 SC 2.5.8），覆盖附件移除、搜索清空、会话操作、提示/错误关闭、消息复制及思考复制按钮，保留 `.copied` 自适应宽度与粗指针热区扩展（`apps/web/src/components/cds-tokens.css`, `apps/web/src/components/remote/styles/{01-sidebar-shell,02-session-tree,03-header-notices,04-timeline-messages,08-composer-popovers}.css`）。
 - 优化 `SqliteGatewayStore.ingestBatch`：下沉批量入库至 `ingestSqliteBatch`（降低 `sqlite-store.ts` 行数），全量通过 `cachedSqliteStmt` 缓存预编译语句，以 `json_each(?)` 合并 `sync_events` 批量查询并按主键点查 `sync_sessions` 标量列，在 SQLite/PostgreSQL 间统一复用 `store-schemas.ts` 的 `bestSessionEvents` 并删除 `postgres-helpers.ts` 重复实现，补充查询计数与执行计划单测（`services/api/src/{sqlite-store,sqlite-store-helpers,store-schemas,postgres-helpers}.ts`, `services/api/src/postgres/pg-device-ingest.ts`, `services/api/test/sqlite-ingest-batch.test.ts`）。

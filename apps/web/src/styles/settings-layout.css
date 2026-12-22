@@ -56,7 +56,7 @@
 .settings input,
 .settings-page input {
   background: var(--remote-surface, var(--background));
-  border: 1px solid var(--remote-line, var(--border-strong));
+  border: 1px solid var(--remote-control-border, var(--border-strong));
   border-radius: var(--radius-md, 10px);
   min-height: 42px;
   padding: 0 14px;
@@ -252,7 +252,7 @@
 }
 .audit-scope-switch {
   background: var(--background);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--remote-control-border, var(--border-strong));
   border-radius: 7px;
   display: grid;
   /* Size each segment to its label. Equal `1fr` columns squeezed the longer
@@ -486,7 +486,7 @@
 }
 .settings-page-header .icon-button {
   background: var(--remote-surface);
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--remote-control-border);
   border-radius: var(--radius-md, 10px);
   color: var(--remote-ink);
   font-size: 13px;
@@ -505,7 +505,7 @@
 }
 .settings-page-header .icon-button:hover {
   background: var(--remote-hover);
-  border-color: var(--remote-line-strong);
+  border-color: var(--remote-secondary);
   color: var(--remote-ink);
   transform: translateY(-1px);
 }

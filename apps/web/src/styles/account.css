@@ -188,7 +188,7 @@
 }
 .account-form input {
   background: var(--remote-surface);
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--remote-control-border);
   border-radius: var(--radius-md, 10px);
   color: var(--remote-ink);
   font: inherit;
@@ -213,6 +213,17 @@
 }
 .account-submit:hover:not(:disabled) {
   background: var(--remote-terracotta-hover);
+}
+.account-submit.account-submit-secondary {
+  background: var(--cds-clay-light);
+  border: 1px solid var(--remote-control-border);
+  box-shadow: none;
+  color: var(--cds-clay-ink);
+}
+.account-submit.account-submit-secondary:hover:not(:disabled) {
+  background: var(--remote-selected);
+  border-color: var(--remote-terracotta);
+  box-shadow: none;
 }
 .account-submit:disabled {
   cursor: wait;
@@ -383,7 +394,7 @@ select:focus-visible {
 }
 .secondary {
   background: var(--surface-hover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--remote-control-border, var(--border-strong));
   color: var(--text-secondary);
 }
 .secondary:hover {

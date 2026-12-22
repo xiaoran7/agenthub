@@ -43,14 +43,16 @@
   --remote-line: #dce7e2;
   --remote-line-hover: rgba(22, 34, 28, 0.24);
   --remote-line-strong: #bbd1c7;
+  --remote-control-border: #7d8f86;
   --remote-ink: #16221c;
   --remote-secondary: #46574e;
   --remote-muted: #5c6e64;
 
   --remote-blue: #267861;
   --remote-green: #1f7a5a;
-  --remote-amber: #ba7b37;
-  --remote-red: #c9424b;
+  --remote-amber: #8a5514;
+  --remote-red: #b32833;
+  --remote-on-danger: #ffffff;
 
   /* Legacy Bridge Tokens */
   --background: var(--remote-bg);
@@ -89,14 +91,16 @@
   --remote-line: #272e2a;
   --remote-line-hover: rgba(235, 245, 239, 0.26);
   --remote-line-strong: #36423b;
+  --remote-control-border: #65736b;
   --remote-ink: #f4f5f3;
   --remote-secondary: #b4bcb7;
-  --remote-muted: #858e88;
+  --remote-muted: #97a29b;
 
   --remote-blue: #73cd94;
   --remote-green: #8ee5a1;
   --remote-amber: #f6c85f;
   --remote-red: #ff6b70;
+  --remote-on-danger: #160607;
 
   /* Legacy Bridge Tokens */
   --background: var(--remote-bg);
