@@ -8,6 +8,7 @@ import type {
   UsagePeriod,
 } from "@agent-pulse/contracts/insights";
 import type { PanelConfig } from "../../lib/config";
+import { useDialogFocus } from "../../lib/dialog-focus";
 import type { GatewayIdentity } from "../../lib/api";
 import { type RemoteRequest } from "../../lib/remote";
 import { remoteError } from "../../lib/remote-client";
@@ -69,6 +70,7 @@ export function RunnerInsightsPanel({
   const [usageIndexing, setUsageIndexing] = useState(false);
   const [usageError, setUsageError] = useState<string | undefined>(undefined);
   const usageAbortRef = useRef<AbortController | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const capReqSeqRef = useRef(0);
   const prevOnlineIdsRef = useRef<Set<string> | null>(null);
 
@@ -106,14 +108,7 @@ export function RunnerInsightsPanel({
     setSelectedRunner(initialRunnerId || "all");
   }, [open, initialRunnerId, initialTab]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  useDialogFocus(open, panelRef, { onEscape: onClose });
 
   const loadUsage = useCallback(
     async (force = false) => {
@@ -305,6 +300,7 @@ export function RunnerInsightsPanel({
 
   return (
     <div
+      ref={panelRef}
       className="ri-overlay"
       role="dialog"
       aria-modal="true"

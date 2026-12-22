@@ -126,7 +126,9 @@ export function SettingsPage({
   }, [config, identity]);
 
   const settingsDialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(true, settingsDialogRef);
+  useDialogFocus(true, settingsDialogRef, {
+    onEscape: showGatewaySheet || showLogoutSheet ? undefined : onClose,
+  });
 
   const content = (
     <div

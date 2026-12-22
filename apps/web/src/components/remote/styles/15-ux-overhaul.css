@@ -555,8 +555,20 @@ dialog.remote-palette-dialog::backdrop {
   align-items: center;
   gap: 10px;
   padding: 12px 14px;
+  border-radius: 15px 15px 0 0;
   border-bottom: 1px solid var(--cds-border, var(--remote-line));
   color: var(--cds-text-muted, var(--remote-muted));
+}
+.remote-palette-search-bar:has(:focus-visible) {
+  outline: var(--cds-focus-ring-width, 2px) solid
+    var(--cds-focus-ring-color, var(--cds-clay));
+  outline-offset: calc(-1 * var(--cds-focus-ring-width, 2px));
+}
+@media (forced-colors: active) {
+  .remote-palette-search-bar:has(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .remote-palette-input {
   flex: 1;

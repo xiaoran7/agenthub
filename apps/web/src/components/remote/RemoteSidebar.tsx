@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../../lib/account";
+import { useDialogFocus } from "../../lib/dialog-focus";
 import type { RemoteRunner, RemoteSession } from "../../lib/remote-types";
 import type {
   AttentionEntry,
@@ -154,11 +155,24 @@ export function RemoteSidebar({
   onOpenSettings,
   onLogout,
 }: RemoteSidebarProps) {
+  useDialogFocus(isMobile && mobileDrawerOpen, mobileDrawerRef, {
+    onEscape:
+      deviceMenuOpen || agentMenuOpen
+        ? undefined
+        : searchOpen || sessionSearchQuery
+          ? () => {
+              setSessionSearchQuery("");
+              setSearchOpen(false);
+            }
+          : () => onCloseMobileDrawer(true),
+  });
+
   return (
     <>
       {isMobile && (
         <div
           className={`remote-drawer-backdrop ${mobileDrawerOpen ? "open" : ""}`}
+          data-dialog-inert-ignore="true"
           onClick={() => onCloseMobileDrawer(true)}
           aria-hidden="true"
         />

@@ -32,8 +32,11 @@ export function GatewayStatusSheet({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation();
         onClose();
       }
     };
@@ -189,9 +192,14 @@ export function LogoutConfirmBottomSheet({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
-        onClose();
+        event.stopImmediatePropagation();
+        if (!busy) {
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);

@@ -57,7 +57,6 @@ export function useRemoteSidebarState({
   isMobile,
   mobileDrawerOpen,
   openMobileDrawer,
-  closeMobileDrawer,
   settingsOpen,
   setSettingsOpen,
   onOpenCommandPalette,
@@ -137,34 +136,6 @@ export function useRemoteSidebarState({
     };
   }, []);
 
-  useEffect(() => {
-    if (!isMobile || !mobileDrawerOpen) return;
-    const drawer = mobileDrawerRef.current;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeMobileDrawer(true);
-        return;
-      }
-      if (event.key !== "Tab" || drawer === null) return;
-      const focusable = drawer.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      if (focusable.length === 0) return;
-      const first = focusable[0]!;
-      const last = focusable[focusable.length - 1]!;
-      const active = document.activeElement;
-      if (event.shiftKey && (active === first || !drawer.contains(active))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isMobile, mobileDrawerOpen, closeMobileDrawer]);
-
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
@@ -217,7 +188,7 @@ export function useRemoteSidebarState({
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (settingsOpen) setSettingsOpen(false);
@@ -595,6 +566,7 @@ export function useRemoteSidebarState({
   useEffect(() => {
     if (!deviceMenuOpen && !agentMenuOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();

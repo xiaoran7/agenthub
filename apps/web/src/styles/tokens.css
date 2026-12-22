@@ -27,6 +27,12 @@
   --remote-terracotta-soft: var(--cds-clay-soft, rgba(38, 120, 97, 0.11));
   --remote-on-terracotta: var(--cds-on-clay, #ffffff);
   --on-primary: var(--remote-on-terracotta);
+  --remote-focus-ring-color: var(
+    --cds-focus-ring-color,
+    var(--remote-terracotta)
+  );
+  --remote-focus-ring-width: var(--cds-focus-ring-width, 2px);
+  --remote-focus-ring-offset: var(--cds-focus-ring-offset, 2px);
 }
 /* Light Theme: Qoder Mint-Porcelain Light */
 :root,
