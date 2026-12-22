@@ -400,6 +400,18 @@ test("multi-tenant FCM scopes tokens by subscriber, blocks member tampering, and
         ownerCookie,
         ownerId,
       );
+      const admin = await registerAndJoin(
+        "fcm-admin@example.com",
+        ownerCookie,
+        ownerId,
+      );
+      const promoteRes = await app.inject({
+        method: "PATCH",
+        url: `/v1/team/members/${admin.userId}`,
+        headers: { cookie: ownerCookie },
+        payload: { role: "admin" },
+      });
+      assert.equal(promoteRes.statusCode, 200);
 
       const ownerToken = "canary-owner-fcm-token-1234567890abcdef";
       const member1Token = "canary-member1-fcm-token-1234567890abcd";
@@ -412,6 +424,7 @@ test("multi-tenant FCM scopes tokens by subscriber, blocks member tampering, and
         payload: { token: ownerToken, device_label: "OwnerPhone" },
       });
       assert.equal(ownerTokenRes.statusCode, 200);
+      assert.equal(ownerTokenRes.json().registered_devices, 1);
 
       const member1TokenRes = await app.inject({
         method: "POST",
@@ -433,6 +446,29 @@ test("multi-tenant FCM scopes tokens by subscriber, blocks member tampering, and
         enabled: true,
         registered_devices: 1,
       });
+
+      // Admin status returns personal registered_devices (matching POST /test)
+      // plus workspace_registered_devices for the workspace total.
+      const adminStatus = await app.inject({
+        method: "GET",
+        url: "/v3/remote/push/fcm/status",
+        headers: { cookie: admin.cookie },
+      });
+      assert.equal(adminStatus.statusCode, 200);
+      assert.deepEqual(adminStatus.json(), {
+        enabled: true,
+        registered_devices: 0,
+        workspace_registered_devices: 2,
+      });
+      const adminTest = await app.inject({
+        method: "POST",
+        url: "/v3/remote/push/fcm/test",
+        headers: { cookie: admin.cookie },
+        payload: {},
+      });
+      assert.equal(adminTest.statusCode, 200);
+      assert.equal(adminTest.json().sent, 0);
+      assert.equal(adminTest.json().registered_devices, 0);
 
       // Remove member1 -> member1's FCM token is pruned and receives no push.
       const removeRes = await app.inject({
@@ -565,39 +601,138 @@ test("RemoteFcmTokenStore migrates legacy schema and preserves cross-owner token
         PRIMARY KEY(owner, token)
       );
     `);
-    const legacyToken = "legacy_owner_fcm_token_1234567890abcdef";
-    legacyDb
-      .prepare(
-        "INSERT INTO remote_fcm_tokens(owner, token, device_label, platform, updated_at) VALUES(?, ?, ?, ?, ?)",
-      )
-      .run("owner-legacy", legacyToken, "LegacyPhone", "android", 1000);
+    const legacyOwnerToken = "legacy_owner_fcm_token_1234567890abcdef";
+    const legacyMemberToken = "legacy_member_fcm_token_1234567890abcde";
+    const legacyUnregToken = "legacy_unreg_fcm_token_1234567890abcdef";
+    const legacyStaleToken = "legacy_stale_fcm_token_1234567890abcdef";
+    const insertLegacy = legacyDb.prepare(
+      "INSERT INTO remote_fcm_tokens(owner, token, device_label, platform, updated_at) VALUES(?, ?, ?, ?, ?)",
+    );
+    insertLegacy.run(
+      "owner-legacy",
+      legacyOwnerToken,
+      "LegacyOwnerPhone",
+      "android",
+      1000,
+    );
+    insertLegacy.run(
+      "owner-legacy",
+      legacyMemberToken,
+      "LegacyMemberPhone",
+      "android",
+      1001,
+    );
+    insertLegacy.run(
+      "owner-legacy",
+      legacyUnregToken,
+      "LegacyUnregPhone",
+      "android",
+      1002,
+    );
+    insertLegacy.run(
+      "owner-legacy",
+      legacyStaleToken,
+      "LegacyStalePhone",
+      "android",
+      1003,
+    );
 
     const store = new RemoteFcmTokenStore(legacyDb);
     // Re-instantiating is idempotent.
     new RemoteFcmTokenStore(legacyDb);
 
-    // Legacy '' rows are treated as owner-scoped.
-    assert.equal(store.countForOwner("owner-legacy", "owner-legacy"), 1);
-    assert.equal(store.listForOwner("owner-legacy", "owner-legacy").length, 1);
+    // Legacy '' rows are visible to owner scope prior to attribution.
+    assert.equal(store.countForOwner("owner-legacy", "owner-legacy"), 4);
     assert.equal(store.countForOwner("owner-legacy", "member-1"), 0);
 
-    // Member cannot overwrite or remove legacy owner token.
+    // Member re-registering their pre-upgrade '' token claims/migrates it so
+    // they are not stuck on 403 and can be cleanly pruned on removal.
     assert.equal(
-      store.upsert("owner-legacy", legacyToken, "Hijack", "android", 2000, {
-        subscriberUserId: "member-1",
-        role: "member",
-      }),
+      store.upsert(
+        "owner-legacy",
+        legacyMemberToken,
+        "MigratedMemberPhone",
+        "android",
+        2000,
+        {
+          subscriberUserId: "member-1",
+          role: "member",
+        },
+      ),
+      true,
+    );
+    assert.equal(
+      store.findForOwner("owner-legacy", legacyMemberToken)?.subscriber_user_id,
+      "member-1",
+    );
+    assert.equal(store.deleteForSubscriber("owner-legacy", "member-1"), 1);
+    assert.equal(
+      store.findForOwner("owner-legacy", legacyMemberToken),
+      undefined,
+    );
+
+    // Member can unregister their own pre-upgrade '' token before re-registering.
+    assert.equal(
+      store.remove("owner-legacy", legacyUnregToken, "member-1"),
+      true,
+    );
+
+    // Once owner re-registers their legacy token, it is attributed to owner-legacy
+    // and members cannot overwrite or remove it.
+    assert.equal(
+      store.upsert(
+        "owner-legacy",
+        legacyOwnerToken,
+        "OwnerPhone",
+        "android",
+        2500,
+        {
+          subscriberUserId: "owner-legacy",
+          role: "owner",
+        },
+      ),
+      true,
+    );
+    assert.equal(
+      store.upsert(
+        "owner-legacy",
+        legacyOwnerToken,
+        "Hijack",
+        "android",
+        2600,
+        {
+          subscriberUserId: "member-1",
+          role: "member",
+        },
+      ),
       false,
     );
-    assert.equal(store.remove("owner-legacy", legacyToken, "member-1"), false);
+    assert.equal(
+      store.remove("owner-legacy", legacyOwnerToken, "member-1"),
+      false,
+    );
+
+    // deleteUnattributedForOwner prunes remaining '' rows without touching attributed ones.
+    assert.equal(store.deleteUnattributedForOwner("owner-legacy"), 1);
+    assert.equal(
+      store.findForOwner("owner-legacy", legacyStaleToken),
+      undefined,
+    );
     assert.equal(store.countForOwner("owner-legacy", "owner-legacy"), 1);
 
     // Re-registering the same device token under a new owner cleans up the old owner's row.
     assert.equal(
-      store.upsert("owner-new", legacyToken, "NewOwnerPhone", "android", 3000, {
-        subscriberUserId: "owner-new",
-        role: "owner",
-      }),
+      store.upsert(
+        "owner-new",
+        legacyOwnerToken,
+        "NewOwnerPhone",
+        "android",
+        3000,
+        {
+          subscriberUserId: "owner-new",
+          role: "owner",
+        },
+      ),
       true,
     );
     assert.equal(store.countForOwner("owner-legacy"), 0);

@@ -115,7 +115,16 @@ export class RemoteFcmTokenStore {
     const subscriber = options?.subscriberUserId?.trim() ?? "";
     if (options?.role === "member") {
       const existing = this.findForOwner(owner, token);
-      if (existing && existing.subscriber_user_id !== subscriber) {
+      // Block overwriting tokens already attributed to another subscriber.
+      // Legacy pre-migration rows have subscriber_user_id = ''; since FCM
+      // registration tokens are unguessable per-device secrets never listed
+      // by the API, allow a member presenting that token to claim/migrate it
+      // so upgraded members aren't stuck on 403 and can be pruned on removal.
+      if (
+        existing &&
+        existing.subscriber_user_id !== "" &&
+        existing.subscriber_user_id !== subscriber
+      ) {
         return false;
       }
     }
@@ -164,14 +173,12 @@ export class RemoteFcmTokenStore {
     const token = validateFcmToken(rawToken);
     if (!token) return false;
     if (subscriberUserId !== undefined) {
-      const res =
-        subscriberUserId === owner
-          ? this.stmt(
-              "DELETE FROM remote_fcm_tokens WHERE owner=? AND token=? AND (subscriber_user_id=? OR subscriber_user_id='')",
-            ).run(owner, token, subscriberUserId)
-          : this.stmt(
-              "DELETE FROM remote_fcm_tokens WHERE owner=? AND token=? AND subscriber_user_id=?",
-            ).run(owner, token, subscriberUserId);
+      // Allow removing rows attributed to this subscriber OR legacy
+      // unattributed ('') pre-migration rows while blocking removal of rows
+      // attributed to another subscriber.
+      const res = this.stmt(
+        "DELETE FROM remote_fcm_tokens WHERE owner=? AND token=? AND (subscriber_user_id=? OR subscriber_user_id='')",
+      ).run(owner, token, subscriberUserId);
       return Number(res.changes ?? 0) > 0;
     }
     const res = this.stmt(
@@ -184,6 +191,18 @@ export class RemoteFcmTokenStore {
     const res = this.stmt(
       "DELETE FROM remote_fcm_tokens WHERE owner=? AND subscriber_user_id=?",
     ).run(owner, subscriberUserId);
+    return Number(res.changes ?? 0);
+  }
+
+  /**
+   * Deletes legacy pre-migration rows whose `subscriber_user_id` is still `''`
+   * (unattributed). Useful if a team workspace wants to force re-registration
+   * after upgrading so inactive pre-upgrade members cannot retain legacy rows.
+   */
+  deleteUnattributedForOwner(owner: string): number {
+    const res = this.stmt(
+      "DELETE FROM remote_fcm_tokens WHERE owner=? AND subscriber_user_id=''",
+    ).run(owner);
     return Number(res.changes ?? 0);
   }
 

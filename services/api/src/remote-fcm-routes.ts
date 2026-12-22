@@ -22,17 +22,22 @@ export function registerRemoteFcmRoutes({
   dispatcher,
   resolveActor,
 }: RegisterRemoteFcmRoutesOptions): void {
-  const countScopeFor = (actor: ResolvedRemoteActor): string | undefined =>
-    actor.role === "member" ? actor.actorUserId : undefined;
-
   app.get("/v3/remote/push/fcm/status", async (request) => {
     const actor = await resolveActor(request);
+    const registeredDevices = tokenStore.countForOwner(
+      actor.owner,
+      actor.actorUserId,
+    );
+    if (actor.role !== "member" && actor.actorUserId !== undefined) {
+      return {
+        enabled: dispatcher.isEnabled(),
+        registered_devices: registeredDevices,
+        workspace_registered_devices: tokenStore.countForOwner(actor.owner),
+      };
+    }
     return {
       enabled: dispatcher.isEnabled(),
-      registered_devices: tokenStore.countForOwner(
-        actor.owner,
-        countScopeFor(actor),
-      ),
+      registered_devices: registeredDevices,
     };
   });
 
@@ -47,15 +52,6 @@ export function registerRemoteFcmRoutes({
     const token = validateFcmToken(body.token);
     if (!token) {
       return reply.status(400).send({ error: "invalid_fcm_token" });
-    }
-    if (actor.role === "member") {
-      const existing = tokenStore.findForOwner(actor.owner, token);
-      if (
-        existing !== undefined &&
-        existing.subscriber_user_id !== (actor.actorUserId ?? "")
-      ) {
-        return reply.status(403).send({ error: "workspace_permission_denied" });
-      }
     }
     const ok = tokenStore.upsert(
       actor.owner,
@@ -76,7 +72,7 @@ export function registerRemoteFcmRoutes({
       enabled: dispatcher.isEnabled(),
       registered_devices: tokenStore.countForOwner(
         actor.owner,
-        countScopeFor(actor),
+        actor.actorUserId,
       ),
     });
   });
@@ -101,7 +97,7 @@ export function registerRemoteFcmRoutes({
       removed,
       registered_devices: tokenStore.countForOwner(
         actor.owner,
-        countScopeFor(actor),
+        actor.actorUserId,
       ),
     });
   });

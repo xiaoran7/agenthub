@@ -380,16 +380,13 @@ export class RemoteFcmDispatcher {
     owner: string,
     subscriberUserId?: string,
   ): Promise<FcmSendSummary> {
-    return this.sendToOwner(
-      owner,
-      {
-        type: "test",
-        event_id: `fcm_test:${this.nowMs()}`,
-        title: "AgentHub 系统推送已就绪",
-        body: "无需常驻通知栏，后台与划掉应用后均可实时收到审批与完成提醒。",
-      },
-      subscriberUserId,
-    );
+    const payload = {
+      type: "test",
+      event_id: `fcm_test:${this.nowMs()}`,
+      title: "AgentHub 系统推送已就绪",
+      body: "无需常驻通知栏，后台与划掉应用后均可实时收到审批与完成提醒。",
+    };
+    return this.sendToOwner(owner, payload, subscriberUserId);
   }
 
   async onRunnerFrame(

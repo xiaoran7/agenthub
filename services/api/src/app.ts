@@ -58,21 +58,16 @@ export function createGatewayApp(
     options.remoteRoutes?.presence ?? options.presence ?? new RunnerPresence();
   if (options.accounts !== undefined) {
     store.setAuditRecorder?.(options.accounts);
-    const shouldCleanWebPush =
+    if (
       !Object.is(options.accounts, store) &&
-      store.deletePushSubscriptionsForSubscriber !== undefined;
-    if (shouldCleanWebPush || options.remoteContent !== undefined) {
+      store.deletePushSubscriptionsForSubscriber !== undefined
+    ) {
       options.accounts.setMemberRemovedHook?.(
         async (workspaceOwnerId, memberUserId) => {
-          if (shouldCleanWebPush) {
-            await store.deletePushSubscriptionsForSubscriber?.(
-              workspaceOwnerId,
-              memberUserId,
-            );
-          }
-          options.remoteContent
-            ?.fcmTokens()
-            .deleteForSubscriber(workspaceOwnerId, memberUserId);
+          await store.deletePushSubscriptionsForSubscriber?.(
+            workspaceOwnerId,
+            memberUserId,
+          );
         },
       );
     }
