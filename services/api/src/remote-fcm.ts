@@ -348,11 +348,12 @@ export class RemoteFcmDispatcher {
   async sendToOwner(
     owner: string,
     data: Record<string, string>,
+    subscriberUserId?: string,
   ): Promise<FcmSendSummary> {
     if (!this.transport?.enabled) {
       return { enabled: false, sent: 0, failed: 0, pruned: 0 };
     }
-    const tokens = this.tokenStore.listForOwner(owner);
+    const tokens = this.tokenStore.listForOwner(owner, subscriberUserId);
     if (tokens.length === 0) {
       return { enabled: true, sent: 0, failed: 0, pruned: 0 };
     }
@@ -375,13 +376,20 @@ export class RemoteFcmDispatcher {
     return { enabled: true, sent, failed, pruned };
   }
 
-  async sendTestPush(owner: string): Promise<FcmSendSummary> {
-    return this.sendToOwner(owner, {
-      type: "test",
-      event_id: `fcm_test:${this.nowMs()}`,
-      title: "AgentHub 系统推送已就绪",
-      body: "无需常驻通知栏，后台与划掉应用后均可实时收到审批与完成提醒。",
-    });
+  async sendTestPush(
+    owner: string,
+    subscriberUserId?: string,
+  ): Promise<FcmSendSummary> {
+    return this.sendToOwner(
+      owner,
+      {
+        type: "test",
+        event_id: `fcm_test:${this.nowMs()}`,
+        title: "AgentHub 系统推送已就绪",
+        body: "无需常驻通知栏，后台与划掉应用后均可实时收到审批与完成提醒。",
+      },
+      subscriberUserId,
+    );
   }
 
   async onRunnerFrame(

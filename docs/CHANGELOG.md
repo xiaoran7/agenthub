@@ -1,6 +1,7 @@
 # Changelog
 ## [Unreleased]
 ### Changed
+- **按订阅者隔离 FCM 推送令牌并在移除成员时自动清理（`remote-fcm-store.ts`, `remote-fcm-routes.ts`, `remote-fcm.ts`, `remote-auth-cache.ts`, `remote-routes.ts`, `app.ts`, `team-billing-routes.ts`）**：为 `remote_fcm_tokens` 增加 `subscriber_user_id` 列及幂等迁移，按订阅者隔离 16 令牌配额、测试推送与成员状态计数，拦截成员覆盖或注销他人令牌，并在移除工作区成员时同步清理其 FCM 令牌。
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
 ## [2.8.66] - 2026-12-08
 ### Changed
