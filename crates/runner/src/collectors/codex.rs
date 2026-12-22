@@ -28,6 +28,7 @@ pub fn collect_codex_local_threads_shared(limit: u32) -> Result<Arc<Value>, Coll
 pub(crate) struct CodexLocalThreadsCache {
     db_path: PathBuf,
     limit: u32,
+    rollout_generation: u64,
     db_len: u64,
     db_mtime: Option<SystemTime>,
     wal_len: u64,
@@ -51,6 +52,7 @@ pub fn collect_codex_local_threads_shared_from(
     database: &Path,
     limit: u32,
 ) -> Result<Arc<Value>, CollectorError> {
+    let rollout_generation = crate::live_watcher::fs_change_seq_codex();
     let db_meta = fs::metadata(database).ok();
     let db_len = db_meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let mtime = db_meta.and_then(|m| m.modified().ok());
@@ -68,6 +70,7 @@ pub fn collect_codex_local_threads_shared_from(
         && let Some(ref c) = *guard
         && c.db_path == database
         && c.limit == limit
+        && c.rollout_generation == rollout_generation
         && c.db_len == db_len
         && c.db_mtime == mtime
         && c.wal_len == wal_len
@@ -200,10 +203,10 @@ pub fn collect_codex_local_threads_shared_from(
                 &id,
                 &rollout_index,
             );
-            let rollout_running = !archived
-                && resolved_rollout
-                    .as_deref()
-                    .is_some_and(super::codex_rollout::is_codex_rollout_running);
+            let running = resolved_rollout
+                .as_deref()
+                .filter(|_| !archived)
+                .and_then(super::codex_rollout::codex_rollout_running_state);
             let rollout_summary = resolved_rollout
                 .filter(|p| {
                     !super::codex_rollout::should_defer_large_zst_rollout(
@@ -257,10 +260,13 @@ pub fn collect_codex_local_threads_shared_from(
                 "last_activity_at_ms": last_activity_at_ms,
                 "source": source,
                 "archived": archived,
-                "status": { "type": if rollout_running { "active" } else { "persisted" } },
+                "status": { "type": if running == Some(true) { "active" } else { "persisted" } },
                 "request_count": reqs,
                 "calls": reqs
             });
+            if let Some(active) = running {
+                item["desktop_active"] = json!(active);
+            }
             if let Some(t) = session_titles
                 .get(&id)
                 .cloned()
@@ -314,6 +320,9 @@ pub fn collect_codex_local_threads_shared_from(
         }
         let cwd = sum.cwd.unwrap_or_default();
         let archived = path.to_string_lossy().contains("archived_sessions");
+        let running = (!archived)
+            .then(|| super::codex_rollout::codex_rollout_running_state(path))
+            .flatten();
         let eff_last_ms = if sum.last_event_at_ms > 0 {
             sum.last_event_at_ms
         } else {
@@ -327,10 +336,13 @@ pub fn collect_codex_local_threads_shared_from(
             "last_activity_at_ms": eff_last_ms,
             "source": "rolloutDisk",
             "archived": archived,
-            "status": { "type": "persisted" },
+            "status": { "type": if running == Some(true) { "active" } else { "persisted" } },
             "request_count": sum.request_count.max(1),
             "calls": sum.request_count.max(1)
         });
+        if let Some(active) = running {
+            item["desktop_active"] = json!(active);
+        }
         if let Some(t) = title {
             item["title"] = json!(t);
             item["name"] = json!(t);
@@ -362,6 +374,7 @@ pub fn collect_codex_local_threads_shared_from(
         *guard = Some(CodexLocalThreadsCache {
             db_path: database.to_path_buf(),
             limit,
+            rollout_generation,
             db_len,
             db_mtime: mtime,
             wal_len,
@@ -370,6 +383,39 @@ pub fn collect_codex_local_threads_shared_from(
         });
     }
     Ok(result)
+}
+
+pub(crate) fn merge_local_codex_threads(native: &mut Vec<Value>, local: &[Value]) {
+    let by_id: HashMap<String, usize> = native
+        .iter()
+        .enumerate()
+        .filter_map(|(index, thread)| Some((thread["id"].as_str()?.to_owned(), index)))
+        .collect();
+    for stored in local {
+        let Some(id) = stored["id"].as_str() else {
+            continue;
+        };
+        let Some(&index) = by_id.get(id) else {
+            native.push(stored.clone());
+            continue;
+        };
+        let thread = &mut native[index];
+        if let Some(active) = stored["desktop_active"].as_bool()
+            && matches!(
+                thread.pointer("/status/type").and_then(Value::as_str),
+                Some("notLoaded" | "idle" | "persisted") | None
+            )
+        {
+            thread["desktop_active"] = json!(active);
+            thread["status"] = json!({ "type": if active { "active" } else { "idle" } });
+            if let Some(last) = stored["last_activity_at_ms"].as_i64() {
+                let native_ms = super::codex_enrich::normalize_codex_timestamp_ms(
+                    thread["updatedAt"].as_i64().unwrap_or(0),
+                );
+                thread["last_activity_at_ms"] = json!(last.max(native_ms));
+            }
+        }
+    }
 }
 
 pub(crate) fn load_codex_history_counts(hist_path: &Path) -> HashMap<String, u64> {
@@ -531,9 +577,9 @@ pub(crate) fn discover_codex_state_database_in(
 }
 /// Returns root thread IDs that have at least one active/running child subagent item
 /// before child rows are collapsed into their parent's `subagents` list.
-pub(crate) fn collect_active_subagent_roots(
+pub(crate) fn mark_active_subagents_and_roots(
     items: &[Value],
-    subs_by_root: &HashMap<String, Vec<super::codex_enrich::CodexSubagentEntry>>,
+    subs_by_root: &mut HashMap<String, Vec<super::codex_enrich::CodexSubagentEntry>>,
 ) -> HashSet<String> {
     let mut active_children: HashSet<&str> = HashSet::new();
     for item in items {
@@ -546,13 +592,67 @@ pub(crate) fn collect_active_subagent_roots(
         }
     }
     let mut active_roots = HashSet::new();
-    if active_children.is_empty() {
-        return active_roots;
-    }
-    for (root_id, subs) in subs_by_root {
-        if subs.iter().any(|s| active_children.contains(s.id.as_str())) {
+    for (root_id, subs) in subs_by_root.iter_mut() {
+        let mut root_active = false;
+        for sub in subs.iter_mut() {
+            let live = active_children.contains(sub.id.as_str());
+            sub.is_running = live;
+            sub.execution_state = if live { "running" } else { "idle" }.to_owned();
+            if sub.provider_session_id.is_empty() {
+                sub.provider_session_id = sub.id.clone();
+            }
+            if live {
+                root_active = true;
+            }
+        }
+        if root_active {
             active_roots.insert(root_id.clone());
         }
     }
     active_roots
+}
+
+/// Local fallback for Codex `thread/read` when `codex app-server` is absent or
+/// omits a subagent thread, resolving `(cwd, title, is_running)` from `state_5.sqlite`.
+pub fn find_codex_local_thread_info(
+    session_id: &str,
+    param_cwd: Option<&Path>,
+) -> Option<(PathBuf, Option<String>, bool)> {
+    let target = session_id.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let local = collect_codex_local_threads_shared(5000).ok()?;
+    let item = local
+        .get("data")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(target))?;
+    let raw_cwd = item
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(super::codex_enrich::strip_windows_verbatim);
+    let cwd = raw_cwd
+        .map(PathBuf::from)
+        .or_else(|| {
+            param_cwd
+                .filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."))
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let title = item
+        .get("name")
+        .or_else(|| item.get("preview"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(160).collect::<String>());
+    let is_running = matches!(
+        item.pointer("/status/type").and_then(Value::as_str),
+        Some("active" | "running" | "inProgress" | "in_progress")
+    );
+    Some((cwd, title, is_running))
 }

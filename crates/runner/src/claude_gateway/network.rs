@@ -320,22 +320,3 @@ pub fn fetch_live_upstream_models(base_url: &str, token: &str) -> Vec<ClaudeGate
 
     fetched
 }
-
-#[cfg(test)]
-pub(crate) fn merge_gateway_models(
-    target: &mut Vec<ClaudeGatewayModel>,
-    incoming: Vec<ClaudeGatewayModel>,
-) {
-    let mut seen: std::collections::HashSet<String> =
-        target.iter().map(|m| m.name.to_ascii_lowercase()).collect();
-    for m in target.iter() {
-        if let Some(lbl) = &m.label {
-            seen.insert(lbl.to_ascii_lowercase());
-        }
-    }
-    for m in incoming {
-        if seen.insert(m.name.to_ascii_lowercase()) {
-            target.push(m);
-        }
-    }
-}

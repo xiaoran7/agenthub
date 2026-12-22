@@ -528,36 +528,46 @@ function drawUsageKpis(d) {
   if (meter) meter.style.width = Math.min(100, hit).toFixed(1) + "%";
   const gs = ledGroupSpeed(d);
   set("ukSpeed", gs ? gs.main : "—");
-  set("ukSpeedSub", gs ? gs.sub : "本周期没有可整轮计时的回复");
+  set("ukSpeedSub", gs ? gs.sub : "本周期没有可计时的回复");
 }
 
-// How fast a group of replies wrote: a floor, the one figure a transcript
-// file can honestly tell.
-//
-// A transcript never says when an answer began — a message's first line is
-// its first content block, not its first token, and the blocks land together
-// — so timing from that line read thousands of tok/s and is not used. What
-// the file does say is when the reply was asked for and when it ended; the
-// tokens over that whole turn are the least it wrote at. A speed is summed,
-// not averaged: the group's output over the group's time, so one short, fast
-// reply cannot stand for a long, slow one.
+// How fast a group of replies wrote: measured decode speed (first token to
+// finish, from Antigravity DB or gateway logs) when available, else whole-turn
+// floor speed from transcript timestamps. Summed output over summed time.
+function ledDecode(x) {
+  return x && x.decode_ms > 0 ? (1000 * (x.decode_out || 0)) / x.decode_ms : 0;
+}
 function ledFloor(x) {
   return x && x.floor_ms > 0 ? (1000 * (x.floor_out || 0)) / x.floor_ms : 0;
 }
+function ledTtft(x) {
+  return x && x.ttft_n > 0 ? (x.ttft_ms || 0) / x.ttft_n : 0;
+}
 function ledGroupSpeed(x) {
+  const v = ledDecode(x);
   const f = ledFloor(x);
+  const kv = (x && x.decode_n) || 0;
   const kf = (x && x.floor_n) || 0;
-  if (!f) return null;
-  return {
-    main: `≥${Math.round(f)} tok/s`,
-    sub: `${kf.toLocaleString()} 个整轮计时的回复`,
-    value: f,
-  };
+  if (!v && !f) return null;
+  const useMeasured = v > 0 && (!(f > 0) || kv >= kf);
+  if (useMeasured) {
+    const ttft = ledTtft(x);
+    const parts = [`${kv.toLocaleString()} 个实测回复`];
+    if (ttft > 0) parts.push(`平均首字 ${fmtDurationMs(Math.round(ttft))}`);
+    if (f > 0 && kf > 0) parts.push(`另 ${kf.toLocaleString()} 个整轮 ≥${Math.round(f)} tok/s`);
+    return { main: `${Math.round(v)} tok/s`, sub: parts.join(" · "), value: v, measured: true };
+  }
+  const parts = [`${kf.toLocaleString()} 个整轮计时的回复`];
+  if (v > 0 && kv > 0) parts.push(`另 ${kv.toLocaleString()} 个实测 ${Math.round(v)} tok/s`);
+  return { main: `≥${Math.round(f)} tok/s`, sub: parts.join(" · "), value: f, measured: false };
 }
 
 // the metric a chart counts for one point or one share
 function ledValue(metric, x) {
-  if (metric === "speed") return ledFloor(x);
+  if (metric === "speed") {
+    const gs = ledGroupSpeed(x);
+    return gs ? gs.value : 0;
+  }
   if (metric === "cost") return Number(x.cost) || 0;
   if (metric === "calls") return Number(x.calls) || 0;
   return Number(x.tokens) || 0;
@@ -572,16 +582,24 @@ function ledRankValue(metric, x) {
 }
 
 function ledPartValue(metric, part) {
-  if (metric === "speed") return ledFloor(part);
+  if (metric === "speed") {
+    const gs = ledGroupSpeed(part);
+    return gs ? gs.value : 0;
+  }
   if (metric === "cost") return Number(part.cost) || 0;
   if (metric === "calls") return Number(part.calls) || 0;
   return Number(part.tokens) || 0;
 }
 
-function ledFormat(metric, v) {
+function ledFormat(metric, v, item) {
   if (metric === "cost") return fmtMoney(v);
   if (metric === "calls") return Math.round(v).toLocaleString();
-  if (metric === "speed") return "≥" + Math.round(v) + " tok/s";
+  if (metric === "speed") {
+    const gs = item ? ledGroupSpeed(item) : null;
+    if (gs) return gs.main;
+    const measuredDefault = usageDigest && (usageDigest.decode_n || 0) >= (usageDigest.floor_n || 0) && (usageDigest.decode_n || 0) > 0;
+    return (measuredDefault ? "" : "≥") + Math.round(v) + " tok/s";
+  }
   return fmtN(Math.round(v));
 }
 

@@ -11,12 +11,22 @@ fn main() {
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let out_dir = env::var("OUT_DIR").unwrap();
-    let ico_path = Path::new(&manifest_dir).join("resources").join("icon.ico");
+    let custom_icon = env::var_os("OSMAT_RUNNER_ICON")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let ico_path = match custom_icon {
+        Some(path) => Some(path),
+        None if env::var_os("CARGO_FEATURE_DESKTOP_UI").is_some() => {
+            Some(Path::new(&manifest_dir).join("resources").join("icon.ico"))
+        }
+        None => None,
+    };
 
     let manifest_path = Path::new(&manifest_dir)
         .join("resources")
         .join("app.manifest");
 
+    println!("cargo:rerun-if-env-changed=OSMAT_RUNNER_ICON");
     println!("cargo:rerun-if-changed=resources/icon.ico");
     println!("cargo:rerun-if-changed=resources/icon.svg");
     println!("cargo:rerun-if-changed=resources/tray_icons_64.bin.zst");
@@ -24,10 +34,10 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
     let mut rc_content = String::new();
-    if ico_path.exists() {
+    if let Some(ico) = ico_path.as_ref().filter(|p| p.exists()) {
         rc_content.push_str(&format!(
             "1 ICON \"{}\"\n",
-            ico_path.to_str().unwrap().replace('\\', "/")
+            ico.to_str().unwrap().replace('\\', "/")
         ));
     }
     if manifest_path.exists() {

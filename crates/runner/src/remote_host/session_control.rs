@@ -19,7 +19,6 @@ pub(super) fn is_codex_thread_id(id: &str) -> bool {
 }
 
 pub(super) fn configure_codex_unload(params: &mut Value) {
-    // This override applies to this app-server thread only.
     params["config"] = json!({ "thread_unload_delay_secs": 1 });
 }
 
@@ -28,6 +27,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
         if !self.transport.take_codex_transport_loss() {
             return false;
         }
+        self.codex_commands.clear();
         let mut changed = Vec::new();
         for binding in self.sessions.values_mut().filter(|binding| {
             is_codex_thread_id(&binding.provider_session_id)
@@ -589,9 +589,8 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().unwrap();
-        let mut host =
-            NativeSessionHost::new(ResumeTransport::default(), vec![dir.path().to_owned()])
-                .unwrap();
+        let transport = ResumeTransport::default();
+        let mut host = NativeSessionHost::new(transport, vec![dir.path().to_owned()]).unwrap();
         let binding = SessionBinding {
             hub_session_id: "hub-ag".into(),
             provider_session_id: "antigravity_11111111-2222-3333-4444-555555555555".into(),
@@ -610,6 +609,7 @@ mod tests {
                 text: "continue".into(),
                 effort: None,
                 acquire_control: true,
+                expected_turn_id: None,
                 model: None,
                 permission_mode: None,
                 attachments: Vec::new(),

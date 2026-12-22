@@ -143,14 +143,26 @@ pub fn write_configured_name(identity_path: &Path, name: &str) -> std::io::Resul
     )
 }
 
+/// The default state directory for the Runner (`$OSMAT_RUNNER_HOME` when set
+/// for embedded Osmat launches, otherwise `~/.agenthub`).
+pub fn default_runner_home_dir() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("OSMAT_RUNNER_HOME") {
+        let trimmed = raw.to_string_lossy().trim().to_owned();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    home_dir().map(|home| home.join(".agenthub"))
+}
+
 /// The identity file the Runner uses when no path is given on the command
 /// line.
 ///
 /// The device name, the identity and the binding all live together, so a
 /// rename through any of those entry points lands on the same file.
 pub fn default_identity_path() -> PathBuf {
-    home_dir()
-        .map(|home| home.join(".agenthub").join("identity.json"))
+    default_runner_home_dir()
+        .map(|dir| dir.join("identity.json"))
         .unwrap_or_else(|| PathBuf::from("identity.json"))
 }
 
@@ -167,7 +179,7 @@ pub fn binding_path_for_identity(identity_path: &Path) -> PathBuf {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(PathBuf::from)
-        .or_else(|| home_dir().map(|h| h.join(".agenthub")))
+        .or_else(default_runner_home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("binding.json")
 }

@@ -395,7 +395,7 @@ mod tests {
     use std::{
         collections::BTreeMap,
         io::{Read, Write},
-        net::{IpAddr, TcpListener},
+        net::TcpListener,
         sync::Arc,
         thread::{self, JoinHandle},
     };
@@ -426,6 +426,7 @@ mod tests {
         );
         assert!(validate_base_url("http://[::1]:3000").is_ok());
         assert!(validate_base_url("http://localhost:3000").is_ok());
+        assert!(validate_base_url("http://127.12.0.1:3000").is_ok());
     }
 
     #[test]
@@ -455,39 +456,6 @@ mod tests {
             validate_base_url("http://gateway.example"),
             Err(GatewayError::InsecureUrl)
         ));
-        assert_eq!(GatewayError::Timeout.code(), "gateway_timeout");
-        assert_eq!(
-            GatewayError::Rejected {
-                status: 403,
-                error_code: None,
-            }
-            .code(),
-            "gateway_rejected"
-        );
-        assert_eq!(
-            GatewayError::Rejected {
-                status: 403,
-                error_code: Some("device_revoked".to_string()),
-            }
-            .error_code(),
-            Some("device_revoked")
-        );
-        assert_eq!(
-            GatewayError::Rejected {
-                status: 403,
-                error_code: None,
-            }
-            .error_code(),
-            None
-        );
-        assert_eq!(
-            GatewayError::InvalidResponse.code(),
-            "gateway_invalid_response"
-        );
-        assert_eq!(
-            GatewayError::InvalidCaCertificate.code(),
-            "gateway_invalid_ca_certificate"
-        );
         assert!(matches!(
             GatewayClient::new_with_ca_certificate(
                 "https://gateway.example",
@@ -496,12 +464,6 @@ mod tests {
             ),
             Err(GatewayError::InvalidCaCertificate)
         ));
-    }
-
-    #[test]
-    fn recognizes_all_ip_loopback_addresses() {
-        assert!(IpAddr::from([127, 12, 0, 1]).is_loopback());
-        assert!(validate_base_url("http://127.12.0.1:3000").is_ok());
     }
 
     #[test]

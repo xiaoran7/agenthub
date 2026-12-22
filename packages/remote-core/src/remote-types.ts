@@ -21,8 +21,13 @@ export type RemoteRequest = <T>(
 
 export interface DiscoverySubagent {
   id: string;
+  provider_session_id?: string | null | undefined;
+  kind?: string | null | undefined;
   agent_type?: string | null | undefined;
   description?: string | null | undefined;
+  parent?: string | null | undefined;
+  depth?: number | null | undefined;
+  execution_state?: string | null | undefined;
   model?: string | null | undefined;
   total_tokens?: number | null | undefined;
   last_activity_at_ms?: number | null | undefined;
@@ -82,6 +87,7 @@ export interface RemoteRunnerHelloResponse {
   revoked: boolean;
   hello: RemoteRunnerHello;
   codex_session_control?: boolean;
+  codex_turn_steer?: boolean;
   universal_preview?: boolean;
   remote_fs?: boolean;
   session_release?: boolean;
@@ -94,6 +100,7 @@ export interface RemoteRunner {
   revoked: boolean;
   hello: RemoteRunnerHello;
   codex_session_control?: boolean;
+  codex_turn_steer?: boolean;
   universal_preview?: boolean;
   remote_fs?: boolean;
   session_release?: boolean;

@@ -41,6 +41,7 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+    let enable_tray = !cli.is_tray_disabled();
     agenthub_runner::collectors::set_codex_shared_options(
         cli.codex_remote.clone(),
         cli.codex_shared,
@@ -87,7 +88,7 @@ fn main() -> Result<()> {
         workspace: vec![PathBuf::from(".")],
         db: None,
         port: 4200,
-        open_browser: true,
+        open_browser: enable_tray,
         hide_console: true,
     });
 
@@ -127,6 +128,7 @@ fn main() -> Result<()> {
                 enable_web: web,
                 web_port: Some(web_port),
                 open_browser,
+                enable_tray,
                 device_name: device_name.clone(),
                 identity_path: device_name_path.clone(),
             })?;
@@ -167,6 +169,7 @@ fn main() -> Result<()> {
                 enable_web: true,
                 web_port: Some(port),
                 open_browser,
+                enable_tray,
                 device_name: device_name.clone(),
                 identity_path: device_name_path.clone(),
             })?;
@@ -205,6 +208,7 @@ fn main() -> Result<()> {
                 enable_web: web,
                 web_port: Some(web_port),
                 open_browser,
+                enable_tray,
                 device_name: device_name.clone(),
                 identity_path: device_name_path.clone(),
             })?;

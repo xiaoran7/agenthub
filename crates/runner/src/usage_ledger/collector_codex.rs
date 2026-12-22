@@ -474,6 +474,7 @@ fn read_codex_call_lines(
             cache_read: cached,
             cache_write: cw,
             duration_ms: turn_duration_ms(asked_ms, t),
+            ttft_ms: None,
             error: None,
             cost: calc_cost_split(eff_model, uncached_in, raw_out, cached, cw),
             retried: false,

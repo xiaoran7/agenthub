@@ -7,6 +7,13 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["desktop-ui"]
+# Enables the native Windows system tray icon, custom tray popup menu, and
+# embedded WebView2 desktop console. Disable with `--no-default-features` when
+# embedding the runner headlessly inside a host desktop app (e.g. Osmat).
+desktop-ui = ["dep:webview2-com", "dep:windows"]
+
 [dependencies]
 anyhow.workspace = true
 aes-gcm.workspace = true
@@ -32,13 +39,16 @@ uuid.workspace = true
 zeroize.workspace = true
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 zstd = "0.14.3"
+base64 = "0.22"
+jpeg-encoder = "0.6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.38.2"
-windows = { version = "0.61.3", features = [
+webview2-com = { version = "0.38.2", optional = true }
+windows = { version = "0.61.3", optional = true, features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Dwm",
@@ -70,6 +80,8 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Pipes",
+  "Win32_System_Power",
+  "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Controls",
@@ -82,3 +94,7 @@ windows-sys = { version = "0.61.2", features = [
 [dev-dependencies]
 rcgen.workspace = true
 rustls.workspace = true
+
+[[example]]
+name = "tray_menu_preview"
+required-features = ["desktop-ui"]

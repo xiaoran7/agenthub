@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -224,6 +225,11 @@ class ModelsTest {
         assertEquals(1, host?.hello?.candidates?.size)
         assertEquals("修登录", host?.hello?.candidates?.single()?.title)
         assertEquals(1_700_000_000_000L, host?.hello?.candidates?.single()?.lastActivityAtMs)
+
+        val snap = Snapshot(cursor = 1L, hosts = listOf(host!!), sessions = emptyList())
+        assertEquals("修登录", snap.candidate("runner-a", "sess_abc")?.title)
+        assertNull(snap.candidate("runner-a", "sess_missing"))
+        assertNull(snap.candidate("runner-missing", "sess_abc"))
     }
 
     @Test
@@ -399,7 +405,9 @@ class ModelsTest {
     @Test
     fun `remote gateway requires https but loopback development may use http`() {
         assertNull(AppConfig("https://agent.example.com", sessionCookie = "agent_pulse_session=abc").validationError())
+        assertNull(AppConfig("HTTPS://gateway.example.com", accessToken = "tok").validationError())
         assertNull(AppConfig("http://127.0.0.1:3001", developmentUserId = "local-user").validationError())
+        assertNull(AppConfig("HTTP://127.0.0.1:3001", developmentUserId = "dev-user").validationError())
         assertNull(AppConfig("http://localhost:3001", developmentUserId = "local-user").validationError())
 
         assertEquals(
@@ -500,6 +508,208 @@ class ModelsTest {
         assertEquals("zcode", zcodePlugin.id)
         assertEquals(listOf("zcode_", "sess_"), zcodePlugin.sessionPrefixes)
         assertEquals(listOf("zcode_", "sess_"), zcodePlugin.allSessionPrefixes)
+    }
+
+    @Test
+    fun `explicit json null fields never stringify to literal null and capabilities defaults match backend`() {
+        val row =
+            RemoteSessionRow.parse(
+                JSONObject()
+                    .put("runner_id", "r1")
+                    .put("online", true)
+                    .put("provider", "antigravity")
+                    .put(
+                        "binding",
+                        JSONObject()
+                            .put("hub_session_id", "hub-1")
+                            .put("provider_session_id", "opaque-1")
+                            .put("workspace_path", "/repo")
+                            .put("host_generation", "gen-1")
+                            .put("control_connected", true)
+                            .put("execution_state", "idle")
+                            .put("title", JSONObject.NULL),
+                    ),
+            )
+        assertEquals("antigravity", row?.provider)
+        assertEquals("", row?.binding?.title)
+
+        val nullProvider =
+            RemoteSessionRow.parse(
+                sessionRow("r1", "hub-2", "idle", online = true).put("provider", JSONObject.NULL),
+            )
+        assertNull(nullProvider?.provider)
+
+        val plugin =
+            AgentPlugin.parse(
+                JSONObject()
+                    .put("id", "zcode")
+                    .put("name", JSONObject.NULL)
+                    .put("version", JSONObject.NULL)
+                    .put("description", JSONObject.NULL)
+                    .put("category", JSONObject.NULL),
+            )
+        assertEquals("zcode", plugin?.name)
+        assertEquals("1.0.0", plugin?.version)
+        assertEquals("", plugin?.description)
+        assertEquals("agent", plugin?.category)
+
+        val account =
+            AccountView.parse(
+                JSONObject()
+                    .put("user", JSONObject().put("user_id", "u1").put("email", "t@example.com").put("display_name", JSONObject.NULL))
+                    .put("workspace", JSONObject().put("name", JSONObject.NULL))
+                    .put("subscription", JSONObject().put("plan", JSONObject.NULL)),
+            )
+        assertEquals("t@example.com", account.displayName)
+        assertNull(account.workspaceName)
+        assertNull(account.plan)
+
+        val snap = RunnerPluginSnapshot.parse(JSONObject().put("runner", JSONObject.NULL).put("runner_id", "r-real").put("online", true))
+        assertEquals("r-real", snap?.runnerId)
+        assertNull(RunnerPluginSnapshot.parse(JSONObject().put("runner", JSONObject.NULL).put("runner_id", JSONObject.NULL)))
+
+        val hello =
+            HostHello.parse(
+                JSONObject()
+                    .put("host_generation", JSONObject.NULL)
+                    .put("models", JSONArray().put("not-an-object"))
+                    .put("workspaces", JSONArray().put("/repo").put(JSONObject.NULL).put("")),
+            )
+        assertEquals("", hello?.hostGeneration)
+        assertEquals(listOf("/repo"), hello?.workspaces)
+        assertTrue(hello?.models?.isEmpty == true)
+
+        val ev =
+            RemoteEvent.parse(
+                JSONObject()
+                    .put("cursor", 1)
+                    .put("runner_id", JSONObject.NULL)
+                    .put("payload", JSONObject().put("type", JSONObject.NULL)),
+            )
+        assertEquals("", ev.runnerId)
+        assertEquals("", ev.payloadType)
+
+        val defaults = PluginCapabilities.parse(null)
+        assertTrue(defaults.discover && defaults.launch && defaults.resume && defaults.models && defaults.history)
+        assertFalse(defaults.approvals)
+        val custom = PluginCapabilities.parse(JSONObject().put("launch", false).put("approvals", true))
+        assertFalse(custom.launch)
+        assertTrue(custom.approvals)
+
+        val releaseHost =
+            HostDevice.parse(
+                JSONObject().put("runner_id", "r-release").put("online", true).put("revoked", false).put("session_release", true),
+            )
+        assertTrue(releaseHost?.sessionRelease == true)
+    }
+
+    @Test
+    fun `mergeHostHello keeps fresh host_generation and approvals while retaining cached models and candidates`() {
+        val cached =
+            HostHello(
+                hostGeneration = "gen-old",
+                deviceName = "OldName",
+                provider = "codex",
+                workspaces = listOf("/old"),
+                candidates =
+                    listOf(
+                        DiscoveryCandidate(
+                            providerSessionId = "antigravity_abc",
+                            workspacePath = "/new",
+                            title = "AGY 会话",
+                            provider = "antigravity",
+                            model = "gemini-2.5-pro",
+                            totalTokens = 12_000,
+                            lastActivityAtMs = 1000L,
+                            resumable = true,
+                        ),
+                    ),
+                models = ModelCatalog(flat = emptyList(), agents = mapOf("antigravity" to listOf(CatalogModel("agy-1", "AGY 1")))),
+                pendingApprovals = 0,
+                pendingQuestions = 0,
+            )
+        val projectedFresh =
+            HostHello(
+                hostGeneration = "gen-new-rotated",
+                deviceName = "Portable-PC",
+                provider = "codex",
+                workspaces = listOf("/new"),
+                candidates = emptyList(),
+                models = ModelCatalog.Empty,
+                pendingApprovals = 1,
+                pendingQuestions = 0,
+                pendingApprovalsList =
+                    listOf(
+                        PendingApproval.parse(
+                            JSONObject()
+                                .put("approval_id", "appr-9")
+                                .put("hub_session_id", "hub-1")
+                                .put("host_generation", "gen-new-rotated")
+                                .put("command_preview", "git status"),
+                        ),
+                    ),
+            )
+
+        val merged = mergeHostHello(projectedFresh, cached)
+        assertNotNull(merged)
+        assertEquals("gen-new-rotated", merged!!.hostGeneration)
+        assertEquals("Portable-PC", merged.deviceName)
+        assertEquals(listOf("/new"), merged.workspaces)
+        assertEquals(1, merged.pendingApprovals)
+        assertEquals("appr-9", merged.pendingApprovalsList.single().approvalId)
+        assertEquals(1, merged.candidates.size)
+        assertEquals("agy-1", merged.models.agents["antigravity"]?.single()?.id)
+    }
+
+    @Test
+    fun `FolderPath validates paths and Remote FS wire responses parse cleanly`() {
+        assertEquals("C:/", FolderPath.normalize("C:\\"))
+        assertEquals("C:/", FolderPath.normalize("C://"))
+        assertEquals("D:/Workspace/Project", FolderPath.normalize("D:\\Workspace\\Project\\"))
+        assertEquals("C:/Projects/App", FolderPath.normalize("C:\\\\Projects///App///"))
+        assertEquals("/", FolderPath.normalize("/"))
+        assertEquals("~/Projects/app", FolderPath.shortDisplay("C:\\Users\\demo\\Projects\\app", "C:\\Users\\demo"))
+        assertEquals("~", FolderPath.shortDisplay("/home/dev/", "/home/dev"))
+        assertEquals("~", FolderPath.shortDisplay("/", "/"))
+        assertEquals("~/etc", FolderPath.shortDisplay("/etc", "/"))
+        assertEquals("C:/", FolderPath.shortDisplay("C:/", "D:/Home"))
+
+        assertTrue(FolderPath.isFilesystemRoot("/"))
+        assertTrue(FolderPath.isFilesystemRoot("D:"))
+        assertTrue(FolderPath.isFilesystemRoot("D:/"))
+        assertTrue(FolderPath.isFilesystemRoot("C:\\"))
+        assertFalse(FolderPath.isFilesystemRoot("D:/Claudespace"))
+        assertFalse(FolderPath.isFilesystemRoot("/home/tanner"))
+
+        assertNull(FolderPath.validateNewFolderName("new-feature_01"))
+        assertNull(FolderPath.validateNewFolderName("项目目录"))
+        for (invalid in listOf("", "..", "bad/name", "bad*name", "CON", "nul.txt", "folder.", "bad\u0007name")) {
+            assertNotNull("expected rejection for $invalid", FolderPath.validateNewFolderName(invalid))
+        }
+        assertEquals("目录不存在或已被移动", describeFsError("path_not_found", "fallback"))
+        assertEquals("fallback", describeFsError(null, "fallback"))
+        assertEquals("该系统敏感目录不允许作为工作区", describeFsFailure(GatewayException(400, "workspace_path_forbidden"), "默认错误"))
+
+        val listing =
+            RemoteDirListing.parse(
+                JSONObject(
+                    """{"ok":true,"current_path":"D:/Workspace","display_path":"D:/Workspace","parent_path":"D:/","home_path":"C:/Users/demo","roots":["C:/","D:/"],"entries":[{"name":"Project","path":"D:/Workspace/Project","has_children":true}],"has_more":false}""",
+                ),
+            )
+        assertTrue(listing.ok)
+        assertEquals(listOf("C:/", "D:/"), listing.roots)
+        assertEquals("Project", listing.entries.single().name)
+
+        val mkdir = RemoteMkdirResult.parse(JSONObject("""{"ok":true,"created_path":"D:/Workspace/demo"}"""))
+        assertTrue(mkdir.ok)
+        assertEquals("D:/Workspace/demo", mkdir.createdPath)
+
+        val sel =
+            RemoteSelectWorkspaceResult.parse(
+                JSONObject("""{"ok":true,"workspace_id":"ws-demo-1234","label":"D:/Workspace/demo","display_path":"D:/Workspace/demo"}"""),
+            )
+        assertTrue(sel.ok)
+        assertEquals("ws-demo-1234", sel.workspaceId)
     }
 }
 

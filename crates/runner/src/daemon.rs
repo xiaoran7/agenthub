@@ -29,6 +29,7 @@ pub struct DaemonConfig {
     pub enable_web: bool,
     pub web_port: Option<u16>,
     pub open_browser: bool,
+    pub enable_tray: bool,
     /// Human-readable name for this computer, shown in the console.
     pub device_name: crate::device_name::DeviceNameSource,
     /// The identity file this Runner was started with.
@@ -38,6 +39,7 @@ pub struct DaemonConfig {
 #[derive(Clone)]
 struct LocalHandler {
     client: LocalHostClient,
+    codex_binary: PathBuf,
     identity: DeviceIdentity,
     control: Arc<RemoteControl>,
     identity_path: Option<PathBuf>,
@@ -119,7 +121,16 @@ impl DaemonRequestHandler for LocalHandler {
             DaemonRequest::Discover => self
                 .client
                 .discover()
-                .map(DaemonResponse::Discovery)
+                .map(|mut discovery| {
+                    let (plugins, _) = crate::plugins::list_local_plugins_view_cached();
+                    let agents = crate::remote_network::agent_probe::probe_available_agents(
+                        Some(&self.codex_binary),
+                        &plugins,
+                    );
+                    discovery["available_agents"] = serde_json::Value::Array(agents);
+                    discovery["codex_turn_steer"] = serde_json::Value::Bool(true);
+                    DaemonResponse::Discovery(discovery)
+                })
                 .unwrap_or_else(error_response),
         }
     }
@@ -157,6 +168,7 @@ pub fn run(config: DaemonConfig) -> Result<()> {
     let ipc_control = ipc_stopped.clone();
     let ipc_handler: Arc<dyn DaemonRequestHandler> = Arc::new(LocalHandler {
         client,
+        codex_binary: config.codex_binary.clone(),
         identity: config.identity.clone(),
         control: control.clone(),
         identity_path: Some(config.identity_path.clone()),
@@ -188,6 +200,7 @@ pub fn run(config: DaemonConfig) -> Result<()> {
         let web_cfg = crate::web_server::WebServerConfig {
             port: config.web_port.unwrap_or(4200),
             open_browser: config.open_browser,
+            enable_tray: config.enable_tray,
             identity_path: config.identity_path.clone(),
             auth_token: None,
         };
@@ -268,6 +281,7 @@ mod tests {
         let (client, _channel) = create_local_host_channel();
         let handler = LocalHandler {
             client,
+            codex_binary: PathBuf::default(),
             identity: DeviceIdentity::generate(),
             control: Arc::new(RemoteControl::default()),
             identity_path: None,

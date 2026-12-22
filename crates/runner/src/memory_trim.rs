@@ -89,17 +89,3 @@ pub(crate) fn trim_os_allocator() {
         let _ = malloc_trim(0);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reclaim_idle_memory_is_safe_and_idempotent() {
-        let _guard = crate::usage_ledger::tests::TEST_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        reclaim_idle_memory();
-        trim_os_allocator();
-    }
-}

@@ -1,18 +1,20 @@
 import { createHash } from "node:crypto";
-import type { RemoteCommand } from "@agent-pulse/contracts";
+import {
+  parseRemoteBinding,
+  type RemoteBinding,
+  type RemoteCommand,
+} from "@agent-pulse/contracts";
 import {
   MAX_REMOTE_EVENT_TEXT_BYTES,
   MAX_REMOTE_HISTORY_SNAPSHOT_BYTES,
   RemoteStoreError,
   isSameProviderRebind,
-  parseRemoteReceipt,
   requireOnlyKeys,
   validateRemoteApprovalEvent,
   validateRemoteEventFields,
   validateRemoteEventRaw,
   validateRemoteMetaFrame,
   validateRemoteQuestionEvent,
-  type RemoteReceipt,
 } from "./remote-event-validation.js";
 
 export {
@@ -20,14 +22,12 @@ export {
   MAX_REMOTE_HISTORY_SNAPSHOT_BYTES,
   RemoteStoreError,
   isSameProviderRebind,
-  parseRemoteReceipt,
   requireOnlyKeys,
   validateRemoteApprovalEvent,
   validateRemoteEventFields,
   validateRemoteEventRaw,
   validateRemoteMetaFrame,
   validateRemoteQuestionEvent,
-  type RemoteReceipt,
 };
 
 export const REMOTE_STORE_SCHEMA = `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-65536; PRAGMA mmap_size=536870912; PRAGMA foreign_keys=ON;
@@ -235,4 +235,144 @@ export function dehydrateRemoteCommandBody(rawBody: string): string {
     // Keep original body if unparseable.
   }
   return rawBody;
+}
+
+export interface RemoteReceipt {
+  client_cmd_id: string;
+  hub_session_id: string;
+  status: "accepted" | "rejected" | "failed" | "indeterminate";
+  code: string | null;
+  result: {
+    binding?: RemoteBinding;
+    turn?: { id: string };
+    approval_id?: string;
+    question_id?: string;
+    response_sent?: boolean;
+    detached?: boolean;
+    ok?: boolean;
+    interrupted?: boolean;
+    already_completed?: boolean;
+    stale_turn?: boolean;
+  } | null;
+}
+
+export function parseRemoteReceipt(value: unknown): RemoteReceipt {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new RemoteStoreError("invalid_receipt");
+  const receipt = value as Record<string, unknown>;
+  if (
+    Object.keys(receipt).some(
+      (key) =>
+        ![
+          "client_cmd_id",
+          "hub_session_id",
+          "status",
+          "code",
+          "result",
+        ].includes(key),
+    ) ||
+    typeof receipt.client_cmd_id !== "string" ||
+    !receipt.client_cmd_id.trim() ||
+    receipt.client_cmd_id.length > 128 ||
+    typeof receipt.hub_session_id !== "string" ||
+    !receipt.hub_session_id.trim() ||
+    receipt.hub_session_id.length > 128 ||
+    !["accepted", "rejected", "failed", "indeterminate"].includes(
+      receipt.status as string,
+    ) ||
+    (receipt.code !== null &&
+      (typeof receipt.code !== "string" || receipt.code.length > 128))
+  )
+    throw new RemoteStoreError("invalid_receipt");
+  let result: RemoteReceipt["result"] = null;
+  if (receipt.result !== null) {
+    if (
+      !receipt.result ||
+      typeof receipt.result !== "object" ||
+      Array.isArray(receipt.result)
+    )
+      throw new RemoteStoreError("invalid_receipt");
+    const rawResult = receipt.result as Record<string, unknown>;
+    if (
+      Object.keys(rawResult).some(
+        (key) =>
+          ![
+            "binding",
+            "turn",
+            "approval_id",
+            "question_id",
+            "response_sent",
+            "detached",
+            "ok",
+            "interrupted",
+            "already_completed",
+            "stale_turn",
+          ].includes(key),
+      )
+    )
+      throw new RemoteStoreError("invalid_receipt");
+    result = {};
+    if (rawResult.binding !== undefined) {
+      try {
+        result.binding = parseRemoteBinding(rawResult.binding);
+      } catch {
+        throw new RemoteStoreError("invalid_receipt");
+      }
+    }
+    if (rawResult.turn !== undefined) {
+      const turn = rawResult.turn as Record<string, unknown>;
+      if (
+        !rawResult.turn ||
+        typeof rawResult.turn !== "object" ||
+        Array.isArray(rawResult.turn) ||
+        Object.keys(turn).some((key) => key !== "id") ||
+        typeof turn.id !== "string" ||
+        !turn.id ||
+        turn.id.length > 256
+      )
+        throw new RemoteStoreError("invalid_receipt");
+      result.turn = { id: turn.id };
+    }
+    if (rawResult.approval_id !== undefined) {
+      if (
+        typeof rawResult.approval_id !== "string" ||
+        !/^approval-[0-9a-f]{64}$/u.test(rawResult.approval_id)
+      )
+        throw new RemoteStoreError("invalid_receipt");
+      result.approval_id = rawResult.approval_id;
+    }
+    if (rawResult.response_sent !== undefined) {
+      if (typeof rawResult.response_sent !== "boolean")
+        throw new RemoteStoreError("invalid_receipt");
+      result.response_sent = rawResult.response_sent;
+    }
+    if (rawResult.question_id !== undefined) {
+      if (
+        typeof rawResult.question_id !== "string" ||
+        !/^[A-Za-z0-9._:-]{1,128}$/u.test(rawResult.question_id)
+      )
+        throw new RemoteStoreError("invalid_receipt");
+      result.question_id = rawResult.question_id;
+    }
+    for (const boolKey of [
+      "detached",
+      "ok",
+      "interrupted",
+      "already_completed",
+      "stale_turn",
+    ] as const) {
+      if (rawResult[boolKey] !== undefined) {
+        if (typeof rawResult[boolKey] !== "boolean")
+          throw new RemoteStoreError("invalid_receipt");
+        result[boolKey] = rawResult[boolKey];
+      }
+    }
+  }
+  return {
+    client_cmd_id: receipt.client_cmd_id,
+    hub_session_id: receipt.hub_session_id,
+    status: receipt.status as RemoteReceipt["status"],
+    code: receipt.code as string | null,
+    result,
+  };
 }

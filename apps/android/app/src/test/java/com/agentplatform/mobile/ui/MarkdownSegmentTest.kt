@@ -1,5 +1,6 @@
 package com.agentplatform.mobile.ui
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -94,5 +95,64 @@ class MarkdownSegmentTest {
         assertFalse(step2[2].isCodeBlock)
         assertEquals("\n第一段解释，继续补充", step2[2].text)
         assertEquals(parseMarkdownSegments("前置文本\n```ts\nconst a = 1\n```\n第一段解释，继续补充"), step2)
+    }
+
+    @Test
+    fun `streaming unclosed code fences and split language tags parse incrementally`() {
+        val cache1 = MarkdownSegmentCache()
+        val s1 = cache1.update("说明：\n```kotlin\nval a = 1")
+        val s2 = cache1.update("说明：\n```kotlin\nval a = 1\nval b = 2")
+        assertEquals(2, s1.size)
+        assertTrue(s1[1].isCodeBlock)
+        assertTrue(s1[1].unclosed)
+        assertEquals(parseMarkdownSegments("说明：\n```kotlin\nval a = 1\nval b = 2"), s2)
+
+        val cache2 = MarkdownSegmentCache()
+        val split1 = cache2.update("如下：\n```kot")
+        assertEquals(1, split1.size)
+        assertFalse(split1[0].isCodeBlock)
+        val full = "如下：\n```kotlin\nval x = 1"
+        val split2 = cache2.update(full)
+        assertEquals(parseMarkdownSegments(full), split2)
+        assertEquals(2, split2.size)
+        assertTrue(split2[1].isCodeBlock)
+        assertEquals("kotlin", split2[1].language)
+        assertTrue(split2[1].unclosed)
+    }
+
+    @Test
+    fun `inline markdown, table cells, and standalone HTML comments handle nested syntax and fences`() {
+        val rendered =
+            parseInlineMarkdown(
+                text = "**`#6004`（你）**  **`1.0.0`**  `dingyu2006` (`瑜`)",
+                codeBg = Color.LightGray,
+                codeColor = Color.Blue,
+                linkColor = Color.Blue,
+            )
+        val plain = rendered.text
+        assertFalse("backticks leaked: $plain", plain.contains('`'))
+        assertFalse("asterisks leaked: $plain", plain.contains("**"))
+        assertTrue(plain.contains("#6004") && plain.contains("（你）") && plain.contains("1.0.0") && plain.contains("dingyu2006") && plain.contains("瑜"))
+        assertTrue(rendered.spanStyles.isNotEmpty())
+
+        assertEquals(
+            listOf("**`#6004`（你）**", "`a | b`", "foo | bar"),
+            splitTableCells("| **`#6004`（你）** | `a | b` | foo \\| bar |"),
+        )
+
+        val input =
+            """
+            完成本地提交。
+            <!-- GOAL_COMPLETE -->
+
+            ```html
+            <!-- keep inside fence -->
+            <div>ok</div>
+            ```
+            """.trimIndent()
+        val cleaned = stripStandaloneHtmlComments(input)
+        assertFalse(cleaned.contains("GOAL_COMPLETE"))
+        assertTrue(cleaned.contains("<!-- keep inside fence -->"))
+        assertTrue(cleaned.contains("完成本地提交。"))
     }
 }

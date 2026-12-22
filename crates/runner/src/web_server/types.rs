@@ -3,6 +3,9 @@ use super::*;
 pub struct WebServerConfig {
     pub port: u16,
     pub open_browser: bool,
+    /// Whether to start the native AgentHub system tray icon. Disabled when
+    /// running headlessly or embedded inside a host desktop app (e.g. Osmat).
+    pub enable_tray: bool,
     /// The identity file the device name lives beside.
     ///
     /// The rename endpoint has to write the same file the Runner reads, so the
@@ -18,6 +21,7 @@ impl Default for WebServerConfig {
         Self {
             port: 4200,
             open_browser: true,
+            enable_tray: true,
             identity_path: crate::device_name::default_identity_path(),
             auth_token: None,
         }

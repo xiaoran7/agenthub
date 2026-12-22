@@ -268,6 +268,26 @@ fn normalize_plugin_session(
         if !obj.contains_key("status") {
             obj.insert("status".into(), json!({ "type": "idle" }));
         }
+        if let Some(subs) = obj.get_mut("subagents").and_then(Value::as_array_mut) {
+            for sub in subs.iter_mut() {
+                if let Some(sub_obj) = sub.as_object_mut()
+                    && let Some(sid) = sub_obj
+                        .get("provider_session_id")
+                        .or_else(|| sub_obj.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                {
+                    let prefixed = if prefix.is_empty() || sid.starts_with(prefix) {
+                        sid
+                    } else {
+                        format!("{prefix}{sid}")
+                    };
+                    sub_obj.insert("provider_session_id".into(), json!(prefixed));
+                }
+            }
+        }
     }
     Some(item)
 }

@@ -1,6 +1,9 @@
 package com.agentplatform.mobile
 
 import android.app.Application
+import android.os.Build
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import com.agentplatform.mobile.data.AppIconManager
 import com.agentplatform.mobile.data.AppearanceStore
 import com.agentplatform.mobile.data.DraftStore
@@ -54,5 +57,12 @@ class AgentHubApplication : Application() {
         AppVisibility.install(this)
         AppVisibility.setOnEnterBackground { AppIconManager.applyPendingIconIfNeeded(this) }
         AgentNotifications.ensureChannels(this)
+        if (BuildConfig.FCM_CONFIGURED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                if (FirebaseApp.getApps(this).isNotEmpty() || FirebaseApp.initializeApp(this) != null) {
+                    FirebaseMessaging.getInstance().setNotificationDelegationEnabled(false)
+                }
+            }
+        }
     }
 }

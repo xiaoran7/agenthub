@@ -169,6 +169,9 @@ pub struct LedgerRecord {
     /// Measured turn duration in milliseconds when bounded within a single turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Measured time-to-first-token in milliseconds (gateway or Antigravity DB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
     /// The API error a failed call was written with (`rate_limit`,
     /// `authentication_failed`, …). Such a call has no tokens and no cost; it
     /// exists so the request list can say a request failed.
@@ -310,14 +313,38 @@ impl LedgerRecord {
         }
         Some(ms)
     }
+
+    /// Measured decode window (`duration_ms - ttft_ms`) in ms when both TTFT
+    /// and total duration were recorded (matching Magpie's `DecodeWindow`).
+    pub fn decode_window_ms(&self) -> Option<u64> {
+        if self.error.is_some() || self.output == 0 {
+            return None;
+        }
+        let ttft = self.ttft_ms.filter(|&v| v > 0)?;
+        let total = self.duration_ms.filter(|&v| v > ttft)?;
+        let window = total - ttft;
+        if window < MIN_DECODE_MS
+            || self.output.saturating_mul(1000) > MAX_DECODE_SPEED.saturating_mul(window)
+        {
+            return None;
+        }
+        Some(window)
+    }
+
+    /// Measured TTFT in ms for an answered (non-error) call.
+    pub fn measured_ttft_ms(&self) -> Option<u64> {
+        if self.error.is_some() {
+            return None;
+        }
+        self.ttft_ms.filter(|&v| v > 0)
+    }
 }
 
 /// The fastest a real stream writes: 10,000 tokens a second (magpie's
-/// `usage.MaxDecodeSpeed`). A whole turn that reads faster than this timed
-/// something other than the writing.
+/// `usage.MaxDecodeSpeed`) and shortest measured decode window (100 ms).
 pub(crate) const MAX_DECODE_SPEED: u64 = 10_000;
-/// The least a whole-turn floor is told for: a shorter reply is mostly the
-/// wait for its first token (magpie's `Row.Floor`).
+pub(crate) const MIN_DECODE_MS: u64 = 100;
+/// The least a whole-turn floor is told for (magpie's `Row.Floor`).
 pub(crate) const FLOOR_MIN_OUTPUT: u64 = 1_000;
 pub(crate) const FLOOR_MIN_MS: u64 = 1_000;
 

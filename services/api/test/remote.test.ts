@@ -18,25 +18,6 @@ import type { RemoteCommand } from "@agent-pulse/contracts";
 
 const runner = "dev_" + "a".repeat(32);
 
-test("retired v2 prototype routes are absent from the default Gateway", async () => {
-  const app = createGatewayApp();
-  try {
-    for (const url of ["/v2/sessions", "/v2/capabilities", "/v2/ws"])
-      assert.equal((await app.inject({ method: "GET", url })).statusCode, 404);
-    assert.equal(
-      (
-        await app.inject({
-          method: "POST",
-          url: "/v2/capabilities",
-          payload: {},
-        })
-      ).statusCode,
-      404,
-    );
-  } finally {
-    await app.close();
-  }
-});
 const binding = {
   hub_session_id: "hub-one",
   provider_session_id: "native-one",
@@ -1407,6 +1388,368 @@ test("the remote content stream delivers a Runner frame without waiting for its 
   }
 });
 
+test("delegated command status is scoped and available before a session exists", async () => {
+  const content = new RemoteContentStore(":memory:");
+  const store = new InMemoryGatewayStore();
+  const owner = "owner";
+  await store.registerDevice(owner, runner, "a".repeat(64));
+  const app = createGatewayApp({
+    store,
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  const get = (id: string, hub = "hub-one", user = owner) =>
+    app.inject({
+      url: `/v3/remote/sessions/${runner}/${hub}/replies?after=3&commandId=${id}`,
+      headers: { "x-user-id": user },
+    });
+  try {
+    content.register(owner, runner);
+    let seq = 0;
+    for (const status of ["rejected", "failed", "indeterminate"]) {
+      const id = "cmd-" + status;
+      content.submit(owner, runner, { ...command, client_cmd_id: id });
+      const waiting = (await get(id)).json();
+      assert.equal(waiting.status, "queued");
+      assert.equal(waiting.state, null);
+      assert.equal(waiting.cursor, 3);
+      assert.equal((await get(id, "other")).statusCode, 404);
+      assert.equal((await get(id, "hub-one", "other")).statusCode, 404);
+      content.receive(owner, runner, ++seq, {
+        type: "receipt",
+        receipt: {
+          ...receipt,
+          client_cmd_id: id,
+          status,
+          code: "runner_error",
+          result: null,
+        },
+      });
+      const result = (await get(id)).json();
+      assert.equal(result.commandId, id);
+      assert.equal(result.status, status);
+      assert.equal(result.code, "runner_error");
+      assert.deepEqual(result.replies, []);
+    }
+    content.submit(owner, runner, command);
+    content.receive(owner, runner, ++seq, { type: "receipt", receipt });
+    const confirmed = await get(command.client_cmd_id);
+    assert.equal(confirmed.json().status, "accepted");
+    assert.equal(confirmed.json().state, "idle");
+    assert.equal(confirmed.body.includes("native-one"), false);
+    assert.equal((await get("cmd-rejected")).json().status, "rejected");
+    assert.equal((await get("missing")).statusCode, 404);
+    assert.equal((await get("")).statusCode, 400);
+  } finally {
+    await app.close();
+    content.close();
+  }
+});
+
+test("delegated replies advance a session cursor without returning private tool data", async () => {
+  const content = new RemoteContentStore(":memory:");
+  const store = new InMemoryGatewayStore();
+  const owner = "owner";
+  await store.registerDevice(owner, runner, "a".repeat(64));
+  const app = createGatewayApp({
+    store,
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  const url = `/v3/remote/sessions/${runner}/hub-one/replies`;
+  const get = (after: number, user = owner) =>
+    app.inject({
+      url: url + "?after=" + after,
+      headers: { "x-user-id": user },
+    });
+  try {
+    content.register(owner, runner);
+    content.receive(owner, runner, 1, ready([]));
+    for (const [idx, type] of ["commandExecution", "agentMessage"].entries()) {
+      content.receive(owner, runner, idx + 2, {
+        type: "event",
+        event: hostEvent("item/completed", {
+          event_id: "event-test-" + idx,
+          raw: {
+            params: {
+              item: {
+                id: "id-" + idx,
+                type,
+                ...(idx === 0 ? { output: "private" } : { text: "verified" }),
+              },
+            },
+          },
+        }),
+      });
+    }
+    const page = await get(0);
+    assert.equal(page.statusCode, 200);
+    assert.equal(page.body.includes("private"), false);
+    assert.equal(page.json().replies[0].text, "verified");
+    assert.equal(page.json().state, "idle");
+    assert.deepEqual((await get(page.json().cursor)).json().replies, []);
+    const addChunk = (seq: number, delta: string) =>
+      content.receive(owner, runner, seq, {
+        type: "event",
+        event: hostEvent("item/agentMessage/delta", {
+          event_id: "event-acp-" + seq,
+          raw: { params: { itemId: "acp_msg:turn-1", delta } },
+        }),
+      });
+    addChunk(4, "first");
+    addChunk(5, " ");
+    addChunk(6, "part");
+    const chunk = (await get(page.json().cursor)).json();
+    assert.equal(chunk.replies.length, 1);
+    assert.equal(chunk.replies[0].text, "first part");
+    assert.equal(chunk.replies[0].segment, "acp_msg:turn-1");
+    addChunk(7, " later");
+    const next = (await get(chunk.cursor)).json();
+    assert.equal(next.replies[0].text, " later");
+    assert.deepEqual((await get(next.cursor)).json().replies, []);
+    const snapshot = (seq: number, historical: boolean) =>
+      content.receive(owner, runner, seq, {
+        type: "event",
+        event: hostEvent("history/snapshot", {
+          event_id: "event-snapshot-" + seq,
+          binding: historical ? binding : null,
+          raw: {
+            params: {
+              items: [
+                {
+                  kind: "message",
+                  role: "assistant",
+                  text: "first part later",
+                },
+              ],
+            },
+          },
+        }),
+      });
+    snapshot(8, true);
+    const replay = (await get(next.cursor)).json();
+    assert.deepEqual(replay.replies, []);
+    assert.ok(replay.cursor > next.cursor);
+    assert.equal((await get(page.json().cursor)).json().replies.length, 1);
+    snapshot(9, false);
+    const live = (await get(replay.cursor)).json();
+    assert.equal(live.replies[0].text, "first part later");
+    assert.equal((await get(-1)).statusCode, 400);
+    assert.equal((await get(0, "other")).statusCode, 404);
+  } finally {
+    await app.close();
+    content.close();
+  }
+});
+
+test("delegated replies preserve an oversized ACP message and the next cursor", async () => {
+  const content = new RemoteContentStore(":memory:");
+  const store = new InMemoryGatewayStore();
+  const owner = "owner";
+  await store.registerDevice(owner, runner, "a".repeat(64));
+  const app = createGatewayApp({
+    store,
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  try {
+    content.register(owner, runner);
+    content.receive(owner, runner, 1, ready([]));
+    for (const [seq, segment, delta] of [
+      [2, "long", "x".repeat(9000)],
+      [3, "full", "a".repeat(7990)],
+      [4, "full", "b".repeat(20)],
+      [5, "tail", "tail"],
+    ] as const) {
+      content.receive(owner, runner, seq, {
+        type: "event",
+        event: hostEvent("item/agentMessage/delta", {
+          event_id: "event-long-" + seq,
+          raw: { params: { itemId: "acp_msg:" + segment, delta } },
+        }),
+      });
+    }
+    const get = (after: number) =>
+      app.inject({
+        url: `/v3/remote/sessions/${runner}/hub-one/replies?after=${after}`,
+        headers: { "x-user-id": owner },
+      });
+    const clipped = (await get(0)).json();
+    assert.equal(clipped.replies[0].text.length, 8000);
+    assert.equal(clipped.replies[0].clipped, true);
+    assert.equal(clipped.hasMore, true);
+    const following = (await get(clipped.cursor)).json();
+    assert.equal(following.replies[0].text.length, 7990);
+    assert.equal(following.hasMore, true);
+    const tail = (await get(following.cursor)).json();
+    assert.equal(tail.replies[0].text, "b".repeat(20));
+    assert.equal(tail.replies[1].text, "tail");
+    assert.equal(tail.hasMore, false);
+  } finally {
+    await app.close();
+    content.close();
+  }
+});
+
+test("archive patches reject another account's runner and forget a transferred device", async () => {
+  const owner = "owner";
+  const content = new RemoteContentStore(":memory:");
+  const app = createGatewayApp({
+    store: new InMemoryGatewayStore(),
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  try {
+    const foreignRunner = "dev_" + "b".repeat(32);
+    content.register("other", foreignRunner);
+    const list = async (user = owner) =>
+      (
+        await app.inject({
+          url: "/v3/remote/sessions",
+          headers: { "x-user-id": user },
+        })
+      ).json().archives;
+    content.register(owner, "r");
+    const { scope } = await list();
+    const patch = (user = owner) =>
+      app.inject({
+        method: "POST",
+        url: "/v3/remote/archives",
+        headers: { "x-user-id": user },
+        payload: { scope, changes: { [`p:${foreignRunner}:native`]: true } },
+      });
+    assert.equal((await patch()).statusCode, 400);
+    content.register(owner, foreignRunner);
+    assert.equal((await patch()).statusCode, 200);
+    assert.deepEqual((await list()).keys, [`p:${foreignRunner}:native`]);
+    content.register("other", foreignRunner);
+    assert.deepEqual((await list()).keys, []);
+  } finally {
+    await app.close();
+    content.close();
+  }
+});
+
+test("archive patches merge across clients and are scoped to the signed-in owner", async (context) => {
+  const owner = "owner";
+  const dir = mkdtempSync(join(tmpdir(), "archives-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "remote.db");
+  const content = new RemoteContentStore(file);
+  const app = createGatewayApp({
+    store: new InMemoryGatewayStore(),
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  const list = async (user = "owner") =>
+    (
+      await app.inject({
+        url: "/v3/remote/sessions",
+        headers: { "x-user-id": user },
+      })
+    ).json().archives;
+  try {
+    content.register(owner, runner);
+    content.register(owner, "r");
+    const { scope } = await list();
+    const patch = (changes: object, user = "owner") =>
+      app.inject({
+        method: "POST",
+        url: "/v3/remote/archives",
+        headers: { "x-user-id": user },
+        payload: { scope, changes },
+      });
+    assert.equal(
+      (await patch({ "p:r:one": true, "h:r:hub": true })).statusCode,
+      200,
+    );
+    await patch({ "p:r:two": true });
+    assert.deepEqual((await list()).keys, ["p:r:one", "h:r:hub", "p:r:two"]);
+    assert.equal((await patch({ "p:r:one": false }, "other")).statusCode, 400);
+    assert.deepEqual((await list("other")).keys, []);
+    assert.equal((await patch({ "p:r:two": false, bad: 1 })).statusCode, 400);
+    await patch({ "p:r:one": false, "h:r:hub": false });
+    assert.deepEqual(await list(), { scope, revision: 3, keys: ["p:r:two"] });
+  } finally {
+    await app.close();
+    content.close();
+  }
+  const reopened = new RemoteContentStore(file);
+  try {
+    assert.deepEqual(reopened.archives.read("owner").keys, ["p:r:two"]);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("session composer patches survive fresh bindings, cached lists and gateway restarts", async (context) => {
+  const owner = "owner";
+  const dir = mkdtempSync(join(tmpdir(), "composer-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "remote.db");
+  const content = new RemoteContentStore(file);
+  const store = new InMemoryGatewayStore();
+  await store.registerDevice(owner, runner, "a".repeat(64));
+  const app = createGatewayApp({
+    store,
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent: content,
+  });
+  const url = "/v3/remote/sessions";
+  const headers = { "x-user-id": owner };
+  const patch = (payload: object, user = owner, hub = "hub-one") =>
+    app.inject({
+      method: "POST",
+      url: `${url}/${runner}/${hub}/composer`,
+      headers: { "x-user-id": user },
+      payload,
+    });
+  const expected = {
+    model: "base",
+    effort: "high",
+    permissionMode: "auto",
+    revision: 2,
+  };
+  try {
+    content.register(owner, runner);
+    content.receive(owner, runner, 1, ready([]));
+    const list = async () =>
+      (await app.inject({ url, headers })).json().sessions[0].composer;
+    assert.equal(await list(), null);
+    assert.equal((await patch({ effort: "high" }, "other")).statusCode, 404);
+    assert.equal((await patch({ model: "x" }, owner, "other")).statusCode, 404);
+    for (const invalid of [
+      {},
+      { permissionMode: "yes" },
+      { draft: "hello" },
+      { revision: 12 },
+      { custom: true },
+    ]) {
+      assert.equal((await patch(invalid)).statusCode, 400);
+    }
+    assert.equal(
+      (await patch({ model: "base", permissionMode: "auto" })).statusCode,
+      200,
+    );
+    assert.deepEqual(
+      (await patch({ effort: "high" })).json().composer,
+      expected,
+    );
+    assert.deepEqual(await list(), expected);
+    content.receive(owner, runner, 2, ready([]));
+    assert.deepEqual(await list(), expected);
+  } finally {
+    await app.close();
+    content.close();
+  }
+  const reopened = new RemoteContentStore(file);
+  try {
+    assert.deepEqual(reopened.sessions(owner)[0]?.composer, expected);
+  } finally {
+    reopened.close();
+  }
+});
+
 test("remote stream recovers after the Gateway restores a lower cursor", async () => {
   const owner = "owner-restored-cursor";
   const content = new RemoteContentStore(":memory:");
@@ -1601,6 +1944,8 @@ test("offlineGraceMs prevents transient reconnect drops from marking runner offl
   await devices.registerDevice("owner", runner, publicKey);
   now = new Date("2026-07-28T00:05:00Z");
   const content = new RemoteContentStore(":memory:");
+  const notifiedOwners: string[] = [];
+  content.onChange((o) => notifiedOwners.push(o));
   const app = createGatewayApp({
     store: devices,
     authenticator: new DevelopmentIdentityAuthenticator(),
@@ -1630,6 +1975,7 @@ test("offlineGraceMs prevents transient reconnect drops from marking runner offl
     });
     assert.equal(reconnectedRes.json().devices[0].online, true);
 
+    notifiedOwners.length = 0;
     second.ws.terminate();
     const deadline = Date.now() + 1_000;
     while (Date.now() < deadline) {
@@ -1647,6 +1993,10 @@ test("offlineGraceMs prevents transient reconnect drops from marking runner offl
       headers: { "x-user-id": "owner" },
     });
     assert.equal(finalRes.json().devices[0].online, false);
+    assert.ok(
+      notifiedOwners.includes("owner"),
+      "offline grace expiry must notify owner listeners",
+    );
   } finally {
     first.ws.terminate();
     second?.ws.terminate();

@@ -198,34 +198,49 @@ fn load_session_conversation_inner(
             }
         }
         AgentType::ClaudeCode | AgentType::ClaudeDesktop => {
-            if let Some(ws) = workspace {
-                if let Some(direct) = find_claude_workspace_transcript(home, ws, raw_session_id) {
-                    paths.push(direct);
-                }
-            }
-            if paths.is_empty() {
+            if let Some((parent_id, sub_id)) =
+                crate::collectors::parse_claude_subagent_session_id(session_id)
+            {
                 let projects_root = home.join(".claude").join("projects");
-                let fresh_index = ensure_claude_path_index(&projects_root);
-                let mut found = false;
-                if let Ok(guard) = claude_path_index().read() {
-                    if let Some((_, _, ref cached_root, ref map)) = *guard {
-                        if cached_root == &projects_root
-                            && let Some(p) = map.get(raw_session_id)
-                        {
-                            if p.is_file() {
-                                paths.push(p.clone());
-                                found = true;
+                if let Some((sub_path, _)) = crate::collectors::find_claude_subagent_transcript_path(
+                    &projects_root,
+                    workspace,
+                    parent_id,
+                    sub_id,
+                ) {
+                    paths.push(sub_path);
+                }
+            } else {
+                if let Some(ws) = workspace {
+                    if let Some(direct) = find_claude_workspace_transcript(home, ws, raw_session_id)
+                    {
+                        paths.push(direct);
+                    }
+                }
+                if paths.is_empty() {
+                    let projects_root = home.join(".claude").join("projects");
+                    let fresh_index = ensure_claude_path_index(&projects_root);
+                    let mut found = false;
+                    if let Ok(guard) = claude_path_index().read() {
+                        if let Some((_, _, ref cached_root, ref map)) = *guard {
+                            if cached_root == &projects_root
+                                && let Some(p) = map.get(raw_session_id)
+                            {
+                                if p.is_file() {
+                                    paths.push(p.clone());
+                                    found = true;
+                                }
                             }
                         }
                     }
-                }
-                if !found && !fresh_index {
-                    collect_transcript_files(&projects_root, raw_session_id, 0, &mut paths);
-                    if let Some(first) = paths.first() {
-                        if let Ok(mut guard) = claude_path_index().write() {
-                            if let Some((_, _, ref cached_root, ref mut map)) = *guard {
-                                if cached_root == &projects_root {
-                                    map.insert(raw_session_id.to_string(), first.clone());
+                    if !found && !fresh_index {
+                        collect_transcript_files(&projects_root, raw_session_id, 0, &mut paths);
+                        if let Some(first) = paths.first() {
+                            if let Ok(mut guard) = claude_path_index().write() {
+                                if let Some((_, _, ref cached_root, ref mut map)) = *guard {
+                                    if cached_root == &projects_root {
+                                        map.insert(raw_session_id.to_string(), first.clone());
+                                    }
                                 }
                             }
                         }
@@ -338,11 +353,15 @@ fn load_session_conversation_inner(
     let mut item_sizes = Vec::new();
     let mut claude_trackers = super::claude::ClaudeTranscriptTrackers::default();
     let mut codex_call_map = HashMap::<String, usize>::new();
+    let mut codex_final = None;
+    let mut codex_turn = None;
     for value in &records {
         super::incremental::process_record_into_items(
             value,
             &mut claude_trackers,
             &mut codex_call_map,
+            &mut codex_final,
+            &mut codex_turn,
             &mut items,
             &mut item_sizes,
         );
@@ -369,6 +388,8 @@ fn load_session_conversation_inner(
                 item_sizes,
                 claude_trackers,
                 codex_call_map,
+                codex_final,
+                codex_turn,
                 seen_uuids,
             }
         })
@@ -581,7 +602,7 @@ pub(crate) fn budget_conversation(items: Vec<Value>, omitted: bool) -> Vec<Value
     }
     let truncated = selected.len() < items.len() || omitted;
     let mut output: Vec<Value> = selected.into_iter().map(|i| items[i].clone()).collect();
-    super::incremental::trim_conversation_images_to_budget(&mut output, 900 * 1024);
+    super::incremental::trim_conversation_images_to_budget(&mut output, bytes);
     if truncated {
         output.insert(output.len().min(1), conversation_item("system", "status", "历史记录折叠", "当前为有界会话预览，部分记录未载入或已省略；展示已读取的开场与最新对话，原始历史未修改。", "completed"));
     }

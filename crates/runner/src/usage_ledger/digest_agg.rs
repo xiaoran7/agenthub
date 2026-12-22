@@ -125,7 +125,5 @@ pub(crate) fn merge_rank_acc(row: &mut RankRow, acc: &BucketRankAcc) {
     row.tokens = row.tokens.saturating_add(acc.tokens);
     row.cost += acc.cost;
     row.errors = row.errors.saturating_add(acc.errors);
-    row.timing.floor_out = row.timing.floor_out.saturating_add(acc.timing.floor_out);
-    row.timing.floor_ms = row.timing.floor_ms.saturating_add(acc.timing.floor_ms);
-    row.timing.floor_n = row.timing.floor_n.saturating_add(acc.timing.floor_n);
+    row.timing.merge(&acc.timing);
 }

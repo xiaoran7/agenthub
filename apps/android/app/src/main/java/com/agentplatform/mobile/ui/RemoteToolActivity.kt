@@ -309,7 +309,7 @@ internal fun ToolActivitySheet(items: List<TranscriptItem>, onDismiss: () -> Uni
                 verticalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
             ) {
                 items(items, key = { it.displayKey }) { item ->
-                    ToolActivityRow(item)
+                    ToolActivityRow(item, onDismissSheet = onDismiss)
                 }
             }
         }
@@ -317,7 +317,7 @@ internal fun ToolActivitySheet(items: List<TranscriptItem>, onDismiss: () -> Uni
 }
 
 @Composable
-private fun ToolActivityRow(item: TranscriptItem) {
+private fun ToolActivityRow(item: TranscriptItem, onDismissSheet: (() -> Unit)? = null) {
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
     var expanded by rememberSaveable(item.displayKey) { mutableStateOf(false) }
@@ -406,6 +406,26 @@ private fun ToolActivityRow(item: TranscriptItem) {
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (model.category == ToolCategory.SUBAGENT) {
+                            val subNav = LocalSubagentNavigator.current
+                            val matched = remember(subNav.family, item.displayKey, item.output, item.command) {
+                                matchSubagentForTool(subNav.family, item)
+                            }
+                            if (matched != null && subNav.onOpenSubagent != null) {
+                                Surface(
+                                    onClick = { onDismissSheet?.invoke(); subNav.onOpenSubagent.invoke(matched) },
+                                    shape = RoundedCornerShape(OrcaRadius.pill),
+                                    color = OrcaColors.accentBlue.copy(alpha = 0.14f),
+                                ) {
+                                    Text(
+                                        text = "查看子代理 ›",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
+                                        color = OrcaColors.accentBlue,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                         model.diffStats?.let { (adds, dels) ->
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (adds > 0) {
@@ -665,7 +685,7 @@ private fun ToolSection(label: String, text: String, onCopy: () -> Unit) {
 }
 
 @Composable
-private fun ToolCategoryIcon(
+internal fun ToolCategoryIcon(
     category: ToolCategory,
     tint: Color,
     size: Dp = 17.dp,

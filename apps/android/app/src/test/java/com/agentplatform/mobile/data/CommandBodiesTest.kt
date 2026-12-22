@@ -271,4 +271,10 @@ class CommandBodiesTest {
     fun `the attachment count ceiling is the contract ceiling`() {
         assertEquals(16, RemoteAttachment.MAX_COUNT)
     }
+
+    @Test
+    fun `session control release and detach commands emit contract actions`() {
+        assertEquals("release_control", releaseControlCommand().getString("action"))
+        assertEquals("detach_session", detachSessionCommand().getString("action"))
+    }
 }
