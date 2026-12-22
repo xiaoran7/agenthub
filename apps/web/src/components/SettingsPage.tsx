@@ -6,6 +6,7 @@ import type { PanelConfig } from "../lib/config";
 import { normalizeGatewayBase, normalizeUserId } from "../lib/config";
 import { useDialogFocus } from "../lib/dialog-focus";
 import type { DeviceRecord } from "../lib/types";
+import { FormFieldError, useFormFieldError } from "./FormFieldError";
 import { PluginSettingsSection } from "./PluginSettingsSection";
 import {
   GatewayStatusSheet,
@@ -81,6 +82,7 @@ export function SettingsPage({
     [account?.user.user_id, config.userId],
   );
   const [error, setError] = useState<string | undefined>(undefined);
+  const connectionError = useFormFieldError(error);
   const [devices, setDevices] = useState<DeviceRecord[] | undefined>(undefined);
   const [auditRevision, setAuditRevision] = useState(0);
 
@@ -269,14 +271,22 @@ export function SettingsPage({
                 account={account}
                 gatewayBase={gatewayBase}
                 userId={userId}
-                onGatewayBaseChange={setGatewayBase}
-                onUserIdChange={setUserId}
+                errorId={connectionError.id}
+                hasError={connectionError.hasError}
+                onGatewayBaseChange={(value) => {
+                  if (error !== undefined) setError(undefined);
+                  setGatewayBase(value);
+                }}
+                onUserIdChange={(value) => {
+                  if (error !== undefined) setError(undefined);
+                  setUserId(value);
+                }}
               />
-              {error !== undefined && (
-                <p className="error-text settings-form-error" role="alert">
-                  {error}
-                </p>
-              )}
+              <FormFieldError
+                id={connectionError.id}
+                className="error-text settings-form-error"
+                message={error}
+              />
             </form>
           )}
 

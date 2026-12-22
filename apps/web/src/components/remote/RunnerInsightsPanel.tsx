@@ -368,7 +368,7 @@ export function RunnerInsightsPanel({
         </div>
       </nav>
 
-      <main className="ri-body">
+      <div className="ri-body">
         <div className="ri-container">
           {tab === "usage" && (
             <RunnerInsightsUsageTab
@@ -451,7 +451,7 @@ export function RunnerInsightsPanel({
             </div>
           )}
         </div>
-      </main>
+      </div>
     </div>
   );
 }

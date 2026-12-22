@@ -3,3 +3,42 @@
 @import "./settings-layout.css";
 @import "./settings-sections.css";
 @import "./icon-motion.css";
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 10000;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  background: var(--remote-terracotta);
+  color: var(--remote-on-terracotta);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  box-shadow: var(--remote-modal-shadow);
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.skip-link:focus-visible {
+  top: 12px;
+  clip: auto;
+  clip-path: none;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  white-space: normal;
+  outline: 2px solid var(--remote-ink);
+  outline-offset: 2px;
+}
+
+.remote-main:focus {
+  outline: none;
+}

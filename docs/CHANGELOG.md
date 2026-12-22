@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Web 无障碍合规加固：新增共享 `SkipLink` 与 `FormFieldError` 辅助组件，在控制台侧边栏前提供聚焦可见的跳至主内容链接（指向 `tabIndex={-1}` 的 `<main id="remote-main-content">`），将登录/初始化/错误兜底页主标题升为 `<h1>` 并保持视觉样式一致，移除洞察弹窗内重复 `<main>` 地标，并为登录、密码重置、账户改密与连接设置表单补齐 `aria-invalid`/`aria-describedby` 与 `role="alert"` 绑定，补齐辅助单测（`apps/web/src/components/{SkipLink,FormFieldError,RemoteConsole,ConsoleEntryGuard,AccountGate,ResetPasswordClient,SettingsPage}.tsx`, `apps/web/src/components/remote/RunnerInsightsPanel.tsx`, `apps/web/src/components/settings/{AccountSettingsSection,AppearanceAndAppSections}.tsx`, `apps/web/test/a11y-helpers.test.ts`）。
 - 引入浅/深双主题对比度配对语义令牌（`--remote-on-danger`、`--remote-control-border`，调优浅色 `--remote-amber`/`--remote-red` 与深色 `--remote-muted`/`--cds-text-muted`），移除 `ConsoleEntryGuard` 次级按钮内联 `opacity: 0.8` 改用 `.account-submit-secondary`，统一危险按钮与表单/控制台交互控件边框语义令牌，并新增 `apps/web/test/css-contrast.test.ts` 自动校验 WCAG 2.2 AA 对比度阈值。
 - 在 `RemoteSessionTree` 中使用 `useMemo` 构建 `sessionsByKey` `Map` 替代渲染循环内的 `sessions.find(...)` 线性扫描，降低侧边栏会话查找复杂度，补齐索引单测（`apps/web/src/components/remote/RemoteSessionTree.tsx`, `apps/web/test/remote-session-tree-index.test.ts`）。
 - Web 端紧凑控件统一接入 `24px` 最小指针目标令牌 `--a11y-target-min`（WCAG 2.2 SC 2.5.8），覆盖附件移除、搜索清空、会话操作、提示/错误关闭、消息复制及思考复制按钮，保留 `.copied` 自适应宽度与粗指针热区扩展（`apps/web/src/components/cds-tokens.css`, `apps/web/src/components/remote/styles/{01-sidebar-shell,02-session-tree,03-header-notices,04-timeline-messages,08-composer-popovers}.css`）。

@@ -2,8 +2,7 @@ import { preloadUsageSummary } from "../lib/remote-insights-client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../lib/account";
-import type { PanelConfig } from "../lib/config";
-import { loadConfig } from "../lib/config";
+import { loadConfig, type PanelConfig } from "../lib/config";
 import {
   cleanBannerText,
   groupConversationItems,
@@ -23,6 +22,7 @@ import {
 } from "../lib/remote-ux-helpers";
 import { getProviderInfo } from "../lib/session-tree";
 import { useMobileConsoleLayout } from "./useMobileConsoleLayout";
+import { SkipLink } from "./SkipLink";
 import {
   buildSessionModelOptions,
   sessionKey,
@@ -232,20 +232,10 @@ export function RemoteConsole({
     useRemoteSessionItems(sync.events, sync.commands, selected, session);
 
   const composerCallbacksRef = useRef({
-    setTakeoverDrafts: (() => {}) as React.Dispatch<
-      React.SetStateAction<
-        Record<string, { id: string; text: string; attachments: never[] }>
-      >
-    >,
+    setTakeoverDrafts: (() => {}) as never,
     forgetTakeoverDraft: (_sKey: string) => {},
-    updateOptimisticForSession: (
-      _sKey: string,
-      _updater: (cur: never[]) => never[],
-    ) => {},
-    restoreRollbackDraft: (
-      _sKey: string,
-      _draft: { text: string; attachments: never[] },
-    ) => {},
+    updateOptimisticForSession: (() => {}) as never,
+    restoreRollbackDraft: (() => {}) as never,
   });
 
   const dispatch = useRemoteCommandDispatch({
@@ -438,6 +428,9 @@ export function RemoteConsole({
 
   return (
     <div className="remote-console" ref={mobile.consoleRootRef}>
+      {!(mobile.isMobile && mobile.mobileDrawerOpen) && (
+        <SkipLink targetId="remote-main-content" />
+      )}
       <RemoteSidebar
         isMobile={mobile.isMobile}
         mobileDrawerOpen={mobile.mobileDrawerOpen}
@@ -540,6 +533,8 @@ export function RemoteConsole({
       />
 
       <main
+        id="remote-main-content"
+        tabIndex={-1}
         className="remote-main"
         inert={mobile.isMobile && mobile.mobileDrawerOpen ? true : undefined}
         onTouchStart={mobile.onMainTouchStart}
