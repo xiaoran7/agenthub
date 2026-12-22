@@ -1,63 +1,55 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { WebSocket } from "ws";
+import { validateRemoteEventRaw } from "../src/remote-event-validation.js";
+import type { WebSocket } from "ws";
+import type { RemoteCommand } from "@agent-pulse/contracts";
 import { InMemoryAccountStore } from "../src/accounts.js";
 import { createGatewayApp } from "../src/app.js";
 import { BearerTokenAuthenticator } from "../src/auth.js";
-import { InMemoryGatewayStore } from "../src/store.js";
-import { RemoteContentStore } from "../src/remote-store.js";
+import {
+  enforceMemberCommandPolicy,
+  isExplicitlyPrivilegedCommand,
+} from "../src/remote-member-policy.js";
+import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
 import { dehydrateRemoteCommandBody } from "../src/remote-store-validation.js";
+import { InMemoryGatewayStore } from "../src/store.js";
+import { connectRunnerWs, makeRunnerKeys } from "./test-helpers.js";
 
-function makeRunnerKeys() {
-  const keys = generateKeyPairSync("ed25519");
-  const publicKey = keys.publicKey
-    .export({ format: "der", type: "spki" })
-    .subarray(-32)
-    .toString("hex");
-  return { keys, publicKey };
-}
-
-async function connectRunnerWs(
-  address: string,
-  runnerId: string,
-  generation: string,
-  capabilities: string[],
-  privateKey: KeyObject,
-) {
-  const ws = new WebSocket(address.replace("http:", "ws:") + "/v3/remote/ws");
-  const frames: Record<string, unknown>[] = [];
-  ws.on("message", (data) => {
-    frames.push(JSON.parse(data.toString()) as Record<string, unknown>);
-  });
-  const nextFrame = async (type: string): Promise<Record<string, unknown>> => {
-    for (let i = 0; i < 400; i++) {
-      const idx = frames.findIndex((f) => f.type === type);
-      if (idx >= 0) return frames.splice(idx, 1)[0]!;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    assert.fail(`missing frame ${type}`);
+test("history and live messages accept small image batches and reject oversized or invalid previews", () => {
+  const check = (images: unknown[]) => {
+    validateRemoteEventRaw(
+      {
+        kind: "history/snapshot",
+        raw: { params: { items: [{ role: "user", images }] } },
+      },
+      false,
+    );
+    validateRemoteEventRaw(
+      {
+        kind: "item/completed",
+        raw: {
+          params: {
+            item: { id: "user", type: "userMessage", text: "photos", images },
+          },
+        },
+      },
+      false,
+    );
   };
-  const challenge = await nextFrame("challenge");
-  const signed = Buffer.from(
-    `agenthub.remote.v3\n${runnerId}\n${String(challenge.nonce)}\n${generation}\n0`,
+  const image = { media_type: "image/png", data: "iVBORw0KGgo=" };
+  check(Array(24).fill(image));
+  assert.throws(
+    () => check([...Array(24).fill(image), { ...image, data: "bad!" }]),
+    /unsafe_provider_event/,
   );
-  ws.send(
-    JSON.stringify({
-      type: "hello",
-      runner_id: runnerId,
-      host_generation: generation,
-      received_command_seq: 0,
-      capabilities,
-      signature: sign(null, signed, privateKey).toString("hex"),
-    }),
+  assert.throws(
+    () => check(Array(5).fill({ ...image, data: "A".repeat(262_144) })),
+    /unsafe_provider_event/,
   );
-  assert.equal((await nextFrame("hello_ack")).version, 3);
-  return { ws, frames, nextFrame };
-}
+});
 
 test("dehydrateRemoteCommandBody strips attachment data inside connect.initial_prompt", () => {
   const raw = JSON.stringify({
@@ -131,7 +123,12 @@ test("connect.initial_prompt is gated on connect_initial_prompt capability and a
       address,
       modernId,
       "gen-modern",
-      ["connect_initial_prompt", "universal_preview"],
+      [
+        "connect_initial_prompt",
+        "universal_preview",
+        "codex_session_control",
+        "codex_turn_steer",
+      ],
       modernKeys.keys.privateKey,
     );
     modernWs = modern.ws;
@@ -139,7 +136,7 @@ test("connect.initial_prompt is gated on connect_initial_prompt capability and a
       address,
       legacyId,
       "gen-legacy",
-      ["universal_preview"],
+      ["universal_preview", "codex_session_control"],
       legacyKeys.keys.privateKey,
     );
     legacyWs = legacy.ws;
@@ -156,7 +153,17 @@ test("connect.initial_prompt is gated on connect_initial_prompt capability and a
             type: "ready",
             host_generation: gen,
             workspaces: [wsId],
-            sessions: [],
+            sessions: [
+              {
+                hub_session_id: "hub-steer",
+                provider_session_id: "5122d034-b94b-42c8-b550-817e30de8a10",
+                workspace_path: wsId,
+                host_generation: gen,
+                control_connected: true,
+                execution_state: "running",
+                current_turn_id: "turn",
+              },
+            ],
           },
         }),
       );
@@ -170,7 +177,11 @@ test("connect.initial_prompt is gated on connect_initial_prompt capability and a
     });
     assert.equal(sessionsRes.status, 200);
     const snapshot = (await sessionsRes.json()) as {
-      runners: Array<{ runner_id: string; connect_initial_prompt?: boolean }>;
+      runners: Array<{
+        runner_id: string;
+        connect_initial_prompt?: boolean;
+        codex_turn_steer?: boolean;
+      }>;
     };
     assert.equal(
       snapshot.runners.find((r) => r.runner_id === modernId)
@@ -206,6 +217,40 @@ test("connect.initial_prompt is gated on connect_initial_prompt capability and a
     assert.equal(legacyCmdRes.status, 400);
     const legacyErr = (await legacyCmdRes.json()) as { error?: string };
     assert.equal(legacyErr.error, "runner_upgrade_required");
+    for (const [runner, generation] of [
+      [legacyId, "gen-legacy"],
+      [modernId, "gen-modern"],
+    ] as const) {
+      const supported = runner === modernId;
+      assert.equal(
+        snapshot.runners.find((item) => item.runner_id === runner)
+          ?.codex_turn_steer === true,
+        supported,
+      );
+      const response = await app.inject({
+        method: "POST",
+        url: `/v3/remote/runners/${runner}/commands`,
+        headers,
+        payload: {
+          client_cmd_id: "cmd-steer",
+          hub_session_id: "hub-steer",
+          host_generation: generation,
+          command: {
+            action: "send_prompt",
+            text: "follow up",
+            acquire_control: false,
+            expected_turn_id: "turn",
+          },
+        },
+      });
+      assert.equal(response.statusCode, supported ? 202 : 400);
+      if (supported) {
+        assert.equal((await modern.nextFrame("command")).seq, 1);
+      } else {
+        assert.equal(response.json().error, "runner_upgrade_required");
+        assert.deepEqual(remoteContent.commands(legacyId, 0), []);
+      }
+    }
 
     // 3. Modern runner accepts connect + initial_prompt and forwards command over WS
     const modernCmdRes = await fetch(
@@ -244,4 +289,81 @@ test("connect.initial_prompt is gated on connect_initial_prompt capability and a
     remoteContent.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("enforceMemberCommandPolicy blocks bypassPermissions in connect.initial_prompt for workspace members", () => {
+  const sneakyConnect = {
+    client_cmd_id: "cmd-sneaky",
+    hub_session_id: "hub-1",
+    command: {
+      action: "connect",
+      mode: "create",
+      workspace_path: "ws-demo-0123456789abcdef",
+      permission_mode: "default",
+      initial_prompt: {
+        text: "Run privileged shell",
+        permission_mode: "bypassPermissions",
+      },
+    },
+  } as unknown as RemoteCommand;
+
+  assert.equal(isExplicitlyPrivilegedCommand(sneakyConnect), true);
+  assert.throws(
+    () =>
+      enforceMemberCommandPolicy(
+        "member",
+        "owner-a",
+        "runner-1",
+        sneakyConnect,
+        () => false,
+      ),
+    (err: unknown) =>
+      err instanceof RemoteStoreError &&
+      err.code === "workspace_permission_denied",
+  );
+
+  const steer: RemoteCommand = {
+    client_cmd_id: "cmd-steer",
+    hub_session_id: "hub-1",
+    host_generation: "generation",
+    command: {
+      action: "send_prompt",
+      text: "detail",
+      expected_turn_id: "turn",
+    },
+  };
+  const memberSteer = (privileged: boolean) =>
+    enforceMemberCommandPolicy(
+      "member",
+      "owner-a",
+      "runner-1",
+      steer,
+      () => privileged,
+    );
+  assert.deepEqual(memberSteer(false), steer);
+  assert.throws(() => memberSteer(true), RemoteStoreError);
+
+  const safeConnect = {
+    client_cmd_id: "cmd-safe",
+    hub_session_id: "hub-2",
+    command: {
+      action: "connect",
+      mode: "create",
+      workspace_path: "ws-demo-0123456789abcdef",
+      initial_prompt: { text: "Hello" },
+    },
+  } as unknown as RemoteCommand;
+  const normalized = enforceMemberCommandPolicy(
+    "member",
+    "owner-a",
+    "runner-1",
+    safeConnect,
+    () => false,
+  );
+  assert.equal(
+    normalized.command.action === "connect"
+      ? normalized.command.initial_prompt?.permission_mode
+      : undefined,
+    "default",
+  );
 });

@@ -264,7 +264,7 @@ pub(crate) fn clamp_ready_payload_limits(payload: &mut Value) {
                 let Some(obj) = cand.as_object_mut() else {
                     return false;
                 };
-                obj.remove("subagents");
+                super::subagent_wire::sanitize_candidate_subagents(obj);
                 // Enforce packages/contracts/src/remote-bounds.ts candidate invariants.
                 let Some(sid) = obj
                     .get("provider_session_id")
@@ -337,6 +337,10 @@ pub(crate) fn clamp_ready_payload_limits(payload: &mut Value) {
                 candidates.truncate(MAX_READY_DISCOVERY_CANDIDATES);
             }
         }
+        super::subagent_wire::trim_candidate_subagents_for_budget(
+            discovery,
+            MAX_READY_DISCOVERY_BYTES,
+        );
         loop {
             let count = discovery
                 .get("candidates")
@@ -478,7 +482,8 @@ mod tests {
         assert_eq!(cands[1]["provider_session_id"], "sess-ok");
         assert_eq!(cands[1]["workspace_path"], ".");
         assert!(cands[1]["model"].is_null());
-        assert!(cands[1].get("subagents").is_none());
+        assert_eq!(cands[1]["subagents"][0]["id"], "sub-1");
+        assert_eq!(cands[1]["subagents"][0]["provider_session_id"], "sub-1");
         let title = cands[1]["title"].as_str().unwrap();
         assert!(!title.contains('\0'));
         assert_eq!(title.encode_utf16().count(), 256);

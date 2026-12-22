@@ -1,5 +1,9 @@
 import {
+  buildTreeSubagentIndex,
   formatFallbackTitle,
+  isKnownSubagentSession,
+  type DiscoverySubagent,
+  type SubagentLink,
   getProviderInfo,
   sanitizeSessionTitle,
   stripPathPrefix,
@@ -193,6 +197,7 @@ export interface TreeSessionBase {
   cacheWriteTokens?: number | null | undefined;
   totalTokens?: number | null | undefined;
   lastActivityAtMs?: number | null | undefined;
+  subagents?: ReadonlyArray<SubagentLink> | undefined;
 }
 
 export type TreeSessionItem =
@@ -257,6 +262,7 @@ export interface TreeInput {
       cache_write_tokens?: number | null | undefined;
       total_tokens?: number | null | undefined;
       last_activity_at_ms?: number | null | undefined;
+      subagents?: DiscoverySubagent[] | undefined;
     }
   >;
   /** Devices seen by the Gateway, including those with no sessions. */
@@ -293,6 +299,7 @@ export interface TreeInput {
     cache_write_tokens?: number | null | undefined;
     total_tokens?: number | null | undefined;
     last_activity_at_ms?: number | null | undefined;
+    subagents?: DiscoverySubagent[] | undefined;
   }>;
   /** Restrict to one agent folder; "all" shows every agent. */
   providerFilter: ProviderKind | "all";
@@ -359,10 +366,19 @@ export function getItemActivityMs(item: TreeSessionItem): number {
 export function buildSessionTree(input: TreeInput): DeviceGroup[] {
   const { discovered, providerFilter } = input;
 
+  const subagentIndex = buildTreeSubagentIndex(input.candidates);
   const activeProviderIds = new Set<string>();
   const items: TreeSessionItem[] = [];
 
   for (const session of input.activeSessions) {
+    if (
+      isKnownSubagentSession(
+        subagentIndex,
+        session.runner_id,
+        session.provider_session_id,
+      )
+    )
+      continue;
     const providerKey = `${session.runner_id}/${session.provider_session_id}`;
     activeProviderIds.add(providerKey);
     const disc = discovered.get(providerKey);
@@ -386,6 +402,7 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
       cacheWriteTokens: disc?.cache_write_tokens,
       totalTokens: disc?.total_tokens,
       lastActivityAtMs: disc?.last_activity_at_ms,
+      subagents: subagentIndex.byParentKey.get(providerKey),
       provider,
       sessionKey: `${session.runner_id}/${session.hub_session_id}`,
       session: {
@@ -422,6 +439,7 @@ export function buildSessionTree(input: TreeInput): DeviceGroup[] {
       totalTokens: candidate.total_tokens ?? disc?.total_tokens,
       lastActivityAtMs:
         candidate.last_activity_at_ms ?? disc?.last_activity_at_ms,
+      subagents: subagentIndex.byParentKey.get(providerKey),
       provider,
       candidate: {
         resumable: candidate.resumable ?? true,

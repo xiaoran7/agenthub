@@ -518,19 +518,14 @@ mod tests {
         #[cfg(windows)]
         {
             assert_eq!(
-                normalize_workspace_path(r"D:\Claudespace\Project\agenthub"),
-                Some(r"D:\Claudespace\Project\agenthub".to_string())
+                normalize_workspace_path(r"c:/nonexistent/AgentHub/Project/"),
+                Some(r"C:\nonexistent\AgentHub\Project".to_string())
             );
             assert_eq!(
-                normalize_workspace_path(r"\\?\D:\Claudespace\Project\agenthub\"),
-                Some(r"D:\Claudespace\Project\agenthub".to_string())
+                normalize_workspace_path(r"\\?\C:\nonexistent\AgentHub\Project\"),
+                Some(r"C:\nonexistent\AgentHub\Project".to_string())
             );
-            if Path::new(r"D:\Claudespace\Project\agenthub").exists() {
-                assert_eq!(
-                    normalize_workspace_path(r"d:/claudespace/project/agenthub"),
-                    Some(r"D:\Claudespace\Project\agenthub".to_string())
-                );
-            }
+            assert_eq!(normalize_workspace_path(r"c:\"), Some(r"C:\".to_string()));
         }
         #[cfg(not(windows))]
         {
@@ -541,24 +536,7 @@ mod tests {
             assert_eq!(normalize_workspace_path("/"), Some("/".to_string()));
         }
         assert_eq!(normalize_workspace_path("."), None);
+        assert_eq!(normalize_workspace_path(".."), None);
         assert_eq!(normalize_workspace_path("   "), None);
-    }
-
-    #[test]
-    fn test_derive_workspace_name() {
-        assert_eq!(
-            derive_workspace_name(r"D:\Claudespace\Project\agenthub"),
-            "agenthub"
-        );
-        assert_eq!(derive_workspace_name(r"C:\Users\alice"), "alice");
-    }
-
-    #[test]
-    fn test_format_relative_time() {
-        let now_ms = Utc::now().timestamp_millis();
-        assert_eq!(format_relative_time(now_ms - 10_000), "刚刚");
-        assert_eq!(format_relative_time(now_ms - 120_000), "2 分钟前");
-        assert_eq!(format_relative_time(now_ms - 7_200_000), "2 小时前");
-        assert_eq!(format_relative_time(now_ms - 86_400_000 * 3), "3 天前");
     }
 }

@@ -23,7 +23,11 @@ import {
 import { buildSendPromptPayload } from "../../lib/remote-command-helpers";
 import { DEFAULT_CONTINUE_PROMPT } from "../../lib/remote-ux-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";
-import { readSelectedAttachments, sessionKey } from "./remote-model-options";
+import {
+  attachmentsFit,
+  readSelectedAttachments,
+  sessionKey,
+} from "./remote-model-options";
 
 const EMPTY_OPTIMISTIC: OptimisticPrompt[] = [];
 
@@ -357,7 +361,10 @@ export function useRemoteComposer({
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     const loaded = await readSelectedAttachments(fileList, setError);
     if (loaded.length > 0) {
-      setAttachments((prev) => [...prev, ...loaded].slice(0, 16));
+      setAttachments((prev) => {
+        const merged = [...prev, ...loaded];
+        return attachmentsFit(merged, setError) ? merged : prev;
+      });
     }
   };
 
@@ -514,7 +521,7 @@ export function useRemoteComposer({
         ? [existing.text.trim(), draftText.trim()].filter(Boolean).join("\n")
         : draftText;
       const mergedAttachments = existing
-        ? [...existing.attachments, ...draftAttachments].slice(0, 16)
+        ? [...existing.attachments, ...draftAttachments]
         : draftAttachments;
       return {
         ...prev,
@@ -532,6 +539,13 @@ export function useRemoteComposer({
       return;
     const draftText = text;
     const draftAttachments = [...attachments];
+    if (
+      !attachmentsFit(
+        [...(queuedPrompts[selected]?.attachments ?? []), ...draftAttachments],
+        setError,
+      )
+    )
+      return;
     clearComposerInput();
     enqueuePromptText(draftText, draftAttachments);
   };
@@ -623,15 +637,20 @@ export function useRemoteComposer({
 
   const editQueuedPrompt = () => {
     if (!selected || !activeQueuedPrompt) return;
+    if (
+      !attachmentsFit(
+        [...activeQueuedPrompt.attachments, ...attachments],
+        setError,
+      )
+    )
+      return;
     setText((prev) =>
       prev.trim()
         ? `${activeQueuedPrompt.text}\n${prev}`
         : activeQueuedPrompt.text,
     );
     if (activeQueuedPrompt.attachments.length > 0) {
-      setAttachments((prev) =>
-        [...activeQueuedPrompt.attachments, ...prev].slice(0, 16),
-      );
+      setAttachments((prev) => [...activeQueuedPrompt.attachments, ...prev]);
     }
     setQueuedPrompts((prev) => {
       const next = { ...prev };

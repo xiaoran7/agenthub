@@ -104,4 +104,209 @@ class FcmPushTest {
         assertFalse(dispatch(reply, cfg = settings.copy(notifyReplies = false)))
         assertTrue(dispatch(reply, cfg = settings))
     }
+
+    @Test
+    fun startupPermissionPromptsOnApi33FreshInstallAndRetryUntilPermanentlyDenied() {
+        assertFalse(
+            shouldAutoRequestNotificationPermission(
+                sdkInt = 32,
+                hasPermission = false,
+                alreadyRequestedThisLaunch = false,
+                permanentlyDenied = false,
+                shouldShowRationale = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoRequestNotificationPermission(
+                sdkInt = 36,
+                hasPermission = true,
+                alreadyRequestedThisLaunch = false,
+                permanentlyDenied = false,
+                shouldShowRationale = false,
+            ),
+        )
+        assertTrue(
+            shouldAutoRequestNotificationPermission(
+                sdkInt = 36,
+                hasPermission = false,
+                alreadyRequestedThisLaunch = false,
+                permanentlyDenied = false,
+                shouldShowRationale = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoRequestNotificationPermission(
+                sdkInt = 36,
+                hasPermission = false,
+                alreadyRequestedThisLaunch = true,
+                permanentlyDenied = false,
+                shouldShowRationale = true,
+            ),
+        )
+        assertTrue(
+            shouldAutoRequestNotificationPermission(
+                sdkInt = 36,
+                hasPermission = false,
+                alreadyRequestedThisLaunch = false,
+                permanentlyDenied = false,
+                shouldShowRationale = true,
+            ),
+        )
+        assertFalse(
+            shouldAutoRequestNotificationPermission(
+                sdkInt = 36,
+                hasPermission = false,
+                alreadyRequestedThisLaunch = false,
+                permanentlyDenied = true,
+                shouldShowRationale = false,
+            ),
+        )
+        assertTrue(
+            shouldAutoRequestNotificationPermission(
+                sdkInt = 36,
+                hasPermission = false,
+                alreadyRequestedThisLaunch = false,
+                permanentlyDenied = true,
+                shouldShowRationale = true,
+            ),
+        )
+    }
+
+    @Test
+    fun fcmZeroBarV2MigrationDisablesLegacyBackgroundAndNtfyChannels() {
+        val migrated =
+            resolveFcmZeroBarMigration(
+                fcmConfigured = true,
+                fcmPushEnabled = true,
+                migratedV2 = false,
+                storedBackgroundMonitor = true,
+                storedNtfyEnabled = true,
+            )
+        assertFalse(migrated.backgroundMonitor)
+        assertFalse(migrated.ntfyEnabled)
+        assertTrue(migrated.shouldPersistMigration)
+        assertFalse(
+            AgentMonitorService.wantRunning(
+                NotificationSettings(
+                    fcmPushEnabled = true,
+                    backgroundMonitor = migrated.backgroundMonitor,
+                    ntfyEnabled = migrated.ntfyEnabled,
+                    ntfyTopic = "my-saved-topic",
+                ),
+            ),
+        )
+
+        val afterUserOptIn =
+            resolveFcmZeroBarMigration(
+                fcmConfigured = true,
+                fcmPushEnabled = true,
+                migratedV2 = true,
+                storedBackgroundMonitor = false,
+                storedNtfyEnabled = true,
+            )
+        assertFalse(afterUserOptIn.backgroundMonitor)
+        assertTrue(afterUserOptIn.ntfyEnabled)
+        assertFalse(afterUserOptIn.shouldPersistMigration)
+
+        val nonFcm =
+            resolveFcmZeroBarMigration(
+                fcmConfigured = false,
+                fcmPushEnabled = true,
+                migratedV2 = false,
+                storedBackgroundMonitor = null,
+                storedNtfyEnabled = true,
+            )
+        assertTrue(nonFcm.backgroundMonitor)
+        assertTrue(nonFcm.ntfyEnabled)
+        assertFalse(nonFcm.shouldPersistMigration)
+    }
+
+    @Test
+    fun `alert channels rotate to v3 and diagnostics catch silent downgrade and resolve OEM power targets`() {
+        assertEquals("agenthub_requests_v3", AgentNotifications.CHANNEL_REQUESTS)
+        assertEquals("agenthub_replies_v3", AgentNotifications.CHANNEL_REPLIES)
+        assertEquals("agenthub_errors_v3", AgentNotifications.CHANNEL_ERRORS)
+        assertFalse(NotificationChannelDiagnostics.evaluateAlertChannelHeadsUpAndSoundReady(2, true))
+        assertFalse(NotificationChannelDiagnostics.evaluateAlertChannelHeadsUpAndSoundReady(3, true))
+        assertFalse(NotificationChannelDiagnostics.evaluateAlertChannelHeadsUpAndSoundReady(4, false))
+        assertTrue(NotificationChannelDiagnostics.evaluateAlertChannelHeadsUpAndSoundReady(4, true))
+        val vivoSpecs = NotificationChannelDiagnostics.buildOemPowerSpecs("vivo", "vivo")
+        assertTrue(vivoSpecs.any { it.first == "com.iqoo.powersaving" })
+        assertTrue(vivoSpecs.any { it.first == "com.vivo.permissionmanager" })
+        val xiaomiSpecs = NotificationChannelDiagnostics.buildOemPowerSpecs("Xiaomi", "Redmi")
+        assertTrue(xiaomiSpecs.any { it.first == "com.miui.powerkeeper" })
+        assertTrue(NotificationChannelDiagnostics.buildOemPowerSpecs("Google", "Pixel").isEmpty())
+    }
+
+    @Test
+    fun `proactive startup permission advisor escalates through runtime battery channel and OEM float`() {
+        assertTrue(NotificationChannelDiagnostics.isOemRequiringManualFloatGrant("vivo", "vivo"))
+        assertFalse(NotificationChannelDiagnostics.isOemRequiringManualFloatGrant("Google", "Pixel"))
+        assertEquals(
+            StartupProactivePermissionStep.REQUEST_RUNTIME_PERMISSION,
+            NotificationChannelDiagnostics.resolveAgentHubProactivePermissionStep(
+                sdkInt = 36, alertsWanted = true, hasRuntimePermission = false, notificationsEnabled = false,
+                headsUpReady = false, batteryOptimizationIgnored = false, permanentlyDenied = false,
+                shouldShowRationale = false, alreadyRequestedRuntimeThisLaunch = false,
+                alreadyRequestedBatteryThisLaunch = false, autoBatteryPromptedBefore = false,
+                isOemManualFloatRom = true, oemFloatConfirmedV3 = false,
+                snoozedNotifThisLaunch = false, snoozedHeadsUpThisLaunch = false,
+            ),
+        )
+        assertEquals(
+            StartupProactivePermissionStep.SHEET_ENABLE_NOTIFICATIONS,
+            NotificationChannelDiagnostics.resolveAgentHubProactivePermissionStep(
+                sdkInt = 36, alertsWanted = true, hasRuntimePermission = false, notificationsEnabled = false,
+                headsUpReady = false, batteryOptimizationIgnored = false, permanentlyDenied = true,
+                shouldShowRationale = false, alreadyRequestedRuntimeThisLaunch = false,
+                alreadyRequestedBatteryThisLaunch = false, autoBatteryPromptedBefore = false,
+                isOemManualFloatRom = true, oemFloatConfirmedV3 = false,
+                snoozedNotifThisLaunch = false, snoozedHeadsUpThisLaunch = false,
+            ),
+        )
+        assertEquals(
+            StartupProactivePermissionStep.REQUEST_BATTERY_EXEMPTION,
+            NotificationChannelDiagnostics.resolveAgentHubProactivePermissionStep(
+                sdkInt = 36, alertsWanted = true, hasRuntimePermission = true, notificationsEnabled = true,
+                headsUpReady = true, batteryOptimizationIgnored = false, permanentlyDenied = false,
+                shouldShowRationale = false, alreadyRequestedRuntimeThisLaunch = true,
+                alreadyRequestedBatteryThisLaunch = false, autoBatteryPromptedBefore = false,
+                isOemManualFloatRom = true, oemFloatConfirmedV3 = false,
+                snoozedNotifThisLaunch = false, snoozedHeadsUpThisLaunch = false,
+            ),
+        )
+        assertEquals(
+            StartupProactivePermissionStep.SHEET_ENABLE_CHANNEL_HEADS_UP,
+            NotificationChannelDiagnostics.resolveAgentHubProactivePermissionStep(
+                sdkInt = 36, alertsWanted = true, hasRuntimePermission = true, notificationsEnabled = true,
+                headsUpReady = false, batteryOptimizationIgnored = true, permanentlyDenied = false,
+                shouldShowRationale = false, alreadyRequestedRuntimeThisLaunch = true,
+                alreadyRequestedBatteryThisLaunch = true, autoBatteryPromptedBefore = true,
+                isOemManualFloatRom = true, oemFloatConfirmedV3 = false,
+                snoozedNotifThisLaunch = false, snoozedHeadsUpThisLaunch = false,
+            ),
+        )
+        assertEquals(
+            StartupProactivePermissionStep.SHEET_CONFIRM_OEM_FLOAT,
+            NotificationChannelDiagnostics.resolveAgentHubProactivePermissionStep(
+                sdkInt = 36, alertsWanted = true, hasRuntimePermission = true, notificationsEnabled = true,
+                headsUpReady = true, batteryOptimizationIgnored = true, permanentlyDenied = false,
+                shouldShowRationale = false, alreadyRequestedRuntimeThisLaunch = true,
+                alreadyRequestedBatteryThisLaunch = true, autoBatteryPromptedBefore = true,
+                isOemManualFloatRom = true, oemFloatConfirmedV3 = false,
+                snoozedNotifThisLaunch = false, snoozedHeadsUpThisLaunch = false,
+            ),
+        )
+        assertEquals(
+            StartupProactivePermissionStep.NONE,
+            NotificationChannelDiagnostics.resolveAgentHubProactivePermissionStep(
+                sdkInt = 36, alertsWanted = true, hasRuntimePermission = true, notificationsEnabled = true,
+                headsUpReady = true, batteryOptimizationIgnored = true, permanentlyDenied = false,
+                shouldShowRationale = false, alreadyRequestedRuntimeThisLaunch = true,
+                alreadyRequestedBatteryThisLaunch = true, autoBatteryPromptedBefore = true,
+                isOemManualFloatRom = true, oemFloatConfirmedV3 = true,
+                snoozedNotifThisLaunch = false, snoozedHeadsUpThisLaunch = false,
+            ),
+        )
+    }
 }

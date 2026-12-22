@@ -66,7 +66,7 @@ internal fun FcmPushSettingsSection(
                 }
                 if (enabled) {
                     ensurePermissionThen {
-                        onUpdate { it.copy(fcmPushEnabled = true, backgroundMonitor = false) }
+                        onUpdate { it.copy(fcmPushEnabled = true, backgroundMonitor = false, ntfyEnabled = false) }
                     }
                 } else {
                     onUpdate { it.copy(fcmPushEnabled = false) }

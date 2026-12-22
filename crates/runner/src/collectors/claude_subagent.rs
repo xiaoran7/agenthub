@@ -88,10 +88,20 @@ pub(crate) fn collect_claude_subagents_with_disk_cache(
     }
     files.sort_by_key(|(_, modified, _, _)| std::cmp::Reverse(*modified));
     files.truncate(MAX_SUBAGENTS);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     files
         .into_iter()
         .filter_map(|(len, modified, meta_mark, path)| {
-            read_claude_subagent_with_disk_cache(&path, len, modified, meta_mark, disk_cache, dirty)
+            let mut entry = read_claude_subagent_with_disk_cache(
+                &path, len, modified, meta_mark, disk_cache, dirty,
+            )?;
+            if modified > 0 && now_ms.saturating_sub(modified) <= CLAUDE_BG_MAX_STALE_MS {
+                entry.is_running = super::claude::is_claude_jsonl_running(&path);
+            }
+            Some(entry)
         })
         .collect()
 }
@@ -313,6 +323,7 @@ pub(crate) fn read_claude_subagent(path: &Path) -> Option<ClaudeSubagentEntry> {
         cache_read_tokens,
         cache_write_tokens,
         request_count: usage_acc.request_count,
+        is_running: false,
     })
 }
 /// Max age (30 min) for inferring that an unfinished background task or subagent
@@ -548,4 +559,138 @@ fn close_open_bg_entry(open_bg: &mut Vec<(String, Option<String>)>, task_id: Opt
     if open_bg.len() == 1 {
         open_bg.clear();
     }
+}
+
+/// Prefix for read-only Claude subagent preview session IDs:
+/// `claude_sub_<parent_session_id>__<subagent_id>`.
+pub const CLAUDE_SUBAGENT_PREFIX: &str = "claude_sub_";
+
+pub fn claude_subagent_session_id(parent_raw_id: &str, sub_id: &str) -> String {
+    let parent = parent_raw_id
+        .strip_prefix("claude_")
+        .unwrap_or(parent_raw_id);
+    format!("{CLAUDE_SUBAGENT_PREFIX}{parent}__{sub_id}")
+}
+
+pub fn parse_claude_subagent_session_id(session_id: &str) -> Option<(&str, &str)> {
+    let rest = session_id.strip_prefix(CLAUDE_SUBAGENT_PREFIX)?;
+    let (parent_id, sub_id) = rest.split_once("__")?;
+    if parent_id.is_empty()
+        || sub_id.is_empty()
+        || sub_id.contains("__")
+        || !validate_safe_session_id(parent_id)
+        || !validate_safe_session_id(sub_id)
+    {
+        return None;
+    }
+    Some((parent_id, sub_id))
+}
+
+fn find_subagent_file_under_parent_dir(
+    parent_subagents_dir: &Path,
+    sub_id: &str,
+) -> Option<PathBuf> {
+    if !parent_subagents_dir.is_dir() {
+        return None;
+    }
+    let filename = format!("agent-{sub_id}.jsonl");
+    let direct = parent_subagents_dir.join(&filename);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let workflows = parent_subagents_dir.join("workflows");
+    if let Ok(runs) = fs::read_dir(&workflows) {
+        for run in runs.flatten() {
+            let candidate = run.path().join(&filename);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Locates `<project>/<parent_id>/subagents/(workflows/<run>/)?agent-<sub_id>.jsonl`
+/// and optionally the parent `<project>/<parent_id>.jsonl`.
+pub fn find_claude_subagent_transcript_path(
+    projects_dir: &Path,
+    workspace: Option<&Path>,
+    parent_id: &str,
+    sub_id: &str,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    if !validate_safe_session_id(parent_id) || !validate_safe_session_id(sub_id) {
+        return None;
+    }
+    if let Some(ws) = workspace {
+        let proj = projects_dir.join(crate::conversation::sanitize_claude_project_dir(ws));
+        if let Some(sub_file) =
+            find_subagent_file_under_parent_dir(&proj.join(parent_id).join("subagents"), sub_id)
+        {
+            let parent_file = proj.join(format!("{parent_id}.jsonl"));
+            return Some((sub_file, parent_file.is_file().then_some(parent_file)));
+        }
+    }
+    if let Ok(entries) = fs::read_dir(projects_dir) {
+        for entry in entries.flatten() {
+            let proj = entry.path();
+            if !proj.is_dir() {
+                continue;
+            }
+            if let Some(sub_file) =
+                find_subagent_file_under_parent_dir(&proj.join(parent_id).join("subagents"), sub_id)
+            {
+                let parent_file = proj.join(format!("{parent_id}.jsonl"));
+                return Some((sub_file, parent_file.is_file().then_some(parent_file)));
+            }
+        }
+    }
+    None
+}
+
+/// Resolves `(cwd, title, is_running)` for a `claude_sub_<parent>__<sub_id>` preview request.
+pub fn find_claude_subagent_session_info(
+    session_id: &str,
+    param_cwd: Option<&Path>,
+) -> Result<Option<(PathBuf, Option<String>, bool)>, CollectorError> {
+    let Some((parent_id, sub_id)) = parse_claude_subagent_session_id(session_id) else {
+        return Ok(None);
+    };
+    let config_dir = discover_claude_config_dir()?;
+    let projects_dir = config_dir.join("projects");
+    if !projects_dir.is_dir() {
+        return Ok(None);
+    }
+    let Some((sub_file, parent_file)) =
+        find_claude_subagent_transcript_path(&projects_dir, param_cwd, parent_id, sub_id)
+    else {
+        return Ok(None);
+    };
+    let parent_cwd = parent_file
+        .as_deref()
+        .and_then(|p| {
+            read_claude_transcript_metadata(p, "Claude subagent parent")
+                .ok()
+                .flatten()
+        })
+        .map(|m| PathBuf::from(m.cwd))
+        .filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."))
+        .or_else(|| {
+            param_cwd
+                .filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."))
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd = dunce::canonicalize(&parent_cwd).unwrap_or(parent_cwd);
+    let meta = read_claude_subagent(&sub_file);
+    let title = meta.as_ref().and_then(|m| {
+        if !m.description.is_empty() {
+            Some(m.description.clone())
+        } else if !m.kind.is_empty() {
+            Some(m.kind.clone())
+        } else {
+            None
+        }
+    });
+    let is_running = super::claude::is_claude_jsonl_running(&sub_file);
+    Ok(Some((cwd, title, is_running)))
 }

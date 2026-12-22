@@ -240,6 +240,46 @@ export function formatThroughputFloor(
   return `${tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s`;
 }
 
+export interface FormattedOutputSpeed {
+  value: string;
+  measured: boolean;
+  label: string;
+}
+
+export function formatOutputSpeed(timing: {
+  decode_out?: number;
+  decode_ms?: number;
+  decode_n?: number;
+  floor_out?: number;
+  floor_ms?: number;
+  floor_n?: number;
+}): FormattedOutputSpeed {
+  const decOut = Number(timing.decode_out) || 0;
+  const decMs = Number(timing.decode_ms) || 0;
+  const decN = Number(timing.decode_n) || 0;
+  const flOut = Number(timing.floor_out) || 0;
+  const flMs = Number(timing.floor_ms) || 0;
+  const flN = Number(timing.floor_n) || 0;
+  const hasDec = decOut > 0 && decMs > 0;
+  const hasFl = flOut > 0 && flMs > 0;
+  if (hasDec && (!hasFl || decN >= flN)) {
+    const tps = decOut / (decMs / 1000);
+    return {
+      value: `${tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s`,
+      measured: true,
+      label: "实测速度",
+    };
+  }
+  if (hasFl) {
+    return {
+      value: `≥${formatThroughputFloor(flOut, flMs)}`,
+      measured: false,
+      label: "吞吐下限",
+    };
+  }
+  return { value: "--", measured: false, label: "输出速度" };
+}
+
 export function formatSyncTimestamp(iso?: string): string {
   if (!iso) return "未知时间";
   const parsed = Date.parse(iso);

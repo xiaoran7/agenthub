@@ -472,3 +472,89 @@
   font-size: 11px;
   user-select: none;
 }
+
+/* ---- Sidebar nested subagents ---- */
+.remote-session-with-subagents {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.remote-sidebar-subagents {
+  width: 100%;
+  padding: 2px 8px 6px 26px;
+}
+
+.remote-sidebar-subagents-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--remote-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.remote-sidebar-subagents-toggle:hover {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.remote-sidebar-subagents-caret {
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.remote-sidebar-subagents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 3px;
+  padding-left: 6px;
+  border-left: 1px solid var(--remote-line);
+}
+
+.remote-sidebar-subagent-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--remote-ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-sidebar-subagent-row:hover {
+  background: var(--remote-hover);
+}
+
+.remote-sidebar-subagent-row.active {
+  background: var(--remote-selected);
+  color: var(--remote-terracotta);
+}
+
+.remote-sidebar-subagent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-sidebar-subagent-kind {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--remote-surface-muted);
+  color: var(--remote-secondary);
+  flex-shrink: 0;
+}

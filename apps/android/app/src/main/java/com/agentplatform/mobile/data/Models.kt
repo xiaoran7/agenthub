@@ -136,6 +136,44 @@ data class RemoteSessionRow(
  * what the context ring falls back to for a session that has emitted no usage
  * frame yet — a freshly resumed conversation is exactly that case.
  */
+data class DiscoverySubagent(
+    val id: String,
+    val providerSessionId: String? = null,
+    val kind: String? = null,
+    val description: String? = null,
+    val parent: String? = null,
+    val depth: Int = 1,
+    val executionState: ExecutionState = ExecutionState.IDLE,
+    val model: String? = null,
+    val lastActivityAtMs: Long? = null,
+) {
+    companion object {
+        fun parse(json: JSONObject): DiscoverySubagent? {
+            val id = json.optStringOrEmpty("id").trim()
+            if (id.isEmpty()) return null
+            val kind = json.optNullableString("kind") ?: json.optNullableString("agent_type")
+            val rawState = json.optNullableString("execution_state")
+            val state =
+                when {
+                    rawState != null -> ExecutionState.fromWire(rawState)
+                    json.optBoolean("is_running", false) -> ExecutionState.RUNNING
+                    else -> ExecutionState.IDLE
+                }
+            return DiscoverySubagent(
+                id = id,
+                providerSessionId = json.optNullableString("provider_session_id"),
+                kind = kind,
+                description = json.optNullableString("description"),
+                parent = json.optNullableString("parent"),
+                depth = json.optInt("depth", 1).coerceIn(1, 8),
+                executionState = state,
+                model = json.optNullableString("model"),
+                lastActivityAtMs = json.optLongOrNull("last_activity_at_ms"),
+            )
+        }
+    }
+}
+
 data class DiscoveryCandidate(
     val providerSessionId: String,
     val workspacePath: String,
@@ -152,6 +190,7 @@ data class DiscoveryCandidate(
     val contextUsedTokens: Long? = null,
     val promptTokens: Long? = null,
     val requestCount: Long? = null,
+    val subagents: List<DiscoverySubagent> = emptyList(),
 ) {
     /** Engine this conversation belongs to; drives which models may be sent. */
     val engine: EngineKind
@@ -313,6 +352,10 @@ data class HostHello(
                         requestCount =
                             candidate.optLongOrNull("request_count")
                                 ?: candidate.optLongOrNull("calls"),
+                        subagents =
+                            candidate.optJSONArray("subagents")
+                                .objects()
+                                .mapNotNull(DiscoverySubagent::parse),
                     )
                 },
                 models = ModelCatalog.parse(json.optJSONObject("models")),

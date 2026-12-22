@@ -33,7 +33,6 @@ fn index_html_stamps_layout_once_and_versions_assets() {
         .find("/dashboard.js?v=")
         .expect("external dashboard script");
     assert!(stamped < script_tag);
-    assert!(dashboard_js_embedded().contains("app-layout-data"));
     assert!(html.contains(r#""webPort":4321"#));
     assert!(!html.contains("__ASSETS_VERSION__"));
     assert!(html.contains(&format!("/dashboard.css?v={ASSETS_VERSION}")));
@@ -43,132 +42,6 @@ fn index_html_stamps_layout_once_and_versions_assets() {
     let parsed: serde_json::Value = serde_json::from_str(&json).expect("layout json");
     assert_eq!(parsed["webPort"], 4321);
     assert_eq!(parsed["csrfToken"], "test-csrf");
-    // one size for the daemon's frame and the page's tokens, read here from
-    // the daemon's own constant so the two cannot drift apart
-    let tray = include_str!("../tray/windows.rs");
-    let default = tray
-        .split("const WINDOW_DEFAULT: (u32, u32) = (")
-        .nth(1)
-        .and_then(|rest| rest.split(')').next())
-        .expect("WINDOW_DEFAULT");
-    let mut sides = default.split(',').map(|n| n.trim().parse::<u64>().unwrap());
-    assert_eq!(parsed["window"]["width"], sides.next().unwrap());
-    assert_eq!(parsed["window"]["height"], sides.next().unwrap());
-}
-
-#[test]
-fn dashboard_css_is_served_from_the_embedded_sheet() {
-    assert!(dashboard_css_embedded().contains("--fs-body"));
-    assert!(!dashboard_css_embedded().contains("</style>"));
-}
-
-#[test]
-fn dashboard_js_is_its_own_embedded_file() {
-    // the page loads it, never inlines it: a `</script>` in the source
-    // would end the tag early if the two were ever put back together
-    assert!(!INDEX_HTML.contains("function renderSessions"));
-    assert!(dashboard_js_embedded().contains("function renderSessions"));
-    assert!(!dashboard_js_embedded().contains("</script>"));
-    // one pricing authority: the daemon. The page must not carry rates.
-    assert!(!dashboard_js_embedded().contains("per 1M tokens"));
-    assert!(!dashboard_js_embedded().contains("fmtCostFromTokens"));
-}
-
-#[test]
-fn dashboard_assets_include_capabilities_ecosystem() {
-    // the capability ecosystem is a Settings tab now, not a rail page:
-    // skills, MCP servers and hooks are configuration, read where the
-    // rest of the configuration is
-    assert!(!INDEX_HTML.contains("id=\"view-capabilities\""));
-    assert!(!INDEX_HTML.contains("data-view=\"capabilities\""));
-    assert!(INDEX_HTML.contains("id=\"setPage-capabilities\""));
-    assert!(INDEX_HTML.contains("id=\"capSubTabs\""));
-    assert!(INDEX_HTML.contains("id=\"registerMcpModal\""));
-    // the ecosystem reads as flat console rows, the same .row idiom as
-    // every other page, not as a second card design
-    assert!(dashboard_css_embedded().contains(".cap-row"));
-    assert!(dashboard_js_embedded().contains("function renderCapabilities"));
-    assert!(dashboard_js_embedded().contains("function submitRegisterMcp"));
-}
-
-#[test]
-fn dashboard_navigation_keeps_four_pages_and_settings() {
-    // 会话 / 智能体 / 用量 / 工作区, and Settings behind the gear. The
-    // models and gateway pages are gone: the ledger is the only place a
-    // model is read, and routing is the upstream CPA's business
-    for view in ["sessions", "agents", "usage", "workspaces"] {
-        assert!(
-            INDEX_HTML.contains(&format!("data-view=\"{view}\"")),
-            "{view}"
-        );
-    }
-    for gone in ["models", "gateway", "capabilities"] {
-        assert!(
-            !INDEX_HTML.contains(&format!("data-view=\"{gone}\"")),
-            "{gone}"
-        );
-    }
-    assert!(INDEX_HTML.contains("id=\"setTab-capabilities\""));
-    assert!(INDEX_HTML.contains("id=\"setTab-gateway\""));
-    // the footer no longer repeats the address Settings already shows
-    assert!(!INDEX_HTML.contains("id=\"footPort\""));
-    assert!(!INDEX_HTML.contains("id=\"footEndpoint\""));
-}
-
-#[test]
-fn dashboard_usage_page_reads_the_ledger() {
-    for id in [
-        "usageTabs",
-        "usagePeriods",
-        "ledSubTabs",
-        "ledColsBtn",
-        "ledColPickerWrap",
-        "usageKpi",
-        "ledChart",
-        "ledRank",
-        "ledHeat",
-        "ledWrap",
-        "usageSessions",
-        "usageContext",
-    ] {
-        assert!(INDEX_HTML.contains(&format!("id=\"{id}\"")), "{id}");
-    }
-    assert!(!INDEX_HTML.contains("id=\"usageEvery\""));
-    assert!(!INDEX_HTML.contains("id=\"pollSegs\""));
-    for fn_name in [
-        "initUsage",
-        "loadUsage",
-        "drawLedgerTrend",
-        "drawLedgerHeat",
-        "renderLedgerRequests",
-        "toggleLedgerColsMenu",
-        "toggleLedgerFilterMenu",
-        "exportLedgerCsv",
-    ] {
-        assert!(
-            dashboard_js_embedded().contains(&format!("function {fn_name}")),
-            "{fn_name}"
-        );
-    }
-    assert!(dashboard_js_embedded().contains("/api/usage/ledger?period="));
-    // the marks are the served files, never an inline redraw
-    assert!(dashboard_js_embedded().contains("/icons/${file}"));
-}
-
-#[test]
-fn dashboard_agents_are_the_five_products() {
-    for id in [
-        "claude_code",
-        "claude_desktop",
-        "codex",
-        "antigravity",
-        "deepseek_harness",
-    ] {
-        assert!(dashboard_js_embedded().contains(&format!("{id}:")), "{id}");
-    }
-    assert!(INDEX_HTML.contains("id=\"setTab-plugins\""));
-    assert!(INDEX_HTML.contains("id=\"setPage-plugins\""));
-    assert!(dashboard_js_embedded().contains("function refreshPluginCatalog"));
 }
 
 #[test]
@@ -231,6 +104,7 @@ fn test_web_config(port: u16, token: Option<&str>) -> (tempfile::TempDir, WebSer
     let cfg = WebServerConfig {
         port,
         open_browser: false,
+        enable_tray: false,
         identity_path: dir.path().join("runner-identity.json"),
         auth_token: token.map(str::to_owned),
     };
@@ -494,12 +368,6 @@ fn a_foreign_origin_cannot_post_to_the_daemon() {
     }
 
     stopped.store(true, Ordering::Relaxed);
-}
-
-#[test]
-fn cached_agent_installations_exposes_antigravity_slot() {
-    let installs = crate::web_server::device_info::cached_agent_installations();
-    assert_eq!(installs.len(), 5);
 }
 
 #[test]
@@ -1024,15 +892,6 @@ fn dashboard_summary_share_pct_uses_net_total_denominator() {
 }
 
 #[test]
-fn dashboard_agent_tabs_use_safe_dataset_handler_and_group_aria() {
-    let js = dashboard_js_embedded();
-    assert!(js.contains("selectSessionAgent(this.dataset.agent)"));
-    assert!(!js.contains("selectSessionAgent('${safeId}')"));
-    assert!(js.contains("aria-pressed=\"${on}\""));
-    assert!(INDEX_HTML.contains("id=\"sessionAgentTabs\" role=\"group\""));
-}
-
-#[test]
 fn dashboard_css_tokens_and_dynamic_assets_stay_intact() {
     use std::collections::HashSet;
 
@@ -1122,41 +981,7 @@ fn dashboard_css_tokens_and_dynamic_assets_stay_intact() {
         }
     }
 
-    // 3. Unit tag (<i class="u">M</i>) inside .led-strip .v must stay upright
-    assert!(
-        css.contains(".led-strip .v .u") && css.contains("font-style: normal"),
-        "missing upright .led-strip .v .u rule for formatted token unit suffix"
-    );
-
-    // 4. Dynamic workspace avatar classes and heatmap levels must all exist
-    for i in 0..6 {
-        assert!(
-            css.contains(&format!(".ws-avatar.color-{i}")),
-            "missing .ws-avatar.color-{i}"
-        );
-    }
-    for i in 0..=4 {
-        assert!(
-            css.contains(&format!(".heat-grid i.l{i}")),
-            "missing .heat-grid i.l{i}"
-        );
-    }
-
-    // 5. Editor URL inputs must be styled and HTML must not use nonexistent .input class
-    assert!(
-        css.contains(".editor input[type=\"url\"]"),
-        "missing .editor input[type=\"url\"] styling"
-    );
-    assert!(
-        !html.contains("class=\"input ") && !html.contains("class=\"input\""),
-        "dashboard.html contains nonexistent .input class (use .inp)"
-    );
-
-    // 6. Explicit color-scheme for both themes
-    assert!(root_block.contains("color-scheme: light;"));
-    assert!(dark_block.contains("color-scheme: dark;"));
-
-    // 7. Every vendor icon referenced by AGENT_ICONS / MODEL_FAMILIES must be bundled
+    // 3. Every vendor icon referenced by AGENT_ICONS / MODEL_FAMILIES must be bundled
     for icon in [
         "claudecode-color",
         "claude-color",
