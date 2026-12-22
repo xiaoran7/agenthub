@@ -1,5 +1,11 @@
 import type { RemoteCommand } from "./protocol.js";
 import { trimSupersededEvents } from "./remote-fold-helpers.js";
+import {
+  extendEventLineage,
+  getEventLineage,
+  isNonEmptyHistorySnapshot,
+  recordEventLineage,
+} from "./remote-fold-lineage.js";
 import type { RemoteEvent } from "./remote-types.js";
 
 export const MAX_ATTACHMENT_BYTES = Math.floor(7.5 * 1024 * 1024);
@@ -69,6 +75,13 @@ export function updateBoundedSessionState<T>(
   return { byKey: next, order: nextOrder };
 }
 
+function findLastHistorySnapshotIndex(events: readonly RemoteEvent[]): number {
+  for (let index = events.length - 1; index >= 0; index--) {
+    if (isNonEmptyHistorySnapshot(events[index]!)) return index;
+  }
+  return -1;
+}
+
 /**
  * Merge events with cursor strictly greater than the verified floor `cursor`,
  * deduplicating by `ev.cursor` and inserting missing lower-cursor gap events in
@@ -79,11 +92,125 @@ export function mergeMonotonicEvents(
   batch: RemoteEvent[],
   cursor: number,
 ): { nextEvents: RemoteEvent[]; nextCursor: number; changed: boolean } {
+  const accMeta = getEventLineage(accumulated);
+  if (batch.length === 0) {
+    if (accumulated.length === 0) {
+      return { nextEvents: accumulated, nextCursor: cursor, changed: false };
+    }
+    if (accMeta !== undefined) {
+      return {
+        nextEvents: accumulated,
+        nextCursor: accMeta.maxCursor > cursor ? accMeta.maxCursor : cursor,
+        changed: false,
+      };
+    }
+  }
+
+  if (
+    accumulated.length === 0 ||
+    (accMeta !== undefined && accMeta.monotonic)
+  ) {
+    const accMaxCursor =
+      accumulated.length === 0 ? -Infinity : accMeta!.maxCursor;
+    const accLastHistoryIndex =
+      accumulated.length === 0 ? -1 : accMeta!.lastHistoryIndex;
+    const maxAccCursor = accMaxCursor > cursor ? accMaxCursor : cursor;
+
+    let canUseFastPath = true;
+    const fresh: RemoteEvent[] = [];
+    let batchSeen: Set<number> | null = null;
+    let prevCursor = maxAccCursor;
+    let maxCursor = maxAccCursor;
+    let needsSortFresh = false;
+
+    for (let i = 0; i < batch.length; i++) {
+      const ev = batch[i]!;
+      if (ev.cursor <= cursor) continue;
+      if (ev.cursor <= accMaxCursor) {
+        canUseFastPath = false;
+        break;
+      }
+      if (batchSeen === null && ev.cursor > prevCursor) {
+        fresh.push(ev);
+        prevCursor = ev.cursor;
+        if (ev.cursor > maxCursor) maxCursor = ev.cursor;
+      } else {
+        if (batchSeen === null) {
+          batchSeen = new Set<number>();
+          for (const prev of fresh) batchSeen.add(prev.cursor);
+        }
+        if (batchSeen.has(ev.cursor)) continue;
+        batchSeen.add(ev.cursor);
+        fresh.push(ev);
+        if (ev.cursor < prevCursor) needsSortFresh = true;
+        if (ev.cursor > maxCursor) maxCursor = ev.cursor;
+        prevCursor = ev.cursor;
+      }
+    }
+
+    if (canUseFastPath) {
+      if (fresh.length === 0) {
+        return {
+          nextEvents: accumulated,
+          nextCursor: maxAccCursor,
+          changed: false,
+        };
+      }
+      if (needsSortFresh) {
+        fresh.sort((a, b) => a.cursor - b.cursor);
+      }
+      const freshSnapshotOffset = findLastHistorySnapshotIndex(fresh);
+      const combined = accumulated.concat(fresh);
+      const combinedSnapshotIndex =
+        freshSnapshotOffset >= 0
+          ? accumulated.length + freshSnapshotOffset
+          : accLastHistoryIndex;
+
+      if (freshSnapshotOffset >= 0 && combinedSnapshotIndex > 64) {
+        const merged = trimSupersededEvents(combined);
+        if (merged === combined) {
+          extendEventLineage(
+            accumulated,
+            accMeta,
+            merged,
+            fresh,
+            maxCursor,
+            combinedSnapshotIndex,
+            true,
+          );
+        } else {
+          const trimmedSnapshotIndex =
+            merged.length - (combined.length - combinedSnapshotIndex);
+          recordEventLineage(merged, maxCursor, trimmedSnapshotIndex, true);
+        }
+        return { nextEvents: merged, nextCursor: maxCursor, changed: true };
+      }
+
+      extendEventLineage(
+        accumulated,
+        accMeta,
+        combined,
+        fresh,
+        maxCursor,
+        combinedSnapshotIndex,
+        true,
+      );
+      return { nextEvents: combined, nextCursor: maxCursor, changed: true };
+    }
+  }
+
   const seenCursors = new Set<number>();
   let maxAccCursor = cursor;
-  for (const ev of accumulated) {
+  let accMonotonic = true;
+  let prevAccCursor = -Infinity;
+  let accLastHistoryIndex = -1;
+  for (let i = 0; i < accumulated.length; i++) {
+    const ev = accumulated[i]!;
     seenCursors.add(ev.cursor);
     if (ev.cursor > maxAccCursor) maxAccCursor = ev.cursor;
+    if (ev.cursor < prevAccCursor) accMonotonic = false;
+    prevAccCursor = ev.cursor;
+    if (isNonEmptyHistorySnapshot(ev)) accLastHistoryIndex = i;
   }
 
   const fresh: RemoteEvent[] = [];
@@ -118,6 +245,31 @@ export function mergeMonotonicEvents(
     combined.sort((a, b) => a.cursor - b.cursor);
   }
   const merged = trimSupersededEvents(combined);
+  const mergedMonotonic = needsSort || accMonotonic;
+  if (!needsSort && merged === combined) {
+    const freshSnapshotOffset = findLastHistorySnapshotIndex(fresh);
+    const mergedLastHistoryIndex =
+      freshSnapshotOffset >= 0
+        ? accumulated.length + freshSnapshotOffset
+        : accLastHistoryIndex;
+    extendEventLineage(
+      accumulated,
+      accMeta,
+      merged,
+      fresh,
+      maxCursor,
+      mergedLastHistoryIndex,
+      mergedMonotonic,
+    );
+  } else {
+    const mergedLastHistoryIndex = findLastHistorySnapshotIndex(merged);
+    recordEventLineage(
+      merged,
+      maxCursor,
+      mergedLastHistoryIndex,
+      mergedMonotonic,
+    );
+  }
   return { nextEvents: merged, nextCursor: maxCursor, changed: true };
 }
 

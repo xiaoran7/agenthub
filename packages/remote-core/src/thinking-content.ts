@@ -54,8 +54,12 @@ export function splitThinkingContent(
   };
 }
 
-const LEADING_THINKING_BLOCK_RE =
-  /^\s*<(thinking|thought)>([\s\S]*?)(<\/\1>|$)/i;
+const CLOSE_THINKING_RE = /<\/thinking>/i;
+const CLOSE_THOUGHT_RE = /<\/thought>/i;
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
 
 /** Keeps any prose after a leading thinking block in its original message. */
 export function splitLeadingThinkingContent(content: string): {
@@ -63,23 +67,50 @@ export function splitLeadingThinkingContent(content: string): {
   answerText: string;
   unclosed: boolean;
 } | null {
+  const len = content.length;
+  let pos = 0;
+  while (pos < len && isAsciiWhitespace(content.charCodeAt(pos))) pos += 1;
+  if (pos >= len || content.charCodeAt(pos) !== 60) return null;
+
   const collected: string[] = [];
-  let remaining = content;
   let unclosed = false;
-  for (
-    let match = LEADING_THINKING_BLOCK_RE.exec(remaining);
-    match;
-    match = LEADING_THINKING_BLOCK_RE.exec(remaining)
-  ) {
-    const text = (match[2] ?? "").trim();
+
+  while (pos < len && content.charCodeAt(pos) === 60) {
+    let openLen = 0;
+    let closeLower = "";
+    let closeRe: RegExp;
+    const head10 = content.slice(pos, pos + 10).toLowerCase();
+    if (head10 === "<thinking>") {
+      openLen = 10;
+      closeLower = "</thinking>";
+      closeRe = CLOSE_THINKING_RE;
+    } else if (head10.startsWith("<thought>")) {
+      openLen = 9;
+      closeLower = "</thought>";
+      closeRe = CLOSE_THOUGHT_RE;
+    } else {
+      break;
+    }
+
+    const bodyStart = pos + openLen;
+    let closeIdx = content.indexOf(closeLower, bodyStart);
+    if (closeIdx === -1 && content.indexOf("</", bodyStart) !== -1) {
+      const m = closeRe.exec(content.slice(bodyStart));
+      if (m) closeIdx = bodyStart + m.index;
+    }
+
+    const bodyEnd = closeIdx === -1 ? len : closeIdx;
+    const text = content.slice(bodyStart, bodyEnd).trim();
     if (text) collected.push(text);
-    unclosed = !match[3];
-    remaining = remaining.slice(match[0].length);
+    unclosed = closeIdx === -1;
+    pos = closeIdx === -1 ? len : closeIdx + closeLower.length;
+    while (pos < len && isAsciiWhitespace(content.charCodeAt(pos))) pos += 1;
   }
+
   if (collected.length === 0) return null;
   return {
     thinking: collected.join("\n\n"),
-    answerText: remaining.trim(),
+    answerText: pos >= len ? "" : content.slice(pos).trim(),
     unclosed,
   };
 }
