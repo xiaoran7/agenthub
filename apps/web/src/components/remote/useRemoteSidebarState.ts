@@ -188,7 +188,7 @@ export function useRemoteSidebarState({
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (settingsOpen) setSettingsOpen(false);
@@ -565,6 +565,7 @@ export function useRemoteSidebarState({
   useEffect(() => {
     if (!deviceMenuOpen && !agentMenuOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();

@@ -159,7 +159,12 @@ export function RemoteSidebar({
     onEscape:
       deviceMenuOpen || agentMenuOpen
         ? undefined
-        : () => onCloseMobileDrawer(true),
+        : searchOpen || sessionSearchQuery
+          ? () => {
+              setSessionSearchQuery("");
+              setSearchOpen(false);
+            }
+          : () => onCloseMobileDrawer(true),
   });
 
   return (

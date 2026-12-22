@@ -280,17 +280,16 @@
   box-shadow: 0 0 0 2px var(--cds-clay-soft, rgba(217, 119, 87, 0.2));
   box-sizing: border-box;
 }
-.remote-sidebar-search-compact:focus-within,
 .remote-sidebar-search-compact:has(:focus-visible) {
+  box-shadow: none;
   outline: var(--cds-focus-ring-width, 2px) solid
     var(--cds-focus-ring-color, var(--cds-clay));
-  outline-offset: var(--cds-focus-ring-offset, 2px);
+  outline-offset: 0;
 }
 @media (forced-colors: active) {
-  .remote-sidebar-search-compact:focus-within,
   .remote-sidebar-search-compact:has(:focus-visible) {
     outline: 2px solid Highlight;
-    outline-offset: 2px;
+    outline-offset: 0;
   }
 }
 .remote-search-icon {

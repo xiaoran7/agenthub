@@ -25,27 +25,40 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
-const inertCounts = new WeakMap<Element, number>();
+const inertState = new WeakMap<Element, { count: number; wasInert: boolean }>();
 const activeDialogStack: Element[] = [];
 const SKIP_INERT_TAGS = new Set(["SCRIPT", "LINK", "STYLE"]);
 
+function isElementInert(el: Element): boolean {
+  if ("inert" in el && Boolean((el as HTMLElement).inert)) {
+    return true;
+  }
+  return typeof el.hasAttribute === "function" && el.hasAttribute("inert");
+}
+
 function pushInert(el: Element): void {
-  const prev = inertCounts.get(el) ?? 0;
-  inertCounts.set(el, prev + 1);
-  if (prev === 0 && "inert" in el) {
+  const existing = inertState.get(el);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  const wasInert = isElementInert(el);
+  inertState.set(el, { count: 1, wasInert });
+  if (!wasInert && "inert" in el) {
     (el as HTMLElement).inert = true;
   }
 }
 
 function popInert(el: Element): void {
-  const prev = inertCounts.get(el) ?? 0;
-  if (prev <= 1) {
-    inertCounts.delete(el);
-    if ("inert" in el) {
+  const existing = inertState.get(el);
+  if (!existing) return;
+  if (existing.count <= 1) {
+    inertState.delete(el);
+    if (!existing.wasInert && "inert" in el) {
       (el as HTMLElement).inert = false;
     }
   } else {
-    inertCounts.set(el, prev - 1);
+    existing.count -= 1;
   }
 }
 
@@ -123,6 +136,9 @@ export function activateDialogFocus(
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (activeDialogStack[activeDialogStack.length - 1] !== container) {
+      return;
+    }
+    if (event.isComposing || event.keyCode === 229) {
       return;
     }
     if (event.key === "Escape") {
