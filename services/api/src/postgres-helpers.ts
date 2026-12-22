@@ -65,38 +65,6 @@ export function syncEvent(value: unknown): SyncEvent {
   return value as SyncEvent;
 }
 
-export function bestSessionEvents(events: SyncEvent[]): SyncEvent[] {
-  const sessions = new Map<string, SyncEvent>();
-  for (const event of events) {
-    const key = `${event.device_id}:${event.agent_type}:${event.agent_session_id}`;
-    const current = sessions.get(key);
-    if (current === undefined || shouldReplaceEvent(current, event)) {
-      sessions.set(key, event);
-    }
-  }
-  return [...sessions.values()];
-}
-
-export function shouldReplaceEvent(
-  current: SyncEvent,
-  incoming: SyncEvent,
-): boolean {
-  const currentTime = Date.parse(current.observed_at);
-  const incomingTime = Date.parse(incoming.observed_at);
-  if (incomingTime !== currentTime) return incomingTime > currentTime;
-  const confidenceRank: Record<SyncEvent["confidence"], number> = {
-    unknown: 0,
-    inferred: 1,
-    observed: 2,
-    authoritative: 3,
-  };
-  const rankDifference =
-    confidenceRank[incoming.confidence] - confidenceRank[current.confidence];
-  return rankDifference === 0
-    ? incoming.sequence > current.sequence
-    : rankDifference > 0;
-}
-
 export function postgresConstraint(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   if ("constraint_name" in error && typeof error.constraint_name === "string") {

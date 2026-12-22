@@ -3,16 +3,15 @@ import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type {
-  ActivityStatus,
   AuthSyncBatch,
   DeviceHeartbeat,
   SyncBatch,
-  SyncEvent,
 } from "@agent-pulse/contracts";
 import type { PushSubscription } from "./push.js";
 import {
   deleteSqlitePushSubscription,
   deleteSqlitePushSubscriptionsForSubscriber,
+  ingestSqliteBatch,
   initSqliteGatewayTables,
   listSqliteAuth,
   listSqliteDevices,
@@ -26,11 +25,7 @@ import {
 } from "./sqlite-store-helpers.js";
 import type { AuditRecordInput } from "./accounts.js";
 import { claimSqliteBindingCode } from "./sqlite-billing-audit.js";
-import {
-  isBatchTimestampFresh,
-  sessionStatusChange,
-  shouldReplaceSnapshot,
-} from "./store-schemas.js";
+import { isBatchTimestampFresh } from "./store-schemas.js";
 import {
   GatewayStoreError,
   type AuthFilters,
@@ -43,7 +38,6 @@ import {
   type RegisteredDevice,
   type SessionEventFilters,
   type SessionFilters,
-  type SessionStatusChange,
   type StoredAuthSnapshot,
   type StoredPushSubscription,
   type StoredSession,
@@ -432,165 +426,7 @@ export class SqliteGatewayStore implements GatewayStore {
   }
 
   async ingestBatch(batch: SyncBatch): Promise<IngestResult> {
-    return this.transaction(() => {
-      const device = this.db
-        .prepare("SELECT * FROM registered_devices WHERE device_id = ?")
-        .get(batch.device_id) as
-        | {
-            device_id: string;
-            public_key: string;
-            owner_id: string;
-            revoked_at: string | null;
-            last_sequence: number;
-          }
-        | undefined;
-      if (!device) {
-        throw new GatewayStoreError(
-          "device_not_registered",
-          "device is not registered",
-        );
-      }
-      if (device.revoked_at !== null) {
-        throw new GatewayStoreError("device_revoked", "device is revoked");
-      }
-      if (device.public_key !== batch.public_key) {
-        throw new GatewayStoreError(
-          "device_key_mismatch",
-          "sync batch public key does not match registered device",
-        );
-      }
-      const newEvents: SyncEvent[] = [];
-      for (const event of batch.events) {
-        const byId = this.db
-          .prepare("SELECT event_data FROM sync_events WHERE event_id = ?")
-          .get(event.event_id) as { event_data: string } | undefined;
-        if (byId) {
-          if (!isDeepStrictEqual(JSON.parse(byId.event_data), event)) {
-            throw new GatewayStoreError(
-              "event_conflict",
-              "event_id was reused for different content",
-            );
-          }
-          continue;
-        }
-        const bySeq = this.db
-          .prepare(
-            "SELECT event_id FROM sync_events WHERE device_id = ? AND sequence = ?",
-          )
-          .get(event.device_id, event.sequence) as
-          { event_id: string } | undefined;
-        if (bySeq && bySeq.event_id !== event.event_id) {
-          throw new GatewayStoreError(
-            "sequence_conflict",
-            "device sequence was reused by another event",
-          );
-        }
-        newEvents.push(event);
-      }
-      if (
-        newEvents.length > 0 &&
-        newEvents[0]!.sequence !== device.last_sequence + 1
-      ) {
-        throw new GatewayStoreError(
-          "sequence_gap",
-          "new events do not continue the stored device sequence",
-        );
-      }
-      const before = new Map<string, ActivityStatus>();
-      for (const event of newEvents) {
-        const key = `${event.device_id}:${event.agent_type}:${event.agent_session_id}`;
-        if (before.has(key)) continue;
-        const row = this.db
-          .prepare(
-            "SELECT activity_status FROM sync_sessions WHERE device_id = ? AND agent_type = ? AND agent_session_id = ?",
-          )
-          .get(event.device_id, event.agent_type, event.agent_session_id) as
-          { activity_status: ActivityStatus } | undefined;
-        if (row) before.set(key, row.activity_status);
-      }
-      const receivedAtDate = this.now();
-      const receivedAt = receivedAtDate.toISOString();
-      const touched = new Map<string, StoredSession>();
-      const insertEvent = this.db.prepare(
-        "INSERT INTO sync_events (event_id, device_id, sequence, observed_at, received_at, event_data) VALUES (?, ?, ?, ?, ?, ?)",
-      );
-      const getSession = this.db.prepare(
-        "SELECT received_at, event_data FROM sync_sessions WHERE device_id = ? AND agent_type = ? AND agent_session_id = ?",
-      );
-      const upsertSession = this.db.prepare(
-        `INSERT INTO sync_sessions (device_id, agent_type, agent_session_id, observed_at, received_at, sequence, confidence, presence, activity_status, event_data)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(device_id, agent_type, agent_session_id) DO UPDATE SET
-           observed_at = excluded.observed_at,
-           received_at = excluded.received_at,
-           sequence = excluded.sequence,
-           confidence = excluded.confidence,
-           presence = excluded.presence,
-           activity_status = excluded.activity_status,
-           event_data = excluded.event_data`,
-      );
-      let nextSeq = device.last_sequence;
-      for (const event of newEvents) {
-        const rawEvent = JSON.stringify(event);
-        const observedAtUtc = new Date(
-          Date.parse(event.observed_at),
-        ).toISOString();
-        insertEvent.run(
-          event.event_id,
-          event.device_id,
-          event.sequence,
-          observedAtUtc,
-          receivedAt,
-          rawEvent,
-        );
-        nextSeq = Math.max(nextSeq, event.sequence);
-        const key = `${event.device_id}:${event.agent_type}:${event.agent_session_id}`;
-        const existingRow = getSession.get(
-          event.device_id,
-          event.agent_type,
-          event.agent_session_id,
-        ) as { received_at: string; event_data: string } | undefined;
-        const currentStored: StoredSession | undefined = existingRow
-          ? {
-              ...(JSON.parse(existingRow.event_data) as SyncEvent),
-              received_at: existingRow.received_at,
-            }
-          : undefined;
-        if (!currentStored || shouldReplaceSnapshot(currentStored, event)) {
-          const updated: StoredSession = { ...event, received_at: receivedAt };
-          upsertSession.run(
-            event.device_id,
-            event.agent_type,
-            event.agent_session_id,
-            observedAtUtc,
-            receivedAt,
-            event.sequence,
-            event.confidence,
-            event.payload.state.presence,
-            event.payload.state.activity_status,
-            rawEvent,
-          );
-          touched.set(key, updated);
-        }
-      }
-      if (
-        newEvents.length > 0 ||
-        isBatchTimestampFresh(batch.created_at, receivedAtDate.getTime())
-      ) {
-        this.db
-          .prepare(
-            "UPDATE registered_devices SET last_seen_at = ?, last_sequence = ? WHERE device_id = ?",
-          )
-          .run(receivedAt, nextSeq, batch.device_id);
-      }
-      const changes: SessionStatusChange[] = [];
-      for (const [key, snapshot] of touched) {
-        const previous = before.get(key);
-        if (previous === snapshot.payload.state.activity_status) continue;
-        changes.push(sessionStatusChange(snapshot, previous));
-      }
-      return { accepted: newEvents.length, owner_id: device.owner_id, changes };
-    });
+    return this.transaction(() => ingestSqliteBatch(this.db, batch, this.now));
   }
 
   async ingestAuthBatch(batch: AuthSyncBatch): Promise<AuthIngestResult> {

@@ -1,4 +1,33 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import type {
+  ActivityStatus,
+  DeviceHeartbeat,
+  SyncBatch,
+  SyncEvent,
+} from "@agent-pulse/contracts";
+import type { PushSubscription } from "./push.js";
+import {
+  bestSessionEvents,
+  isBatchTimestampFresh,
+  sessionStatusChange,
+  shouldReplaceSnapshot,
+  SQLITE_GATEWAY_SCHEMA,
+} from "./store-schemas.js";
+import {
+  GatewayStoreError,
+  type AuthFilters,
+  type DeviceView,
+  type HeartbeatResult,
+  type IngestResult,
+  type RegisteredDevice,
+  type SessionEventFilters,
+  type SessionFilters,
+  type SessionStatusChange,
+  type StoredAuthSnapshot,
+  type StoredPushSubscription,
+  type StoredSession,
+} from "./store-types.js";
 
 const STMT_CACHE = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
 
@@ -15,21 +44,6 @@ export function cachedSqliteStmt(db: DatabaseSync, sql: string): StatementSync {
   }
   return stmt;
 }
-import type { DeviceHeartbeat, SyncEvent } from "@agent-pulse/contracts";
-import type { PushSubscription } from "./push.js";
-import { SQLITE_GATEWAY_SCHEMA } from "./store-schemas.js";
-import {
-  GatewayStoreError,
-  type AuthFilters,
-  type DeviceView,
-  type HeartbeatResult,
-  type RegisteredDevice,
-  type SessionEventFilters,
-  type SessionFilters,
-  type StoredAuthSnapshot,
-  type StoredPushSubscription,
-  type StoredSession,
-} from "./store-types.js";
 
 export function runSqliteGatewayTransaction<T>(
   db: DatabaseSync,
@@ -335,4 +349,203 @@ export function listSqliteSessionEvents(
     ...(JSON.parse(r.event_data) as SyncEvent),
     received_at: r.received_at,
   }));
+}
+
+export function ingestSqliteBatch(
+  db: DatabaseSync,
+  batch: SyncBatch,
+  now: () => Date,
+): IngestResult {
+  const device = cachedSqliteStmt(
+    db,
+    "SELECT device_id, public_key, owner_id, revoked_at, last_sequence FROM registered_devices WHERE device_id = ?",
+  ).get(batch.device_id) as
+    | {
+        device_id: string;
+        public_key: string;
+        owner_id: string;
+        revoked_at: string | null;
+        last_sequence: number;
+      }
+    | undefined;
+  if (!device) {
+    throw new GatewayStoreError(
+      "device_not_registered",
+      "device is not registered",
+    );
+  }
+  if (device.revoked_at !== null) {
+    throw new GatewayStoreError("device_revoked", "device is revoked");
+  }
+  if (device.public_key !== batch.public_key) {
+    throw new GatewayStoreError(
+      "device_key_mismatch",
+      "sync batch public key does not match registered device",
+    );
+  }
+
+  const newEvents: SyncEvent[] = [];
+  if (batch.events.length > 0) {
+    const eventIds: string[] = [];
+    let minSeq = batch.events[0]!.sequence;
+    let maxSeq = minSeq;
+    for (const event of batch.events) {
+      eventIds.push(event.event_id);
+      if (event.sequence < minSeq) minSeq = event.sequence;
+      if (event.sequence > maxSeq) maxSeq = event.sequence;
+    }
+    const existingRows = cachedSqliteStmt(
+      db,
+      `SELECT event_id, device_id, sequence, event_data
+       FROM sync_events
+       WHERE event_id IN (SELECT value FROM json_each(?))
+          OR (device_id = ? AND sequence BETWEEN ? AND ?)`,
+    ).all(JSON.stringify(eventIds), batch.device_id, minSeq, maxSeq) as Array<{
+      event_id: string;
+      device_id: string;
+      sequence: number;
+      event_data: string;
+    }>;
+    const byId = new Map<string, { event_id: string; event_data: string }>();
+    const bySeq = new Map<number, { event_id: string }>();
+    for (const row of existingRows) {
+      byId.set(row.event_id, row);
+      if (row.device_id === batch.device_id) {
+        bySeq.set(row.sequence, row);
+      }
+    }
+    for (const event of batch.events) {
+      const existingById = byId.get(event.event_id);
+      if (existingById !== undefined) {
+        if (!isDeepStrictEqual(JSON.parse(existingById.event_data), event)) {
+          throw new GatewayStoreError(
+            "event_conflict",
+            "event_id was reused for different content",
+          );
+        }
+        continue;
+      }
+      const existingBySeq = bySeq.get(event.sequence);
+      if (
+        existingBySeq !== undefined &&
+        existingBySeq.event_id !== event.event_id
+      ) {
+        throw new GatewayStoreError(
+          "sequence_conflict",
+          "device sequence was reused by another event",
+        );
+      }
+      newEvents.push(event);
+    }
+  }
+  if (
+    newEvents.length > 0 &&
+    newEvents[0]!.sequence !== device.last_sequence + 1
+  ) {
+    throw new GatewayStoreError(
+      "sequence_gap",
+      "new events do not continue the stored device sequence",
+    );
+  }
+
+  const receivedAtDate = now();
+  const receivedAt = receivedAtDate.toISOString();
+  let nextSeq = device.last_sequence;
+  const changes: SessionStatusChange[] = [];
+
+  if (newEvents.length > 0) {
+    const snapshotEvents = bestSessionEvents(newEvents);
+    const insertEvent = cachedSqliteStmt(
+      db,
+      "INSERT INTO sync_events (event_id, device_id, sequence, observed_at, received_at, event_data) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    const serializedWinners = new Map<
+      SyncEvent,
+      { rawEvent: string; observedAtUtc: string }
+    >();
+    const winnerSet = new Set<SyncEvent>(snapshotEvents);
+    for (const event of newEvents) {
+      const rawEvent = JSON.stringify(event);
+      const observedAtUtc = new Date(
+        Date.parse(event.observed_at),
+      ).toISOString();
+      insertEvent.run(
+        event.event_id,
+        event.device_id,
+        event.sequence,
+        observedAtUtc,
+        receivedAt,
+        rawEvent,
+      );
+      if (event.sequence > nextSeq) nextSeq = event.sequence;
+      if (winnerSet.has(event)) {
+        serializedWinners.set(event, { rawEvent, observedAtUtc });
+      }
+    }
+
+    const getSession = cachedSqliteStmt(
+      db,
+      `SELECT observed_at, confidence, sequence, activity_status
+       FROM sync_sessions
+       WHERE device_id = ? AND agent_type = ? AND agent_session_id = ?`,
+    );
+    const upsertSession = cachedSqliteStmt(
+      db,
+      `INSERT INTO sync_sessions (device_id, agent_type, agent_session_id, observed_at, received_at, sequence, confidence, presence, activity_status, event_data)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(device_id, agent_type, agent_session_id) DO UPDATE SET
+         observed_at = excluded.observed_at,
+         received_at = excluded.received_at,
+         sequence = excluded.sequence,
+         confidence = excluded.confidence,
+         presence = excluded.presence,
+         activity_status = excluded.activity_status,
+         event_data = excluded.event_data`,
+    );
+    for (const event of snapshotEvents) {
+      const existing = getSession.get(
+        event.device_id,
+        event.agent_type,
+        event.agent_session_id,
+      ) as
+        | {
+            observed_at: string;
+            confidence: SyncEvent["confidence"];
+            sequence: number;
+            activity_status: ActivityStatus;
+          }
+        | undefined;
+      if (existing === undefined || shouldReplaceSnapshot(existing, event)) {
+        const serialized = serializedWinners.get(event)!;
+        upsertSession.run(
+          event.device_id,
+          event.agent_type,
+          event.agent_session_id,
+          serialized.observedAtUtc,
+          receivedAt,
+          event.sequence,
+          event.confidence,
+          event.payload.state.presence,
+          event.payload.state.activity_status,
+          serialized.rawEvent,
+        );
+        const previous = existing?.activity_status;
+        if (previous !== event.payload.state.activity_status) {
+          changes.push(sessionStatusChange(event, previous));
+        }
+      }
+    }
+  }
+
+  if (
+    newEvents.length > 0 ||
+    isBatchTimestampFresh(batch.created_at, receivedAtDate.getTime())
+  ) {
+    cachedSqliteStmt(
+      db,
+      "UPDATE registered_devices SET last_seen_at = ?, last_sequence = ? WHERE device_id = ?",
+    ).run(receivedAt, nextSeq, batch.device_id);
+  }
+
+  return { accepted: newEvents.length, owner_id: device.owner_id, changes };
 }
