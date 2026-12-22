@@ -409,6 +409,30 @@ test("device registration and heartbeat accept optional device_name", () => {
   assert.equal(parsedHeartbeat.device_name, "xiaotang");
 });
 
+test("steer is scoped to a turn and cannot reconfigure the running session", () => {
+  const command = {
+    client_cmd_id: "command-one",
+    hub_session_id: "hub-one",
+    host_generation: "generation-one",
+    command: { action: "send_prompt", text: "hello", expected_turn_id: "turn" },
+  };
+  assert.deepEqual(parseRemoteCommand(command), command);
+  for (const patch of [
+    { expected_turn_id: "" },
+    { acquire_control: true },
+    { permission_mode: "bypassPermissions" },
+    { model: "other" },
+    { effort: "high" },
+  ]) {
+    assert.throws(() =>
+      parseRemoteCommand({
+        ...command,
+        command: { ...command.command, ...patch },
+      }),
+    );
+  }
+});
+
 test("remote send_prompt accepts a bounded per-turn reasoning effort", () => {
   const command = {
     client_cmd_id: "command-one",
@@ -513,6 +537,16 @@ test("send_prompt accepts per-turn model override and validated attachments", ()
     },
   };
   assert.deepEqual(parseRemoteCommand(cmd), cmd);
+  const images = Array(24).fill(cmd.command.attachments[0]);
+  const batch = { ...cmd, command: { ...cmd.command, attachments: images } };
+  assert.deepEqual(parseRemoteCommand(batch), batch);
+  const large = { ...images[0], data: "A".repeat(5 * 1024 * 1024) };
+  assert.throws(() =>
+    parseRemoteCommand({
+      ...cmd,
+      command: { ...cmd.command, attachments: [large, large] },
+    }),
+  );
   assert.throws(
     () =>
       parseRemoteCommand({

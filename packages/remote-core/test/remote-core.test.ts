@@ -1,3 +1,4 @@
+import { formatOutputSpeed } from "../src/cache.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type * as ContractsInsights from "../../contracts/src/insights.js";
@@ -128,6 +129,7 @@ test("golden fold preserves Codex/Claude background launches and closes on expli
   const bgTool = duringBg.find((item) => item.id === "bg-1");
   assert.equal(bgTool?.status, "running");
   assert.equal(bgTool?.background, true);
+  assert.equal(bgTool?.text, "工具执行中…");
   assert.equal(extractRunningBackgroundTasksFromItems(duringBg).length, 1);
   assert.equal(shouldShowLowerLiveShimmer(true), false);
 
@@ -161,6 +163,7 @@ test("golden fold preserves Codex/Claude background launches and closes on expli
   const closedTool = afterClose.find((item) => item.id === "bg-1");
   assert.equal(closedTool?.status, "completed");
   assert.equal(closedTool?.background, false);
+  assert.equal(closedTool?.text, "工具执行已完成");
   assert.equal(extractRunningBackgroundTasksFromItems(afterClose).length, 0);
   assert.equal(shouldShowLowerLiveShimmer(false), true);
 });
@@ -201,9 +204,13 @@ test("live turn isolation gates optimistic delivery and isolates previous-turn t
   assert.equal(resolveLiveActivityLabelFromItems(items, null), "Working");
 });
 
-test("LaTeX delimiter normalization and display-math block splitting preserve code spans", () => {
+test("LaTeX delimiter normalization and display-math block splitting preserve code spans and fences", () => {
   const md = [
     "Inline \\(E = mc^2\\) and code `\\(literal\\)`.",
+    "",
+    "```ts",
+    "const s = '\\(not_math\\)';",
+    "```",
     "",
     "\\[",
     "\\int_0^1 x^2 dx = \\frac{1}{3}",
@@ -212,9 +219,10 @@ test("LaTeX delimiter normalization and display-math block splitting preserve co
   const normalized = normalizeLatexDelimiters(md);
   assert.match(normalized, /\$E = mc\^2\$/);
   assert.match(normalized, /`\\\(literal\\\)`/);
+  assert.ok(normalized.includes("const s = '\\(not_math\\)';"));
   assert.match(normalized, /\$\$/);
   const blocks = splitMarkdownBlocks(normalized);
-  assert.equal(blocks.length, 2);
+  assert.equal(blocks.length, 3);
 });
 
 test("openContentStream supports injected headers, custom streamPath, and fetchImpl", async () => {
@@ -816,4 +824,30 @@ test("settledConversationItems early-returns without scanning events when no com
     afterSnapshot.map((i) => i.id),
     ["cmd-null", "msg-1"],
   );
+});
+
+test("formatOutputSpeed prefers measured decode speed and falls back to floor", () => {
+  const measured = formatOutputSpeed({
+    decode_out: 800,
+    decode_ms: 4000,
+    decode_n: 5,
+    floor_out: 1000,
+    floor_ms: 20000,
+    floor_n: 2,
+  });
+  assert.equal(measured.measured, true);
+  assert.equal(measured.label, "实测速度");
+  assert.equal(measured.value, "200 tok/s");
+
+  const floorOnly = formatOutputSpeed({
+    floor_out: 1500,
+    floor_ms: 30000,
+    floor_n: 1,
+  });
+  assert.equal(floorOnly.measured, false);
+  assert.equal(floorOnly.label, "吞吐下限");
+  assert.equal(floorOnly.value, "≥50.0 tok/s");
+
+  const empty = formatOutputSpeed({});
+  assert.equal(empty.value, "--");
 });

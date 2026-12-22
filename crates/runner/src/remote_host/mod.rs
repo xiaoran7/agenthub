@@ -41,6 +41,7 @@ pub mod multi_transport;
 pub use multi_transport::*;
 pub mod session_host;
 pub use session_host::*;
+mod native_slash;
 mod prompt_attachments;
 mod session_control;
 pub mod session_host_exec;

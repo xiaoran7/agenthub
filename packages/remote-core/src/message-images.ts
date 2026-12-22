@@ -1,10 +1,9 @@
 import type { MessageImage, RemoteAttachment } from "./remote-types.js";
 
 const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/iu;
-const STRICT_BASE64_RE =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/u;
 const MAX_WIRE_IMAGE_B64 = 262_144;
-const MAX_LOCAL_ATTACHMENT_IMAGE_B64 = 4 * 1024 * 1024;
+const MAX_LOCAL_ATTACHMENT_IMAGE_B64 = 8 * 1024 * 1024;
 
 export function isRasterImageMime(mime?: string | null): boolean {
   return typeof mime === "string" && RASTER_IMAGE_MIME_RE.test(mime.trim());
@@ -28,8 +27,8 @@ export function parseWireMessageImages(
 ): MessageImage[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out: MessageImage[] = [];
+  let remaining = 1_048_576;
   for (const entry of raw) {
-    if (out.length >= 6) break;
     if (!entry || typeof entry !== "object") continue;
     const rec = entry as Record<string, unknown>;
     const mime =
@@ -41,10 +40,11 @@ export function parseWireMessageImages(
     const data = typeof rec.data === "string" ? rec.data.trim() : "";
     if (
       !isRasterImageMime(mime) ||
-      !isValidBase64Payload(data, MAX_WIRE_IMAGE_B64)
+      !isValidBase64Payload(data, Math.min(remaining, MAX_WIRE_IMAGE_B64))
     ) {
       continue;
     }
+    remaining -= data.length;
     const name =
       typeof rec.name === "string" && rec.name.trim()
         ? rec.name.trim().slice(0, 128)
@@ -66,15 +66,19 @@ export function extractCommandAttachmentImages(
   }
   const images: MessageImage[] = [];
   const nonImageLabels: string[] = [];
+  let remaining = 10 * 1024 * 1024;
   for (const att of attachments) {
     const mime = att.media_type?.trim() ?? "";
     const data = typeof att.data === "string" ? att.data.trim() : "";
     const isBase64Img =
       att.encoding === "base64" &&
       isRasterImageMime(mime) &&
-      isValidBase64Payload(data, MAX_LOCAL_ATTACHMENT_IMAGE_B64) &&
-      images.length < 6;
+      isValidBase64Payload(
+        data,
+        Math.min(remaining, MAX_LOCAL_ATTACHMENT_IMAGE_B64),
+      );
     if (isBase64Img) {
+      remaining -= data.length;
       images.push({
         media_type: mime.toLowerCase(),
         data,

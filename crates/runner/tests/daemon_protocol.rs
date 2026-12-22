@@ -16,6 +16,7 @@ fn command() -> RemoteCommand {
         host_generation: Some("generation-1".into()),
         command: RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "continue".into(),
             effort: None,
             model: None,

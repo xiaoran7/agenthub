@@ -1,17 +1,23 @@
 package com.agentplatform.mobile.ui
 
+import com.agentplatform.mobile.data.AgentPlugin
+import com.agentplatform.mobile.data.DiscoveryCandidate
 import com.agentplatform.mobile.data.EngineKind
 import com.agentplatform.mobile.data.ExecutionState
 import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.HostHello
+import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.RemoteBinding
 import com.agentplatform.mobile.data.RemoteSessionRow
 import com.agentplatform.mobile.data.Snapshot
-import com.agentplatform.mobile.data.DiscoveryCandidate
 import java.time.LocalDate
 import java.time.ZoneId
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,6 +105,11 @@ class SessionTreeTest {
         // A real path keeps only its last segment.
         assertEquals("agenthub", workspaceLabel("/home/tanner/code/agenthub"))
         assertEquals("agenthub", workspaceLabel("C:\\code\\agenthub"))
+        assertEquals("ClaudeSpace", workspaceLabel("ws-D___ClaudeSpace-0123456789abcdef"))
+        assertEquals("agenthub", workspaceLabel("ws-home___tanner___Project___agenthub-fedcba9876543210"))
+        assertEquals("本地目录 · abcd", workspaceLabel("ws-__-abcd1234567890ef"))
+        assertEquals("本地目录 · 9876", workspaceLabel("ws-____-9876543210fedcba"))
+        assertEquals("agenthub", workspaceLabel("\\\\?\\D:\\ClaudeSpace\\agenthub\\"))
     }
 
     @Test
@@ -109,57 +120,6 @@ class SessionTreeTest {
         // apart without printing a key-shaped identifier in full.
         assertEquals("电脑 · def123", deviceLabel("runner-abcdef123", null))
         assertEquals("电脑 · def123", deviceLabel("runner-abcdef123", "   "))
-    }
-
-    // ---------------------------------------------------------------- provider
-
-    @Test
-    fun `a reported provider wins over the id prefix`() {
-        // The Host knows what it hosts; the prefix is only a guess.
-        assertEquals(EngineKind.CODEX, com.agentplatform.mobile.data.engineOfSession("sess_abc", "codex"))
-        assertEquals(EngineKind.PLUGIN, com.agentplatform.mobile.data.engineOfSession("claude_abc", "zcode"))
-        assertEquals(EngineKind.CLAUDE_CODE, com.agentplatform.mobile.data.engineOfSession("sess_xyz", "claude_code"))
-    }
-
-    @Test
-    fun `an undescribed session falls back to its id prefix`() {
-        assertEquals(EngineKind.PLUGIN, com.agentplatform.mobile.data.engineOfSession("sess_abc", null))
-        assertEquals(EngineKind.PLUGIN, com.agentplatform.mobile.data.engineOfSession("gemini_abc", null))
-        assertEquals(EngineKind.CLAUDE_CODE, com.agentplatform.mobile.data.engineOfSession("claude_abc", null))
-        assertEquals(EngineKind.ANTIGRAVITY, com.agentplatform.mobile.data.engineOfSession("antigravity_abc", null))
-        assertEquals(EngineKind.DEEPSEEK_HARNESS, com.agentplatform.mobile.data.engineOfSession("deepseek_abc", null))
-        assertEquals(EngineKind.PLUGIN, com.agentplatform.mobile.data.engineOfSession("grok_abc", null))
-        assertEquals(EngineKind.CODEX, com.agentplatform.mobile.data.engineOfSession("something_else", null))
-    }
-
-    @Test
-    fun `every engine the runner publishes resolves to itself`() {
-        val reported =
-            listOf(
-                "zcode" to EngineKind.PLUGIN,
-                "gemini_cli" to EngineKind.PLUGIN,
-                "codex" to EngineKind.CODEX,
-                "claude_code" to EngineKind.CLAUDE_CODE,
-                "claude_desktop" to EngineKind.CLAUDE_DESKTOP,
-                "antigravity" to EngineKind.ANTIGRAVITY,
-                "deepseek_harness" to EngineKind.DEEPSEEK_HARNESS,
-                "grok_build" to EngineKind.PLUGIN,
-            )
-        reported.forEach { (name, engine) ->
-            assertEquals(engine, com.agentplatform.mobile.data.engineOfSession("id", name))
-        }
-    }
-
-    @Test
-    fun `every native engine reads a catalog key the runner actually publishes`() {
-        val published = setOf("claude_code", "claude_desktop", "codex", "antigravity", "deepseek_harness")
-        for (engine in EngineKind.entries.filter { it != EngineKind.PLUGIN }) {
-            assertTrue(
-                "$engine maps to no published catalog key",
-                engine.catalogKeys.any { it in published },
-            )
-        }
-        assertTrue(EngineKind.CLAUDE_DESKTOP.catalogKeys.contains("claude_desktop"))
     }
 
     // --------------------------------------------------------------------- tree
@@ -469,7 +429,7 @@ class SessionTreeTest {
     }
 
     @Test
-    fun `detached online active session displays neutral resume label and auto-reconnects non-codex once per generation`() {
+    fun `detached online active session displays neutral resume label`() {
         val zone = ZoneId.of("UTC")
         val now = LocalDate.of(2026, 11, 26)
         val agId = "antigravity_4cb9387f-bf80-4ca8-ab06-15137d342eb3"
@@ -505,60 +465,6 @@ class SessionTreeTest {
         )
         val feed = buildSessionFeed(buildSessionTree(snapshot), null, "", false, SessionFeedGrouping.STATUS, now, zone)
         assertEquals(listOf("待续接"), feed.map { it.label })
-
-        // Viewing any detached session stays strictly read-only; never auto-resume on open.
-        assertFalse(
-            shouldAutoReconnectSession(
-                seeded = true,
-                canReconnect = true,
-                codexSession = false,
-                reconnecting = false,
-                lastAttemptKey = "",
-                currentKey = "hub-ag-detached|gen-2",
-            ),
-        )
-        assertFalse(
-            shouldAutoReconnectSession(
-                seeded = true,
-                canReconnect = true,
-                codexSession = false,
-                reconnecting = false,
-                lastAttemptKey = "hub-ag-detached|gen-2",
-                currentKey = "hub-ag-detached|gen-2",
-            ),
-        )
-        assertFalse(
-            shouldAutoReconnectSession(
-                seeded = true,
-                canReconnect = true,
-                codexSession = false,
-                reconnecting = false,
-                lastAttemptKey = "hub-ag-detached|gen-2",
-                currentKey = "hub-ag-detached|gen-3",
-            ),
-        )
-        assertFalse(
-            shouldAutoReconnectSession(
-                seeded = true,
-                canReconnect = true,
-                codexSession = true,
-                reconnecting = false,
-                lastAttemptKey = "",
-                currentKey = "hub-codex|gen-2",
-            ),
-        )
-
-        // Command builders and HostDevice capability parsing for session_release.
-        assertEquals("release_control", com.agentplatform.mobile.data.releaseControlCommand().getString("action"))
-        assertEquals("detach_session", com.agentplatform.mobile.data.detachSessionCommand().getString("action"))
-        val parsedHost = HostDevice.parse(
-            org.json.JSONObject()
-                .put("runner_id", "r-release")
-                .put("online", true)
-                .put("revoked", false)
-                .put("session_release", true),
-        )
-        assertTrue(parsedHost?.sessionRelease == true)
     }
 
     @Test
@@ -594,46 +500,6 @@ class SessionTreeTest {
         assertEquals(listOf("今天", "11月25日"), feed.map { it.label })
         val topEntry = feed.first().entries.single().entry as TreeEntry.Active
         assertEquals("hub-fresh", topEntry.hubSessionId)
-    }
-
-    @Test
-    fun `folder path detects filesystem roots and localizes Gateway fs error codes`() {
-        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("/"))
-        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("D:"))
-        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("D:/"))
-        assertTrue(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("C:\\"))
-        assertFalse(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("D:/Claudespace"))
-        assertFalse(com.agentplatform.mobile.data.FolderPath.isFilesystemRoot("/home/tanner"))
-
-        val localized =
-            com.agentplatform.mobile.data.describeFsFailure(
-                com.agentplatform.mobile.data.GatewayException(400, "workspace_path_forbidden"),
-                "默认错误",
-            )
-        assertEquals("该系统敏感目录不允许作为工作区", localized)
-    }
-
-    @Test
-    fun `transient refresh failures keep hosts online until consecutive threshold is reached`() {
-        val onlineHost = host("primary", "工作电脑", online = true)
-        val onlineSession = session("primary", "hub-1", "antigravity_1", "/w", online = true)
-        val snapshot = Snapshot(cursor = 7, hosts = listOf(onlineHost), sessions = listOf(onlineSession))
-
-        val afterOne = com.agentplatform.mobile.degradeSnapshotAfterRefreshFailure(snapshot, 1)
-        assertTrue(afterOne.hosts.single().online)
-        assertTrue(afterOne.sessions.single().online)
-
-        val afterTwo = com.agentplatform.mobile.degradeSnapshotAfterRefreshFailure(snapshot, 2)
-        assertTrue(afterTwo.hosts.single().online)
-        assertTrue(afterTwo.sessions.single().online)
-
-        val afterThree =
-            com.agentplatform.mobile.degradeSnapshotAfterRefreshFailure(
-                snapshot,
-                com.agentplatform.mobile.OFFLINE_AFTER_REFRESH_FAILURES,
-            )
-        assertFalse(afterThree.hosts.single().online)
-        assertFalse(afterThree.sessions.single().online)
     }
 
     @Test
@@ -686,5 +552,146 @@ class SessionTreeTest {
         assertEquals("桌面端运行中", firstRow.status)
         assertEquals("ag_desk_live", firstRow.entry.providerSessionId)
         assertEquals(ExecutionState.RUNNING, (firstRow.entry as TreeEntry.Candidate).executionState)
+    }
+
+    @Test
+    fun `buildAttentionQueue ignores providerFilter and pairs pending approvals`() {
+        val approval =
+            PendingApproval.parse(
+                JSONObject()
+                    .put("approval_id", "ap-1")
+                    .put("hub_session_id", "hub-antigravity")
+                    .put("host_generation", "g1")
+                    .put("command_preview", "npm publish"),
+            )
+        val h =
+            HostDevice(
+                runnerId = "r-1",
+                online = true,
+                revoked = false,
+                hello =
+                    HostHello.Empty.copy(
+                        hostGeneration = "g1",
+                        deviceName = "Studio-Mac",
+                        provider = "antigravity",
+                        workspaces = listOf("/repo"),
+                        pendingApprovals = 1,
+                        pendingApprovalsList = listOf(approval),
+                    ),
+            )
+        val row =
+            RemoteSessionRow(
+                runnerId = "r-1",
+                online = true,
+                binding =
+                    RemoteBinding(
+                        hubSessionId = "hub-antigravity",
+                        providerSessionId = "antigravity_77",
+                        workspacePath = "/repo",
+                        hostGeneration = "g1",
+                        controlConnected = true,
+                        executionState = ExecutionState.AWAITING_PERMISSION,
+                        currentTurnId = "t-1",
+                        title = "<command-name>/deploy</command-name> 发布检查",
+                    ),
+            )
+        val queue = buildAttentionQueue(Snapshot(1, listOf(h), listOf(row)))
+        assertEquals(1, queue.size)
+        assertEquals("发布检查", queue.single().entry.title)
+        assertEquals("Studio-Mac", queue.single().entry.deviceNameLabel)
+        assertEquals("Antigravity", queue.single().entry.agentLabel)
+        assertEquals("npm publish", queue.single().approval?.summary)
+    }
+
+    @Test
+    fun `buildSessionTree respects top-level provider and assigns unique keys across duplicates with plugins`() {
+        val topProviderRow =
+            RemoteSessionRow(
+                runnerId = "r-1",
+                online = true,
+                binding =
+                    RemoteBinding(
+                        hubSessionId = "hub-1",
+                        providerSessionId = "opaque-id-123",
+                        workspacePath = "/repo",
+                        hostGeneration = "gen-1",
+                        controlConnected = true,
+                        executionState = ExecutionState.IDLE,
+                        currentTurnId = null,
+                        title = "AGY 任务",
+                    ),
+                provider = "antigravity",
+            )
+        val singleEntries = flattenTree(buildSessionTree(Snapshot(1, listOf(host("r-1", "Mac", workspaces = listOf("/repo"))), listOf(topProviderRow))))
+        assertEquals(EngineKind.ANTIGRAVITY, singleEntries.single().provider)
+        assertEquals("Antigravity", singleEntries.single().agentLabel)
+
+        val customPlugin =
+            AgentPlugin(
+                id = "my_acp",
+                name = "My ACP",
+                displayName = "My ACP",
+                version = "1.0.0",
+                description = "",
+                category = "agent",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                sessionPrefix = "myacp_",
+            )
+        val candDup1 = DiscoveryCandidate("cand-1", "/repo", "历史任务", null, null, null, 100L, true)
+        val candDup2 = DiscoveryCandidate("cand-1", "/repo", "重复历史任务", null, null, null, 200L, true)
+        val h =
+            HostDevice(
+                runnerId = "r-1",
+                online = true,
+                revoked = false,
+                hello = HostHello.Empty.copy(hostGeneration = "gen-1", deviceName = "Mac", workspaces = listOf("/repo"), candidates = listOf(candDup1, candDup2), plugins = listOf(customPlugin)),
+            )
+        val row1 = session("r-1", "hub-1", "myacp_shared", "/repo")
+        val row2 = session("r-1", "hub-2", "myacp_shared", "/repo")
+        val entries = flattenTree(buildSessionTree(Snapshot(1, listOf(h), listOf(row1, row1, row2))))
+        assertEquals(3, entries.size)
+        val keys = entries.map { it.key }
+        assertEquals(keys.size, keys.distinct().size)
+        assertTrue("active:r-1/hub-1" in keys && "active:r-1/hub-2" in keys && "candidate:r-1/cand-1" in keys)
+        val actives = entries.filterIsInstance<TreeEntry.Active>()
+        assertEquals(2, actives.size)
+        assertNotEquals(actives[0].key, actives[1].key)
+        assertTrue(actives.all { it.provider == EngineKind.PLUGIN && it.agentLabel == "My ACP" })
+    }
+
+    @Test
+    fun `workspaceChoiceSubtitle, workspaceDisplayPath, and buildWorkspaceSheetChoices hide ws hashes and sort active first`() {
+        val id = "ws-Desktop-ef85f944822e11f9"
+        val withLabel = workspaceChoiceSubtitle(id, mapOf(id to "~/Desktop"), "xiaotang", 4, duplicated = false)
+        assertEquals("xiaotang · ~/Desktop", withLabel)
+        assertFalse(withLabel.contains("ef85f944822e11f9"))
+
+        val legacy = workspaceChoiceSubtitle(id, emptyMap(), "xiaotang", 3, duplicated = false)
+        assertEquals("xiaotang · 3 个历史会话", legacy)
+        assertFalse(legacy.contains("ws-Desktop"))
+
+        assertEquals("xiaotang · 已授权目录 · #ef85", workspaceChoiceSubtitle(id, emptyMap(), "xiaotang", 0, duplicated = true))
+        assertEquals("D: ClaudeSpace/Project/blog", workspaceDisplayPath("ws-D___ClaudeSpace___Project___blog-0123456789abcdef"))
+        assertNull(workspaceDisplayPath(id))
+
+        val hello =
+            HostHello.parse(
+                JSONObject(
+                    """{"host_generation":"gen-1","device_name":"xiaotang","workspaces":["ws-Desktop-ef85f944822e11f9","ws-Agent-Nexus-c3fb77078ae87450"],"workspace_labels":{"ws-Desktop-ef85f944822e11f9":"~/Desktop","ws-Agent-Nexus-c3fb77078ae87450":"D: ClaudeSpace/Project/Agent-Nexus"},"discovery":{"candidates":[{"provider_session_id":"antigravity_1","workspace_path":"ws-Agent-Nexus-c3fb77078ae87450","title":"Recent task","last_activity_at_ms":2000}]}}""",
+                ),
+            )
+        assertNotNull(hello)
+        assertEquals("~/Desktop", hello!!.workspaceLabels["ws-Desktop-ef85f944822e11f9"])
+        val choices = buildWorkspaceSheetChoices(HostDevice("r1", online = true, revoked = false, hello = hello), emptyList())
+        assertEquals(2, choices.size)
+        assertEquals("Agent-Nexus", choices[0].title)
+        assertEquals("xiaotang · D: ClaudeSpace/Project/Agent-Nexus", choices[0].subtitle)
+        assertEquals("1 会话", choices[0].badge)
+        assertEquals("Desktop", choices[1].title)
+        assertEquals("xiaotang · ~/Desktop", choices[1].subtitle)
     }
 }

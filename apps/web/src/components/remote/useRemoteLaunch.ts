@@ -36,11 +36,10 @@ import {
   buildLaunchWorkspaceOptions,
   buildOnlineDeviceOptions,
   isCodexThreadId,
+  attachmentsFit,
   readSelectedAttachments,
 } from "./remote-model-options";
 import type { EffortLevel } from "./useRemoteComposer";
-
-const MAX_LAUNCH_ATTACHMENTS = 16;
 
 function mapProviderFilterToAgent(
   providerFilter: ProviderKind,
@@ -316,10 +315,7 @@ export function useRemoteLaunch({
     if (loaded.length === 0) return;
     setAttachments((prev) => {
       const merged = [...prev, ...loaded];
-      if (merged.length > MAX_LAUNCH_ATTACHMENTS) {
-        setError(`单条消息最多附带 ${MAX_LAUNCH_ATTACHMENTS} 个附件`);
-      }
-      return merged.slice(0, MAX_LAUNCH_ATTACHMENTS);
+      return attachmentsFit(merged, setError) ? merged : prev;
     });
   };
 

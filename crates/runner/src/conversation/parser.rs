@@ -239,6 +239,8 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
     }
 
     if let Some(blocks) = content.and_then(Value::as_array) {
+        let image_limit = super::images::inline_image_limit(blocks);
+        let mut remaining = super::images::HISTORY_IMAGE_BUDGET;
         let mut text_parts = Vec::new();
         let mut current_images = Vec::new();
         let mut pending_tools: HashMap<String, usize> = HashMap::new();
@@ -283,8 +285,10 @@ pub(crate) fn normalize_local_conversation_items(value: &Value) -> Vec<Value> {
                     }
                 }
                 "image" | "input_image" | "image_url" | "localImage" | "local_image" => {
-                    if current_images.len() < super::images::MAX_IMAGES_PER_MESSAGE
-                        && let Some(img) = super::images::extract_single_content_block_image(block)
+                    if remaining >= 48
+                        && let Some(img) =
+                            super::images::extract_single_content_block_image(block, image_limit)
+                                .and_then(|image| super::images::fit_preview(image, &mut remaining))
                     {
                         current_images.push(img);
                     }

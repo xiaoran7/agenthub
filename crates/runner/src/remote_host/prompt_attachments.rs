@@ -1,6 +1,6 @@
 use super::*;
+use crate::conversation::images;
 
-const MAX_PROMPT_ATTACHMENTS: usize = 16;
 const MAX_TOTAL_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 
 pub(super) struct PreparedPromptInput {
@@ -39,18 +39,14 @@ pub(super) fn validate_prompt_payload(
     if (text.trim().is_empty() && attachments.is_empty()) || text.len() > 512 * 1024 {
         return Err(NativeError::rejected("invalid_prompt"));
     }
-    if attachments.len() > MAX_PROMPT_ATTACHMENTS {
-        return Err(NativeError::rejected("too_many_attachments"));
-    }
     let total_attachment_bytes: usize = attachments
         .iter()
-        .try_fold(0usize, |acc, att| acc.checked_add(att.data.len()))
+        .try_fold(0usize, |acc, att| {
+            acc.checked_add(att.data.len() + att.name.len() + att.media_type.len())
+        })
         .unwrap_or(usize::MAX);
     if total_attachment_bytes > MAX_TOTAL_ATTACHMENT_BYTES {
         return Err(NativeError::rejected("attachments_too_large"));
-    }
-    if text.trim_start().starts_with('/') {
-        return Err(NativeError::rejected("slash_not_supported"));
     }
     Ok(())
 }
@@ -64,6 +60,12 @@ pub(super) fn prepare_prompt_input(
     validate_prompt_payload(text, attachments)?;
 
     let mut preview_images: Vec<Value> = Vec::new();
+    let mut remaining = images::LIVE_IMAGE_BUDGET;
+    let count = attachments
+        .iter()
+        .filter(|att| images::is_supported_image_mime(&att.media_type))
+        .count();
+    let limit = images::preview_limit(remaining, count);
     let mut non_preview_names: Vec<String> = Vec::new();
     let mut decoded_attachments: Vec<Option<Vec<u8>>> = Vec::with_capacity(attachments.len());
     for att in attachments {
@@ -75,21 +77,14 @@ pub(super) fn prepare_prompt_input(
         };
         let verified_mime = decoded
             .as_deref()
-            .filter(|_| crate::conversation::images::is_supported_image_mime(&att.media_type))
-            .and_then(crate::conversation::images::sniff_image_magic_mime);
-        let added_preview = verified_mime.is_some()
-            && preview_images.len() < crate::conversation::images::MAX_IMAGES_PER_MESSAGE
-            && crate::conversation::images::build_image_entry(
-                verified_mime.unwrap_or(&att.media_type),
-                &att.data,
-                Some(&att.name),
-            )
-            .map(|entry| {
-                preview_images.push(entry);
-                true
-            })
-            .unwrap_or(false);
-        if !added_preview {
+            .filter(|_| images::is_supported_image_mime(&att.media_type))
+            .and_then(images::sniff_image_magic_mime);
+        if let Some(preview) = verified_mime
+            .and_then(|mime| images::build_preview(mime, &att.data, Some(&att.name), limit))
+            .and_then(|image| images::fit_preview(image, &mut remaining))
+        {
+            preview_images.push(preview);
+        } else {
             non_preview_names.push(format!("[附件: {}]", att.name));
         }
         decoded_attachments.push(decoded);
@@ -240,4 +235,22 @@ pub(super) fn prepare_prompt_input(
         preview_images,
         codex_extra_inputs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_prompt_attachments_by_bytes() {
+        let mut image = PromptAttachment {
+            name: "photo.png".into(),
+            media_type: "image/png".into(),
+            data: "iVBORw0KGgo=".into(),
+            encoding: Some("base64".into()),
+        };
+        assert!(validate_prompt_payload("", &vec![image.clone(); 24]).is_ok());
+        image.data = "A".repeat(MAX_TOTAL_ATTACHMENT_BYTES / 2);
+        assert!(validate_prompt_payload("", &[image.clone(), image]).is_err());
+    }
 }

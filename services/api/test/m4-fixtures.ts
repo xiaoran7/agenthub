@@ -51,24 +51,6 @@ export function makeM4Device(index: number, ownerId: string): M4TestDevice {
   };
 }
 
-export function m4RegistrationPayload(
-  device: M4TestDevice,
-): Record<string, unknown> {
-  const registration = {
-    binding_code: device.bindingCode,
-    device_id: device.deviceId,
-    public_key: device.publicKey,
-  };
-  return {
-    ...registration,
-    signature: sign(
-      null,
-      Buffer.from(JSON.stringify(registration), "utf8"),
-      device.privateKey,
-    ).toString("hex"),
-  };
-}
-
 export function makeM4Batch(device: M4TestDevice, count: number): SyncBatch {
   const observedAt = new Date(
     Date.UTC(2026, 6, 28, 0, 0, device.index),

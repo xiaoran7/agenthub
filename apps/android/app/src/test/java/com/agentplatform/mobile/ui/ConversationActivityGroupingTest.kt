@@ -69,4 +69,13 @@ class ConversationActivityGroupingTest {
             blocks.map { it.displayKey },
         )
     }
+
+    @Test
+    fun `splitThinking extracts multiple closed and unclosed streaming thought blocks`() {
+        val (thought, body, live) =
+            splitThinking("<think>第一段</think>正文内容<thinking>第二段未闭合", streaming = true)
+        assertEquals("第一段\n\n第二段未闭合", thought)
+        assertEquals("正文内容", body)
+        assertTrue(live)
+    }
 }

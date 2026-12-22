@@ -9,6 +9,7 @@ import {
 import { isExplicitlyPrivilegedCommand } from "./remote-member-policy.js";
 import {
   readEventsRawJsonPageCached,
+  type CachedRemoteSession,
   type FrameCommitNotification,
   type RemoteStoreHotCache,
 } from "./remote-store-cache.js";
@@ -470,10 +471,7 @@ export class RemoteStoreQueryCache {
 }
 
 export { isPrivilegedSessionInSqlite };
-export interface RemoteSession {
-  runner_id: string;
-  binding: RemoteBinding;
-}
+export type RemoteSession = CachedRemoteSession;
 export interface ContentEvent {
   cursor: number;
   runner_id: string;

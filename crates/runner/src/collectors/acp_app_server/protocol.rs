@@ -202,6 +202,35 @@ pub fn normalize_acp_message_full(
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 match update_type {
+                    "available_commands_update" => {
+                        if let Some(commands) = update["availableCommands"].as_array() {
+                            let commands = commands
+                                .iter()
+                                .filter_map(|command| {
+                                    let name = command["name"].as_str()?;
+                                    let description = command["description"].as_str()?;
+                                    if name.is_empty()
+                                        || name.len() > 64
+                                        || !name.bytes().all(|byte| {
+                                            byte.is_ascii_alphanumeric()
+                                                || matches!(byte, b'-' | b'_' | b':' | b'.')
+                                        })
+                                    {
+                                        return None;
+                                    }
+                                    Some(json!({
+                                        "name": name,
+                                        "description": description.chars().take(240).collect::<String>()
+                                    }))
+                                })
+                                .take(64)
+                                .collect::<Vec<_>>();
+                            normalized.push(json!({
+                                "method": "thread/availableCommands/updated",
+                                "params": {"threadId": session_id, "commands": commands}
+                            }));
+                        }
+                    }
                     "agent_message_chunk" => {
                         let text = extract_acp_content_text(update.get("content"));
                         if !text.is_empty() {

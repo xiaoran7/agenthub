@@ -9,6 +9,11 @@ import {
 } from "../../lib/session-tree";
 import { MobileAttentionBanner } from "../MobileHeaderAccessories";
 import { RemoteHeaderMenu } from "./RemoteHeaderMenu";
+import {
+  RemoteHeaderSubagentSwitcher,
+  RemoteSubagentContextBanner,
+  type ConsoleSubagentNav,
+} from "./RemoteSubagentSwitcher";
 import type { SessionBreadcrumb } from "./useRemoteSidebarState";
 
 export interface RemoteHeaderProps {
@@ -50,6 +55,7 @@ export interface RemoteHeaderProps {
   onReconnect: (session: RemoteSession) => void;
   onReleaseControl: () => void;
   onDetachSession: () => void;
+  subagentNav?: ConsoleSubagentNav | undefined;
 }
 
 export function RemoteHeader({
@@ -88,6 +94,7 @@ export function RemoteHeader({
   onReconnect,
   onReleaseControl,
   onDetachSession,
+  subagentNav,
 }: RemoteHeaderProps) {
   const headerMeta = (() => {
     if (!session) {
@@ -305,6 +312,14 @@ export function RemoteHeader({
         </div>
 
         <div className="remote-main-header-actions">
+          {subagentNav?.family && (
+            <RemoteHeaderSubagentSwitcher
+              family={subagentNav.family}
+              busy={busy}
+              onOpenSubagent={subagentNav.openSubagent}
+              onOpenParent={subagentNav.openParent}
+            />
+          )}
           <button
             type="button"
             className="remote-palette-trigger"
@@ -383,6 +398,12 @@ export function RemoteHeader({
           />
         </div>
       </header>
+      {subagentNav?.family?.isViewingSubagent && (
+        <RemoteSubagentContextBanner
+          family={subagentNav.family}
+          onOpenParent={subagentNav.openParent}
+        />
+      )}
       {isMobile && !mobileDrawerOpen && (
         <MobileAttentionBanner
           entries={attention}

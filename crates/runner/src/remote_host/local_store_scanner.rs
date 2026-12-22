@@ -154,7 +154,7 @@ fn combine_digests(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
 }
 
 fn structural_slice_digest(items: &[Value]) -> [u8; 32] {
-    let mut rows: Vec<(&str, &str, &str, &str, &str, &str, Vec<(&str, &str)>)> = items
+    let mut rows: Vec<(&str, &str, &str, &str, &str, &str, Vec<(&str, &str, &str)>)> = items
         .iter()
         .map(|item| {
             let id = item
@@ -181,7 +181,7 @@ fn structural_slice_digest(items: &[Value]) -> [u8; 32] {
                 .or_else(|| item.get("status"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let mut subs: Vec<(&str, &str)> = item
+            let mut subs: Vec<(&str, &str, &str)> = item
                 .get("subagents")
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -189,7 +189,11 @@ fn structural_slice_digest(items: &[Value]) -> [u8; 32] {
                         .filter_map(|s| {
                             let sid = s.get("id").and_then(Value::as_str)?;
                             let kind = s.get("kind").and_then(Value::as_str).unwrap_or("");
-                            Some((sid, kind))
+                            let st = s
+                                .get("execution_state")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            Some((sid, kind, st))
                         })
                         .collect()
                 })
@@ -206,11 +210,11 @@ fn structural_slice_digest(items: &[Value]) -> [u8; 32] {
             h.update(field.as_bytes());
         }
         h.update((subs.len() as u32).to_le_bytes());
-        for (sid, kind) in subs {
-            h.update((sid.len() as u32).to_le_bytes());
-            h.update(sid.as_bytes());
-            h.update((kind.len() as u32).to_le_bytes());
-            h.update(kind.as_bytes());
+        for (sid, kind, st) in subs {
+            for f in [sid, kind, st] {
+                h.update((f.len() as u32).to_le_bytes());
+                h.update(f.as_bytes());
+            }
         }
     }
     h.finalize().into()
@@ -650,7 +654,14 @@ fn collect_claude_store_items(now_ms: i64) -> Vec<Value> {
                 "calls": entry.request_count.max(1),
                 "last_activity_at_ms": entry.last_activity_at_ms,
                 "resumable": !is_running,
-                "status": { "type": status_type }
+                "status": { "type": status_type },
+                "subagents": entry.subagents.iter().map(|s| json!({
+                    "id": s.id,
+                    "provider_session_id": crate::collectors::claude_subagent_session_id(&entry.session_id, &s.id),
+                    "kind": s.kind, "description": s.description, "parent": s.parent, "depth": s.depth,
+                    "execution_state": if s.is_running { "running" } else { "idle" },
+                    "model": s.model, "last_activity_at_ms": s.last_activity_at_ms
+                })).collect::<Vec<_>>()
             }));
         }
     }
@@ -687,7 +698,14 @@ fn collect_antigravity_store_items() -> Vec<Value> {
                 "calls": entry.request_count.max(1),
                 "last_activity_at_ms": entry.last_activity_at_ms,
                 "resumable": ag_resumable && !entry.is_running,
-                "status": { "type": status_type }
+                "status": { "type": status_type },
+                "subagents": entry.subagents.iter().map(|s| json!({
+                    "id": s.id,
+                    "provider_session_id": format!("antigravity_{}", s.id),
+                    "kind": s.kind, "description": s.description, "parent": s.parent, "depth": s.depth,
+                    "execution_state": if s.is_running { "running" } else { "idle" },
+                    "model": s.model, "last_activity_at_ms": s.last_activity_at_ms
+                })).collect::<Vec<_>>()
             }));
         }
     }

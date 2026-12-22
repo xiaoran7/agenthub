@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ResendEmailSender } from "../src/email.js";
+import {
+  HttpEmailVerificationSender,
+  ResendEmailSender,
+} from "../src/email.js";
 
 function messageSender() {
   const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
@@ -81,4 +84,54 @@ test("Resend sender classifies provider rejection without exposing credentials",
       error.message === "email delivery service rejected the message" &&
       !error.message.includes("re_test_agent_pulse_key"),
   );
+});
+
+test("email senders set redirect: error and HttpEmailVerificationSender preserves #send binding for password reset", async () => {
+  let resendRedirect: RequestRedirect | undefined;
+  const resend = new ResendEmailSender(
+    "re_test_redirect_check_key",
+    "noreply@example.com",
+    async (_url, init) => {
+      resendRedirect = init?.redirect;
+      return new Response("{}", { status: 200 });
+    },
+  );
+  await resend.sendVerification({
+    user_id: "u1",
+    email: "u1@example.com",
+    display_name: "U1",
+    verification_url: "https://platform.example.com/verify#token=x",
+    expires_at: "2026-11-26T00:00:00Z",
+  });
+  assert.equal(resendRedirect, "error");
+
+  const origFetch = globalThis.fetch;
+  const redirects: Array<RequestRedirect | undefined> = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    redirects.push(init?.redirect);
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  try {
+    const httpSender = new HttpEmailVerificationSender(
+      "https://mail.example.com/send",
+      "k".repeat(40),
+    );
+    await httpSender.sendVerification({
+      user_id: "u1",
+      email: "u1@example.com",
+      display_name: "U1",
+      verification_url: "https://platform.example.com/verify#token=x",
+      expires_at: "2026-11-26T00:00:00Z",
+    });
+    await httpSender.sendPasswordReset({
+      user_id: "u1",
+      email: "u1@example.com",
+      display_name: "U1",
+      reset_url: "https://platform.example.com/reset#token=x",
+      expires_at: "2026-11-26T00:00:00Z",
+    });
+    assert.deepEqual(redirects, ["error", "error"]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

@@ -52,6 +52,9 @@ pub(crate) use remote_cache::*;
 pub mod collector_codex;
 pub(crate) use collector_codex::*;
 
+pub(crate) mod collector_antigravity_db;
+pub(crate) use collector_antigravity_db::*;
+
 pub mod collector_extra;
 pub(crate) use collector_extra::*;
 

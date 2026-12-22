@@ -105,6 +105,7 @@ struct MagpieUsageLine<'a> {
     cache_read: crate::collectors::JsonOptU64,
     cache_write: crate::collectors::JsonOptU64,
     ms: crate::collectors::JsonOptU64,
+    ttft_ms: crate::collectors::JsonOptU64,
     #[serde(borrow)]
     session: crate::collectors::JsonOptStr<'a>,
     #[serde(borrow)]
@@ -191,6 +192,7 @@ pub(crate) fn read_magpie_usage_log(
             continue;
         }
         let ms = val.ms.0.filter(|&m| m > 0);
+        let ttft_ms = val.ttft_ms.0.filter(|&v| v > 0);
         let asked = ms.map(|d| t.saturating_sub(d as i64)).unwrap_or(t);
         let session = val
             .session
@@ -224,6 +226,7 @@ pub(crate) fn read_magpie_usage_log(
             cache_read,
             cache_write,
             duration_ms: ms,
+            ttft_ms,
             error,
             cost: if failed {
                 0.0
