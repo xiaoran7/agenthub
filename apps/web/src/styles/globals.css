@@ -27,7 +27,6 @@
   white-space: nowrap;
 }
 
-.skip-link:focus,
 .skip-link:focus-visible {
   top: 12px;
   clip: auto;

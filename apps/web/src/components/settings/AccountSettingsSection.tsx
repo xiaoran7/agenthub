@@ -38,18 +38,19 @@ export function AccountSettingsSection({
   const [accountAction, setAccountAction] = useState<string>();
   const [accountMessage, setAccountMessage] = useState<string>();
   const [accountError, setAccountError] = useState<string>();
+  const [passwordErrorMessage, setPasswordErrorMessage] = useState<string>();
   const [passwordErrorTarget, setPasswordErrorTarget] = useState<
     "none" | "mismatch" | "all"
   >("none");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const passwordError = useFormFieldError(accountError);
+  const passwordError = useFormFieldError(passwordErrorMessage);
 
   const clearPasswordError = () => {
-    if (passwordErrorTarget !== "none") {
+    if (passwordErrorTarget !== "none" || passwordErrorMessage !== undefined) {
       setPasswordErrorTarget("none");
-      setAccountError(undefined);
+      setPasswordErrorMessage(undefined);
     }
   };
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(
@@ -195,12 +196,12 @@ export function AccountSettingsSection({
   }
 
   async function submitPasswordChange() {
-    setAccountError(undefined);
+    setPasswordErrorMessage(undefined);
     setPasswordErrorTarget("none");
     setAccountMessage(undefined);
     if (newPassword !== confirmPassword) {
       setPasswordErrorTarget("mismatch");
-      setAccountError("两次输入的新密码不一致");
+      setPasswordErrorMessage("两次输入的新密码不一致");
       return;
     }
     setAccountAction("password");
@@ -219,7 +220,7 @@ export function AccountSettingsSection({
       onAuditMutated();
     } catch (cause) {
       setPasswordErrorTarget("all");
-      setAccountError(accountErrorMessage(cause));
+      setPasswordErrorMessage(accountErrorMessage(cause));
     } finally {
       setAccountAction(undefined);
     }
@@ -372,6 +373,11 @@ export function AccountSettingsSection({
             />
           </label>
         </div>
+        <FormFieldError
+          id={passwordError.id}
+          className="error-text"
+          message={passwordErrorMessage}
+        />
         <button
           type="submit"
           className="secondary"
@@ -429,11 +435,11 @@ export function AccountSettingsSection({
           {accountMessage}
         </p>
       )}
-      <FormFieldError
-        id={passwordError.id}
-        className="error-text"
-        message={accountError}
-      />
+      {accountError !== undefined && accountError.trim().length > 0 && (
+        <p className="error-text" role="alert">
+          {accountError}
+        </p>
+      )}
     </section>
   );
 }

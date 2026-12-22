@@ -31,11 +31,15 @@ export interface FormFieldErrorBinding {
   ) => FormFieldAriaProps;
 }
 
+function hasNonEmptyMessage(message: string | undefined): message is string {
+  return message !== undefined && message.trim().length > 0;
+}
+
 export function useFormFieldError(
   message: string | undefined,
 ): FormFieldErrorBinding {
   const id = useId();
-  const hasError = message !== undefined && message.trim().length > 0;
+  const hasError = hasNonEmptyMessage(message);
   return {
     id,
     hasError,
@@ -55,7 +59,7 @@ export function FormFieldError({
   message,
   className,
 }: FormFieldErrorProps) {
-  if (message === undefined || message.length === 0) {
+  if (!hasNonEmptyMessage(message)) {
     return null;
   }
   return (

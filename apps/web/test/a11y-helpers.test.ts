@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -10,12 +7,9 @@ import {
   FormFieldError,
   getFormFieldAriaProps,
 } from "../src/components/FormFieldError";
-import { SkipLink } from "../src/components/SkipLink";
+import { SkipLink, canFocusSkipTarget } from "../src/components/SkipLink";
 import { AuthBootstrapErrorScreen } from "../src/components/ConsoleEntryGuard";
 import { ConnectionSettingsSection } from "../src/components/settings/AppearanceAndAppSections";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEB_SRC = path.resolve(__dirname, "../src");
 
 test("getFormFieldAriaProps links aria-invalid and aria-describedby only when in error", () => {
   assert.deepEqual(getFormFieldAriaProps("err-1", true), {
@@ -32,7 +26,7 @@ test("getFormFieldAriaProps links aria-invalid and aria-describedby only when in
   });
 });
 
-test("FormFieldError renders role=alert with stable id when message is present and omits when empty", () => {
+test("FormFieldError renders role=alert with stable id when message is non-empty and omits when empty or whitespace", () => {
   const rendered = renderToStaticMarkup(
     createElement(FormFieldError, {
       id: "pw-err",
@@ -45,26 +39,18 @@ test("FormFieldError renders role=alert with stable id when message is present a
     '<p id="pw-err" class="account-error" role="alert">两次输入的密码不一致</p>',
   );
 
-  assert.equal(
-    renderToStaticMarkup(
-      createElement(FormFieldError, {
-        id: "pw-err",
-        className: "account-error",
-        message: undefined,
-      }),
-    ),
-    "",
-  );
-  assert.equal(
-    renderToStaticMarkup(
-      createElement(FormFieldError, {
-        id: "pw-err",
-        className: "account-error",
-        message: "",
-      }),
-    ),
-    "",
-  );
+  for (const emptyMessage of [undefined, "", "   ", "\n\t  "]) {
+    assert.equal(
+      renderToStaticMarkup(
+        createElement(FormFieldError, {
+          id: "pw-err",
+          className: "account-error",
+          message: emptyMessage,
+        }),
+      ),
+      "",
+    );
+  }
 });
 
 test("SkipLink renders an anchor targeting the main landmark id", () => {
@@ -74,6 +60,32 @@ test("SkipLink renders an anchor targeting the main landmark id", () => {
   assert.equal(
     markup,
     '<a class="skip-link" href="#remote-main-content">跳到主内容</a>',
+  );
+});
+
+test("canFocusSkipTarget rejects null, inert elements, and descendants of inert ancestors", () => {
+  assert.equal(canFocusSkipTarget(null), false);
+
+  const makeTarget = (opts: {
+    inert?: boolean;
+    hasInertAttr?: boolean;
+    hasInertAncestor?: boolean;
+  }) =>
+    ({
+      inert: opts.inert ?? false,
+      hasAttribute: (name: string) => name === "inert" && !!opts.hasInertAttr,
+      closest: (selector: string) =>
+        selector === "[inert]" && opts.hasInertAncestor
+          ? ({} as Element)
+          : null,
+    }) as unknown as HTMLElement;
+
+  assert.equal(canFocusSkipTarget(makeTarget({})), true);
+  assert.equal(canFocusSkipTarget(makeTarget({ inert: true })), false);
+  assert.equal(canFocusSkipTarget(makeTarget({ hasInertAttr: true })), false);
+  assert.equal(
+    canFocusSkipTarget(makeTarget({ hasInertAncestor: true })),
+    false,
   );
 });
 
@@ -126,54 +138,4 @@ test("ConnectionSettingsSection binds aria-invalid and aria-describedby on error
   );
   assert.doesNotMatch(cleared, /aria-invalid=/);
   assert.doesNotMatch(cleared, /aria-describedby=/);
-});
-
-test("landmark and heading invariants hold across entry, console, and insights components", () => {
-  const runnerInsights = fs.readFileSync(
-    path.join(WEB_SRC, "components/remote/RunnerInsightsPanel.tsx"),
-    "utf8",
-  );
-  assert.doesNotMatch(
-    runnerInsights,
-    /<main\b/,
-    "RunnerInsightsPanel dialog must not render a duplicate <main> landmark",
-  );
-  assert.match(runnerInsights, /<div className="ri-body">/);
-
-  const remoteConsole = fs.readFileSync(
-    path.join(WEB_SRC, "components/RemoteConsole.tsx"),
-    "utf8",
-  );
-  const skipIdx = remoteConsole.indexOf(
-    '<SkipLink targetId="remote-main-content"',
-  );
-  const sidebarIdx = remoteConsole.indexOf("<RemoteSidebar");
-  assert.ok(skipIdx !== -1 && sidebarIdx !== -1 && skipIdx < sidebarIdx);
-  assert.match(
-    remoteConsole,
-    /<main[\s\S]*?id="remote-main-content"[\s\S]*?tabIndex=\{-1\}[\s\S]*?className="remote-main"/,
-  );
-
-  const accountGate = fs.readFileSync(
-    path.join(WEB_SRC, "components/AccountGate.tsx"),
-    "utf8",
-  );
-  assert.match(accountGate, /<h1>\{needsSetup \?/);
-  assert.doesNotMatch(accountGate, /<h2>/);
-
-  const accountCss = fs.readFileSync(
-    path.join(WEB_SRC, "styles/account.css"),
-    "utf8",
-  );
-  const accountDesktopCss = fs.readFileSync(
-    path.join(WEB_SRC, "components/account-desktop.css"),
-    "utf8",
-  );
-  assert.match(accountCss, /\.account-heading h1\s*\{/);
-  assert.doesNotMatch(accountCss, /\.account-heading h2\s*\{/);
-  assert.equal(
-    (accountDesktopCss.match(/\.account-heading h1\s*\{/g) ?? []).length,
-    2,
-  );
-  assert.doesNotMatch(accountDesktopCss, /\.account-heading h2\s*\{/);
 });

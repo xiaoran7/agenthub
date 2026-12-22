@@ -271,8 +271,15 @@ export function AccountGate({
             <FormFieldError
               id={fieldError.id}
               className="account-error"
-              message={error ?? notice}
+              message={error}
             />
+            {!fieldError.hasError &&
+              notice !== undefined &&
+              notice.trim().length > 0 && (
+                <p className="account-error" role="status">
+                  {notice}
+                </p>
+              )}
 
             <button className="account-submit" disabled={busy} type="submit">
               {busy

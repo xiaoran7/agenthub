@@ -6,6 +6,20 @@ export interface SkipLinkProps {
   className?: string | undefined;
 }
 
+export function canFocusSkipTarget(
+  target: HTMLElement | null,
+): target is HTMLElement {
+  if (!target) return false;
+  if (target.inert || target.hasAttribute("inert")) return false;
+  if (
+    typeof target.closest === "function" &&
+    target.closest("[inert]") !== null
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function SkipLink({
   targetId,
   label = "跳到主内容",
@@ -13,8 +27,9 @@ export function SkipLink({
 }: SkipLinkProps) {
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     const target = document.getElementById(targetId);
-    if (target) {
-      event.preventDefault();
+    if (!target) return;
+    event.preventDefault();
+    if (canFocusSkipTarget(target)) {
       target.focus();
     }
   };
