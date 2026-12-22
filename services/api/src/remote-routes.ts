@@ -159,9 +159,7 @@ export function registerRemoteRoutes(
     invalidateStreamAuth(): void {
       authCache.invalidateSessions();
       authEpoch += 1;
-      for (const revalidate of [...streamRevalidators]) {
-        revalidate();
-      }
+      for (const revalidate of [...streamRevalidators]) revalidate();
     },
     invalidateSessionCache: () => authCache.invalidateSessions(),
     invalidateDevices(owner?: string, runner?: string): void {
