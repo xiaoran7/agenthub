@@ -23,7 +23,7 @@ import {
 import { buildSendPromptPayload } from "../../lib/remote-command-helpers";
 import { DEFAULT_CONTINUE_PROMPT } from "../../lib/remote-ux-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";
-import { sessionKey } from "./remote-model-options";
+import { readSelectedAttachments, sessionKey } from "./remote-model-options";
 
 const EMPTY_OPTIMISTIC: OptimisticPrompt[] = [];
 
@@ -38,21 +38,6 @@ export interface TakeoverDraft extends ComposerDraft {
   id: string;
 }
 
-export interface ComposerPromptSettings {
-  effort: EffortLevel;
-  sessionModel: string;
-}
-
-export interface RemoteComposerImperativeHandle {
-  sessionKey: string;
-  getDraft: () => ComposerDraft;
-  getSettings: () => ComposerPromptSettings;
-  seedSessionDraft: (text: string, attachments: RemoteAttachment[]) => void;
-  restoreRollbackDraft: (rollbackDraft: ComposerDraft) => void;
-  clearComposerInput: () => void;
-  editQueuedPrompt: (queued: QueuedPrompt) => void;
-}
-
 export interface SubmitCommandFn {
   (
     action: RemoteCommand["command"],
@@ -60,114 +45,6 @@ export interface SubmitCommandFn {
     clientCmdId?: string,
     rollbackDraft?: ComposerDraft,
   ): Promise<boolean>;
-}
-
-export function writeSessionDraft(
-  draftsBySession: Record<string, ComposerDraft>,
-  targetKey: string,
-  text: string,
-  attachments: readonly RemoteAttachment[],
-): void {
-  if (!targetKey) return;
-  if (!text && attachments.length === 0) {
-    delete draftsBySession[targetKey];
-    return;
-  }
-  draftsBySession[targetKey] = {
-    text,
-    attachments: [...attachments],
-  };
-}
-
-export function matchesComposerDraft(
-  candidateText: string,
-  candidateAttachments: readonly RemoteAttachment[],
-  target: ComposerDraft,
-): boolean {
-  return (
-    candidateText === target.text &&
-    candidateAttachments.length === target.attachments.length &&
-    candidateAttachments.every(
-      (item, index) => item === target.attachments[index],
-    )
-  );
-}
-
-export function applySeedSessionDraft(
-  draftsBySession: Record<string, ComposerDraft>,
-  handle: RemoteComposerImperativeHandle | null,
-  targetKey: string,
-  initialText: string,
-  initialAttachments: RemoteAttachment[] = [],
-): void {
-  const clean = initialText.trim();
-  if (!targetKey || (!clean && initialAttachments.length === 0)) return;
-  const copiedAttachments = [...initialAttachments];
-  draftsBySession[targetKey] = {
-    text: clean,
-    attachments: copiedAttachments,
-  };
-  if (handle && handle.sessionKey === targetKey) {
-    handle.seedSessionDraft(clean, copiedAttachments);
-  }
-}
-
-export function applyRollbackDraft(
-  draftsBySession: Record<string, ComposerDraft>,
-  handle: RemoteComposerImperativeHandle | null,
-  targetKey: string,
-  rollbackDraft: ComposerDraft,
-): void {
-  if (handle && handle.sessionKey === targetKey) {
-    handle.restoreRollbackDraft(rollbackDraft);
-    return;
-  }
-  const existing = draftsBySession[targetKey];
-  const hasExistingDraft =
-    Boolean(existing?.text.trim()) || (existing?.attachments.length ?? 0) > 0;
-  if (!hasExistingDraft) {
-    draftsBySession[targetKey] = {
-      text: rollbackDraft.text,
-      attachments: [...rollbackDraft.attachments],
-    };
-  }
-}
-
-export function applyClearComposerInput(
-  draftsBySession: Record<string, ComposerDraft>,
-  handle: RemoteComposerImperativeHandle | null,
-  targetKey: string,
-): void {
-  if (targetKey) {
-    delete draftsBySession[targetKey];
-  }
-  if (handle && (!targetKey || handle.sessionKey === targetKey)) {
-    handle.clearComposerInput();
-  }
-}
-
-export function applyEditQueuedDraft(
-  draftsBySession: Record<string, ComposerDraft>,
-  handle: RemoteComposerImperativeHandle | null,
-  targetKey: string,
-  queued: QueuedPrompt,
-): void {
-  if (handle && handle.sessionKey === targetKey) {
-    handle.editQueuedPrompt(queued);
-    return;
-  }
-  const existing = draftsBySession[targetKey];
-  const nextText = existing?.text.trim()
-    ? `${queued.text}\n${existing.text}`
-    : queued.text;
-  const nextAttachments =
-    queued.attachments.length > 0
-      ? [...queued.attachments, ...(existing?.attachments ?? [])].slice(0, 16)
-      : [...(existing?.attachments ?? [])];
-  draftsBySession[targetKey] = {
-    text: nextText,
-    attachments: nextAttachments,
-  };
 }
 
 export interface UseRemoteComposerParams {
@@ -214,10 +91,18 @@ export function useRemoteComposer({
   setPermissionModeTouched,
   pendingLaunchPermissionRef,
   submitRef,
-  setError: _setError,
+  setError,
   onPromptSubmitted,
   setDismissedFailure,
 }: UseRemoteComposerParams) {
+  const [text, setText] = useState("");
+  const textRef = useRef(text);
+  textRef.current = text;
+
+  const [attachments, setAttachments] = useState<RemoteAttachment[]>([]);
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+
   const [optimisticState, setOptimisticState] = useState<
     BoundedSessionState<OptimisticPrompt[]>
   >({ byKey: {}, order: [] });
@@ -232,10 +117,20 @@ export function useRemoteComposer({
   const [recentlyInterruptedBySession, setRecentlyInterruptedBySession] =
     useState<Record<string, boolean>>({});
 
+  const [effort, setEffort] = useState<EffortLevel>("default");
+  const [sessionModel, setSessionModel] = useState("");
+
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [attachQuickPromptsOpen, setAttachQuickPromptsOpen] = useState(false);
+
+  const attachMenuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
   const draftsBySessionRef = useRef<Record<string, ComposerDraft>>({});
-  const composerHandleRef = useRef<RemoteComposerImperativeHandle | null>(null);
   const wasInterruptedBySessionRef = useRef<Record<string, boolean>>({});
   const wasTurnExecutingBySessionRef = useRef<Record<string, boolean>>({});
+  const prevSelectedSessionRef = useRef("");
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
@@ -267,12 +162,16 @@ export function useRemoteComposer({
     });
   };
 
-  const clearComposerInput = (targetKey = selectedRef.current) => {
-    applyClearComposerInput(
-      draftsBySessionRef.current,
-      composerHandleRef.current,
-      targetKey,
-    );
+  const clearComposerInput = () => {
+    setText("");
+    setAttachments([]);
+    if (selectedRef.current) {
+      delete draftsBySessionRef.current[selectedRef.current];
+    }
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.overflowY = "hidden";
+    }
   };
 
   const seedSessionDraft = (
@@ -280,28 +179,73 @@ export function useRemoteComposer({
     initialText: string,
     initialAttachments: RemoteAttachment[] = [],
   ) => {
-    applySeedSessionDraft(
-      draftsBySessionRef.current,
-      composerHandleRef.current,
-      targetKey,
-      initialText,
-      initialAttachments,
-    );
+    const clean = initialText.trim();
+    if (!targetKey || (!clean && initialAttachments.length === 0)) return;
+    const copiedAttachments = [...initialAttachments];
+    draftsBySessionRef.current[targetKey] = {
+      text: clean,
+      attachments: copiedAttachments,
+    };
+    if (selectedRef.current === targetKey) {
+      textRef.current = clean;
+      attachmentsRef.current = copiedAttachments;
+      setText(clean);
+      setAttachments(copiedAttachments);
+    }
   };
 
   const restoreRollbackDraft = (
     targetKey: string,
     rollbackDraft: ComposerDraft,
   ) => {
-    applyRollbackDraft(
-      draftsBySessionRef.current,
-      composerHandleRef.current,
-      targetKey,
-      rollbackDraft,
-    );
+    if (selectedRef.current === targetKey) {
+      if (!textRef.current.trim() && attachmentsRef.current.length === 0) {
+        setText(rollbackDraft.text);
+        setAttachments([...rollbackDraft.attachments]);
+      }
+    } else {
+      const existing = draftsBySessionRef.current[targetKey];
+      const hasExistingDraft =
+        Boolean(existing?.text.trim()) ||
+        (existing?.attachments.length ?? 0) > 0;
+      if (!hasExistingDraft) {
+        draftsBySessionRef.current[targetKey] = {
+          text: rollbackDraft.text,
+          attachments: [...rollbackDraft.attachments],
+        };
+      }
+    }
+  };
+
+  const adjustTextareaHeight = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const scrollH = el.scrollHeight;
+    const clamped = Math.min(Math.max(scrollH, 28), 220);
+    el.style.height = `${clamped}px`;
+    el.style.overflowY = scrollH > 220 ? "auto" : "hidden";
   };
 
   useEffect(() => {
+    const previousKey = prevSelectedSessionRef.current;
+    if (previousKey && previousKey !== selected) {
+      draftsBySessionRef.current[previousKey] = {
+        text: textRef.current,
+        attachments: [...attachmentsRef.current],
+      };
+    }
+    prevSelectedSessionRef.current = selected;
+    const savedDraft = selected
+      ? draftsBySessionRef.current[selected]
+      : undefined;
+    const nextText = savedDraft?.text ?? "";
+    const nextAttachments = savedDraft ? [...savedDraft.attachments] : [];
+    textRef.current = nextText;
+    attachmentsRef.current = nextAttachments;
+    setText(nextText);
+    setAttachments(nextAttachments);
+    setSessionModel("");
     const pendingPerm = pendingLaunchPermissionRef.current;
     if (pendingPerm && pendingPerm.sessionKey === selected) {
       setPermissionMode(pendingPerm.mode);
@@ -313,12 +257,41 @@ export function useRemoteComposer({
       setPermissionMode("default");
       setPermissionModeTouched(false);
     }
+    setAttachMenuOpen(false);
+    setAttachQuickPromptsOpen(false);
   }, [
     selected,
     setPermissionMode,
     setPermissionModeTouched,
     pendingLaunchPermissionRef,
   ]);
+
+  useEffect(() => {
+    if (!attachMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        attachMenuRef.current &&
+        !attachMenuRef.current.contains(event.target as Node)
+      ) {
+        setAttachMenuOpen(false);
+        setAttachQuickPromptsOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setAttachMenuOpen(false);
+        setAttachQuickPromptsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [attachMenuOpen]);
 
   useEffect(() => {
     if (!sessionSeeded || !selected || optimisticPrompts.length === 0) return;
@@ -363,20 +336,98 @@ export function useRemoteComposer({
     if (!receipt) return;
     forgetTakeoverDraft(selected);
     if (receipt.status !== "accepted") return;
+    const matchesTarget = (
+      candidateText: string,
+      candidateAttachments: readonly RemoteAttachment[],
+    ) =>
+      candidateText === draft.text &&
+      candidateAttachments.length === draft.attachments.length &&
+      candidateAttachments.every(
+        (item, index) => item === draft.attachments[index],
+      );
     const saved = draftsBySessionRef.current[selected];
-    if (saved && matchesComposerDraft(saved.text, saved.attachments, draft)) {
+    if (saved && matchesTarget(saved.text, saved.attachments)) {
       delete draftsBySessionRef.current[selected];
     }
-    const handle = composerHandleRef.current;
-    if (handle && handle.sessionKey === selected) {
-      const currentDraft = handle.getDraft();
-      if (
-        matchesComposerDraft(currentDraft.text, currentDraft.attachments, draft)
-      ) {
-        handle.clearComposerInput();
-      }
+    if (matchesTarget(textRef.current, attachmentsRef.current)) {
+      clearComposerInput();
     }
   }, [commands, selected, takeoverDrafts]);
+
+  const handleFilesSelected = async (fileList: FileList | File[]) => {
+    const loaded = await readSelectedAttachments(fileList, setError);
+    if (loaded.length > 0) {
+      setAttachments((prev) => [...prev, ...loaded].slice(0, 16));
+    }
+  };
+
+  const handlePasteFromClipboardMenu = async () => {
+    setAttachMenuOpen(false);
+    setAttachQuickPromptsOpen(false);
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      setError("当前浏览器环境不支持直接读取剪贴板，请使用 Ctrl+V 粘贴。");
+      return;
+    }
+    try {
+      if (typeof navigator.clipboard.read === "function") {
+        const items = await navigator.clipboard.read();
+        const files: File[] = [];
+        for (const clipItem of items) {
+          const imgType = clipItem.types.find((t) => t.startsWith("image/"));
+          if (imgType) {
+            const blob = await clipItem.getType(imgType);
+            const ext = imgType.split("/")[1] || "png";
+            files.push(
+              new File([blob], `clipboard-${Date.now()}.${ext}`, {
+                type: imgType,
+              }),
+            );
+          }
+        }
+        if (files.length > 0) {
+          await handleFilesSelected(files);
+          textareaRef.current?.focus();
+          return;
+        }
+      }
+      const clipText = await navigator.clipboard.readText();
+      if (clipText) {
+        if (clipText.length > 8192) {
+          const textFile = new File([clipText], `clipboard-${Date.now()}.txt`, {
+            type: "text/plain",
+          });
+          await handleFilesSelected([textFile]);
+        } else {
+          setText((prev) => (prev ? `${prev}\n${clipText}` : clipText));
+          requestAnimationFrame(adjustTextareaHeight);
+        }
+        textareaRef.current?.focus();
+      }
+    } catch {
+      setError("浏览器未授权读取剪贴板，请直接在输入框按 Ctrl+V 粘贴。");
+    }
+  };
+
+  const handleInsertCodeSnippet = () => {
+    setAttachMenuOpen(false);
+    setAttachQuickPromptsOpen(false);
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? text.length;
+    const selectedSlice = text.slice(start, end);
+    const prefix = start > 0 && text[start - 1] !== "\n" ? "\n" : "";
+    const block = `${prefix}\`\`\`\n${selectedSlice}\n\`\`\`\n`;
+    const nextText = text.slice(0, start) + block + text.slice(end);
+    setText(nextText);
+    const cursorOffset = start + prefix.length + 4 + selectedSlice.length;
+    requestAnimationFrame(() => {
+      adjustTextareaHeight();
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(cursorOffset, cursorOffset);
+      }
+    });
+  };
 
   const canSend =
     !takeoverDrafts[selected] &&
@@ -391,7 +442,6 @@ export function useRemoteComposer({
     rawText: string,
     rawAttachments: RemoteAttachment[],
     acquireControl = false,
-    settings?: ComposerPromptSettings,
   ) => {
     if (!session || (!rawText.trim() && rawAttachments.length === 0)) return;
     const targetKey = sessionKey(session);
@@ -400,18 +450,12 @@ export function useRemoteComposer({
       prev[targetKey] ? { ...prev, [targetKey]: false } : prev,
     );
     void _runners;
-    void _setError;
-    const activeSettings = settings ??
-      composerHandleRef.current?.getSettings() ?? {
-        effort: "default" as EffortLevel,
-        sessionModel: "",
-      };
     const { promptText, sentAttachments, command } = buildSendPromptPayload({
       rawText,
       rawAttachments,
       acquireControl,
-      effort: activeSettings.effort,
-      sessionModel: activeSettings.sessionModel,
+      effort,
+      sessionModel,
       permissionMode,
       permissionModeTouched,
     });
@@ -481,6 +525,29 @@ export function useRemoteComposer({
         },
       };
     });
+  };
+
+  const enqueueCurrentPrompt = () => {
+    if (!selected || !connected || (!text.trim() && attachments.length === 0))
+      return;
+    const draftText = text;
+    const draftAttachments = [...attachments];
+    clearComposerInput();
+    enqueuePromptText(draftText, draftAttachments);
+  };
+
+  const sendCurrentPrompt = () => {
+    if (busy) return;
+    if (!text.trim() && attachments.length === 0) return;
+    if (isTurnExecuting && connected) {
+      enqueueCurrentPrompt();
+      return;
+    }
+    if (!canSend) return;
+    const draftText = text;
+    const draftAttachments = [...attachments];
+    if (!canTakeControl) clearComposerInput();
+    dispatchPromptPayload(draftText, draftAttachments, canTakeControl);
   };
 
   const sendContinuePrompt = () => {
@@ -556,17 +623,24 @@ export function useRemoteComposer({
 
   const editQueuedPrompt = () => {
     if (!selected || !activeQueuedPrompt) return;
-    const queued = activeQueuedPrompt;
-    applyEditQueuedDraft(
-      draftsBySessionRef.current,
-      composerHandleRef.current,
-      selected,
-      queued,
+    setText((prev) =>
+      prev.trim()
+        ? `${activeQueuedPrompt.text}\n${prev}`
+        : activeQueuedPrompt.text,
     );
+    if (activeQueuedPrompt.attachments.length > 0) {
+      setAttachments((prev) =>
+        [...activeQueuedPrompt.attachments, ...prev].slice(0, 16),
+      );
+    }
     setQueuedPrompts((prev) => {
       const next = { ...prev };
       delete next[selected];
       return next;
+    });
+    requestAnimationFrame(() => {
+      adjustTextareaHeight();
+      textareaRef.current?.focus();
     });
   };
 
@@ -591,8 +665,10 @@ export function useRemoteComposer({
   };
 
   return {
-    draftsBySessionRef,
-    composerHandleRef,
+    text,
+    setText,
+    attachments,
+    setAttachments,
     optimisticPrompts,
     isTurnExecuting,
     recentlyInterrupted: Boolean(
@@ -603,11 +679,25 @@ export function useRemoteComposer({
     forgetTakeoverDraft,
     restoreRollbackDraft,
     seedSessionDraft,
-    clearComposerInput,
+    effort,
+    setEffort,
+    sessionModel,
+    setSessionModel,
+    attachMenuOpen,
+    setAttachMenuOpen,
+    attachQuickPromptsOpen,
+    setAttachQuickPromptsOpen,
+    attachMenuRef,
+    fileInputRef,
+    textareaRef,
     canSend,
     activeQueuedPrompt,
-    dispatchPromptPayload,
-    enqueuePromptText,
+    adjustTextareaHeight,
+    handleFilesSelected,
+    handlePasteFromClipboardMenu,
+    handleInsertCodeSnippet,
+    enqueueCurrentPrompt,
+    sendCurrentPrompt,
     sendContinuePrompt,
     queueOrSendFeedback,
     sendQueuedNow,

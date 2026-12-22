@@ -2,7 +2,7 @@
 ## [Unreleased]
 ### Changed
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
-- 将 `RemoteComposer` 的输入草稿、附件、菜单与模型/推理选项状态通过 `useRemoteComposerInput` 下沉至组件内部，经由 `draftsBySessionRef` 与 `composerHandleRef` 维持跨会话草稿、失败回滚与排队编辑同步，消除输入按键触发的 `RemoteConsole` 及兄弟子树重渲染；并在 `RemoteSessionTree` 中使用 `useMemo` 构建的 `Map` 替代 `sessions.find(...)` 线性扫描。
+- 在 `RemoteSessionTree` 中使用 `useMemo` 构建 `sessionsByKey` `Map` 替代渲染循环内的 `sessions.find(...)` 线性扫描，降低侧边栏会话查找复杂度。
 ## [2.8.66] - 2026-12-08
 ### Changed
 - **按 `ui-design` 规范精简 Android 通知、图标与设置页信息密度（`OrcaComponents.kt`, `FcmPushSettingsSection.kt`, `FcmPushManager.kt`, `AgentNotifications.kt`, `NotificationSettingsSheet.kt`, `AppIconScreen.kt`, `SettingsAppearanceSection.kt`, `WallpaperSettingsSheet.kt`, `SettingsScreen.kt`, `SettingsSubScreens.kt`）**：新增渐进披露内联帮助组件 `OrcaHelpTip`（点击 `?` 弹出轻量说明浮窗）并扩展 `OrcaSectionHeader`/`OrcaSwitchRow` 支持可选 `?` 提示与右侧实时状态点；全面清除通知、图标、外观、壁纸、网关设置中的括号附注（`（...）`）、"状态："前缀、内部配置名与大段冗余副标题说明，将系统推送测试、后台跳转及本地测试通知统一收敛为干净的直达列表行并按「消息推送 / 提醒内容 / 免打扰 / 备选通道」重构信息层级（`versionCode = 203`）。
