@@ -1,7 +1,6 @@
 import type { MessageImage, RemoteAttachment } from "./remote-types.js";
 
-const RASTER_IMAGE_MIME_RE =
-  /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/iu;
+const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/iu;
 const STRICT_BASE64_RE =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
 const MAX_WIRE_IMAGE_B64 = 262_144;
@@ -40,14 +39,21 @@ export function parseWireMessageImages(
           ? rec.mimeType.trim()
           : "";
     const data = typeof rec.data === "string" ? rec.data.trim() : "";
-    if (!isRasterImageMime(mime) || !isValidBase64Payload(data, MAX_WIRE_IMAGE_B64)) {
+    if (
+      !isRasterImageMime(mime) ||
+      !isValidBase64Payload(data, MAX_WIRE_IMAGE_B64)
+    ) {
       continue;
     }
     const name =
       typeof rec.name === "string" && rec.name.trim()
         ? rec.name.trim().slice(0, 128)
         : undefined;
-    out.push({ media_type: mime.toLowerCase(), data, ...(name ? { name } : {}) });
+    out.push({
+      media_type: mime.toLowerCase(),
+      data,
+      ...(name ? { name } : {}),
+    });
   }
   return out.length > 0 ? out : undefined;
 }
@@ -92,7 +98,10 @@ export function imageListFingerprint(
     .map((img) => {
       const len = img.data.length;
       const head = img.data.slice(0, 16);
-      const mid = len > 48 ? img.data.slice(Math.floor(len / 2), Math.floor(len / 2) + 12) : "";
+      const mid =
+        len > 48
+          ? img.data.slice(Math.floor(len / 2), Math.floor(len / 2) + 12)
+          : "";
       const tail = len > 16 ? img.data.slice(-12) : "";
       return `${img.media_type}:${len}:${head}:${mid}:${tail}`;
     })
@@ -163,8 +172,14 @@ export function matchesRecentCommandUserItem(
   }
   if (userImages && userImages.length > 0) {
     if (!lastUser.images || lastUser.images.length === 0) {
-      const a = stripRedundantDehydratedImageLabels(lastUser.text, userImages).trim();
-      const b = stripRedundantDehydratedImageLabels(userText, userImages).trim();
+      const a = stripRedundantDehydratedImageLabels(
+        lastUser.text,
+        userImages,
+      ).trim();
+      const b = stripRedundantDehydratedImageLabels(
+        userText,
+        userImages,
+      ).trim();
       if (a === b) return true;
     }
     if (

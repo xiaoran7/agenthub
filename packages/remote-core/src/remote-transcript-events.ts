@@ -395,12 +395,18 @@ export function foldEventsInto(
       if (existingUser) {
         if (userImages?.length && !existingUser.images?.length) {
           existingUser.images = userImages;
-          existingUser.text = stripRedundantDehydratedImageLabels(existingUser.text, userImages);
+          existingUser.text = stripRedundantDehydratedImageLabels(
+            existingUser.text,
+            userImages,
+          );
         }
         continue;
       }
       const userText =
-        item.content?.filter((c) => c.type === "text" && c.text).map((c) => c.text).join("\n") ??
+        item.content
+          ?.filter((c) => c.type === "text" && c.text)
+          .map((c) => c.text)
+          .join("\n") ??
         item.text ??
         "";
       const effectiveTurnId = evtTurnId ?? fold.currentTurnId ?? undefined;
@@ -413,31 +419,43 @@ export function foldEventsInto(
       }
       const lastUser = lastUserIndex >= 0 ? result[lastUserIndex] : undefined;
       const hasAssistantAfterLastUser =
-        lastUserIndex >= 0 && result.slice(lastUserIndex + 1).some((e) => e.kind === "assistant");
+        lastUserIndex >= 0 &&
+        result.slice(lastUserIndex + 1).some((e) => e.kind === "assistant");
       const matchesRecentCommandUser = Boolean(
         lastUser &&
-          matchesRecentCommandUserItem(
-            lastUser,
-            userText,
-            userImages,
-            renderedPromptCmdIds,
-            hasAssistantAfterLastUser,
-          ),
+        matchesRecentCommandUserItem(
+          lastUser,
+          userText,
+          userImages,
+          renderedPromptCmdIds,
+          hasAssistantAfterLastUser,
+        ),
       );
       const alreadyRenderedFromCommand =
-        (effectiveTurnId !== undefined && fold.promptedTurnIds.has(effectiveTurnId)) ||
+        (effectiveTurnId !== undefined &&
+          fold.promptedTurnIds.has(effectiveTurnId)) ||
         matchesRecentCommandUser;
       if (alreadyRenderedFromCommand) {
-        if (lastUser && !hasAssistantAfterLastUser && userImages?.length && !lastUser.images?.length) {
+        if (
+          lastUser &&
+          !hasAssistantAfterLastUser &&
+          userImages?.length &&
+          !lastUser.images?.length
+        ) {
           const copy = mutableItem(fold, lastUser);
           copy.images = userImages;
-          copy.text = stripRedundantDehydratedImageLabels(copy.text, userImages);
+          copy.text = stripRedundantDehydratedImageLabels(
+            copy.text,
+            userImages,
+          );
         }
       } else if (userText || userImages) {
         const target: ConversationItem = {
           id,
           kind: "user",
-          text: userImages ? stripRedundantDehydratedImageLabels(userText, userImages) : userText,
+          text: userImages
+            ? stripRedundantDehydratedImageLabels(userText, userImages)
+            : userText,
           ...(userImages ? { images: userImages } : {}),
         };
         items.set(id, target);

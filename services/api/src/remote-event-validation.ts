@@ -7,6 +7,11 @@ import {
   type RemoteBinding,
 } from "@agent-pulse/contracts";
 
+import {
+  isValidMessageImages,
+  withinUtf8Bytes,
+} from "./remote-event-payload-limits.js";
+
 export class RemoteStoreError extends Error {
   constructor(readonly code: string) {
     super(code);
@@ -15,39 +20,6 @@ export class RemoteStoreError extends Error {
 
 export const MAX_REMOTE_EVENT_TEXT_BYTES = 512 * 1024;
 export const MAX_REMOTE_HISTORY_SNAPSHOT_BYTES = 4 * 1024 * 1024;
-
-function withinUtf8Bytes(value: unknown, maxBytes: number): value is string {
-  return (
-    typeof value === "string" &&
-    value.length <= maxBytes &&
-    Buffer.byteLength(value, "utf8") <= maxBytes
-  );
-}
-
-const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/i;
-const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
-function isValidMessageImages(value: unknown, budget?: { remaining: number }): boolean {
-  if (value === undefined) return true;
-  if (!Array.isArray(value) || value.length > 6) return false;
-  let totalB64 = 0;
-  return value.every((img) => {
-    if (!img || typeof img !== "object" || Array.isArray(img)) return false;
-    const m = img as Record<string, unknown>;
-    const ok =
-      Object.keys(m).every((k) => k === "media_type" || k === "data" || k === "name") &&
-      typeof m.media_type === "string" && RASTER_IMAGE_MIME_RE.test(m.media_type) && m.media_type.length <= 64 &&
-      typeof m.data === "string" && m.data.length > 0 && m.data.length <= 262_144 &&
-      m.data.length % 4 === 0 && STRICT_BASE64_RE.test(m.data) &&
-      (m.name === undefined || (typeof m.name === "string" && m.name.length <= 128));
-    if (!ok) return false;
-    const len = (m.data as string).length;
-    totalB64 += len;
-    if (totalB64 > 1_048_576) return false;
-    if (budget && (len > budget.remaining || ((budget.remaining -= len), false))) return false;
-    return true;
-  });
-}
 
 export function requireOnlyKeys(
   value: Record<string, unknown>,
@@ -58,9 +30,21 @@ export function requireOnlyKeys(
     throw new RemoteStoreError(code);
 }
 
-export function isSameProviderRebind(previous: unknown, next: unknown): boolean {
+export function isSameProviderRebind(
+  previous: unknown,
+  next: unknown,
+): boolean {
   if (typeof previous !== "string" || typeof next !== "string") return false;
-  for (const prefix of ["claude_", "antigravity_", "deepseek_", "zcode_", "gemini_", "grok_", "sess_", "acp_"]) {
+  for (const prefix of [
+    "claude_",
+    "antigravity_",
+    "deepseek_",
+    "zcode_",
+    "gemini_",
+    "grok_",
+    "sess_",
+    "acp_",
+  ]) {
     if (previous.startsWith(prefix) && next.startsWith(prefix)) return true;
   }
   const prevMatch = /^([a-z][a-z0-9_-]{1,47}_)[^_]+$/u.exec(previous);
@@ -68,11 +52,22 @@ export function isSameProviderRebind(previous: unknown, next: unknown): boolean 
   return Boolean(prevMatch && nextMatch && prevMatch[1] === nextMatch[1]);
 }
 
-export function validateRemoteEventFields(event: Record<string, unknown>): void {
+export function validateRemoteEventFields(
+  event: Record<string, unknown>,
+): void {
   for (const key of ["event_id", "host_generation", "kind"])
-    if (typeof event[key] !== "string" || !(event[key] as string).trim() || (event[key] as string).length > 256)
+    if (
+      typeof event[key] !== "string" ||
+      !(event[key] as string).trim() ||
+      (event[key] as string).length > 256
+    )
       throw new RemoteStoreError("invalid_event");
-  for (const key of ["hub_session_id", "provider_session_id", "approval_id", "question_id"])
+  for (const key of [
+    "hub_session_id",
+    "provider_session_id",
+    "approval_id",
+    "question_id",
+  ])
     if (
       event[key] !== null &&
       event[key] !== undefined &&
@@ -434,9 +429,15 @@ export function validateRemoteEventRaw(
       if (
         Object.keys(entry).some(
           (k) =>
-            !["role", "kind", "label", "status", "text", "background", "images"].includes(
-              k,
-            ),
+            ![
+              "role",
+              "kind",
+              "label",
+              "status",
+              "text",
+              "background",
+              "images",
+            ].includes(k),
         ) ||
         (entry.role !== undefined &&
           (typeof entry.role !== "string" || entry.role.length > 64)) ||
@@ -629,9 +630,13 @@ export function validateRemoteEventRaw(
           !optShort(typed.input, 65536) ||
           !optText(typed.output, MAX_REMOTE_EVENT_TEXT_BYTES))) ||
       (typed.type === "userMessage" &&
-        (itemKeys.some((k) => !["id", "type", "text", "content", "images"].includes(k)) ||
+        (itemKeys.some(
+          (k) => !["id", "type", "text", "content", "images"].includes(k),
+        ) ||
           !optText(typed.text, MAX_REMOTE_EVENT_TEXT_BYTES) ||
-          (typed.content !== undefined && typed.content !== null && JSON.stringify(typed.content).length > 65536) ||
+          (typed.content !== undefined &&
+            typed.content !== null &&
+            JSON.stringify(typed.content).length > 65536) ||
           !isValidMessageImages(typed.images))) ||
       ![
         "agentMessage",

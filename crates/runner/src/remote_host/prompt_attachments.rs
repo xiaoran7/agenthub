@@ -175,7 +175,9 @@ pub(super) fn prepare_prompt_input(
                 let saved_ok = decoded_bytes
                     .is_some_and(|bytes| write_private_attachment(&file_path, bytes).is_ok());
                 let verified_mime = decoded_bytes
-                    .filter(|_| crate::conversation::images::is_supported_image_mime(&att.media_type))
+                    .filter(|_| {
+                        crate::conversation::images::is_supported_image_mime(&att.media_type)
+                    })
                     .and_then(crate::conversation::images::sniff_image_magic_mime);
                 if let Some(clean_mime) = verified_mime {
                     image_blocks.push(json!({

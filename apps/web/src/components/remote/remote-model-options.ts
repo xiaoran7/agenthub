@@ -49,7 +49,10 @@ async function compressOversizedImageIfNeeded(
       [1080, 0.7],
       [800, 0.62],
     ] as const) {
-      const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height, 1));
+      const scale = Math.min(
+        1,
+        maxEdge / Math.max(bitmap.width, bitmap.height, 1),
+      );
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -60,7 +63,10 @@ async function compressOversizedImageIfNeeded(
       const comma = dataUrl.indexOf(",");
       const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : "";
       const estBytes = Math.floor((b64.length * 3) / 4);
-      if (b64.length > 0 && (estBytes <= IMAGE_PREVIEW_SOFT_MAX_BYTES || maxEdge === 800)) {
+      if (
+        b64.length > 0 &&
+        (estBytes <= IMAGE_PREVIEW_SOFT_MAX_BYTES || maxEdge === 800)
+      ) {
         return { mediaType: "image/jpeg", base64: b64 };
       }
     }

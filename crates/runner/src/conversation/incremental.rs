@@ -341,7 +341,9 @@ pub(crate) fn json_serialized_len_without_images(item: &Value) -> usize {
     let Some(images) = item.get("images") else {
         return total;
     };
-    total.saturating_sub(json_serialized_len(images) + 10).max(32)
+    total
+        .saturating_sub(json_serialized_len(images) + 10)
+        .max(32)
 }
 
 pub(crate) fn trim_conversation_images_to_budget(output: &mut [Value], mut max_image_bytes: usize) {

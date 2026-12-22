@@ -392,25 +392,57 @@ test("superseded large history/snapshot rows collapse in ring + sqlite and compa
     const bigB = "B".repeat(40 * 1024);
     const bigC = "C".repeat(40 * 1024);
 
-    store.receive("owner-a", "runner-1", 1, snapshotEvent("hub-big", "e1", bigA));
-    store.receive("owner-a", "runner-1", 2, snapshotEvent("hub-big", "e2", bigB));
-    store.receive("owner-a", "runner-1", 3, snapshotEvent("hub-big", "e3", bigC));
+    store.receive(
+      "owner-a",
+      "runner-1",
+      1,
+      snapshotEvent("hub-big", "e1", bigA),
+    );
+    store.receive(
+      "owner-a",
+      "runner-1",
+      2,
+      snapshotEvent("hub-big", "e2", bigB),
+    );
+    store.receive(
+      "owner-a",
+      "runner-1",
+      3,
+      snapshotEvent("hub-big", "e3", bigC),
+    );
 
     // Hot ring page returns only the newest large snapshot.
-    const ringPage = store.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-big", 100);
+    const ringPage = store.eventsRawJsonPage(
+      "owner-a",
+      0,
+      "runner-1",
+      "hub-big",
+      100,
+    );
     const ringParsed = JSON.parse(`[${ringPage.rawJson}]`) as Array<{
       cursor: number;
-      payload: { event?: { event_id?: string; raw?: { params?: { items?: Array<{ text: string }> } } } };
+      payload: {
+        event?: {
+          event_id?: string;
+          raw?: { params?: { items?: Array<{ text: string }> } };
+        };
+      };
     }>;
     assert.equal(ringParsed.length, 1);
     assert.equal(ringParsed[0]?.payload.event?.event_id, "e3");
-    assert.equal(ringParsed[0]?.payload.event?.raw?.params?.items?.[0]?.text, bigC);
+    assert.equal(
+      ringParsed[0]?.payload.event?.raw?.params?.items?.[0]?.text,
+      bigC,
+    );
 
     // Oversized snapshots on /v3/remote/stream SSE are compacted into lightweight notices.
     const sseFrames = store.streamFrames("owner-a", 0, 10);
     assert.equal(sseFrames.length, 3);
     for (const frame of sseFrames) {
-      assert.ok(frame.sseFrame.length < 1024, `expected compact SSE frame, got ${frame.sseFrame.length}`);
+      assert.ok(
+        frame.sseFrame.length < 1024,
+        `expected compact SSE frame, got ${frame.sseFrame.length}`,
+      );
       assert.ok(frame.sseFrame.includes('"history/snapshot_updated"'));
       assert.ok(frame.sseFrame.includes('"hub-big"'));
     }
@@ -419,7 +451,13 @@ test("superseded large history/snapshot rows collapse in ring + sqlite and compa
 
     // Cold reopen (SQLite query path) also collapses superseded large snapshots.
     const reopened = new RemoteContentStore(dbPath);
-    const sqlPage = reopened.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-big", 100);
+    const sqlPage = reopened.eventsRawJsonPage(
+      "owner-a",
+      0,
+      "runner-1",
+      "hub-big",
+      100,
+    );
     const sqlParsed = JSON.parse(`[${sqlPage.rawJson}]`) as Array<{
       payload: { event?: { event_id?: string } };
     }>;

@@ -226,7 +226,10 @@ impl LiveTranscriptMirror {
             // After emitting a full `history/snapshot`, enforce a cooldown before
             // re-parsing disk and emitting another full snapshot so active bursts
             // (especially Antigravity full-file transcripts) do not flood remote.db/SSE.
-            if entry.snapshot_cooldown_until.is_some_and(|until| now < until) {
+            if entry
+                .snapshot_cooldown_until
+                .is_some_and(|until| now < until)
+            {
                 continue;
             }
             if entry.snapshot_cooldown_until.is_some() {

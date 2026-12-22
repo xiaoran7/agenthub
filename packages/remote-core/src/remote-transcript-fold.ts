@@ -633,7 +633,9 @@ function appendUnansweredPrompts(
         fold.activeTurnId,
         fold.seenTurnIds,
       ) &&
-      !(acceptedTurnId !== undefined && fold.byId.has(`user:${acceptedTurnId}`)) &&
+      !(
+        acceptedTurnId !== undefined && fold.byId.has(`user:${acceptedTurnId}`)
+      ) &&
       !fold.renderedPromptCmdIds.has(command.command.client_cmd_id)
     ) {
       const { images, nonImageLabels } = extractCommandAttachmentImages(

@@ -91,8 +91,12 @@ export function RemoteMessageImages({
                 if (!failed) setActiveIndex(idx);
               }}
               disabled={failed}
-              title={failed ? `图片加载失败：${label}` : `点击查看大图：${label}`}
-              aria-label={failed ? `图片加载失败：${label}` : `查看大图：${label}`}
+              title={
+                failed ? `图片加载失败：${label}` : `点击查看大图：${label}`
+              }
+              aria-label={
+                failed ? `图片加载失败：${label}` : `查看大图：${label}`
+              }
             >
               {failed ? (
                 <span className="remote-msg-image-fallback">{label}</span>

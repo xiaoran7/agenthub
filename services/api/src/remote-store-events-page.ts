@@ -115,8 +115,7 @@ export function isNonEmptyHistorySnapshotPayloadJson(
   }
   if (parsed.type !== "event") return false;
   const event = parsed.event as
-    | { kind?: unknown; raw?: { params?: { items?: unknown } } }
-    | undefined;
+    { kind?: unknown; raw?: { params?: { items?: unknown } } } | undefined;
   const items = event?.raw?.params?.items;
   return (
     event?.kind === "history/snapshot" &&

@@ -600,5 +600,8 @@ fn snapshot_cooldown_throttles_rapid_fs_bursts_and_flushes_after_cooldown() {
     assert_eq!(ev3.len(), 1);
     assert_eq!(ev3[0].kind, "history/snapshot");
     let items = ev3[0].raw["params"]["items"].as_array().unwrap();
-    assert_eq!(items.last().unwrap()["text"], json!("second chunk during cooldown"));
+    assert_eq!(
+        items.last().unwrap()["text"],
+        json!("second chunk during cooldown")
+    );
 }

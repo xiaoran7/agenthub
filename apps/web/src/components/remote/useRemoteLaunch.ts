@@ -478,9 +478,7 @@ export function useRemoteLaunch({
       ) {
         const { images: optimisticImages, nonImageLabels } =
           extractCommandAttachmentImages(currentAttachments);
-        const optimisticText =
-          trimmedPrompt ||
-          nonImageLabels.join(" ");
+        const optimisticText = trimmedPrompt || nonImageLabels.join(" ");
         onSeedOptimisticPrompt(
           launchedKey,
           command.client_cmd_id,

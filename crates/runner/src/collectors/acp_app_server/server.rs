@@ -429,7 +429,11 @@ impl AcpAppServer {
         }))
     }
 
-    pub fn respond_by_key(&mut self, lookup_key: &str, result: Value) -> Result<(), CollectorError> {
+    pub fn respond_by_key(
+        &mut self,
+        lookup_key: &str,
+        result: Value,
+    ) -> Result<(), CollectorError> {
         let target_id = self
             .pending_permissions
             .remove(lookup_key)

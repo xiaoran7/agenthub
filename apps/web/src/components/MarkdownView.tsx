@@ -285,7 +285,11 @@ export function stripStandaloneHtmlComments(raw: string): string {
           out.push(line);
           continue;
         }
-        if (ch === fenceChar && marker.length >= fenceLen && rest.trim() === "") {
+        if (
+          ch === fenceChar &&
+          marker.length >= fenceLen &&
+          rest.trim() === ""
+        ) {
           fenceChar = null;
           fenceLen = 0;
           out.push(line);

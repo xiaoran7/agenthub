@@ -10,9 +10,7 @@ const MAX_PROJECTED_USER_CONTENT_BYTES: usize = 65_536;
 pub(crate) const MAX_PROJECTED_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 fn bound_utf8_string(mut text: String, max_bytes: usize) -> String {
-    if text.len() > max_bytes {
-        crate::collectors::truncate_utf8_bytes(&mut text, max_bytes);
-    }
+    crate::collectors::truncate_utf8_bytes(&mut text, max_bytes);
     text
 }
 
@@ -79,7 +77,10 @@ fn bound_json_strings(value: &mut Value, max_per_string: usize, remaining_bytes:
             // `media_type`/`data` and trigger Gateway `unsafe_provider_event`); drop `images` instead.
             map.remove("images");
             for (key, val) in map.iter_mut() {
-                if matches!(key.as_str(), "type" | "kind" | "role" | "status" | "media_type") {
+                if matches!(
+                    key.as_str(),
+                    "type" | "kind" | "role" | "status" | "media_type"
+                ) {
                     continue;
                 }
                 bound_json_strings(val, max_per_string, remaining_bytes);
@@ -184,7 +185,16 @@ pub(crate) fn projected_remote_receipt(receipt: &CommandReceipt) -> Value {
         if let Some(turn_id) = result.pointer("/turn/id").and_then(Value::as_str) {
             projected.insert("turn".into(), json!({"id":turn_id}));
         }
-        for key in ["approval_id", "question_id", "response_sent", "detached", "ok", "interrupted", "already_completed", "stale_turn"] {
+        for key in [
+            "approval_id",
+            "question_id",
+            "response_sent",
+            "detached",
+            "ok",
+            "interrupted",
+            "already_completed",
+            "stale_turn",
+        ] {
             if let Some(value) = result.get(key) {
                 projected.insert(key.into(), value.clone());
             }
@@ -234,11 +244,7 @@ pub(crate) fn codex_error_summary(detail: &Value) -> Value {
         {
             let bounded = value
                 .as_str()
-                .map(|text| {
-                    text.chars()
-                        .take(MAX_ERROR_MESSAGE_CHARS)
-                        .collect::<String>()
-                })
+                .map(|text| bound_chars(text, MAX_ERROR_MESSAGE_CHARS))
                 .map(Value::String)
                 .unwrap_or_else(|| value.clone());
             summary.insert(key.into(), bounded);
@@ -281,8 +287,8 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
             // key the live item events use). Project one canonical shape so
             // a resumed session shows its history instead of an empty
             // transcript, and drop fields no client understands.
-            let mut text_budget = MAX_PROJECTED_HISTORY_TOTAL_BYTES
-                .saturating_sub(MAX_PROJECTED_HISTORY_IMAGE_BYTES);
+            let mut text_budget =
+                MAX_PROJECTED_HISTORY_TOTAL_BYTES.saturating_sub(MAX_PROJECTED_HISTORY_IMAGE_BYTES);
             let mut truncated = items.len() > MAX_PROJECTED_HISTORY_ITEMS;
             let start_idx = items.len().saturating_sub(MAX_PROJECTED_HISTORY_ITEMS);
             let window = &items[start_idx..];
@@ -737,7 +743,12 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                 }
                 "fileChange" => {
                     let mut file_item = json!({"id": id, "type": "fileChange"});
-                    for (key, max_chars) in [("path", 1024usize), ("name", 256), ("description", 512), ("status", 256)] {
+                    for (key, max_chars) in [
+                        ("path", 1024usize),
+                        ("name", 256),
+                        ("description", 512),
+                        ("status", 256),
+                    ] {
                         if let Some(value) = item.get(key).and_then(Value::as_str) {
                             file_item[key] = json!(bound_chars(value, max_chars));
                         }
@@ -755,7 +766,14 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                 }
                 item_type @ ("toolCall" | "mcpToolCall") => {
                     let mut tool_item = json!({"id": id, "type": item_type});
-                    for (key, max_chars) in [("name", 256usize), ("tool", 256), ("server", 256), ("description", 512), ("status", 256), ("input", 65_536)] {
+                    for (key, max_chars) in [
+                        ("name", 256usize),
+                        ("tool", 256),
+                        ("server", 256),
+                        ("description", 512),
+                        ("status", 256),
+                        ("input", 65_536),
+                    ] {
                         if let Some(value) = item.get(key).and_then(Value::as_str) {
                             tool_item[key] = json!(bound_chars(value, max_chars));
                         }

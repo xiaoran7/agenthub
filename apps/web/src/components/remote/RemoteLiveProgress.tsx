@@ -139,7 +139,10 @@ export function RemoteLiveProgress({
     (t) =>
       t.status === "running" &&
       t.background !== true &&
-      !(t.background !== false && looksLikeBackgroundTaskOutput(t.output ?? t.text)),
+      !(
+        t.background !== false &&
+        looksLikeBackgroundTaskOutput(t.output ?? t.text)
+      ),
   );
   const statusLabel = resolveWebLiveActivityLabel(
     turnScopeGroups,

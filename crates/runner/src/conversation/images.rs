@@ -163,18 +163,19 @@ pub(crate) fn is_supported_image_mime(mime: &str) -> bool {
     let lower = mime.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif" | "image/bmp" | "image/avif"
+        "image/jpeg"
+            | "image/jpg"
+            | "image/png"
+            | "image/webp"
+            | "image/gif"
+            | "image/bmp"
+            | "image/avif"
     )
 }
 
 /// Bounds image display names to `<= 128` UTF-16 code units (matching Gateway JS `.length`).
 pub(crate) fn safe_image_name(raw: &str) -> Option<String> {
-    let base = raw
-        .trim()
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let base = raw.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
     if base.is_empty() {
         return None;
     }
@@ -236,7 +237,10 @@ pub(crate) fn build_image_entry(media_type: &str, data: &str, name: Option<&str>
         return None;
     }
     let clean_b64 = if trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
-        let filtered: String = trimmed.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        let filtered: String = trimmed
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
         if filtered.is_empty() || filtered.len() > MAX_IMAGE_B64_CHARS {
             return None;
         }
@@ -497,10 +501,7 @@ pub(crate) fn extract_antigravity_user_images(raw_text: &str, record: &Value) ->
                 .or_else(|| entry.get("data"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let thumb = entry
-                .get("thumbnail")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let thumb = entry.get("thumbnail").and_then(Value::as_str).unwrap_or("");
             let preview = (!uri.trim().is_empty())
                 .then(|| read_local_image_preview(uri, name))
                 .flatten()
@@ -573,10 +574,7 @@ pub(crate) fn extract_single_content_block_image(block: &Value) -> Option<Value>
                 .or_else(|| source.get("mime_type"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let data = source
-                .get("data")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let data = source.get("data").and_then(Value::as_str).unwrap_or("");
             let name = block.get("name").and_then(Value::as_str);
             build_image_entry(mime, data, name)
         }

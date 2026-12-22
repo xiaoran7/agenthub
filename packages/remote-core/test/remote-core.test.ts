@@ -662,7 +662,10 @@ test("parseDirectSseBatch reconciles history/snapshot_updated without advancing 
             {
               cursor: 10,
               runner_id: "r1",
-              payload: { type: "event", event: { hub_session_id: "hub-1", kind: "history/snapshot" } } as RemoteEvent["payload"],
+              payload: {
+                type: "event",
+                event: { hub_session_id: "hub-1", kind: "history/snapshot" },
+              } as RemoteEvent["payload"],
             },
           ],
           has_more: true,
@@ -673,7 +676,10 @@ test("parseDirectSseBatch reconciles history/snapshot_updated without advancing 
           {
             cursor: 11,
             runner_id: "r1",
-            payload: { type: "event", event: { hub_session_id: "hub-1", kind: "item/completed" } } as RemoteEvent["payload"],
+            payload: {
+              type: "event",
+              event: { hub_session_id: "hub-1", kind: "item/completed" },
+            } as RemoteEvent["payload"],
           },
         ],
         has_more: false,
