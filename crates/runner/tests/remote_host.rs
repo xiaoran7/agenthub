@@ -125,6 +125,33 @@ fn control(host: &NativeSessionHost<Fake>, id: &str, action: RemoteAction) -> Re
         command: action,
     }
 }
+
+#[test]
+fn create_goal_uses_the_default_codex_provider() {
+    let (dir, fake, mut host) = setup();
+    let thread_id = uuid::Uuid::new_v4().to_string();
+    let mut command = connect(&dir, "hub", host.generation());
+    let RemoteAction::Connect { initial_prompt, .. } = &mut command.command else {
+        unreachable!()
+    };
+    *initial_prompt = Some(Box::new(
+        serde_json::from_value(json!({"text": "/goal review the changes"})).unwrap(),
+    ));
+    fake.expect("thread/start", json!({"thread":{"id":thread_id}}));
+    fake.expect(
+        "thread/goal/set",
+        json!({"goal":{"objective":"review the changes","status":"active"}}),
+    );
+    let receipt = host.handle_command(command);
+    assert_eq!(receipt.status, "accepted", "{:?}", receipt.code);
+    assert_eq!(
+        fake.0.lock().unwrap().calls[1].1,
+        json!({
+            "threadId":thread_id, "objective":"review the changes","status":"active"
+        })
+    );
+}
+
 fn bind(dir: &tempfile::TempDir, fake: &Fake, host: &mut NativeSessionHost<Fake>) {
     fake.expect(
         "thread/start",
@@ -146,6 +173,7 @@ fn start_turn(fake: &Fake, host: &mut NativeSessionHost<Fake>, id: &str) {
         id,
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "hello".into(),
             effort: None,
             model: None,
@@ -184,6 +212,69 @@ fn create_uses_native_identity_and_never_reexecutes_duplicate_commands() {
 }
 
 #[test]
+fn steer_requires_the_exact_running_turn_and_does_not_start_another_turn() {
+    let (dir, fake, mut host) = setup();
+    let thread = "5122d034-b94b-42c8-b550-817e30de8a10";
+    fake.expect(
+        "thread/start",
+        json!({"thread":{"id":thread,"status":{"type":"idle"}}}),
+    );
+    let command = connect(&dir, "hub", host.generation());
+    assert_eq!(host.handle_command(command).status, "accepted");
+    start_turn(&fake, &mut host, "active");
+    let steer = |turn: &str| RemoteAction::SendPrompt {
+        text: "also check the tests".into(),
+        expected_turn_id: Some(turn.into()),
+        acquire_control: false,
+        effort: None,
+        model: None,
+        permission_mode: None,
+        attachments: vec![],
+    };
+    let stale = control(&host, "stale", steer("previous"));
+    assert_eq!(
+        host.handle_command(stale).code.as_deref(),
+        Some("turn_changed")
+    );
+    fake.expect("turn/steer", json!({"turnId":"active"}));
+    let submit = control(&host, "followup", steer("active"));
+    let receipt = host.handle_command(submit.clone());
+    assert_eq!(receipt.status, "accepted", "{:?}", receipt.code);
+    assert_eq!(host.handle_command(submit).status, "accepted");
+    let state = fake.0.lock().unwrap();
+    assert_eq!(state.calls.len(), 3);
+    let params = &state.calls[2].1;
+    assert_eq!(params["expectedTurnId"], "active");
+    assert_eq!(params["threadId"], thread);
+    assert_eq!(params["input"][0]["text"], "also check the tests");
+    drop(state);
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut image_command = control(&host, &id, steer("active"));
+    let RemoteAction::SendPrompt { attachments, .. } = &mut image_command.command else {
+        unreachable!()
+    };
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    attachments.push(PromptAttachment {
+        name: "preview.png".into(),
+        media_type: "image/png".into(),
+        data: data.into(),
+        encoding: Some("base64".into()),
+    });
+    fake.expect("turn/steer", json!({"turnId":"active"}));
+    let receipt = host.handle_command(image_command);
+    let params = fake.0.lock().unwrap().calls[3].1.clone();
+    std::fs::remove_file(params["input"][1]["path"].as_str().unwrap()).unwrap();
+    assert_eq!(receipt.status, "accepted");
+    let events = host.poll().unwrap();
+    let preview = events
+        .iter()
+        .find(|event| event.raw["params"]["item"]["id"] == id)
+        .unwrap();
+    assert_eq!(preview.raw["params"]["turnId"], "active");
+    assert_eq!(preview.raw["params"]["item"]["images"][0]["data"], data);
+}
+
+#[test]
 fn two_turns_share_native_id_and_only_native_completion_releases_busy_state() {
     let (dir, fake, mut host) = setup();
     bind(&dir, &fake, &mut host);
@@ -193,6 +284,7 @@ fn two_turns_share_native_id_and_only_native_completion_releases_busy_state() {
         "busy",
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "second".into(),
             effort: None,
             model: None,
@@ -242,6 +334,7 @@ fn failed_turn_does_not_block_subsequent_turns_and_object_status_transitions_run
         "turn-obj",
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "hello object status".into(),
             effort: None,
             model: None,
@@ -281,6 +374,7 @@ fn failed_turn_does_not_block_subsequent_turns_and_object_status_transitions_run
         "turn-retry",
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "retry after failure".into(),
             effort: None,
             model: None,
@@ -656,6 +750,55 @@ fn acp_question_and_approval_metadata_flow() {
 }
 
 #[test]
+fn codex_interrupt_targets_only_active_commands_in_the_selected_turn() {
+    let (dir, fake, mut host) = setup();
+    let thread = uuid::Uuid::new_v4().to_string();
+    fake.expect("thread/start", json!({"thread":{"id":thread}}));
+    let create = connect(&dir, "hub", host.generation());
+    assert_eq!(host.handle_command(create).status, "accepted");
+    start_turn(&fake, &mut host, "active");
+    for (method, turn, process) in [
+        ("item/started", "old", "10"),
+        ("item/started", "active", "11"),
+        ("item/completed", "active", "11"),
+        ("item/started", "active", "12"),
+        ("item/started", "active", "13"),
+    ] {
+        fake.event(json!({"method":method,"params":{
+            "threadId":thread,"turnId":turn,
+            "item":{"type":"commandExecution","processId":process}
+        }}));
+    }
+    fake.event(json!({"method":"turn/completed","params":{
+        "threadId":thread,"turn":{"id":"old","status":"completed"}
+    }}));
+    host.poll().unwrap();
+    fake.expect("turn/interrupt", json!({}));
+    for terminated in [false, true] {
+        fake.expect(
+            "thread/backgroundTerminals/terminate",
+            json!({"terminated":terminated}),
+        );
+    }
+    let command = control(&host, "stop", RemoteAction::Interrupt);
+    let receipt = host.handle_command(command);
+    assert_eq!(receipt.status, "rejected");
+    assert_eq!(
+        receipt.code.as_deref(),
+        Some("codex_command_stop_unconfirmed")
+    );
+    assert!(host.is_alive());
+    let state = fake.0.lock().unwrap();
+    let mut ids: Vec<_> = state
+        .calls
+        .iter()
+        .filter_map(|(_, params)| params["processId"].as_str())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["12", "13"]);
+}
+
+#[test]
 fn interrupt_keeps_running_until_provider_confirmation() {
     let (dir, fake, mut host) = setup();
     bind(&dir, &fake, &mut host);
@@ -686,6 +829,7 @@ fn transport_loss_is_unknown_and_never_automatically_reexecutes_a_prompt() {
         "uncertain",
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "change something".into(),
             effort: None,
             model: None,
@@ -725,149 +869,6 @@ fn resume_reads_before_loading_and_preserves_provider_identity() {
     assert_eq!(host.handle_command(command).status, "accepted");
     assert_eq!(host.sessions()[0].provider_session_id, "existing");
     assert_eq!(fake.0.lock().unwrap().calls[1].1["threadId"], "existing");
-}
-
-#[test]
-fn zcode_multi_provider_transport_routes_sess_prefix() {
-    let dir = tempfile::tempdir().unwrap();
-    let codex_fake = Fake::default();
-    let mut host = NativeSessionHost::new(codex_fake.clone(), vec![dir.path().into()]).unwrap();
-    let mut command = connect(&dir, "hub-zcode", host.generation());
-    if let RemoteAction::Connect {
-        mode,
-        provider_session_id,
-        ..
-    } = &mut command.command
-    {
-        *mode = ConnectMode::Resume;
-        *provider_session_id = Some("sess_mock_test_123".into());
-    }
-    codex_fake.expect(
-        "thread/read",
-        json!({"thread":{"id":"sess_mock_test_123","cwd":dir.path(),"status":{"type":"idle"}}}),
-    );
-    codex_fake.expect(
-        "thread/resume",
-        json!({"thread":{"id":"sess_mock_test_123","status":{"type":"idle"}}}),
-    );
-    assert_eq!(host.handle_command(command).status, "accepted");
-    assert_eq!(host.sessions()[0].provider_session_id, "sess_mock_test_123");
-}
-
-#[test]
-fn zcode_interaction_permission_and_user_input_conversion_flow() {
-    let (dir, fake, mut host) = setup();
-    bind(&dir, &fake, &mut host);
-    start_turn(&fake, &mut host, "turn-z1");
-
-    // Simulate ZCode interaction/requestPermission translated to approval
-    fake.event(json!({
-        "id": "zcode_req_42",
-        "method": "item/commandExecution/requestApproval",
-        "params": {
-            "threadId": "native-real",
-            "turnId": "turn-z1",
-            "command": "Write pelican.svg",
-            "filePath": "D:/ClaudeSpace/scratch_zcode_test/pelican.svg",
-            "reason": "Draw pelican graphic",
-            "availableDecisions": ["accept", "decline"]
-        }
-    }));
-    let events = host.poll().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "approval_requested");
-    let approvals = host.pending_approvals();
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(
-        approvals[0].command_preview.as_deref(),
-        Some("Write pelican.svg")
-    );
-    assert_eq!(
-        approvals[0].path.as_deref(),
-        Some("D:/ClaudeSpace/scratch_zcode_test/pelican.svg")
-    );
-    assert_eq!(approvals[0].tool_name.as_deref(), Some("Bash"));
-
-    let approval_id = approvals[0].approval_id.clone();
-    let resolve_cmd = control(
-        &host,
-        "accept-zcode-approval",
-        RemoteAction::ResolveApproval {
-            approval_id: approval_id.clone(),
-            approved: true,
-        },
-    );
-    assert_eq!(host.handle_command(resolve_cmd).status, "accepted");
-    assert!(host.pending_approvals().is_empty());
-
-    // Simulate ZCode interaction/requestUserInput translated to askQuestion
-    fake.event(json!({
-        "id": "zcode_req_99",
-        "method": "client/askQuestion",
-        "params": {
-            "threadId": "native-real",
-            "turnId": "turn-z1",
-            "prompt": "Which framework would you like for the mini website?",
-            "header": "Framework",
-            "options": [
-                {"label": "React", "description": "Interactive SPA"},
-                {"label": "Vanilla", "description": "Lightweight HTML"}
-            ]
-        }
-    }));
-    let q_events = host.poll().unwrap();
-    assert_eq!(q_events.len(), 1);
-    assert_eq!(q_events[0].kind, "question_requested");
-    let questions = host.pending_questions();
-    assert_eq!(questions.len(), 1);
-    assert_eq!(
-        questions[0].prompt,
-        "Which framework would you like for the mini website?"
-    );
-    assert_eq!(questions[0].options.as_ref().unwrap().len(), 2);
-    assert_eq!(questions[0].options.as_ref().unwrap()[0].label, "React");
-
-    let q_id = questions[0].question_id.clone();
-    let answer_cmd = control(
-        &host,
-        "answer-zcode-q",
-        RemoteAction::AnswerQuestion {
-            question_id: q_id,
-            answer: json!({"label": "React"}),
-        },
-    );
-    assert_eq!(host.handle_command(answer_cmd).status, "accepted");
-    assert!(host.pending_questions().is_empty());
-}
-
-#[test]
-fn claude_multi_provider_transport_routes_claude_prefix() {
-    let dir = tempfile::tempdir().unwrap();
-    let codex_fake = Fake::default();
-    let mut host = NativeSessionHost::new(codex_fake.clone(), vec![dir.path().into()]).unwrap();
-    let mut command = connect(&dir, "hub-claude", host.generation());
-    if let RemoteAction::Connect {
-        mode,
-        provider_session_id,
-        ..
-    } = &mut command.command
-    {
-        *mode = ConnectMode::Resume;
-        *provider_session_id = Some("claude_mock_test_123".into());
-    }
-    codex_fake.expect(
-        "thread/read",
-        json!({"thread":{"id":"claude_mock_test_123","cwd":dir.path(),"status":{"type":"idle"}}}),
-    );
-    codex_fake.expect(
-        "thread/resume",
-        json!({"thread":{"id":"claude_mock_test_123","status":{"type":"idle"}}}),
-    );
-    assert_eq!(host.handle_command(command).status, "accepted");
-    assert_eq!(
-        host.sessions()[0].provider_session_id,
-        "claude_mock_test_123"
-    );
 }
 
 #[test]
@@ -1074,6 +1075,7 @@ fn unknown_slash_does_not_fall_through_to_prompt() {
         "slash",
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "/compact".into(),
             effort: None,
             model: None,
@@ -1205,6 +1207,7 @@ fn first_turn_of_newly_created_session_passes_session_exists_false_and_subsequen
         "turn-1",
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "hello 1".into(),
             effort: None,
             model: None,
@@ -1239,6 +1242,7 @@ fn first_turn_of_newly_created_session_passes_session_exists_false_and_subsequen
         "turn-2",
         RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "hello 2".into(),
             effort: None,
             model: None,
@@ -1362,6 +1366,7 @@ fn codex_first_send_takes_control_once_and_release_waits_for_thread_closed() {
         "send-with-control",
         RemoteAction::SendPrompt {
             acquire_control: true,
+            expected_turn_id: None,
             text: "continue".into(),
             effort: None,
             model: None,

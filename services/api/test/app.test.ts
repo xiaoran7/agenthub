@@ -167,15 +167,31 @@ test("registration, signed ingestion, replay, and read queries form a loop", asy
 
   const sessions = await app.inject({
     method: "GET",
-    url: "/v1/sessions?activity_status=WAITING_PERMISSION&presence=LIVE",
+    url: `/v1/sessions?activity_status=WAITING_PERMISSION&presence=LIVE&device_id=${fixture.device_id}`,
     headers: { "x-user-id": "user-1" },
   });
   assert.equal(sessions.statusCode, 200);
   assert.equal(sessions.json().sessions.length, 1);
-  assert.equal(
-    sessions.json().sessions[0].agent_session_id,
-    "contract-session",
-  );
+  const sampleSession = sessions.json().sessions[0] as Record<string, unknown>;
+  assert.equal(sampleSession.agent_session_id, "contract-session");
+  assert.deepEqual(Object.keys(sampleSession).sort(), [
+    "adapter_version",
+    "agent_session_id",
+    "agent_type",
+    "confidence",
+    "device_id",
+    "event_id",
+    "event_type",
+    "observed_at",
+    "payload",
+    "received_at",
+    "schema_version",
+    "sequence",
+    "source",
+  ]);
+  assert.equal("owner_id" in sampleSession, false);
+  assert.equal("public_key" in sampleSession, false);
+  assert.equal("signature" in sampleSession, false);
 
   const otherUser = await app.inject({
     method: "GET",

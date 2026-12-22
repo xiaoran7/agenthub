@@ -7,7 +7,6 @@ use std::{
 };
 
 use rusqlite::{Connection, OpenFlags};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -23,31 +22,7 @@ use super::{
     home_dir, local_prompt_title, metadata_label,
 };
 
-/// Subagent session spawned from a parent Codex multi-agent conversation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CodexSubagentEntry {
-    pub id: String,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub parent: String,
-    #[serde(default)]
-    pub depth: u32,
-    pub last_activity_at_ms: i64,
-    pub model: Option<String>,
-    #[serde(default)]
-    pub input_tokens: u64,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub cache_read_tokens: u64,
-    #[serde(default)]
-    pub cache_write_tokens: u64,
-    #[serde(default)]
-    pub total_tokens: u64,
-    pub request_count: u64,
-}
+pub use super::codex_rollout::schema::CodexSubagentEntry;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CodexEnrichmentRow {
@@ -529,6 +504,7 @@ pub(crate) fn enrich_codex_thread_items_with_index(
                 .or_default()
                 .push(CodexSubagentEntry {
                     id: sid.clone(),
+                    provider_session_id: sid.clone(),
                     kind: row
                         .subagent_kind
                         .clone()
@@ -540,6 +516,8 @@ pub(crate) fn enrich_codex_thread_items_with_index(
                         pid.clone()
                     },
                     depth: row.subagent_depth.max(1),
+                    execution_state: "idle".to_owned(),
+                    is_running: false,
                     last_activity_at_ms: row.last_activity_at_ms,
                     model: row.model.clone(),
                     input_tokens: row.input_tokens,
@@ -600,10 +578,13 @@ pub(crate) fn enrich_codex_thread_items_with_index(
                 .or_default()
                 .push(CodexSubagentEntry {
                     id: id.to_owned(),
+                    provider_session_id: id.to_owned(),
                     kind,
                     description: desc,
                     parent: String::new(),
                     depth,
+                    execution_state: "idle".to_owned(),
+                    is_running: false,
                     last_activity_at_ms: normalize_codex_timestamp_ms(raw_ts),
                     model: item.get("model").and_then(Value::as_str).map(str::to_owned),
                     input_tokens: 0,
@@ -617,7 +598,7 @@ pub(crate) fn enrich_codex_thread_items_with_index(
         }
     }
 
-    let active_sub_roots = super::codex::collect_active_subagent_roots(items, &subs_by_root);
+    let active_sub_roots = super::codex::mark_active_subagents_and_roots(items, &mut subs_by_root);
     // Remove child subagent rows from top-level items and enrich every root Codex thread
     items.retain(|item| {
         item.get("id")

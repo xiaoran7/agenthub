@@ -86,6 +86,11 @@ function sanitizeRankRows(value: unknown): RemoteUsageRankRow[] {
       tokens: asNonNegNum(obj.tokens),
       cost: asNonNegNum(obj.cost),
       errors: asNonNegNum(obj.errors),
+      decode_out: asNonNegNum(obj.decode_out),
+      decode_ms: asNonNegNum(obj.decode_ms),
+      decode_n: asNonNegNum(obj.decode_n),
+      ttft_ms: asNonNegNum(obj.ttft_ms),
+      ttft_n: asNonNegNum(obj.ttft_n),
       floor_out: asNonNegNum(obj.floor_out),
       floor_ms: asNonNegNum(obj.floor_ms),
       floor_n: asNonNegNum(obj.floor_n),
@@ -119,6 +124,11 @@ export function sanitizeRemoteUsageDigest(
       tokens: asNonNegNum(p.tokens),
       cost: asNonNegNum(p.cost),
       errors: asNonNegNum(p.errors),
+      decode_out: asNonNegNum(p.decode_out),
+      decode_ms: asNonNegNum(p.decode_ms),
+      decode_n: asNonNegNum(p.decode_n),
+      ttft_ms: asNonNegNum(p.ttft_ms),
+      ttft_n: asNonNegNum(p.ttft_n),
       floor_out: asNonNegNum(p.floor_out),
       floor_ms: asNonNegNum(p.floor_ms),
       floor_n: asNonNegNum(p.floor_n),
@@ -187,6 +197,11 @@ export function sanitizeRemoteUsageDigest(
     errors: asNonNegNum(obj.errors),
     recovered: asNonNegNum(obj.recovered),
     retried: asNonNegNum(obj.retried),
+    decode_out: asNonNegNum(obj.decode_out),
+    decode_ms: asNonNegNum(obj.decode_ms),
+    decode_n: asNonNegNum(obj.decode_n),
+    ttft_ms: asNonNegNum(obj.ttft_ms),
+    ttft_n: asNonNegNum(obj.ttft_n),
     floor_out: asNonNegNum(obj.floor_out),
     floor_ms: asNonNegNum(obj.floor_ms),
     floor_n: asNonNegNum(obj.floor_n),
@@ -392,6 +407,12 @@ function mergeRankMaps(rowsList: RemoteUsageRankRow[][]): RemoteUsageRankRow[] {
         existing.tokens += row.tokens;
         existing.cost += row.cost;
         existing.errors += row.errors;
+        existing.decode_out =
+          (existing.decode_out ?? 0) + (row.decode_out ?? 0);
+        existing.decode_ms = (existing.decode_ms ?? 0) + (row.decode_ms ?? 0);
+        existing.decode_n = (existing.decode_n ?? 0) + (row.decode_n ?? 0);
+        existing.ttft_ms = (existing.ttft_ms ?? 0) + (row.ttft_ms ?? 0);
+        existing.ttft_n = (existing.ttft_n ?? 0) + (row.ttft_n ?? 0);
         existing.floor_out += row.floor_out;
         existing.floor_ms += row.floor_ms;
         existing.floor_n += row.floor_n;
@@ -434,6 +455,11 @@ export function mergeUsageDigests(
     merged.errors += d.errors;
     merged.recovered += d.recovered;
     merged.retried += d.retried;
+    merged.decode_out = (merged.decode_out ?? 0) + (d.decode_out ?? 0);
+    merged.decode_ms = (merged.decode_ms ?? 0) + (d.decode_ms ?? 0);
+    merged.decode_n = (merged.decode_n ?? 0) + (d.decode_n ?? 0);
+    merged.ttft_ms = (merged.ttft_ms ?? 0) + (d.ttft_ms ?? 0);
+    merged.ttft_n = (merged.ttft_n ?? 0) + (d.ttft_n ?? 0);
     merged.floor_out += d.floor_out;
     merged.floor_ms += d.floor_ms;
     merged.floor_n += d.floor_n;
@@ -451,6 +477,11 @@ export function mergeUsageDigests(
         existing.tokens += pt.tokens;
         existing.cost += pt.cost;
         existing.errors += pt.errors;
+        existing.decode_out = (existing.decode_out ?? 0) + (pt.decode_out ?? 0);
+        existing.decode_ms = (existing.decode_ms ?? 0) + (pt.decode_ms ?? 0);
+        existing.decode_n = (existing.decode_n ?? 0) + (pt.decode_n ?? 0);
+        existing.ttft_ms = (existing.ttft_ms ?? 0) + (pt.ttft_ms ?? 0);
+        existing.ttft_n = (existing.ttft_n ?? 0) + (pt.ttft_n ?? 0);
         existing.floor_out += pt.floor_out;
         existing.floor_ms += pt.floor_ms;
         existing.floor_n += pt.floor_n;

@@ -14,7 +14,7 @@ import { createGatewayApp } from "../src/app.js";
 import { BearerTokenAuthenticator } from "../src/auth.js";
 import { RemoteAuthCache } from "../src/remote-auth-cache.js";
 import { SingleFlightCoalescer } from "../src/remote-insights-cache.js";
-import { RemoteContentStore } from "../src/remote-store.js";
+import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
 import {
   InMemoryGatewayStore,
   type DeviceView,
@@ -656,6 +656,146 @@ test("PATCH /v1/team/members/:userId immediately invalidates cached RemoteAuthCa
   } finally {
     await app.close();
     remoteContent.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SingleFlightCoalescer survives partial caller abort and only cancels upstream when all waiters abort", async () => {
+  const coalescer = new SingleFlightCoalescer<string>();
+  let upstreamAborted = false;
+  let resolveWork!: (val: string) => void;
+
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+
+  const p1 = coalescer.run(
+    "k1",
+    (sharedSignal) =>
+      new Promise<string>((resolve) => {
+        sharedSignal.addEventListener("abort", () => {
+          upstreamAborted = true;
+        });
+        resolveWork = resolve;
+      }),
+    c1.signal,
+  );
+  const p2 = coalescer.run(
+    "k1",
+    () => {
+      assert.fail("should coalesce into existing flight");
+    },
+    c2.signal,
+  );
+
+  c1.abort();
+  await assert.rejects(
+    p1,
+    (err: unknown) =>
+      err instanceof RemoteStoreError && err.code === "client_disconnected",
+  );
+  assert.equal(upstreamAborted, false);
+
+  resolveWork("ok-shared");
+  assert.equal(await p2, "ok-shared");
+
+  let secondUpstreamAborted = false;
+  const c3 = new AbortController();
+  const p3 = coalescer.run(
+    "k2",
+    (sharedSignal) =>
+      new Promise<string>(() => {
+        sharedSignal.addEventListener("abort", () => {
+          secondUpstreamAborted = true;
+        });
+      }),
+    c3.signal,
+  );
+  c3.abort();
+  await assert.rejects(p3);
+  assert.equal(secondUpstreamAborted, true);
+});
+
+test("RemoteContentStore dehydrates commandHistory cache on receipt, purges insightsCache on owner change, and evicts BoundedHelloCache by bytes", () => {
+  const { dir, dbPath } = makeTempDb("agenthub-cache-evict-");
+  try {
+    const store = new RemoteContentStore(dbPath, { maxHelloCacheBytes: 2_048 });
+    store.register("owner-a", "runner-1");
+
+    const cmdWithAttachment: RemoteCommand = {
+      client_cmd_id: "cmd-att-1",
+      hub_session_id: "hub-1",
+      host_generation: "gen-1",
+      command: {
+        action: "send_prompt",
+        text: "Check image",
+        attachments: [
+          {
+            name: "shot.png",
+            media_type: "image/png",
+            data: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=",
+          },
+        ],
+      },
+    };
+    store.submit("owner-a", "runner-1", cmdWithAttachment);
+    assert.equal(
+      store.commandHistory("owner-a", "runner-1", "hub-1").length,
+      1,
+    );
+
+    store.receive("owner-a", "runner-1", 1, {
+      type: "receipt",
+      receipt: {
+        client_cmd_id: "cmd-att-1",
+        hub_session_id: "hub-1",
+        status: "accepted",
+        code: null,
+        result: { turn: { id: "t-1" } },
+      },
+    });
+    const cachedAction = store.commandHistory("owner-a", "runner-1", "hub-1")[0]
+      ?.command.command;
+    assert.equal(cachedAction?.action, "send_prompt");
+    if (cachedAction?.action === "send_prompt") {
+      assert.equal(cachedAction.attachments?.[0]?.data, "");
+    }
+
+    const insights = store.insightsCache();
+    insights.save(
+      "owner-a",
+      "runner-1",
+      "usage",
+      "7d",
+      { period: "7d", calls: 3, tokens: 100, cost: 0.5 },
+      "2026-12-08T00:00:00.000Z",
+    );
+    assert.ok(insights.get("owner-a", "runner-1", "usage", "7d"));
+
+    store.register("owner-b", "runner-1");
+    assert.equal(insights.get("owner-a", "runner-1", "usage", "7d"), undefined);
+    assert.equal(
+      store.insightsCache().get("owner-a", "runner-1", "usage", "7d"),
+      undefined,
+    );
+
+    for (let i = 0; i < 6; i += 1) {
+      const r = `dev_cache_${i}`;
+      store.receive("owner-b", r, 1, {
+        type: "ready",
+        host_generation: "gen-cache",
+        device_name: `host-${i}`,
+        workspaces: [`ws-pad${i}-` + "0".repeat(16)],
+        workspace_labels: {
+          [`ws-pad${i}-` + "0".repeat(16)]: "L".repeat(150),
+        },
+        sessions: [],
+      });
+    }
+    assert.ok(store.helloCacheStats().bytes <= 2_048);
+    assert.ok(store.helloCacheStats().entries < 6);
+
+    store.close();
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

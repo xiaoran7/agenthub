@@ -63,6 +63,7 @@ export interface RemoteCommand {
     | {
         action: "send_prompt";
         text: string;
+        expected_turn_id?: string;
         acquire_control?: boolean;
         effort?: string;
         model?: string;
@@ -349,6 +350,7 @@ export function parseRemoteCommand(value: unknown): RemoteCommand {
       only(command, [
         "action",
         "text",
+        "expected_turn_id",
         "acquire_control",
         "effort",
         "model",
@@ -360,6 +362,16 @@ export function parseRemoteCommand(value: unknown): RemoteCommand {
         typeof command.acquire_control !== "boolean"
       )
         invalid();
+      if (command.expected_turn_id !== undefined) {
+        text(command.expected_turn_id, 1024);
+        if (
+          command.acquire_control ||
+          command.model !== undefined ||
+          command.effort !== undefined ||
+          command.permission_mode !== undefined
+        )
+          invalid();
+      }
       validatePromptPayloadFields(command);
       break;
     case "resolve_approval":
@@ -539,18 +551,18 @@ function validatePromptPayloadFields(payload: Record<string, unknown>): void {
       "bypassPermissions",
     ]);
   if (payload.attachments !== undefined) {
-    if (
-      !Array.isArray(payload.attachments) ||
-      payload.attachments.length === 0 ||
-      payload.attachments.length > 16
-    )
+    if (!Array.isArray(payload.attachments) || payload.attachments.length === 0)
       invalid();
+    let bytes = 0;
+    const encoder = new TextEncoder();
     for (const item of payload.attachments) {
       const att = object(item);
       only(att, ["name", "media_type", "data", "encoding"]);
       text(att.name, 256);
       text(att.media_type, 128);
       text(att.data, 8 * 1024 * 1024);
+      bytes += encoder.encode(JSON.stringify(att)).byteLength;
+      if (bytes > 10 * 1024 * 1024) invalid();
       if (att.encoding !== undefined) member(att.encoding, ["base64", "utf8"]);
     }
     if (

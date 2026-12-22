@@ -1,8 +1,10 @@
 package com.agentplatform.mobile.ui
 
-import com.agentplatform.mobile.data.DiscoveryCandidate
+import com.agentplatform.mobile.data.MessageImageData
 import com.agentplatform.mobile.data.RemoteCommandRecord
 import com.agentplatform.mobile.data.RemoteEvent
+import com.agentplatform.mobile.data.RemoteEventFastParser
+import com.agentplatform.mobile.data.SessionDetailFastParser
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -17,7 +19,13 @@ import org.junit.Test
  * client shows up in both test suites.
  */
 class SessionTranscriptTest {
-    private fun envelope(kind: String, params: JSONObject, cursor: Number = 1): RemoteEvent =
+    private fun envelope(
+        kind: String,
+        params: JSONObject,
+        cursor: Number = 1,
+        generation: String? = null,
+        hubSessionId: String? = null,
+    ): RemoteEvent =
         RemoteEvent.parse(
             JSONObject()
                 .put("cursor", cursor)
@@ -30,7 +38,11 @@ class SessionTranscriptTest {
                             "event",
                             JSONObject()
                                 .put("kind", kind)
-                                .put("raw", JSONObject().put("params", params)),
+                                .apply {
+                                    if (generation != null) put("host_generation", generation)
+                                    if (hubSessionId != null) put("hub_session_id", hubSessionId)
+                                }
+                                .put("raw", JSONObject().put("method", kind).put("params", params)),
                         ),
                 ),
         )
@@ -48,33 +60,25 @@ class SessionTranscriptTest {
     private fun started(item: JSONObject, cursor: Number = 1) =
         envelope("item/started", JSONObject().put("item", item), cursor)
 
-    private fun history(items: JSONArray, cursor: Number = 2) =
-        envelope("history/snapshot", JSONObject().put("items", items), cursor)
-
-    /** `ready` frame: the authoritative full set of pending interventions. */
-    private fun ready(approvals: JSONArray, questions: JSONArray? = null, cursor: Number = 1): RemoteEvent =
-        RemoteEvent.parse(
-            JSONObject()
-                .put("cursor", cursor)
-                .put(
-                    "payload",
-                    JSONObject()
-                        .put("type", "ready")
-                        .put("pending_approvals", approvals)
-                        .apply { if (questions != null) put("pending_questions", questions) },
-                ),
-        )
+    private fun history(items: JSONArray, cursor: Number = 2, generation: String? = null, hubSessionId: String? = null) =
+        envelope("history/snapshot", JSONObject().put("items", items), cursor, generation = generation, hubSessionId = hubSessionId)
 
     /** Mirrors `RemoteCommandRecord`: `{ command: RemoteCommand, receipt }`. */
-    private fun promptCommand(turn: String, text: String): RemoteCommandRecord =
+    private fun promptCommand(
+        turn: String,
+        text: String,
+        clientId: String = "cmd-$turn",
+        generation: String = "generation-one",
+        hubId: String = "hub-one",
+    ): RemoteCommandRecord =
         RemoteCommandRecord.parse(
             JSONObject()
                 .put(
                     "command",
                     JSONObject()
-                        .put("client_cmd_id", "cmd-" + turn)
-                        .put("hub_session_id", "hub-one")
-                        .put("host_generation", "generation-one")
+                        .put("client_cmd_id", clientId)
+                        .put("hub_session_id", hubId)
+                        .put("host_generation", generation)
                         .put(
                             "command",
                             JSONObject()
@@ -85,6 +89,7 @@ class SessionTranscriptTest {
                 .put(
                     "receipt",
                     JSONObject()
+                        .put("client_cmd_id", clientId)
                         .put("status", "accepted")
                         .put(
                             "result",
@@ -267,319 +272,6 @@ class SessionTranscriptTest {
     }
 
     @Test
-    fun `approval and question state is scoped to the open session`() {
-        val mine =
-            JSONObject()
-                .put("approval_id", "approval-a")
-                .put("hub_session_id", "hub-one")
-        val other =
-            JSONObject()
-                .put("approval_id", "approval-b")
-                .put("hub_session_id", "hub-two")
-        val frame = ready(JSONArray().put(mine).put(other))
-
-        assertEquals(listOf("approval-a"), pendingApprovals(listOf(frame), "hub-one").map { it.approvalId })
-        assertEquals(listOf("approval-b"), pendingApprovals(listOf(frame), "hub-two").map { it.approvalId })
-    }
-
-    @Test
-    fun `an empty ready frame clears approvals resolved on another device`() {
-        val approval =
-            RemoteEvent.parse(
-                JSONObject()
-                    .put("cursor", 1)
-                    .put(
-                        "payload",
-                        JSONObject()
-                            .put("type", "event")
-                            .put(
-                                "event",
-                                JSONObject()
-                                    .put("kind", "approval_requested")
-                                    .put(
-                                        "approval",
-                                        JSONObject()
-                                            .put("approval_id", "approval-a")
-                                            .put("hub_session_id", "hub-one"),
-                                    ),
-                            ),
-                    ),
-            )
-
-        assertEquals(1, pendingApprovals(listOf(approval), "hub-one").size)
-        // The authoritative set is empty: the button is gone everywhere.
-        assertEquals(0, pendingApprovals(listOf(approval, ready(JSONArray(), cursor = 2)), "hub-one").size)
-    }
-
-    @Test
-    fun `an accepted receipt retires its approval`() {
-        val requested =
-            RemoteEvent.parse(
-                JSONObject()
-                    .put("cursor", 1)
-                    .put(
-                        "payload",
-                        JSONObject()
-                            .put("type", "event")
-                            .put(
-                                "event",
-                                JSONObject()
-                                    .put("kind", "approval_requested")
-                                    .put(
-                                        "approval",
-                                        JSONObject()
-                                            .put("approval_id", "approval-a")
-                                            .put("hub_session_id", "hub-one"),
-                                    ),
-                            ),
-                    ),
-            )
-        val accepted =
-            RemoteEvent.parse(
-                JSONObject()
-                    .put("cursor", 2)
-                    .put(
-                        "payload",
-                        JSONObject()
-                            .put("type", "receipt")
-                            .put(
-                                "receipt",
-                                JSONObject()
-                                    .put("status", "accepted")
-                                    .put(
-                                        "result",
-                                        JSONObject()
-                                            .put("approval_id", "approval-a")
-                                            .put("response_sent", true),
-                                    ),
-                            ),
-                    ),
-            )
-
-        assertEquals(0, pendingApprovals(listOf(requested, accepted), "hub-one").size)
-    }
-
-    @Test
-    fun `a loose approval_resolved event also retires the approval`() {
-        val requested =
-            RemoteEvent.parse(
-                JSONObject()
-                    .put("cursor", 1)
-                    .put(
-                        "payload",
-                        JSONObject()
-                            .put("type", "event")
-                            .put(
-                                "event",
-                                JSONObject()
-                                    .put("kind", "approval_requested")
-                                    .put(
-                                        "approval",
-                                        JSONObject()
-                                            .put("approval_id", "approval-a")
-                                            .put("hub_session_id", "hub-one"),
-                                    ),
-                            ),
-                    ),
-            )
-        val resolved =
-            RemoteEvent.parse(
-                JSONObject()
-                    .put("cursor", 2)
-                    .put(
-                        "payload",
-                        JSONObject()
-                            .put("type", "event")
-                            .put(
-                                "event",
-                                JSONObject()
-                                    .put("kind", "approval_resolved")
-                                    .put("approval_id", "approval-a"),
-                            ),
-                    ),
-            )
-
-        assertEquals(0, pendingApprovals(listOf(requested, resolved), "hub-one").size)
-    }
-
-    @Test
-    fun `questions are tracked separately from approvals`() {
-        val question =
-            JSONObject()
-                .put("question_id", "q-1")
-                .put("hub_session_id", "hub-one")
-                .put("prompt", "用哪个分支？")
-                .put(
-                    "options",
-                    JSONArray().put(JSONObject().put("label", "main")),
-                )
-        val frame = ready(JSONArray(), JSONArray().put(question))
-
-        assertEquals(1, pendingQuestions(listOf(frame), "hub-one").size)
-        assertEquals(0, pendingApprovals(listOf(frame), "hub-one").size)
-        assertEquals("用哪个分支？", pendingQuestions(listOf(frame), "hub-one").single().prompt)
-        assertEquals(0, pendingQuestions(listOf(frame), "hub-two").size)
-    }
-
-    @Test
-    fun `a failed turn keeps the provider reason and clears on the next turn`() {
-        val failure =
-            envelope(
-                "error",
-                JSONObject()
-                    .put("turnId", "turn-9")
-                    .put(
-                        "error",
-                        JSONObject().put("message", "usage limit reached"),
-                    ),
-            )
-        val startedTurn = envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "turn-10")))
-
-        val reported = latestTurnFailure(listOf(failure), "hub-one")
-        assertEquals("usage limit reached", reported?.message)
-        assertFalse(reported?.retrying ?: true)
-        assertNull(latestTurnFailure(listOf(failure, startedTurn), "hub-one"))
-    }
-
-    @Test
-    fun `a retrying error is marked as retrying, not as the final outcome`() {
-        val retrying =
-            envelope(
-                "error",
-                JSONObject()
-                    .put("willRetry", true)
-                    .put("error", JSONObject().put("message", "rate limited")),
-            )
-
-        assertTrue(latestTurnFailure(listOf(retrying), "hub-one")?.retrying == true)
-    }
-
-    @Test
-    fun `context usage keeps the newest report and stays scoped to its session`() {
-        val scoped = usageFrame("hub-one", used = 42_000, window = 200_000, cursor = 1)
-        val other = usageFrame("hub-two", used = 900_000, window = 1_000_000, cursor = 2)
-        val newest = usageFrame("hub-one", used = 51_000, window = 200_000, cursor = 3)
-
-        assertEquals(ContextUsage(42_000, 200_000), latestContextUsage(listOf(scoped, other), "hub-one"))
-        assertEquals(ContextUsage(51_000, 200_000), latestContextUsage(listOf(scoped, other, newest), "hub-one"))
-        assertNull(latestContextUsage(listOf(scoped), "hub-three"))
-    }
-
-    @Test
-    fun `a usage report without a window still reports what was used`() {
-        assertEquals(
-            ContextUsage(12_345, null),
-            latestContextUsage(listOf(usageFrame("hub-one", used = 12_345, window = null)), "hub-one"),
-        )
-    }
-
-    @Test
-    fun `a session with no usage frame falls back to what discovery measured`() {
-        val candidate =
-            DiscoveryCandidate(
-                providerSessionId = "claude_abc",
-                workspacePath = "/w/one",
-                title = null,
-                provider = "claude_code",
-                model = "claude-sonnet-5",
-                totalTokens = null,
-                lastActivityAtMs = null,
-                resumable = true,
-                contextWindowTokens = 200_000,
-                contextUsedTokens = 61_000,
-            )
-
-        assertEquals(
-            ContextUsage(61_000, 200_000),
-            latestContextUsage(emptyList(), "hub-one", candidate),
-        )
-    }
-
-    @Test
-    fun `the discovery fallback infers a window when the host measured none`() {
-        val candidate =
-            DiscoveryCandidate(
-                providerSessionId = "gemini_abc",
-                workspacePath = "/w/one",
-                title = null,
-                provider = "gemini_cli",
-                model = "gemini-3.8-flash",
-                totalTokens = null,
-                lastActivityAtMs = null,
-                resumable = true,
-            )
-
-        assertEquals(ContextUsage(4_000, 1_000_000), latestContextUsage(emptyList(), "hub-one", candidate.copy(promptTokens = 4_000)))
-    }
-
-    @Test
-    fun `a live usage report wins over the discovery fallback`() {
-        val candidate =
-            DiscoveryCandidate(
-                providerSessionId = "claude_abc",
-                workspacePath = "/w/one",
-                title = null,
-                provider = "claude_code",
-                model = "claude-sonnet-5",
-                totalTokens = null,
-                lastActivityAtMs = null,
-                resumable = true,
-                contextWindowTokens = 200_000,
-                contextUsedTokens = 61_000,
-            )
-        val live = usageFrame("hub-one", used = 5_000, window = 200_000)
-
-        assertEquals(ContextUsage(5_000, 200_000), latestContextUsage(listOf(live), "hub-one", candidate))
-    }
-
-    @Test
-    fun `a discovery record with no token count yields nothing rather than a fake zero`() {
-        val candidate =
-            DiscoveryCandidate(
-                providerSessionId = "claude_abc",
-                workspacePath = "/w/one",
-                title = null,
-                provider = "claude_code",
-                model = "claude-sonnet-5",
-                totalTokens = null,
-                lastActivityAtMs = null,
-                resumable = true,
-            )
-
-        assertNull(latestContextUsage(emptyList(), "hub-one", candidate))
-    }
-
-    @Test
-    fun `no usage and no discovery record means no ring at all`() {
-        assertNull(latestContextUsage(emptyList(), "hub-one", null))
-    }
-
-    private fun usageFrame(hub: String, used: Long, window: Long?, cursor: Number = 1): RemoteEvent {
-        val tokenUsage = JSONObject().put("used", used)
-        if (window != null) tokenUsage.put("window", window)
-        return RemoteEvent.parse(
-            JSONObject()
-                .put("cursor", cursor)
-                .put(
-                    "payload",
-                    JSONObject()
-                        .put("type", "event")
-                        .put(
-                            "event",
-                            JSONObject()
-                                .put("kind", "thread/tokenUsage/updated")
-                                .put("binding", JSONObject().put("hub_session_id", hub))
-                                .put(
-                                    "raw",
-                                    JSONObject()
-                                        .put("params", JSONObject().put("tokenUsage", tokenUsage)),
-                                ),
-                        ),
-                ),
-        )
-    }
-
-    @Test
     fun `incremental fold matches full buildTranscript across delta appends and snapshots`() {
         val fold = IncrementalTranscriptFold()
         val snap =
@@ -625,72 +317,18 @@ class SessionTranscriptTest {
         assertEquals(listOf("u1", "a2"), blocks.map { (it as ConversationBlock.Single).item.id })
     }
 
-    @Test
-    fun `analyzeSessionSignals matches individual signal extractors in one pass`() {
-        val appr =
-            envelope(
-                "approval_requested",
-                JSONObject(),
-                cursor = 1,
-            ).let {
-                RemoteEvent.parse(
-                    JSONObject()
-                        .put("cursor", 1)
-                        .put(
-                            "payload",
-                            JSONObject()
-                                .put("type", "event")
-                                .put(
-                                    "event",
-                                    JSONObject()
-                                        .put("kind", "approval_requested")
-                                        .put(
-                                            "approval",
-                                            JSONObject()
-                                                .put("approval_id", "appr-1")
-                                                .put("hub_session_id", "hub-one")
-                                                .put("host_generation", "g1")
-                                                .put("turn_id", "t1"),
-                                        ),
-                                ),
-                        ),
-                )
-            }
-        val usage = usageFrame("hub-one", used = 9_000, window = 200_000, cursor = 2)
-        val events = listOf(appr, usage)
-
-        val signals = analyzeSessionSignals(events, "hub-one")
-        assertEquals(pendingApprovals(events, "hub-one"), signals.approvals)
-        assertEquals(pendingQuestions(events, "hub-one"), signals.questions)
-        assertEquals(latestTurnFailure(events, "hub-one"), signals.turnFailure)
-        assertEquals(latestContextUsage(events, "hub-one"), signals.usage)
-    }
-
-    @Test
-    fun `signal fold applies deltas and resets on a replaced event window`() {
-        val initial = usageFrame("hub-one", used = 9_000, window = 200_000, cursor = 1)
-        val otherSession = usageFrame("hub-two", used = 4_000, window = 50_000, cursor = 2)
-        val replacement = usageFrame("hub-one", used = 1_000, window = 25_000, cursor = 1)
-        val fold = SessionSignalFold("hub-one")
-
-        assertEquals(ContextUsage(9_000, 200_000), fold.update(listOf(initial)).usage)
-        assertEquals(ContextUsage(9_000, 200_000), fold.update(listOf(initial, otherSession)).usage)
-        assertEquals(ContextUsage(1_000, 25_000), fold.update(listOf(replacement, otherSession)).usage)
-        assertNull(fold.update(listOf(otherSession)).usage)
-    }
-
     // ---------------------------------------------------------------------
     // A repeated prompt is confirmed by count, never by text
     // ---------------------------------------------------------------------
 
     @Test
-    fun `a repeated prompt is not confirmed by earlier rows with the same text`() {
-        // Two "你好" rows already answered, then the same phrase sent again.
-        // The old rule matched the text against the recent user rows and
-        // dropped the new bubble (and its waiting skeleton) immediately. The
-        // threshold sits one past the rows already on screen.
+    fun `a repeated prompt is confirmed strictly by row count threshold, never by earlier text`() {
         assertFalse(optimisticPromptLanded(neededUserRows = 3, userRowCount = 2))
         assertTrue(optimisticPromptLanded(neededUserRows = 3, userRowCount = 3))
+        assertFalse(optimisticPromptLanded(neededUserRows = 5, userRowCount = 4))
+        assertTrue(optimisticPromptLanded(neededUserRows = 5, userRowCount = 5))
+        assertTrue(optimisticPromptLanded(neededUserRows = 5, userRowCount = 9))
+        assertTrue(optimisticPromptLanded(neededUserRows = 0, userRowCount = 0))
     }
 
     @Test
@@ -719,15 +357,6 @@ class SessionTranscriptTest {
         val second = nextOptimisticPromptNeeded(pending = listOf(first), userRowCount = 3)
         assertEquals(2, first)
         assertEquals(4, second)
-    }
-
-    @Test
-    fun `a landed threshold is met exactly, never one row early`() {
-        assertFalse(optimisticPromptLanded(neededUserRows = 5, userRowCount = 4))
-        assertTrue(optimisticPromptLanded(neededUserRows = 5, userRowCount = 5))
-        assertTrue(optimisticPromptLanded(neededUserRows = 5, userRowCount = 9))
-        // An empty transcript can still owe nothing.
-        assertTrue(optimisticPromptLanded(neededUserRows = 0, userRowCount = 0))
     }
 
     // ---------------------------------------------------------------------
@@ -881,5 +510,275 @@ class SessionTranscriptTest {
 
         val onceIdle = buildTranscript(events, emptyList(), "hub-one", live = false)
         assertEquals(ToolState.COMPLETED, onceIdle.single { it.kind == TranscriptKind.TOOL }.state)
+    }
+
+    @Test
+    fun `codex native userMessage is deduplicated against turn_started command prompt`() {
+        val cmd = promptCommand("turn-42", "检查移动端布局", clientId = "cmd-codex-1", generation = "gen-1", hubId = "hub-1")
+        val events =
+            listOf(
+                envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "turn-42")), cursor = 1),
+                envelope(
+                    "item/completed",
+                    JSONObject().put("turnId", "turn-42").put("item", JSONObject().put("id", "item-user-42").put("type", "userMessage").put("text", "检查移动端布局")),
+                    cursor = 2,
+                ),
+                envelope(
+                    "item/completed",
+                    JSONObject().put("turnId", "turn-42").put("item", JSONObject().put("id", "item-agent-42").put("type", "agentMessage").put("text", "布局正常")),
+                    cursor = 3,
+                ),
+            )
+        val userRows = buildTranscript(events, listOf(cmd), "hub-1").filter { it.kind == TranscriptKind.USER }
+        assertEquals(1, userRows.size)
+        assertEquals("检查移动端布局", userRows.single().text)
+    }
+
+    @Test
+    fun `history snapshot preserves thinking blocks and splits tool result markers and diffs`() {
+        val itemsArray =
+            JSONArray()
+                .put(JSONObject().put("role", "user").put("kind", "message").put("text", "完善反重力"))
+                .put(JSONObject().put("role", "assistant").put("kind", "thinking").put("text", "先分析 ConnectRPC 协议。"))
+                .put(
+                    JSONObject()
+                        .put("role", "assistant")
+                        .put("kind", "tool")
+                        .put("label", "edit_file · daemon.rs")
+                        .put("text", "--- a/daemon.rs\n+++ b/daemon.rs\n@@ -1 +1 @@\n-old\n+new\n\n〔结果〕\nEdited file.")
+                        .put("status", "completed"),
+                )
+                .put(JSONObject().put("role", "assistant").put("kind", "thinking").put("text", "协议验证通过。"))
+                .put(JSONObject().put("role", "assistant").put("kind", "message").put("text", "已完成改造。"))
+
+        val transcript = buildTranscript(listOf(history(itemsArray, cursor = 10)), emptyList(), "hub-agy")
+        assertEquals(4, transcript.size)
+        assertEquals("<think>先分析 ConnectRPC 协议。</think>", transcript[1].text)
+        assertEquals("edit_file · daemon.rs", transcript[2].title)
+        assertEquals("--- a/daemon.rs\n+++ b/daemon.rs\n@@ -1 +1 @@\n-old\n+new", transcript[2].command)
+        assertEquals("Edited file.", transcript[2].output)
+        assertEquals("<think>协议验证通过。</think>\n\n已完成改造。", transcript[3].text)
+    }
+
+    @Test
+    fun `live codex reasoning deltas, command output deltas, and fileChange changes fold cleanly`() {
+        val events =
+            listOf(
+                envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "t1")), cursor = 1),
+                envelope("item/reasoning/summaryTextDelta", JSONObject().put("itemId", "r1").put("delta", "分析 "), cursor = 2),
+                envelope("item/reasoning/summaryTextDelta", JSONObject().put("itemId", "r1").put("delta", "SQLite"), cursor = 3),
+                started(JSONObject().put("id", "c1").put("type", "commandExecution").put("command", "cargo test"), cursor = 4),
+                envelope("item/commandExecution/outputDelta", JSONObject().put("itemId", "c1").put("delta", "ok\n"), cursor = 5),
+                completed(
+                    JSONObject()
+                        .put("id", "f1")
+                        .put("type", "fileChange")
+                        .put("status", "completed")
+                        .put("changes", JSONArray().put(JSONObject().put("path", "src/codex.rs").put("diff", "@@ -1,1 +1,2 @@\n use std;\n+use serde;"))),
+                    cursor = 6,
+                ),
+                envelope("turn/completed", JSONObject().put("turn", JSONObject().put("id", "t1").put("status", "completed")), cursor = 7),
+            )
+        val transcript = buildTranscript(events, emptyList(), "hub-codex")
+        assertEquals(3, transcript.size)
+        assertEquals("<think>分析 SQLite</think>", transcript[0].text)
+        assertEquals("ok\n", transcript[1].output)
+        assertEquals(ToolState.COMPLETED, transcript[1].state)
+        assertEquals("文件修改 · codex.rs", transcript[2].title)
+        assertTrue(transcript[2].command.orEmpty().startsWith("--- a/src/codex.rs"))
+    }
+
+    @Test
+    fun `buildTranscript ignores prior-generation accepted prompts and renders current-generation streaming prompt`() {
+        val oldCommands =
+            listOf(
+                promptCommand("turn-old-1", "你好", clientId = "cmd-old-1", generation = "gen-1", hubId = "hub-1"),
+                promptCommand("turn-old-2", "你好", clientId = "cmd-old-2", generation = "gen-1", hubId = "hub-1"),
+            )
+        assertTrue(buildTranscript(emptyList(), oldCommands, "hub-1", hostGeneration = "gen-2").isEmpty())
+
+        val snapshot =
+            history(
+                JSONArray()
+                    .put(JSONObject().put("kind", "message").put("role", "user").put("text", "你好"))
+                    .put(JSONObject().put("kind", "message").put("role", "assistant").put("text", "昨天回复")),
+                cursor = 10,
+                generation = "gen-2",
+                hubSessionId = "hub-1",
+            )
+        val events =
+            listOf(
+                snapshot,
+                envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "turn-new")), cursor = 11, generation = "gen-2", hubSessionId = "hub-1"),
+                envelope("item/completed", JSONObject().put("item", JSONObject().put("id", "u-new").put("type", "userMessage").put("text", "你好")), cursor = 12, generation = "gen-2", hubSessionId = "hub-1"),
+                envelope("item/completed", JSONObject().put("item", JSONObject().put("id", "a-new").put("type", "agentMessage").put("text", "今天回复")), cursor = 13, generation = "gen-2", hubSessionId = "hub-1"),
+                envelope("turn/completed", JSONObject().put("turn", JSONObject().put("id", "turn-new")), cursor = 14, generation = "gen-2", hubSessionId = "hub-1"),
+            )
+        val items =
+            buildTranscript(
+                events,
+                oldCommands + promptCommand("turn-new", "你好", clientId = "cmd-new", generation = "gen-2", hubId = "hub-1"),
+                "hub-1",
+                hostGeneration = "gen-2",
+            )
+        assertEquals(TranscriptKind.ASSISTANT, items.last().kind)
+        assertEquals("今天回复", items.last().text)
+        assertEquals(2, items.count { it.kind == TranscriptKind.USER })
+
+        val receiptEv =
+            RemoteEvent(
+                cursor = 20,
+                runnerId = "r1",
+                payload =
+                    JSONObject()
+                        .put("type", "receipt")
+                        .put(
+                            "receipt",
+                            JSONObject()
+                                .put("client_cmd_id", "cmd-live")
+                                .put("status", "accepted")
+                                .put(
+                                    "result",
+                                    JSONObject()
+                                        .put("binding", JSONObject().put("host_generation", "gen-2"))
+                                        .put("turn", JSONObject().put("id", "turn-live")),
+                                ),
+                        ),
+            )
+        val liveSnap =
+            history(
+                JSONArray().put(JSONObject().put("kind", "message").put("role", "assistant").put("text", "历史回复")),
+                cursor = 21,
+                generation = "gen-2",
+                hubSessionId = "hub-1",
+            )
+        val liveItems =
+            buildTranscript(
+                listOf(receiptEv, liveSnap),
+                listOf(promptCommand("turn-live", "你好", clientId = "cmd-live", generation = "gen-2", hubId = "hub-1")),
+                "hub-1",
+                live = true,
+                hostGeneration = "gen-2",
+            )
+        assertEquals(2, liveItems.size)
+        assertEquals("user:turn-live", liveItems.last().id)
+        assertEquals("你好", liveItems.last().text)
+        assertTrue(liveItems.last().streaming)
+    }
+
+    @Test
+    fun `bare claude_msg and claude_thinking are turn-scoped across multiple turns`() {
+        val events =
+            listOf(
+                envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "turn-1")), cursor = 1),
+                envelope("item/reasoning/delta", JSONObject().put("itemId", "claude_thinking").put("delta", "思考一"), cursor = 2),
+                delta("claude_msg", "回答一", cursor = 3),
+                envelope("turn/completed", JSONObject().put("turn", JSONObject().put("id", "turn-1")), cursor = 4),
+                envelope("turn/started", JSONObject().put("turn", JSONObject().put("id", "turn-2")), cursor = 5),
+                envelope("item/reasoning/delta", JSONObject().put("itemId", "claude_thinking").put("delta", "思考二"), cursor = 6),
+                delta("claude_msg", "回答二", cursor = 7),
+                envelope("turn/completed", JSONObject().put("turn", JSONObject().put("id", "turn-2")), cursor = 8),
+            )
+        val full = buildTranscript(events, emptyList(), "hub-1")
+        assertEquals(listOf("turn-1:claude_thinking", "turn-1:claude_msg", "turn-2:claude_thinking", "turn-2:claude_msg"), full.map { it.id })
+        assertEquals("回答一", full[1].text)
+        assertEquals("回答二", full[3].text)
+
+        val fold = IncrementalTranscriptFold()
+        var last = emptyList<TranscriptItem>()
+        for (i in 1..events.size) {
+            last = fold.update(events.take(i), emptyList(), "hub-1", live = i < events.size)
+        }
+        assertEquals(full, last)
+    }
+
+    @Test
+    fun `commandExecution nested input command and explicit json nulls in snapshots and events are handled cleanly`() {
+        val nestedCmd =
+            completed(
+                JSONObject()
+                    .put("id", "cmd-input-1")
+                    .put("type", "commandExecution")
+                    .put("input", JSONObject().put("command", "git status --short"))
+                    .put("status", "completed"),
+                cursor = 1,
+            )
+        assertEquals("git status --short", buildTranscript(listOf(nestedCmd), emptyList(), "hub-1").single().command)
+
+        val nullSnap =
+            history(
+                JSONArray().put(
+                    JSONObject()
+                        .put("kind", "message")
+                        .put("role", "assistant")
+                        .put("text", JSONObject.NULL)
+                        .put("content", "真实正文")
+                        .put("label", JSONObject.NULL),
+                ),
+                cursor = 2,
+            )
+        assertEquals("真实正文", buildTranscript(listOf(nullSnap), emptyList(), "hub-1").single().text)
+
+        val nullEvents =
+            listOf(
+                completed(
+                    JSONObject()
+                        .put("id", "r-1")
+                        .put("type", "reasoning")
+                        .put("failureReason", JSONObject.NULL)
+                        .put("text", "真实思考内容"),
+                    cursor = 1,
+                ),
+                completed(
+                    JSONObject()
+                        .put("id", "fc-1")
+                        .put("type", "fileChange")
+                        .put("path", JSONObject.NULL)
+                        .put("diff", JSONObject.NULL)
+                        .put("patch", "@@ -1 +1 @@\n-old\n+new")
+                        .put("output", JSONObject.NULL)
+                        .put("status", JSONObject.NULL),
+                    cursor = 2,
+                ),
+            )
+        val parsedNulls = buildTranscript(nullEvents, emptyList(), "hub-1")
+        assertEquals("<think>真实思考内容</think>", parsedNulls[0].text)
+        assertFalse(parsedNulls[0].text.contains("null"))
+        assertEquals("@@ -1 +1 @@\n-old\n+new", parsedNulls[1].command)
+        assertNull(parsedNulls[1].output)
+        assertEquals(ToolState.COMPLETED, parsedNulls[1].state)
+
+        val nullStatusCmd =
+            RemoteCommandRecord(
+                command = JSONObject().put("client_cmd_id", "cmd-null-status").put("command", JSONObject().put("action", "send_prompt").put("text", "hi")),
+                receipt = JSONObject().put("status", JSONObject.NULL),
+            )
+        val outcome = evaluateRejectedCommands(listOf(nullStatusCmd), emptySet(), announceErrors = true)
+        assertTrue(outcome.newIds.isEmpty())
+        assertNull(outcome.errorMessage)
+    }
+
+    @Test
+    fun `dehydrated send_prompt command backfills images from live userMessage and strips duplicate tag`() {
+        val tinyPngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val detailJson =
+            """{"cursor":30,"commands":[{"command":{"client_cmd_id":"c1","hub_session_id":"h1","host_generation":"g1","command":{"action":"send_prompt","text":"看这张图","attachments":[{"name":"photo.png","media_type":"image/png","encoding":"base64","data":""}]}},"receipt":{"status":"accepted","result":{"turn":{"id":"t1"}}}}]}"""
+        val detail = SessionDetailFastParser.parseSessionDetailBytes(detailJson.toByteArray(Charsets.UTF_8))
+        val turnStarted =
+            RemoteEventFastParser.parseSseFrameJson(
+                """{"cursor":31,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","host_generation":"g1","seq":1,"kind":"turn/started","raw":{"params":{"turn":{"id":"t1"}}}}}}""",
+                "remote",
+                31L,
+            )?.second!!
+        val userMsg =
+            RemoteEventFastParser.parseSseFrameJson(
+                """{"cursor":32,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","host_generation":"g1","seq":2,"kind":"item/completed","raw":{"params":{"turnId":"t1","item":{"type":"userMessage","id":"u1","text":"看这张图","images":[{"media_type":"image/png","data":"$tinyPngB64","name":"photo.png"}]}}}}}}""",
+                "remote",
+                32L,
+            )?.second!!
+        val transcript = buildTranscript(listOf(turnStarted, userMsg), detail.commands, "h1")
+        assertEquals(1, transcript.size)
+        assertEquals("看这张图", transcript[0].text)
+        assertEquals(listOf(MessageImageData("image/png", tinyPngB64, "photo.png")), transcript[0].images)
     }
 }

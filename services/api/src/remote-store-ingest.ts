@@ -655,6 +655,9 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
   const sessionColumns = db
     .prepare("PRAGMA table_info(remote_sessions)")
     .all() as Array<{ name: string }>;
+  if (!sessionColumns.some((column) => column.name === "composer")) {
+    db.exec("ALTER TABLE remote_sessions ADD COLUMN composer TEXT");
+  }
   if (!sessionColumns.some((column) => column.name === "privileged")) {
     db.exec(
       "ALTER TABLE remote_sessions ADD COLUMN privileged INTEGER NOT NULL DEFAULT 0",

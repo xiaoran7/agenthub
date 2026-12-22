@@ -32,5 +32,5 @@ pub mod tray;
 pub mod tray_menu;
 pub mod usage_ledger;
 pub mod web_server;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "desktop-ui"))]
 pub mod window_icon;

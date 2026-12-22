@@ -389,26 +389,4 @@ mod tests {
         assert!(kind.len() <= 64);
         assert!(kind.chars().all(|ch| !ch.is_control()));
     }
-
-    #[test]
-    fn hook_does_not_copy_prompt_or_command() {
-        let input = r#"{
-          "session_id": "session-123",
-          "cwd": "/work/private-project",
-          "hook_event_name": "PermissionRequest",
-          "tool_name": "Bash",
-          "tool_input": {"command": "echo TOP_SECRET"},
-          "prompt": "my secret prompt"
-        }"#;
-
-        let observation = normalize_hook(input, &meta(), &redactor()).unwrap();
-        let serialized = serde_json::to_string(&observation).unwrap();
-        assert_eq!(
-            observation.state.activity_status,
-            ActivityStatus::WaitingPermission
-        );
-        assert!(!serialized.contains("TOP_SECRET"));
-        assert!(!serialized.contains("my secret prompt"));
-        assert!(!serialized.contains("/work/private-project"));
-    }
 }

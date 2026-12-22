@@ -262,6 +262,18 @@ class SessionFastParserTest {
             sanitizeSessionTitle("<command-name>/compact</command-name> ###  优化会话  [文档](https://example.com) `fast` "),
         )
         assertEquals("/compact", sanitizeSessionTitle("<command-name>/compact</command-name>"))
+        assertEquals(
+            "修复移动端底部抽屉",
+            sanitizeSessionTitle("<command-message>compact</command-message><command-name>/compact</command-name>  # `修复移动端底部抽屉` "),
+        )
+        assertEquals(
+            "/compact",
+            sanitizeSessionTitle("<command-message>compact</command-message><command-name>/compact</command-name><command-args></command-args>"),
+        )
+        assertEquals(
+            "修复子代理折叠",
+            sanitizeSessionTitle("<USER_SETTINGS_CHANGE>Model: Carbon</USER_SETTINGS_CHANGE><environment_context>cwd</environment_context>修复子代理折叠"),
+        )
         assertEquals("普通中文标题 #1", sanitizeSessionTitle("普通中文标题 #1"))
         assertEquals("a b", sanitizeSessionTitle("a\u3000\t\nb"))
 
@@ -399,5 +411,52 @@ class SessionFastParserTest {
         assertEquals(1, outcome.prunedPrompts.size)
         assertEquals("cmd-launch-1", outcome.prunedPrompts[0].clientCmdId)
         assertEquals("帮我检查性能瓶颈\n[附件: trace.png]", outcome.prunedPrompts[0].text)
+    }
+
+    @Test
+    fun `tailFastScanner handles long binding before snapshot and fast parser decodes has_more`() {
+        val pad = "w".repeat(620)
+        val body = "x".repeat(70_000)
+        val json =
+            """{"events":[{"cursor":10,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","kind":"item/completed","raw":{"params":{"item":{"id":"u1","type":"userMessage","text":"old"}}}}}},{"cursor":20,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","host_generation":"gen-1","binding":{"hub_session_id":"h1","provider_session_id":"p1","workspace_path":"/$pad","host_generation":"gen-1","control_connected":true,"execution_state":"idle","current_turn_id":null,"title":"t"},"kind":"history/snapshot","raw":{"params":{"items":[{"id":"a1","type":"agentMessage","text":"$body"}]}}}}}]}"""
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val tail = RemoteEventTailFastScanner.tryParseTail(bytes, bytes.size)
+        assertNotNull(tail)
+        assertEquals(1, tail!!.events.size)
+        assertEquals(20L, tail.events[0].cursor)
+        assertFalse(tail.mayHaveMore)
+
+        val hasMoreBytes = """{"events":[],"has_more":true}""".toByteArray(Charsets.UTF_8)
+        val page = RemoteEventFastParser.parseEventsPageBytes(hasMoreBytes, hasMoreBytes.size)
+        assertTrue(page.mayHaveMore)
+        assertFalse(page.truncated)
+    }
+
+    @Test
+    fun `fast parsers decode images on history snapshot, userMessage, and send_prompt attachments`() {
+        val tinyPngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val snapFrameJson =
+            """{"cursor":10,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","host_generation":"g1","seq":1,"kind":"history/snapshot","raw":{"params":{"items":[{"kind":"message","role":"user","text":"","images":[{"media_type":"image/png","data":"$tinyPngB64","name":"shot.png"}]}]}}}}}"""
+        val snapEvent = RemoteEventFastParser.parseSseFrameJson(snapFrameJson, "remote", 10L)?.second
+        assertNotNull(snapEvent)
+
+        val liveUserJson =
+            """{"cursor":11,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","host_generation":"g1","seq":2,"kind":"item/completed","raw":{"params":{"turnId":"t2","item":{"type":"userMessage","id":"u2","content":[{"type":"text","text":"看看这张图"}],"images":[{"media_type":"image/png","data":"$tinyPngB64","name":"img2.png"}]}}}}}}"""
+        val liveUserEvent = RemoteEventFastParser.parseSseFrameJson(liveUserJson, "remote", 11L)?.second
+        assertNotNull(liveUserEvent)
+
+        val transcript = buildTranscript(listOf(snapEvent!!, liveUserEvent!!), emptyList(), "h1", live = false)
+        assertEquals(2, transcript.size)
+        assertEquals("", transcript[0].text)
+        assertEquals(listOf(MessageImageData("image/png", tinyPngB64, "shot.png")), transcript[0].images)
+        assertEquals("看看这张图", transcript[1].text)
+        assertEquals(listOf(MessageImageData("image/png", tinyPngB64, "img2.png")), transcript[1].images)
+
+        val detailJson =
+            """{"cursor":12,"commands":[{"command":{"client_cmd_id":"c1","hub_session_id":"h1","host_generation":"g1","command":{"action":"send_prompt","text":"排查下","attachments":[{"name":"pic.png","media_type":"image/png","encoding":"base64","data":"$tinyPngB64"},{"name":"notes.txt","media_type":"text/plain","encoding":"utf-8","data":"hello"}]}},"receipt":null}]}"""
+        val detail = SessionDetailFastParser.parseSessionDetailBytes(detailJson.toByteArray(Charsets.UTF_8))
+        assertEquals(1, detail.commands.size)
+        assertEquals("排查下\n[附件: notes.txt]", detail.commands[0].parsedData?.promptText)
+        assertEquals(listOf(MessageImageData("image/png", tinyPngB64, "pic.png")), detail.commands[0].parsedData?.promptImages)
     }
 }

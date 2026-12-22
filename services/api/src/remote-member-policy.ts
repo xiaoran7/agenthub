@@ -1,5 +1,38 @@
 import type { RemoteCommand } from "@agent-pulse/contracts";
+import type { QueryRouteConn } from "./remote-query-routes.js";
 import { RemoteStoreError } from "./remote-store-validation.js";
+
+export function requireCommandCapabilities(
+  action: RemoteCommand["command"],
+  runner: QueryRouteConn,
+): void {
+  const control = runner.supportsCodexSessionControl;
+  const requireSupport = (supported: boolean | undefined) => {
+    if (!supported) throw new RemoteStoreError("runner_upgrade_required");
+  };
+  switch (action.action) {
+    case "send_prompt":
+      if (action.acquire_control !== undefined) requireSupport(control);
+      if (action.expected_turn_id !== undefined)
+        requireSupport(runner.supportsCodexTurnSteer);
+      break;
+    case "release_control":
+      requireSupport(runner.supportsSessionRelease || control);
+      break;
+    case "detach_session":
+      requireSupport(runner.supportsSessionRelease);
+      break;
+    case "connect":
+      if (action.mode === "take_control") requireSupport(control);
+      if (action.initial_prompt)
+        requireSupport(runner.supportsConnectInitialPrompt);
+      if (action.mode === "preview" && !runner.supportsUniversalPreview) {
+        const codex =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+        requireSupport(control && codex.test(action.provider_session_id ?? ""));
+      }
+  }
+}
 
 export function isExplicitlyPrivilegedCommand(command: RemoteCommand): boolean {
   const action = command.command;
@@ -75,6 +108,7 @@ export function enforceMemberCommandPolicy(
     if (isPrivilegedSession(owner, runner, command.hub_session_id)) {
       throw new RemoteStoreError("workspace_permission_denied");
     }
+    if (action.expected_turn_id) return command;
     return {
       ...command,
       command: {

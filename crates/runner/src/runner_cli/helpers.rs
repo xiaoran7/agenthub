@@ -234,19 +234,18 @@ pub fn resolve_or_create_identity_at(identity_path: &std::path::Path) -> DeviceI
 
 /// The identity file the Runner uses when no path is given on the command line.
 pub fn default_identity_path() -> PathBuf {
-    let home_dir = env::var_os("USERPROFILE")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home_dir.join(".agenthub").join("identity.json")
+    agenthub_runner::device_name::default_identity_path()
 }
 
 pub fn resolve_default_db_path() -> PathBuf {
-    let home_dir = env::var_os("USERPROFILE")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let agenthub_dir = home_dir.join(".agenthub");
+    let agenthub_dir =
+        agenthub_runner::device_name::default_runner_home_dir().unwrap_or_else(|| {
+            let home_dir = env::var_os("USERPROFILE")
+                .or_else(|| env::var_os("HOME"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            home_dir.join(".agenthub")
+        });
     let _ = fs::create_dir_all(&agenthub_dir);
     let target_db = agenthub_dir.join("agenthub.db");
 

@@ -295,3 +295,65 @@ test("unconfigured billing never bypasses authentication", async () => {
   assert.equal(unauthenticated.statusCode, 401);
   await app.close();
 });
+
+test("active subscription requires billing portal while canceled subscription allows checkout re-subscribe", async () => {
+  const accounts = new InMemoryAccountStore();
+  const provider = new TestBillingProvider();
+  const app = createGatewayApp({
+    accounts,
+    store: new InMemoryGatewayStore(),
+    authenticator: new SessionAuthenticator(accounts),
+    billingProvider: provider,
+    singleAdmin: false,
+  });
+  try {
+    const reg = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: {
+        email: "resub@example.com",
+        password: "correct horse battery staple",
+      },
+    });
+    const cookie = (reg.headers["set-cookie"] as string).split(";", 1)[0];
+    const userId = reg.json().user.user_id as string;
+    await accounts.applySubscriptionEvent({
+      event_id: randomUUID(),
+      user_id: userId,
+      provider: "test",
+      provider_customer_id: "cus_1",
+      provider_subscription_id: "sub_1",
+      plan: "pro",
+      status: "active",
+      occurred_at: "2026-11-25T10:00:00.000Z",
+    });
+    const blockedCheckout = await app.inject({
+      method: "POST",
+      url: "/v1/billing/checkout",
+      headers: { cookie },
+      payload: { plan: "team" },
+    });
+    assert.equal(blockedCheckout.statusCode, 409);
+    assert.equal(blockedCheckout.json().error, "billing_portal_required");
+
+    await accounts.applySubscriptionEvent({
+      event_id: randomUUID(),
+      user_id: userId,
+      provider: "test",
+      provider_customer_id: "cus_1",
+      provider_subscription_id: "sub_1",
+      plan: "pro",
+      status: "canceled",
+      occurred_at: "2026-11-25T11:00:00.000Z",
+    });
+    const allowedCheckout = await app.inject({
+      method: "POST",
+      url: "/v1/billing/checkout",
+      headers: { cookie },
+      payload: { plan: "pro" },
+    });
+    assert.equal(allowedCheckout.statusCode, 200);
+  } finally {
+    await app.close();
+  }
+});

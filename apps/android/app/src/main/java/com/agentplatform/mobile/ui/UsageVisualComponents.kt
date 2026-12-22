@@ -42,7 +42,7 @@ import com.agentplatform.mobile.data.UsagePeriod
 import com.agentplatform.mobile.data.formatCacheHitRate
 import com.agentplatform.mobile.data.formatCompactTokens
 import com.agentplatform.mobile.data.formatRelativeSyncTime
-import com.agentplatform.mobile.data.formatThroughputFloor
+import com.agentplatform.mobile.data.formatOutputSpeedSub
 import com.agentplatform.mobile.data.formatUsd
 import com.agentplatform.mobile.data.staleReasonLabel
 import java.time.Instant
@@ -169,7 +169,7 @@ internal fun UsageKpiGrid(
             UsageKpiCard(
                 label = "缓存命中与速度",
                 value = formatCacheHitRate(digest.input, digest.cacheRead, digest.cacheWrite),
-                sub = "下限 ${formatThroughputFloor(digest.floorOut, digest.floorMs)}",
+                sub = formatOutputSpeedSub(digest),
                 modifier = Modifier.weight(1f),
             )
         }

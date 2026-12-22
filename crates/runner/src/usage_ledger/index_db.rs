@@ -16,7 +16,7 @@ pub(crate) const INDEX_PRUNE_AGE_MS: i64 = 5 * 60_000;
 
 const FREELIST_VACUUM_THRESHOLD: i64 = 64;
 const INCREMENTAL_VACUUM_PAGES: usize = 64;
-const USAGE_INDEX_SCHEMA_VERSION: i64 = 4;
+const USAGE_INDEX_SCHEMA_VERSION: i64 = 5;
 
 #[cfg(test)]
 static TEST_INDEX_DB_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -208,6 +208,7 @@ impl UsageIndexDb {
                  cache_read INTEGER NOT NULL,
                  cache_write INTEGER NOT NULL,
                  duration_ms INTEGER,
+                 ttft_ms INTEGER,
                  error TEXT,
                  cost REAL NOT NULL,
                  retried INTEGER NOT NULL,
@@ -220,6 +221,9 @@ impl UsageIndexDb {
         let mut connection = connection;
         connection.execute_batch(ROLLUP_SCHEMA_SQL)?;
         let user_version: i64 = connection.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+        if user_version < USAGE_INDEX_SCHEMA_VERSION {
+            ensure_v5_columns(&connection)?;
+        }
         if user_version < 3 {
             connection.execute_batch(&format!(
                 "BEGIN IMMEDIATE;
@@ -231,8 +235,10 @@ impl UsageIndexDb {
                  COMMIT;"
             ))?;
         } else if user_version < USAGE_INDEX_SCHEMA_VERSION {
-            // Lossless v3 -> v4 upgrade: populate rollup tables in-place from existing `usage_records`.
-            backfill_rollups_from_v3(&mut connection)?;
+            purge_legacy_other_source(&connection)?;
+            if user_version < 4 {
+                backfill_rollups_from_v3(&mut connection)?;
+            }
             connection.execute_batch(&format!(
                 "PRAGMA user_version = {USAGE_INDEX_SCHEMA_VERSION};"
             ))?;
@@ -247,7 +253,7 @@ impl UsageIndexDb {
     }
 
     fn is_current_schema(&self) -> bool {
-        self.schema_version() >= 3
+        self.schema_version() >= USAGE_INDEX_SCHEMA_VERSION
     }
 
     pub(crate) fn has_rollups(&self) -> bool {
@@ -314,9 +320,9 @@ impl UsageIndexDb {
             let mut ins_rec = tx.prepare(
                 "INSERT INTO usage_records (
                      file_path, t, asked, agent, provider, model, session, cwd,
-                     input, output, cache_read, cache_write, duration_ms, error,
+                     input, output, cache_read, cache_write, duration_ms, ttft_ms, error,
                      cost, retried, recovered
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             )?;
             let mut ins_file = tx.prepare(
                 "INSERT INTO indexed_files (
@@ -352,6 +358,7 @@ impl UsageIndexDb {
                         r.cache_read as i64,
                         r.cache_write as i64,
                         r.duration_ms.map(|v| v as i64),
+                        r.ttft_ms.map(|v| v as i64),
                         r.error.as_deref(),
                         r.cost,
                         i64::from(r.retried),
@@ -408,7 +415,7 @@ impl UsageIndexDb {
         }
         let mut stmt = self.connection.prepare(
             "SELECT file_path, t, asked, agent, provider, model, session, cwd,
-                    input, output, cache_read, cache_write, duration_ms, error,
+                    input, output, cache_read, cache_write, duration_ms, ttft_ms, error,
                     cost, retried, recovered
                FROM usage_records
               WHERE t >= ?1",
@@ -431,7 +438,8 @@ impl UsageIndexDb {
             }
             let agent = row.get::<_, String>(3)?;
             let duration_ms = row.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u64);
-            let error = row.get::<_, Option<String>>(13)?;
+            let ttft_ms = row.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64);
+            let error = row.get::<_, Option<String>>(14)?;
             out.push(LedgerRecord {
                 t: row.get(1)?,
                 asked: row.get(2)?,
@@ -445,10 +453,11 @@ impl UsageIndexDb {
                 cache_read: row.get::<_, i64>(10)?.max(0) as u64,
                 cache_write: row.get::<_, i64>(11)?.max(0) as u64,
                 duration_ms,
+                ttft_ms,
                 error: error.map(&mut intern_local),
-                cost: row.get(14)?,
-                retried: row.get::<_, i64>(15)? != 0,
-                recovered: row.get::<_, i64>(16)? != 0,
+                cost: row.get(15)?,
+                retried: row.get::<_, i64>(16)? != 0,
+                recovered: row.get::<_, i64>(17)? != 0,
             });
         }
         Ok(out)
@@ -511,8 +520,13 @@ pub(crate) fn ensure_cold_manifest_loaded() {
     }
     let loaded = active_index_db_path()
         .filter(|p| p.is_file())
-        .and_then(|db_path| UsageIndexDb::open_read_only(&db_path).ok())
-        .and_then(|db| db.load_manifest().ok());
+        .and_then(|db_path| {
+            let db = match UsageIndexDb::open_read_only(&db_path) {
+                Ok(ro) if ro.is_current_schema() => ro,
+                _ => UsageIndexDb::open(&db_path).ok()?,
+            };
+            db.load_manifest().ok()
+        });
 
     if let Ok(mut guard) = ledger_cache().write() {
         if !guard.cold_loaded {

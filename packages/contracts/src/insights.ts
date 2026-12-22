@@ -16,6 +16,11 @@ export interface RemoteUsageSeriesPoint {
   tokens: number;
   cost: number;
   errors: number;
+  decode_out?: number;
+  decode_ms?: number;
+  decode_n?: number;
+  ttft_ms?: number;
+  ttft_n?: number;
   floor_out: number;
   floor_ms: number;
   floor_n: number;
@@ -33,6 +38,11 @@ export interface RemoteUsageRankRow {
   tokens: number;
   cost: number;
   errors: number;
+  decode_out?: number;
+  decode_ms?: number;
+  decode_n?: number;
+  ttft_ms?: number;
+  ttft_n?: number;
   floor_out: number;
   floor_ms: number;
   floor_n: number;
@@ -86,6 +96,11 @@ export interface RemoteUsageDigest {
   errors: number;
   recovered: number;
   retried: number;
+  decode_out?: number;
+  decode_ms?: number;
+  decode_n?: number;
+  ttft_ms?: number;
+  ttft_n?: number;
   floor_out: number;
   floor_ms: number;
   floor_n: number;
@@ -219,6 +234,11 @@ export function emptyRemoteUsageDigest(period: UsagePeriod): RemoteUsageDigest {
     errors: 0,
     recovered: 0,
     retried: 0,
+    decode_out: 0,
+    decode_ms: 0,
+    decode_n: 0,
+    ttft_ms: 0,
+    ttft_n: 0,
     floor_out: 0,
     floor_ms: 0,
     floor_n: 0,

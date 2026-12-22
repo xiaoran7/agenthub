@@ -11,7 +11,7 @@ import {
   formatCompactTokens,
   formatSeriesBucketLabel,
   formatSyncTimestamp,
-  formatThroughputFloor,
+  formatOutputSpeed,
   formatUsd,
   staleReasonLabel,
 } from "../../lib/remote-insights-client";
@@ -328,8 +328,10 @@ export function RunnerInsightsUsageTab({
                 )}
               </div>
               <div className="ri-kpi-sub ri-num">
-                吞吐下限{" "}
-                {formatThroughputFloor(digest.floor_out, digest.floor_ms)}
+                {(() => {
+                  const spd = formatOutputSpeed(digest);
+                  return `${spd.label} ${spd.value}`;
+                })()}
               </div>
             </div>
           </div>

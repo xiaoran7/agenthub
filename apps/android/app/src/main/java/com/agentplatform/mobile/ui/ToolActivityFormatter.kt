@@ -90,7 +90,7 @@ private val EDIT_TOOLS = setOf("edit_file", "write_file", "edit", "write", "repl
 private val SEARCH_TOOLS = setOf("grep_search", "find_by_name", "grep", "glob", "list_dir", "ls", "search")
 private val WEB_TOOLS = setOf("search_web", "read_url_content", "websearch", "webfetch", "fetch")
 private val FOCUS_TOOLS = setOf("update_focus", "update_steps", "todowrite", "todo_write")
-private val SUBAGENT_TOOLS = setOf("invoke_subagent", "define_subagent", "send_message", "agent", "task")
+private val SUBAGENT_TOOLS = setOf("invoke_subagent", "define_subagent", "manage_subagents", "send_message", "spawn_agent", "agent", "task")
 private val TRIVIAL_OK_OUTPUTS = setOf("ok", "done", "true", "success")
 
 internal fun formatToolActivity(item: TranscriptItem): FormattedToolActivity {

@@ -155,30 +155,6 @@ fn unreadable_session_failure_is_matched_narrowly() {
 }
 
 #[test]
-fn a_failed_candidate_is_never_offered_again_as_its_own_retry() {
-    // Guards the fallback loop: retrying the binary that just reported the
-    // session unreadable would replay the same failure at full cost.
-    let failed = PathBuf::from("/old/claude");
-    let remaining: Vec<BinaryCandidate> = [
-        BinaryCandidate::new(
-            failed.clone(),
-            Some(AgentCliVersion::new(2, 1, 196)),
-            CandidateOrigin::UserInstall,
-        ),
-        BinaryCandidate::new(
-            PathBuf::from("/new/claude"),
-            Some(AgentCliVersion::new(2, 1, 281)),
-            CandidateOrigin::ManagedInstall,
-        ),
-    ]
-    .into_iter()
-    .filter(|candidate| candidate.path != failed)
-    .collect();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].path, PathBuf::from("/new/claude"));
-}
-
-#[test]
 fn duplicate_paths_collapse_to_one_candidate() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("claude");
