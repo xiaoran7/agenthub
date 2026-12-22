@@ -651,7 +651,7 @@
   background: var(--remote-red);
   border: 0;
   border-radius: 12px;
-  color: #ffffff;
+  color: var(--remote-on-danger);
   cursor: pointer;
   font-size: 14px;
   font-weight: 600;
@@ -660,7 +660,7 @@
 }
 .settings-sheet-cancel {
   background: transparent;
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--remote-control-border);
   border-radius: 12px;
   color: var(--remote-ink);
   cursor: pointer;

@@ -55,8 +55,7 @@ export class ConsoleErrorBoundary extends Component<
               {this.props.onRetryLogin && (
                 <button
                   type="button"
-                  className="account-submit"
-                  style={{ opacity: 0.8 }}
+                  className="account-submit account-submit-secondary"
                   onClick={() => {
                     this.setState({ failed: false });
                     this.props.onRetryLogin?.();
@@ -107,8 +106,7 @@ export function AuthBootstrapErrorScreen({
             </button>
             <button
               type="button"
-              className="account-submit"
-              style={{ opacity: 0.8 }}
+              className="account-submit account-submit-secondary"
               onClick={onGoToLogin}
             >
               前往登录

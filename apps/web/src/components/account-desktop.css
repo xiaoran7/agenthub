@@ -92,7 +92,7 @@
 .account-form input {
   min-height: 46px;
   background: var(--remote-raised);
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--remote-control-border);
   border-radius: var(--radius-md, 10px);
   color: var(--remote-ink);
   font-size: 14.5px;
@@ -151,7 +151,7 @@
   align-items: center;
   width: 100%;
   background: var(--remote-raised);
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--remote-control-border);
   border-radius: var(--radius-md, 10px);
   transition:
     border-color 0.16s ease,
