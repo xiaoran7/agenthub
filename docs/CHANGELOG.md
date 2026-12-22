@@ -1,7 +1,7 @@
 # Changelog
 ## [Unreleased]
 ### Changed
-- 为 `@xiaoran7/agenthub-remote-core` 新增透明 `WeakMap` 血缘追踪与增量折叠缓存（`remote-fold-lineage.ts`、`remote-session-state.ts`、`remote-fold-helpers.ts`、`remote-transcript-fold.ts`、`thinking-content.ts`）：在保持公开 API 与输出完全等价的前提下，为 `mergeMonotonicEvents` 提供单调追加快路径并跳过无新快照的 `trimSupersededEvents` 回扫，`eventsArePrefixOf` 升级为 `O(1)` 血缘校验，`settledConversationItems` 增加早退与 `foldWithCache` 增量 `seenTurnIds` 缓存，`groupConversationItems` 复用安全前缀分组并按 `ConversationItem` 引用缓存思考块拆分，补齐乱序合并、快照裁剪、思考块更新与线性扩展单测（`fold-performance.test.ts`）。
+- 为 `@xiaoran7/agenthub-remote-core` 的 `settledConversationItems` 增加无状态早退优化（`packages/remote-core/src/remote-transcript-fold.ts`）：在 `commands` 为空或无等待回合启动的命令时直接返回原 `items`，仅存在 `receipt === null` 命令时跳过 `events` 扫描，并补充覆盖早退、混合命令与快照重置的单测（`packages/remote-core/test/remote-core.test.ts`）。
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
 ## [2.8.66] - 2026-12-08
 ### Changed

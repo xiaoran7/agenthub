@@ -1,12 +1,4 @@
 import { isInsideMarkdownFence } from "./markdown-blocks.js";
-import { foldWithCache, type ResumableFold } from "./remote-fold-helpers.js";
-import {
-  eventsArePrefixOf,
-  getEventLineage,
-  isNonEmptyHistorySnapshot,
-  recordFreshItemLineage,
-  recordIncrementalItemLineage,
-} from "./remote-fold-lineage.js";
 import type {
   ConversationItem,
   MessageImage,
@@ -104,37 +96,7 @@ const MEMORY_CITATION_BODY =
   /^<citation_entries>[\s\S]*?<\/citation_entries>\s*<rollout_ids>[\s\S]*?<\/rollout_ids>\s*<\/oai-mem-citation>$/u;
 
 function visibleAssistantText(text: string, streaming: boolean): string {
-  if (!text.includes(MEMORY_CITATION_OPEN)) {
-    if (!streaming) return text;
-    let end = text.length - 1;
-    while (end >= 0 && text.charCodeAt(end) <= 32) end -= 1;
-    if (end < 0) return text;
-    const minStart = Math.max(0, end - MEMORY_CITATION_OPEN.length);
-    let lineStart = minStart === 0 ? 0 : -1;
-    for (let i = end; i >= minStart; i--) {
-      if (text.charCodeAt(i) === 10) {
-        lineStart = i + 1;
-        break;
-      }
-    }
-    if (lineStart < 0) return text;
-    const lineLen = end - lineStart + 1;
-    if (
-      lineLen === 0 ||
-      lineLen > MEMORY_CITATION_OPEN.length ||
-      text.charCodeAt(lineStart) !== 60
-    ) {
-      return text;
-    }
-    const lastLine = text.slice(lineStart, end + 1);
-    if (
-      MEMORY_CITATION_OPEN.startsWith(lastLine) &&
-      !isInsideMarkdownFence(text.slice(0, lineStart))
-    ) {
-      return text.slice(0, lineStart).trimEnd();
-    }
-    return text;
-  }
+  if (!text.includes("<")) return text;
   const trimmed = text.trimEnd();
   const start = trimmed.lastIndexOf(MEMORY_CITATION_OPEN);
   if (start === 0 || (start > 0 && trimmed[start - 1] === "\n")) {
@@ -236,7 +198,6 @@ export function conversationItems(
         result.push(stable);
         resultIndexByFoldIndex.push(result.length);
       }
-      recordIncrementalItemLineage(cached.result, result, prevResCount);
       cacheTranscript(scope, {
         fold,
         items: itemMap,
@@ -277,7 +238,6 @@ export function conversationItems(
     result.push(stable);
     resultIndexByFoldIndex[index + 1] = result.length;
   }
-  recordFreshItemLineage(result);
   cacheTranscript(scope, {
     fold,
     items: nextCache,
@@ -312,6 +272,13 @@ function commandKey(commands: RemoteCommandRecord[]): string {
   }
   commandArrayKeyCache.set(commands, { len: commands.length, key });
   return key;
+}
+
+function eventsArePrefixOf(prefix: RemoteEvent[], all: RemoteEvent[]): boolean {
+  for (let index = 0; index < prefix.length; index++) {
+    if (prefix[index] !== all[index]) return false;
+  }
+  return true;
 }
 
 function buildConversationItems(
@@ -355,7 +322,12 @@ function buildConversationItems(
 
 function lastHistoryIndexIn(events: RemoteEvent[], from = 0): number {
   for (let index = events.length - 1; index >= from; index--) {
-    if (isNonEmptyHistorySnapshot(events[index]!)) {
+    const native = events[index]!.payload.event;
+    if (
+      native?.kind === "history/snapshot" &&
+      Array.isArray(native.raw?.params?.items) &&
+      (native.raw.params.items as unknown[]).length > 0
+    ) {
       return index;
     }
   }
@@ -693,27 +665,6 @@ function appendUnansweredPrompts(
   }
 }
 
-interface SeenTurnIdsState {
-  seenTurnIds: Set<string>;
-}
-
-const EMPTY_TURN_IDS: ReadonlySet<string> = new Set<string>();
-const seenTurnIdsFolds = new Map<string, ResumableFold<SeenTurnIdsState>>();
-
-function reduceSeenTurnIds(
-  state: SeenTurnIdsState,
-  envelope: RemoteEvent,
-): void {
-  if (isNonEmptyHistorySnapshot(envelope)) {
-    state.seenTurnIds.clear();
-    return;
-  }
-  const p = envelope.payload.event?.raw?.params;
-  if (!p) return;
-  const tid = extractEventTurnId(p);
-  if (tid) state.seenTurnIds.add(tid);
-}
-
 export function settledConversationItems(
   items: ConversationItem[],
   events: RemoteEvent[],
@@ -739,20 +690,15 @@ export function settledConversationItems(
   }
   if (!needsSeenTurnIds && !hasNullReceipt) return items;
 
-  let seenTurnIds: ReadonlySet<string> = EMPTY_TURN_IDS;
+  const seenTurnIds = new Set<string>();
   if (needsSeenTurnIds) {
-    const lineage = getEventLineage(events);
-    const cacheKey =
-      lineage !== undefined ? `lineage:${lineage.lineageId}` : "ad-hoc";
-    seenTurnIds = foldWithCache(
-      seenTurnIdsFolds,
-      cacheKey,
-      events,
-      () => ({ seenTurnIds: new Set<string>() }),
-      reduceSeenTurnIds,
-    ).seenTurnIds;
+    const start = lastHistoryIndexIn(events) + 1;
+    for (let i = start; i < events.length; i++) {
+      const p = events[i]!.payload.event?.raw?.params ?? {};
+      const tid = extractEventTurnId(p);
+      if (tid) seenTurnIds.add(tid);
+    }
   }
-
   const pendingIds = new Set<string>();
   for (const command of commands) {
     if (isCommandAwaitingTurnStart(command, activeTurnId, seenTurnIds)) {

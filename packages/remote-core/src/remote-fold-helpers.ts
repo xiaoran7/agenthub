@@ -3,12 +3,6 @@ import type {
   RemotePendingQuestion,
 } from "./protocol.js";
 import { isRedactedPathOnly } from "./remote-client-core.js";
-import {
-  eventsArePrefixOf,
-  getEventLineage,
-  getItemLineage,
-  isNonEmptyHistorySnapshot,
-} from "./remote-fold-lineage.js";
 import type {
   ConversationActivityEntry,
   ConversationGroup,
@@ -103,6 +97,13 @@ export interface ResumableFold<T> {
   key: string;
 }
 
+function eventsArePrefixOf(prefix: RemoteEvent[], all: RemoteEvent[]): boolean {
+  for (let index = 0; index < prefix.length; index++) {
+    if (prefix[index] !== all[index]) return false;
+  }
+  return true;
+}
+
 export function foldWithCache<T>(
   cache: Map<string, ResumableFold<T>>,
   key: string,
@@ -131,87 +132,10 @@ export function foldWithCache<T>(
   return state;
 }
 
-type LeadingThinkingResult = ReturnType<typeof splitLeadingThinkingContent>;
-
-const itemThinkingCache = new WeakMap<
-  ConversationItem,
-  { text: string; result: LeadingThinkingResult }
->();
-
-function splitLeadingThinkingForItem(
-  item: ConversationItem,
-): LeadingThinkingResult {
-  const cached = itemThinkingCache.get(item);
-  if (cached !== undefined && cached.text === item.text) {
-    return cached.result;
-  }
-  const result = splitLeadingThinkingContent(item.text);
-  itemThinkingCache.set(item, { text: item.text, result });
-  return result;
-}
-
-interface GroupCacheEntry {
-  items: ConversationItem[];
-  groups: ConversationGroup[];
-  version: number;
-  cleanGroupCountAt: number[];
-}
-
-const MAX_GROUP_CACHES = 8;
-const groupCaches = new Map<number, GroupCacheEntry>();
-
-function cacheGroupEntry(lineageId: number, entry: GroupCacheEntry): void {
-  if (groupCaches.has(lineageId)) {
-    groupCaches.delete(lineageId);
-  } else if (groupCaches.size >= MAX_GROUP_CACHES) {
-    const oldest = groupCaches.keys().next().value;
-    if (oldest !== undefined) groupCaches.delete(oldest);
-  }
-  groupCaches.set(lineageId, entry);
-}
-
 export function groupConversationItems(
   items: ConversationItem[],
 ): ConversationGroup[] {
-  const lineage = getItemLineage(items);
-  const cached =
-    lineage !== undefined ? groupCaches.get(lineage.lineageId) : undefined;
-  let startIndex = 0;
-  let groups: ConversationGroup[] = [];
-  let cleanGroupCountAt: number[] = [];
-
-  if (lineage !== undefined && cached !== undefined) {
-    if (cached.items === items) {
-      return cached.groups.slice();
-    }
-    let safePrefix = 0;
-    if (lineage.version === cached.version + 1) {
-      safePrefix = Math.min(
-        lineage.safePrefixLength,
-        cached.items.length,
-        items.length,
-      );
-    } else {
-      const limit = Math.min(cached.items.length, items.length);
-      while (
-        safePrefix < limit &&
-        cached.items[safePrefix] === items[safePrefix]
-      ) {
-        safePrefix += 1;
-      }
-    }
-    let boundary = safePrefix;
-    while (boundary > 0 && cached.cleanGroupCountAt[boundary]! < 0) {
-      boundary -= 1;
-    }
-    if (boundary > 0) {
-      const groupCount = cached.cleanGroupCountAt[boundary]!;
-      groups = cached.groups.slice(0, groupCount);
-      cleanGroupCountAt = cached.cleanGroupCountAt.slice(0, boundary);
-      startIndex = boundary;
-    }
-  }
-
+  const groups: ConversationGroup[] = [];
   let entries: ConversationActivityEntry[] = [];
   let activityTurnId: string | undefined;
   const flush = () => {
@@ -230,9 +154,7 @@ export function groupConversationItems(
     entries.push(entry);
     activityTurnId ??= turnId;
   };
-  for (let i = startIndex; i < items.length; i++) {
-    cleanGroupCountAt.push(entries.length === 0 ? groups.length : -1);
-    const item = items[i]!;
+  for (const item of items) {
     if (item.kind === "tool") {
       append({ type: "tool", item }, item.turnId);
       continue;
@@ -240,7 +162,7 @@ export function groupConversationItems(
     const hasImages = Boolean(item.images && item.images.length > 0);
     if (isRedactedPathOnly(item.text) && !hasImages) continue;
     const thought =
-      item.kind === "assistant" ? splitLeadingThinkingForItem(item) : null;
+      item.kind === "assistant" ? splitLeadingThinkingContent(item.text) : null;
     if (thought) {
       append(
         {
@@ -267,16 +189,7 @@ export function groupConversationItems(
     flush();
     groups.push({ type: "single", item });
   }
-  cleanGroupCountAt.push(entries.length === 0 ? groups.length : -1);
   flush();
-  if (lineage !== undefined) {
-    cacheGroupEntry(lineage.lineageId, {
-      items,
-      groups,
-      version: lineage.version,
-      cleanGroupCountAt,
-    });
-  }
   return groups;
 }
 
@@ -423,13 +336,14 @@ function reducePendingQuestions(
 const REPLACEABLE_PAYLOAD_TYPES = new Set(["ready", "host_lost", "models"]);
 
 export function trimSupersededEvents(events: RemoteEvent[]): RemoteEvent[] {
-  const lineage = getEventLineage(events);
-  if (lineage !== undefined && lineage.lastHistoryIndex <= 64) {
-    return events;
-  }
   let lastSnapshot = -1;
   for (let index = events.length - 1; index >= 0; index--) {
-    if (isNonEmptyHistorySnapshot(events[index]!)) {
+    const native = events[index]!.payload.event;
+    if (
+      native?.kind === "history/snapshot" &&
+      Array.isArray(native.raw?.params?.items) &&
+      (native.raw.params.items as unknown[]).length > 0
+    ) {
       lastSnapshot = index;
       break;
     }
