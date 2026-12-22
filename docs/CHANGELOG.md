@@ -1,6 +1,7 @@
 # Changelog
 ## [Unreleased]
 ### Changed
+- 优化 `SqliteGatewayStore.ingestBatch`（`services/api/src/sqlite-store.ts`, `services/api/src/store-schemas.ts`）：全面通过 `cachedSqliteStmt` 缓存预编译语句，以 `json_each(?)` 合并 `sync_events`/`sync_sessions` 批量查询并消除 `sync_sessions.event_data` 的 `JSON.parse()`，通过共享 `bestSessionEvents` 在内存中折叠同会话快照将每会话 upsert 收敛为至多一次，并补充查询计数与回归单测（`services/api/test/sqlite-ingest-batch.test.ts`）。
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
 ## [2.8.66] - 2026-12-08
 ### Changed

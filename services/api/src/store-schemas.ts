@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ActivityStatus, SyncEvent } from "@agent-pulse/contracts";
-import type { SessionStatusChange, StoredSession } from "./store-types.js";
+import type { SessionStatusChange } from "./store-types.js";
 
 const CONFIDENCE_RANK: Record<SyncEvent["confidence"], number> = {
   unknown: 0,
@@ -52,9 +52,15 @@ export function sessionStatusChange(
   return change;
 }
 
+export interface SnapshotOrderFields {
+  observed_at: string;
+  confidence: SyncEvent["confidence"];
+  sequence: number;
+}
+
 export function shouldReplaceSnapshot(
-  current: StoredSession,
-  incoming: SyncEvent,
+  current: SnapshotOrderFields,
+  incoming: SnapshotOrderFields,
 ): boolean {
   const currentTime = Date.parse(current.observed_at);
   const incomingTime = Date.parse(incoming.observed_at);
@@ -63,6 +69,18 @@ export function shouldReplaceSnapshot(
     CONFIDENCE_RANK[current.confidence]
     ? CONFIDENCE_RANK[incoming.confidence] > CONFIDENCE_RANK[current.confidence]
     : incoming.sequence > current.sequence;
+}
+
+export function bestSessionEvents(events: SyncEvent[]): SyncEvent[] {
+  const sessions = new Map<string, SyncEvent>();
+  for (const event of events) {
+    const key = sessionKey(event);
+    const current = sessions.get(key);
+    if (current === undefined || shouldReplaceSnapshot(current, event)) {
+      sessions.set(key, event);
+    }
+  }
+  return [...sessions.values()];
 }
 
 export const SQLITE_GATEWAY_SCHEMA = `
