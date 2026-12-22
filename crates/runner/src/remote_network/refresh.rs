@@ -136,7 +136,7 @@ pub(crate) fn structural_discovery_fingerprint(discovery: Option<&Value>) -> Opt
                         .get("subagents")
                         .and_then(Value::as_array)
                         .map(|subs| {
-                            let mut items: Vec<(String, String)> = subs
+                            let mut items: Vec<(String, String, String)> = subs
                                 .iter()
                                 .filter_map(|s| {
                                     let id = s.get("id").and_then(Value::as_str)?.trim().to_owned();
@@ -146,13 +146,21 @@ pub(crate) fn structural_discovery_fingerprint(discovery: Option<&Value>) -> Opt
                                         .unwrap_or("")
                                         .trim()
                                         .to_owned();
-                                    Some((id, kind))
+                                    let state = s
+                                        .get("execution_state")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_owned();
+                                    Some((id, kind, state))
                                 })
                                 .collect();
                             items.sort();
                             items
                                 .into_iter()
-                                .map(|(id, kind)| json!({ "id": id, "kind": kind }))
+                                .map(|(id, kind, state)| {
+                                    json!({ "id": id, "kind": kind, "execution_state": state })
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();

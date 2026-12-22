@@ -8,6 +8,7 @@ fn command() -> RemoteCommand {
         host_generation: Some("generation-one".into()),
         command: RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "do not repeat this action".into(),
             effort: None,
             model: None,

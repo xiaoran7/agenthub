@@ -235,15 +235,28 @@ impl AntigravityPreview {
                     sent: HashMap::new(),
                 });
             let Some(summary) = live_trajectories.get(raw_id) else {
-                preview.generating = false;
-                preview.bg_waiting = false;
-                if !live_trajectories.is_empty()
-                    && (preview.active || binding.execution_state == ExecutionState::Running)
+                // Child subagent cascades may be omitted from `GetAllCascadeTrajectories`;
+                // probe them directly via `query_trajectory_status_detail` on a calm schedule.
+                let needs_direct_probe = preview.last_fetched_step.is_none()
+                    || preview.active
+                    || binding.execution_state == ExecutionState::Running;
+                if needs_direct_probe
+                    && !self.inflight.contains_key(hub_id)
+                    && preview.next_check <= now
                 {
-                    preview.active = false;
-                    if let Some(event) = status_update(binding, false, generation) {
-                        events.push(event);
-                    }
+                    due.push((
+                        hub_id,
+                        binding,
+                        preview.next_check,
+                        preview.active || binding.execution_state == ExecutionState::Running,
+                        preview.generating,
+                        preview.active,
+                        preview.last_step_count,
+                        preview.last_fetched_step,
+                    ));
+                } else if !needs_direct_probe {
+                    preview.generating = false;
+                    preview.bg_waiting = false;
                     preview.next_check = now + SUMMARY_IDLE_POLL_INTERVAL;
                 }
                 continue;

@@ -23,6 +23,7 @@ export {
 export interface CachedRemoteSession {
   runner_id: string;
   binding: RemoteBinding;
+  composer?: Record<string, unknown>;
 }
 
 export interface StreamFrameEntry {
@@ -674,7 +675,7 @@ export function readSessionsCached(
   if (cached !== undefined) return cached.slice();
   const out: CachedRemoteSession[] = [];
   for (const row of stmt(
-    "SELECT runner,binding FROM remote_sessions WHERE owner=? ORDER BY runner,hub",
+    "SELECT runner,binding,composer FROM remote_sessions WHERE owner=? ORDER BY runner,hub",
   ).all(owner)) {
     const binding = safeJsonParse<RemoteBinding | null>(
       String(row.binding),
@@ -682,7 +683,15 @@ export function readSessionsCached(
     );
     if (binding) {
       const runnerId = String(row.runner);
-      out.push({ runner_id: runnerId, binding });
+      const composer = safeJsonParse<Record<string, unknown> | null>(
+        row.composer,
+        null,
+      );
+      out.push({
+        runner_id: runnerId,
+        binding,
+        ...(composer ? { composer } : {}),
+      });
       cache.sessionByKey.set(
         RemoteStoreHotCache.sessionKey(owner, runnerId, binding.hub_session_id),
         binding,

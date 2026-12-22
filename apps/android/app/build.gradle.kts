@@ -14,8 +14,8 @@ android {
         applicationId = "com.agentplatform.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 203
-        versionName = "2.8.66"
+        versionCode = 217
+        versionName = "2.8.80"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("Boolean", "FCM_CONFIGURED", hasGoogleServicesConfig.toString())

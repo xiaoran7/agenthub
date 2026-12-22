@@ -511,6 +511,7 @@ pub(crate) fn read_transcript_incremental(
             cache_read: usage.cache_read_input_tokens,
             cache_write,
             duration_ms: turn_duration_ms(asked, time),
+            ttft_ms: None,
             error: error.map(|e| intern(&e)),
             cost: if failed {
                 0.0

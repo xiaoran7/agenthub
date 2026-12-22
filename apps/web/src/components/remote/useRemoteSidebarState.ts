@@ -309,6 +309,7 @@ export function useRemoteSidebarState({
               cache_write_tokens: candidate.cache_write_tokens,
               total_tokens: candidate.total_tokens,
               last_activity_at_ms: candidate.last_activity_at_ms,
+              subagents: candidate.subagents,
             })),
           ),
         providerFilter: "all",

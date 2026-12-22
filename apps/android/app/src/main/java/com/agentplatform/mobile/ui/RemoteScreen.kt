@@ -181,7 +181,8 @@ internal fun RemoteScreen(
         remember(host?.hello?.candidates, liveBinding.providerSessionId) {
             host?.hello?.candidates?.firstOrNull { it.providerSessionId == liveBinding.providerSessionId }
         }
-    val isReadOnlyExternal = isExternalReadOnlySession(effectiveControlConnected, readOnlyFallback, state, candidate)
+    val subagentNav = rememberSubagentNavigator(controller.state.snapshot, controller.state.plugins.orEmpty(), runnerId, liveBinding.providerSessionId, sanitizeSessionTitle(liveBinding.title), liveBinding.workspacePath, current.provider ?: detailProvider ?: candidate?.provider, onSwitchSession, onOpenCandidate)
+    val isReadOnlyExternal = subagentNav.family?.isViewingSubagent == true || isExternalReadOnlySession(effectiveControlConnected, readOnlyFallback, state, candidate)
     LaunchedEffect(authoritativeDetailBinding, candidate?.resumable, state) {
         if (shouldClearReadOnlyFallback(readOnlyFallback, authoritativeDetailBinding, state, candidate)) {
             readOnlyFallback = false
@@ -220,8 +221,8 @@ internal fun RemoteScreen(
 
     var showSwitcherSheet by remember(sessionKey) { mutableStateOf(false) }
     var recentlyInterrupted by remember(sessionKey) { mutableStateOf(false) }
-    val switcher = remember(controller.state.snapshot, controller.state.plugins, runnerId, hubId) {
-        computeSwitcherSummary(controller.state.snapshot, controller.state.plugins.orEmpty(), runnerId, hubId)
+    val switcher = remember(controller.state.snapshot, controller.state.plugins, runnerId, hubId, liveBinding.providerSessionId) {
+        computeSwitcherSummary(controller.state.snapshot, controller.state.plugins.orEmpty(), runnerId, hubId, liveBinding.providerSessionId)
     }
     val otherAttention = switcher.otherAttention
 
@@ -590,6 +591,7 @@ internal fun RemoteScreen(
             .ifBlank { workspaceLabel(liveBinding.workspacePath) }
             .ifBlank { "会话" }
 
+    androidx.compose.runtime.CompositionLocalProvider(LocalSubagentNavigator provides subagentNav) {
     RemoteSessionLayout(
         prefs = prefs,
         turnLive = turnLive,
@@ -779,10 +781,11 @@ internal fun RemoteScreen(
         onRefreshModels = { scope.launch { controller.loadRunnerHello(runnerId, force = true) } },
         onDismissSettings = { showSettingsSheet = false },
     )
+    }
     if (showSwitcherSheet) {
         QuickSessionSwitcherSheet(
             snapshot = controller.state.snapshot, attention = switcher.allAttention, plugins = controller.state.plugins.orEmpty(),
-            currentSessionKey = sessionKey, resolvingApprovalId = resolvingApprovalId, onSelectSession = onSwitchSession,
+            currentSessionKey = sessionKey, currentRunnerId = runnerId, currentProviderSessionId = liveBinding.providerSessionId, resolvingApprovalId = resolvingApprovalId, onSelectSession = onSwitchSession,
             onOpenCandidate = onOpenCandidate, onResolveApproval = onResolveInlineApproval, onLaunchNew = onLaunchNew,
             onDismiss = { showSwitcherSheet = false },
         )

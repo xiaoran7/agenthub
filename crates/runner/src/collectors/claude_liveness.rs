@@ -6,6 +6,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime},
 };
 
 use serde::Deserialize;
@@ -20,6 +21,10 @@ use windows_sys::Win32::{
 use super::{BoundedLruCache, read_bounded_json_de};
 
 const MAX_REGISTRATIONS: usize = 512;
+/// If no live registered Claude process owns the session in `~/.claude/sessions/`
+/// and the transcript has not been written for 10+ minutes, treat an abandoned
+/// `tool_use`/`user` tail as exited rather than permanently stuck `Running`.
+const STALE_UNREGISTERED_DURATION: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,40 +97,51 @@ fn confirmed_exit(path: &Path, session_id: &str) -> Option<bool> {
     let registrations = project_root.parent()?.join("sessions");
     let domain = format!("win32:{}", env::var("COMPUTERNAME").ok()?);
     let mut live = None;
-    for (index, entry) in fs::read_dir(registrations).ok()?.enumerate() {
-        if index >= MAX_REGISTRATIONS {
-            return None;
-        }
-        let entry = entry.ok()?;
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(pid) = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| stem.parse::<u32>().ok())
-            .filter(|pid| *pid > 0)
-        else {
-            continue;
-        };
-        let record: Registration =
-            read_bounded_json_de(&path, 16 * 1024, "Claude native process registration").ok()??;
-        if record.session_id != session_id {
-            continue;
-        }
-        if record.pid != pid
-            || !record
-                .pid_domain
-                .is_some_and(|value| value.eq_ignore_ascii_case(&domain))
-        {
-            return None;
-        }
-        if let Some(process) = live_process(pid, record.proc_start?.ticks()?)? {
-            if live.is_some() {
+    let mut saw_dead_registration = false;
+    let entries_iter = match fs::read_dir(&registrations) {
+        Ok(it) => Some(it),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    if let Some(entries) = entries_iter {
+        for (index, entry) in entries.enumerate() {
+            if index >= MAX_REGISTRATIONS {
                 return None;
             }
-            live = Some(process);
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(pid) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.parse::<u32>().ok())
+                .filter(|pid| *pid > 0)
+            else {
+                continue;
+            };
+            let record: Registration =
+                read_bounded_json_de(&path, 16 * 1024, "Claude native process registration")
+                    .ok()??;
+            if record.session_id != session_id {
+                continue;
+            }
+            if record.pid != pid
+                || !record
+                    .pid_domain
+                    .is_some_and(|value| value.eq_ignore_ascii_case(&domain))
+            {
+                return None;
+            }
+            if let Some(process) = live_process(pid, record.proc_start?.ticks()?)? {
+                if live.is_some() {
+                    return None;
+                }
+                live = Some(process);
+            } else {
+                saw_dead_registration = true;
+            }
         }
     }
     if TranscriptStamp::read(path)? != stamp {
@@ -142,10 +158,22 @@ fn confirmed_exit(path: &Path, session_id: &str) -> Option<bool> {
         );
         return Some(false);
     }
-    Some(records.get(path).is_some_and(|writer| {
+    if saw_dead_registration {
+        records.remove(path);
+        return Some(true);
+    }
+    if records.get(path).is_some_and(|writer| {
         writer.transcript == stamp
             && unsafe { WaitForSingleObject(writer.process.as_raw_handle(), 0) } == WAIT_OBJECT_0
-    }))
+    }) {
+        return Some(true);
+    }
+    let stale_unregistered = fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age > STALE_UNREGISTERED_DURATION);
+    Some(stale_unregistered)
 }
 
 fn live_process(pid: u32, expected_start: u64) -> Option<Option<OwnedHandle>> {
@@ -179,5 +207,44 @@ fn live_process(pid: u32, expected_start: u64) -> Option<Option<OwnedHandle>> {
             (actual_start == expected_start).then_some(Some(process))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::FileTimes;
+
+    #[test]
+    fn stale_unregistered_transcript_without_sessions_dir_is_marked_exited() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("projects").join("demo");
+        fs::create_dir_all(&proj).unwrap();
+        let transcript = proj.join("ed367a1c-test.jsonl");
+        fs::write(&transcript, "{\"type\":\"assistant\"}\n").unwrap();
+        let stale_time = SystemTime::now() - Duration::from_secs(20 * 60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&transcript)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(stale_time))
+            .unwrap();
+
+        assert!(!reconcile_registered_writer(
+            &transcript,
+            "ed367a1c-test",
+            true
+        ));
+    }
+
+    #[test]
+    fn fresh_unregistered_transcript_remains_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("projects").join("demo");
+        fs::create_dir_all(&proj).unwrap();
+        let transcript = proj.join("fresh-test.jsonl");
+        fs::write(&transcript, "{\"type\":\"assistant\"}\n").unwrap();
+
+        assert!(reconcile_registered_writer(&transcript, "fresh-test", true));
     }
 }

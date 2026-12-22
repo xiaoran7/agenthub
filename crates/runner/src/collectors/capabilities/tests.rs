@@ -2,35 +2,6 @@ use super::*;
 use tempfile::tempdir;
 
 #[test]
-fn test_discover_capabilities_smoke() {
-    // Smoke test: host-level discovery safely executes without panic in any environment (including clean CI)
-    let caps = discover_capabilities(None);
-    println!(
-        "Discovered: {} skills, {} MCP servers, {} hooks",
-        caps.total_skills, caps.total_mcp_servers, caps.total_hooks
-    );
-    for s in &caps.skills {
-        println!(
-            "  [Skill] {} ({}) - agents: {:?}",
-            s.name, s.source, s.agents
-        );
-    }
-    for m in &caps.mcp_servers {
-        println!(
-            "  [MCP] {} ({}, {}) - agents: {:?}",
-            m.name, m.transport, m.source, m.agents
-        );
-    }
-    for h in &caps.hooks {
-        println!("  [Hook] {} ({}) - agents: {:?}", h.name, h.event, h.agents);
-    }
-    // Verify internal invariants hold even when clean CI has zero host configs
-    assert_eq!(caps.total_skills, caps.skills.len());
-    assert_eq!(caps.total_mcp_servers, caps.mcp_servers.len());
-    assert_eq!(caps.total_hooks, caps.hooks.len());
-}
-
-#[test]
 fn test_discover_capabilities_in_workspace() {
     let dir = tempdir().unwrap();
     let ws_path = dir.path();

@@ -47,6 +47,34 @@ impl MultiProviderTransport {
         match method {
             "thread/read" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
+                if crate::collectors::parse_claude_subagent_session_id(session_id).is_some() {
+                    let param_cwd = params["cwd"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && *s != ".")
+                        .map(Path::new);
+                    let Some((cwd, title, is_running)) =
+                        crate::collectors::find_claude_subagent_session_info(session_id, param_cwd)
+                            .ok()
+                            .flatten()
+                    else {
+                        return Err(NativeError::rejected("native_session_not_found"));
+                    };
+                    self.claude_cached_cwds
+                        .insert(session_id.to_string(), cwd.clone());
+                    let status = if is_running {
+                        json!({ "type": "running" })
+                    } else {
+                        json!({ "type": "idle" })
+                    };
+                    return Ok(json!({
+                        "thread": {
+                            "id": session_id,
+                            "cwd": cwd.to_string_lossy(),
+                            "status": status,
+                            "name": title.unwrap_or_else(|| session_id.to_string())
+                        }
+                    }));
+                }
                 let raw_id = session_id.trim_start_matches("claude_");
                 let cached = self
                     .claude_cached_cwds
@@ -116,6 +144,9 @@ impl MultiProviderTransport {
             }
             "thread/resume" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
+                if crate::collectors::parse_claude_subagent_session_id(session_id).is_some() {
+                    return Err(NativeError::rejected("subagent_preview_only"));
+                }
                 let raw_id = session_id.trim_start_matches("claude_");
                 if self.claude_active_turns.contains_key(session_id)
                     || crate::collectors::is_claude_session_running(raw_id)

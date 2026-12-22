@@ -203,6 +203,7 @@ internal object SessionWireFastParser {
                     var promptTokens: Long? = null
                     var requestCount: Long? = null
                     var calls: Long? = null
+                    var subagents: List<DiscoverySubagent> = emptyList()
                     while (r.nextObjectKey()) {
                         when (r.keyLength()) {
                             5 -> when {
@@ -220,7 +221,11 @@ internal object SessionWireFastParser {
                                 provider = p.takeIf { it.isNotBlank() }
                                 if (provider != null) cachedProvider = provider
                             } else r.skipValue()
-                            9 -> if (r.keyEquals("resumable")) resumable = r.readBoolean(true) else r.skipValue()
+                            9 -> when {
+                                r.keyEquals("resumable") -> resumable = r.readBoolean(true)
+                                r.keyEquals("subagents") -> subagents = readDiscoverySubagents(r)
+                                else -> r.skipValue()
+                            }
                             12 -> if (r.keyEquals("total_tokens")) totalTokens = r.readLongOrNull() else r.skipValue()
                             13 -> when {
                                 r.keyEquals("prompt_tokens") -> promptTokens = r.readLongOrNull()
@@ -260,6 +265,7 @@ internal object SessionWireFastParser {
                                 contextUsedTokens = contextUsedTokens,
                                 promptTokens = promptTokens,
                                 requestCount = requestCount ?: calls,
+                                subagents = subagents,
                             ),
                         )
                     }
@@ -343,6 +349,72 @@ internal object SessionWireFastParser {
             r.sliceToJsonObject(slice)?.let(AgentPlugin::parse)?.let(out::add)
         }
         return out
+    }
+
+    private fun readDiscoverySubagents(r: FastJsonReader): List<DiscoverySubagent> {
+        if (!r.beginArray()) {
+            r.skipValue()
+            return emptyList()
+        }
+        val list = ArrayList<DiscoverySubagent>(4)
+        while (r.nextArrayElement()) {
+            if (!r.beginObject()) {
+                r.skipValue()
+                continue
+            }
+            var id = ""
+            var providerSessionId: String? = null
+            var kind: String? = null
+            var description: String? = null
+            var parent: String? = null
+            var depth = 1
+            var executionState = ExecutionState.IDLE
+            var model: String? = null
+            var lastActivityAtMs: Long? = null
+            while (r.nextObjectKey()) {
+                when (r.keyLength()) {
+                    2 -> if (r.keyEquals("id")) id = r.readStringOrEmpty().trim() else r.skipValue()
+                    4 -> if (r.keyEquals("kind")) kind = r.readNullableNonBlankString() else r.skipValue()
+                    5 -> when {
+                        r.keyEquals("depth") -> depth = (r.readLongOrNull()?.toInt() ?: 1).coerceIn(1, 8)
+                        r.keyEquals("model") -> model = r.readNullableNonBlankString()
+                        else -> r.skipValue()
+                    }
+                    6 -> if (r.keyEquals("parent")) parent = r.readNullableNonBlankString() else r.skipValue()
+                    10 -> when {
+                        r.keyEquals("agent_type") -> if (kind == null) kind = r.readNullableNonBlankString() else r.skipValue()
+                        r.keyEquals("is_running") -> if (r.readBoolean(false)) executionState = ExecutionState.RUNNING
+                        else -> r.skipValue()
+                    }
+                    11 -> if (r.keyEquals("description")) description = r.readNullableNonBlankString() else r.skipValue()
+                    15 -> if (r.keyEquals("execution_state")) {
+                        executionState = r.readNullableNonBlankString()?.let(ExecutionState::fromWire) ?: ExecutionState.IDLE
+                    } else r.skipValue()
+                    19 -> when {
+                        r.keyEquals("provider_session_id") -> providerSessionId = r.readNullableNonBlankString()
+                        r.keyEquals("last_activity_at_ms") -> lastActivityAtMs = r.readLongOrNull()
+                        else -> r.skipValue()
+                    }
+                    else -> r.skipValue()
+                }
+            }
+            if (id.isNotEmpty()) {
+                list.add(
+                    DiscoverySubagent(
+                        id = id,
+                        providerSessionId = providerSessionId,
+                        kind = kind,
+                        description = description,
+                        parent = parent,
+                        depth = depth,
+                        executionState = executionState,
+                        model = model,
+                        lastActivityAtMs = lastActivityAtMs,
+                    ),
+                )
+            }
+        }
+        return list
     }
 
     private fun readAvailableAgentsList(r: FastJsonReader): List<AvailableAgent> {

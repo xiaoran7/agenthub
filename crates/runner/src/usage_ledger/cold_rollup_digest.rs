@@ -254,9 +254,7 @@ pub(crate) fn digest_with_cold_rollup(
             digest.errors = digest.errors.saturating_add(b.errors);
             digest.recovered = digest.recovered.saturating_add(b.recovered);
             digest.retried = digest.retried.saturating_add(b.retried);
-            digest.timing.floor_out = digest.timing.floor_out.saturating_add(b.floor_out);
-            digest.timing.floor_ms = digest.timing.floor_ms.saturating_add(b.floor_ms);
-            digest.timing.floor_n = digest.timing.floor_n.saturating_add(b.floor_n);
+            digest.timing.merge(&b.timing);
 
             let at = bucket_start_with_offset(b.half_hour_ms, bucket, tz.offset_ms(b.half_hour_ms));
             let point = points.entry(at).or_insert_with(|| RollupPointAgg {
@@ -271,9 +269,7 @@ pub(crate) fn digest_with_cold_rollup(
             point.tokens = point.tokens.saturating_add(b.total_tokens());
             point.cost += b.cost;
             point.errors = point.errors.saturating_add(b.errors);
-            point.timing.floor_out = point.timing.floor_out.saturating_add(b.floor_out);
-            point.timing.floor_ms = point.timing.floor_ms.saturating_add(b.floor_ms);
-            point.timing.floor_n = point.timing.floor_n.saturating_add(b.floor_n);
+            point.timing.merge(&b.timing);
 
             if !b.has_error {
                 let prov_fallback = if b.provider.is_empty() {

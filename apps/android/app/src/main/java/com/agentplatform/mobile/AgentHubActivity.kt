@@ -116,8 +116,10 @@ class AgentHubActivity : ComponentActivity() {
                     lastNetworkHandle = handle
                     if (previous != null && previous != handle) {
                         val app = application as AgentHubApplication
-                        if (app.controller.state.signedIn) {
+                        val state = app.controller.state
+                        if (state.signedIn) {
                             GatewayStreamHub.notifyForegroundOrNetworkChange()
+                            FcmPushManager.syncRegistration(applicationContext, state.config, state.notificationSettings)
                         }
                     }
                 }

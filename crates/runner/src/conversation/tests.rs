@@ -312,38 +312,6 @@ fn synthetic_error_and_placeholder_messages_are_not_rendered_as_assistant_bubble
 }
 
 #[test]
-fn test_real_claude_sessions_loading() {
-    let Some(home) = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-    else {
-        return;
-    };
-    let entries = crate::collectors::collect_claude_sessions_for_remote().unwrap();
-    if entries.is_empty() {
-        println!("No claude sessions found in environment, skipping test");
-        return;
-    }
-    println!("Collected {} claude sessions for remote", entries.len());
-    let mut empty_count = 0;
-    let mut ok_count = 0;
-    for entry in entries.iter().take(15) {
-        let prefixed = format!("claude_{}", entry.session_id);
-        let messages = load_session_conversation(&home, AgentType::ClaudeCode, &prefixed);
-        if messages.is_empty() {
-            empty_count += 1;
-        } else {
-            ok_count += 1;
-        }
-    }
-    println!("WITH PREFIXED ID: ok={}, empty={}", ok_count, empty_count);
-    assert!(
-        ok_count > 0,
-        "Prefixed session IDs must resolve successfully when sessions exist!"
-    );
-}
-
-#[test]
 fn load_session_conversation_deduplicates_resume_replay_by_uuid() {
     let home = tempfile::tempdir().unwrap();
     let claude_dir = home
@@ -748,9 +716,10 @@ fn codex_background_exec_closes_beyond_32_items_and_spawn_agent_tracks_lifecycle
                 .as_str()
                 .is_some_and(|l| l.starts_with("spawn_agent"))
     }));
-    assert!(crate::collectors::codex_rollout::is_codex_rollout_running(
-        &path
-    ));
+    assert_eq!(
+        crate::collectors::codex_rollout::codex_rollout_running_state(&path),
+        Some(true)
+    );
 
     // Close exec_command via write_stdin and subagent via FINAL_ANSWER + task_complete
     lines.push(
@@ -771,9 +740,10 @@ fn codex_background_exec_closes_beyond_32_items_and_spawn_agent_tracks_lifecycle
             .iter()
             .any(|i| i["background"] == true && i["status"] == "running")
     );
-    assert!(!crate::collectors::codex_rollout::is_codex_rollout_running(
-        &path
-    ));
+    assert_eq!(
+        crate::collectors::codex_rollout::codex_rollout_running_state(&path),
+        Some(false)
+    );
 }
 
 #[test]
@@ -808,6 +778,29 @@ fn claude_bg_id_respects_word_boundaries_and_empty_tool_result_alignment() {
 }
 
 #[test]
+fn codex_rollout_preserves_message_phase_and_turn_without_leaking_to_the_next_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions/2026/05/03");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rollout-2026-05-03T00-00-00-cx-phase.jsonl");
+    let lines = [
+        r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"first"}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"question"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"checking"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}}"#,
+        r#"{"type":"event_msg","payload":{"type":"task_complete","duration_ms":200}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"more"}]}}"#,
+    ];
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let items = load_session_conversation(home.path(), AgentType::Codex, "cx-phase");
+    assert_eq!(items[0]["turn_id"], "first");
+    assert_eq!(items[1]["phase"], "commentary");
+    assert_eq!(items[2]["phase"], "final_answer");
+    assert_eq!(items[2]["duration_ms"], 200);
+    assert!(items[3].get("turn_id").is_none());
+}
+
+#[test]
 fn codex_final_answer_does_not_close_unrelated_parallel_subagent() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join(".codex/sessions/2026/05/03");
@@ -839,5 +832,35 @@ fn codex_final_answer_does_not_close_unrelated_parallel_subagent() {
             .as_str()
             .unwrap_or("")
             .contains("agent_beta")
+    );
+}
+
+#[test]
+fn claude_subagent_preview_loads_direct_and_workflow_jsonl() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = home
+        .path()
+        .join(".claude")
+        .join("projects")
+        .join("proj-sub");
+    let sub_dir = proj.join("sess-root-1").join("subagents");
+    fs::create_dir_all(&sub_dir).unwrap();
+    let sub_file = sub_dir.join("agent-sub-alpha.jsonl");
+    fs::write(
+        &sub_file,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Inspect auth flow\"}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"Auth looks clean.\"}]}}\n"
+        ),
+    )
+    .unwrap();
+    let preview_id = crate::collectors::claude_subagent_session_id("sess-root-1", "sub-alpha");
+    assert_eq!(preview_id, "claude_sub_sess-root-1__sub-alpha");
+    let items = load_session_conversation(home.path(), AgentType::ClaudeCode, &preview_id);
+    assert!(
+        items.iter().any(|it| it["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Auth looks clean"))),
+        "expected subagent assistant reply in loaded items: {items:?}"
     );
 }

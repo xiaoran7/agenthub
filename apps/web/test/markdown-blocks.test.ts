@@ -55,4 +55,11 @@ describe("splitMarkdownBlocks", () => {
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0], md);
   });
+
+  it("keeps multi-line display math blocks together", () => {
+    const md = "前文\n\n$$\na = 1\n\nb = 2\n$$\n\n后文";
+    const blocks = splitMarkdownBlocks(md);
+    assert.equal(blocks.length, 3);
+    assert.equal(blocks[1], "$$\na = 1\n\nb = 2\n$$");
+  });
 });

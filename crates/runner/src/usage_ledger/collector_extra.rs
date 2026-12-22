@@ -1,35 +1,109 @@
 use super::*;
 
-/// Incrementally reads Antigravity
-/// (`~/.gemini/antigravity(-cli)/brain/*/.system_generated/logs/transcript*.jsonl`)
-/// call records (port of Magpie's `calls_agy.go`).
-pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, String>) -> bool {
-    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+enum ExtraSource {
+    AntigravityDb {
+        session_id: String,
+        fallback_transcript: Option<PathBuf>,
+    },
+    AntigravityTranscript,
+}
 
-    for ag_root in [
-        home.join(".gemini").join("antigravity"),
-        home.join(".gemini").join("antigravity-cli"),
-        home.join(".antigravity"),
-    ] {
+fn is_safe_conv_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Incrementally reads Antigravity call records: prefers per-conversation SQLite
+/// databases (`~/.gemini/antigravity(-insiders|-cli)/conversations/<id>.db`,
+/// carrying exact `created_at` / `viewable_at` / `finished_generating_at` and
+/// `cache_write` protobuf fields) and falls back to
+/// `brain/<id>/.system_generated/logs/transcript*.jsonl` when no `.db` exists.
+pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, String>) -> bool {
+    let mut candidates: Vec<(PathBuf, ExtraSource)> = Vec::new();
+    let ag_roots = [
+        (home.join(".gemini").join("antigravity"), ""),
+        (
+            home.join(".gemini").join("antigravity-insiders"),
+            "insiders-",
+        ),
+        (home.join(".gemini").join("antigravity-cli"), ""),
+        (home.join(".antigravity"), ""),
+    ];
+
+    for (ag_root, id_prefix) in ag_roots {
+        let mut db_ids: HashSet<String> = HashSet::new();
+        let conv_dir = ag_root.join("conversations");
+        if let Ok(entries) = fs::read_dir(&conv_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let Some(raw_id) = name.strip_suffix(".db") else {
+                    continue;
+                };
+                if !is_safe_conv_id(raw_id) || !path.is_file() {
+                    continue;
+                }
+                db_ids.insert(raw_id.to_owned());
+                let logs = ag_root
+                    .join("brain")
+                    .join(raw_id)
+                    .join(".system_generated")
+                    .join("logs");
+                let full = logs.join("transcript_full.jsonl");
+                let plain = logs.join("transcript.jsonl");
+                let fallback_transcript = if full.is_file() {
+                    Some(full)
+                } else if plain.is_file() {
+                    Some(plain)
+                } else {
+                    None
+                };
+                let session_id = format!("{id_prefix}{raw_id}");
+                candidates.push((
+                    path,
+                    ExtraSource::AntigravityDb {
+                        session_id,
+                        fallback_transcript,
+                    },
+                ));
+            }
+        }
+
         let brain = ag_root.join("brain");
         if let Ok(conv_dirs) = fs::read_dir(&brain) {
             for conv in conv_dirs.flatten() {
+                if let Some(dir_name) = conv.file_name().to_str()
+                    && db_ids.contains(dir_name)
+                {
+                    continue;
+                }
                 let logs_dir = conv.path().join(".system_generated").join("logs");
                 let full = logs_dir.join("transcript_full.jsonl");
                 let plain = logs_dir.join("transcript.jsonl");
                 if full.is_file() {
-                    candidates.push((full, "antigravity"));
+                    candidates.push((full, ExtraSource::AntigravityTranscript));
                 } else if plain.is_file() {
-                    candidates.push((plain, "antigravity"));
+                    candidates.push((plain, ExtraSource::AntigravityTranscript));
                 }
             }
         }
     }
 
     let mut file_marks = Vec::with_capacity(candidates.len());
-    for (path, kind) in candidates {
-        if let Some((len, modified_ms)) = live_file_mark(&path) {
-            file_marks.push((path, kind, FileMark { len, modified_ms }));
+    for (path, source) in candidates {
+        let mark = match &source {
+            ExtraSource::AntigravityDb { .. } => live_sqlite_file_mark(&path),
+            ExtraSource::AntigravityTranscript => {
+                live_file_mark(&path).map(|(len, modified_ms)| FileMark { len, modified_ms })
+            }
+        };
+        if let Some(mark) = mark {
+            file_marks.push((path, source, mark));
         }
     }
 
@@ -54,11 +128,11 @@ pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, St
     any_changed |= guard.remove_missing_cold_paths("other", &mark_set);
 
     let mut ag_db_cwds: Option<HashMap<String, String>> = None;
-    for (path, kind, mark) in file_marks {
-        if let Some((old_mark, _)) = guard.other_files.get(&path) {
-            if *old_mark == mark {
-                continue;
-            }
+    for (path, source, mark) in file_marks {
+        if let Some((old_mark, _)) = guard.other_files.get(&path)
+            && *old_mark == mark
+        {
+            continue;
         }
         if !guard.other_files.contains_key(&path)
             && guard.cold_manifest.get(&path).is_some_and(|m| {
@@ -70,12 +144,19 @@ pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, St
             continue;
         }
         guard.mark_cold_path_dirty(&path);
-        let records = match kind {
-            "antigravity" => {
-                let cwds = ag_db_cwds.get_or_insert_with(|| load_antigravity_workspace_cwds(home));
+        let cwds = ag_db_cwds.get_or_insert_with(|| load_antigravity_workspace_cwds(home));
+        let records = match source {
+            ExtraSource::AntigravityDb {
+                session_id,
+                fallback_transcript,
+            } => read_antigravity_db_calls(&path, &session_id, home, routed, Some(cwds))
+                .unwrap_or_else(|| match fallback_transcript {
+                    Some(tr) => read_antigravity_calls_with_db(&tr, home, routed, Some(cwds)),
+                    None => Vec::new(),
+                }),
+            ExtraSource::AntigravityTranscript => {
                 read_antigravity_calls_with_db(&path, home, routed, Some(cwds))
             }
-            _ => Vec::new(),
         };
         guard.other_files.insert(path, (mark, records));
         any_changed = true;
@@ -86,15 +167,23 @@ pub(crate) fn update_extra_client_calls(home: &Path, routed: &HashMap<String, St
 fn load_antigravity_workspace_cwds(home: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let projects_map = crate::collectors::antigravity::discover_antigravity_projects_map(home);
-    for ag_root in [
-        home.join(".gemini").join("antigravity"),
-        home.join(".gemini").join("antigravity-cli"),
-        home.join(".antigravity"),
+    for (ag_root, id_prefix) in [
+        (home.join(".gemini").join("antigravity"), ""),
+        (
+            home.join(".gemini").join("antigravity-insiders"),
+            "insiders-",
+        ),
+        (home.join(".gemini").join("antigravity-cli"), ""),
+        (home.join(".antigravity"), ""),
     ] {
         for (id, rec) in
             crate::collectors::antigravity::read_antigravity_db(&ag_root, &projects_map)
         {
             if let Some(ws) = rec.workspace_uri.filter(|s| !s.trim().is_empty()) {
+                if !id_prefix.is_empty() {
+                    map.entry(format!("{id_prefix}{id}"))
+                        .or_insert_with(|| ws.clone());
+                }
                 map.entry(id).or_insert(ws);
             }
         }
@@ -233,6 +322,7 @@ pub(crate) fn read_antigravity_calls_with_db(
                 cache_read,
                 cache_write: 0,
                 duration_ms: None,
+                ttft_ms: None,
                 error: None,
                 cost: calc_cost_split(&model, input, output, cache_read, 0),
                 retried: false,

@@ -3,7 +3,12 @@ import type { WebSocket } from "ws";
 import type { RunnerPresence } from "./presence.js";
 import type { PendingFsCommandBroker } from "./remote-fs.js";
 import type { PendingInsightsCommandBroker } from "./remote-insights.js";
+import type { PendingHostRpcBroker } from "./remote-host-rpc.js";
 import type { PendingPluginCommandBroker } from "./remote-plugins.js";
+import {
+  registerRemoteCrossDeviceRoutes,
+  type RemoteActorRole,
+} from "./remote-cross-device-routes.js";
 import { RemoteContentStore, RemoteStoreError } from "./remote-store.js";
 import type { DeviceView, GatewayStore, RegisteredDevice } from "./store.js";
 
@@ -13,11 +18,13 @@ export interface QueryRouteConn {
   runner: string;
   generation: string;
   supportsCodexSessionControl?: boolean;
+  supportsCodexTurnSteer?: boolean;
   supportsUniversalPreview?: boolean;
   supportsRemoteFs?: boolean;
   supportsSessionRelease?: boolean;
   supportsRunnerInsights?: boolean;
   supportsConnectInitialPrompt?: boolean;
+  supportsHostRpc?: boolean;
 }
 
 export interface RemoteQueryRoutesDeps<C extends QueryRouteConn> {
@@ -29,23 +36,32 @@ export interface RemoteQueryRoutesDeps<C extends QueryRouteConn> {
   pluginBroker: PendingPluginCommandBroker;
   fsBroker: PendingFsCommandBroker;
   insightsBroker: PendingInsightsCommandBroker;
+  hostRpcBroker?: PendingHostRpcBroker;
   isOnline: (runner: string) => boolean;
-  resolveOwner: (request: FastifyRequest) => Promise<string>;
+  resolveActor: (
+    request: FastifyRequest,
+  ) => Promise<{ owner: string; role: RemoteActorRole }>;
   requireDevice: (owner: string, runner: string) => Promise<RegisteredDevice>;
   listDevices?: (owner: string) => Promise<DeviceView[]>;
+  now?: () => Date;
 }
 
 function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
   codex_session_control?: true;
+  codex_turn_steer?: true;
   universal_preview?: true;
   remote_fs?: true;
   session_release?: true;
   runner_insights?: true;
   connect_initial_prompt?: true;
+  host_rpc?: true;
 } {
   return {
     ...(conn?.supportsCodexSessionControl
       ? { codex_session_control: true as const }
+      : {}),
+    ...(conn?.supportsCodexTurnSteer
+      ? { codex_turn_steer: true as const }
       : {}),
     ...(conn?.supportsUniversalPreview
       ? { universal_preview: true as const }
@@ -56,6 +72,7 @@ function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
     ...(conn?.supportsConnectInitialPrompt
       ? { connect_initial_prompt: true as const }
       : {}),
+    ...(conn?.supportsHostRpc ? { host_rpc: true as const } : {}),
   };
 }
 
@@ -71,13 +88,16 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
     pluginBroker,
     fsBroker,
     insightsBroker,
+    hostRpcBroker,
     isOnline,
-    resolveOwner,
+    resolveActor,
     requireDevice,
   } = deps;
+  const resolveOwner = async (request: FastifyRequest): Promise<string> =>
+    (await resolveActor(request)).owner;
 
   app.get("/v3/remote/sessions", async (request) => {
-    const owner = await resolveOwner(request);
+    const { owner, role } = await resolveActor(request);
     const registeredDevices = await (deps.listDevices
       ? deps.listDevices(owner)
       : devices.listDevices(owner));
@@ -117,11 +137,13 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
           pluginBroker.rejectForRunner(runner.runner_id, "runner_offline");
           fsBroker.rejectForRunner(runner.runner_id, "runner_offline");
           insightsBroker.rejectForRunner(runner.runner_id, "runner_offline");
+          hostRpcBroker?.rejectForRunner(runner.runner_id, "runner_offline");
           presence.markOffline(runner.runner_id, owner);
         } else if (!conn && (!device || device.owner_id === owner)) {
           pluginBroker.rejectForRunner(runner.runner_id, "runner_offline");
           fsBroker.rejectForRunner(runner.runner_id, "runner_offline");
           insightsBroker.rejectForRunner(runner.runner_id, "runner_offline");
+          hostRpcBroker?.rejectForRunner(runner.runner_id, "runner_offline");
           presence.markOffline(runner.runner_id, owner);
         }
       }
@@ -147,6 +169,7 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
     }
     return {
       cursor: content.cursor(owner),
+      ...(role !== "member" ? { archives: content.archives.read(owner) } : {}),
       runners: runners
         .filter((runner) => allowed.has(runner.runner_id))
         .map((runner) => {
@@ -160,7 +183,7 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
             ...runnerCapabilityFlags(ownedConn),
           };
         }),
-      sessions: rawSessions.map((session) => {
+      sessions: rawSessions.map(({ composer, ...session }) => {
         const conn = connections.get(session.runner_id);
         const ownedConn = conn?.owner === owner ? conn : undefined;
         const provider = providersByRunner
@@ -168,6 +191,7 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
           ?.get(session.binding.provider_session_id);
         return {
           ...session,
+          ...(role !== "member" ? { composer: composer ?? null } : {}),
           ...(provider ? { provider } : {}),
           online: isOnline(session.runner_id),
           binding: {
@@ -178,6 +202,207 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
           },
         };
       }),
+    };
+  });
+
+  app.post("/v3/remote/archives", async (request) => {
+    const { owner, role } = await resolveActor(request);
+    if (role !== "owner" && role !== "admin")
+      throw new RemoteStoreError("workspace_permission_denied");
+    return content.archives.patch(owner, request.body);
+  });
+
+  app.post<{ Params: { runner: string; hub: string } }>(
+    "/v3/remote/sessions/:runner/:hub/composer",
+    { bodyLimit: 4096 },
+    async (request) => {
+      const { owner, role } = await resolveActor(request);
+      if (role !== "owner" && role !== "admin") {
+        throw new RemoteStoreError("workspace_permission_denied");
+      }
+      const { runner, hub } = request.params;
+      await requireDevice(owner, runner);
+      const patch = request.body as Record<string, unknown>;
+      if (
+        !patch ||
+        typeof patch !== "object" ||
+        !Object.keys(patch).length ||
+        Object.keys(patch).some(
+          (key) =>
+            !["model", "custom", "effort", "permissionMode"].includes(key),
+        ) ||
+        (patch.model !== undefined &&
+          (typeof patch.model !== "string" ||
+            patch.model.length > 512 ||
+            /[\x00-\x1f\x7f]/.test(patch.model))) ||
+        (patch.custom !== undefined &&
+          (typeof patch.custom !== "boolean" || !("model" in patch))) ||
+        (patch.effort !== undefined &&
+          (typeof patch.effort !== "string" ||
+            !/^[a-zA-Z0-9_.-]{0,64}$/.test(patch.effort))) ||
+        (patch.permissionMode !== undefined &&
+          patch.permissionMode !== "auto" &&
+          patch.permissionMode !== "bypassPermissions")
+      ) {
+        throw new RemoteStoreError("invalid_composer");
+      }
+      return {
+        composer: content.patchComposer(
+          owner,
+          runner,
+          hub,
+          JSON.stringify(patch),
+        ),
+      };
+    },
+  );
+
+  app.get<{
+    Params: { runner: string; hub: string };
+    Querystring: { after?: string; commandId?: string };
+  }>("/v3/remote/sessions/:runner/:hub/replies", async (request) => {
+    const { owner, role } = await resolveActor(request);
+    if (role !== "owner" && role !== "admin")
+      throw new RemoteStoreError("workspace_permission_denied");
+    const { runner, hub } = request.params;
+    await requireDevice(owner, runner);
+    const after = Number(request.query.after ?? 0);
+    if (!Number.isSafeInteger(after) || after < 0)
+      throw new RemoteStoreError("invalid_cursor");
+    const binding = content.session(owner, runner, hub);
+    const { commandId } = request.query;
+    const session = {
+      runnerId: runner,
+      hubSessionId: hub,
+      state: binding?.execution_state ?? null,
+    };
+    if (commandId !== undefined) {
+      if (
+        typeof commandId !== "string" ||
+        !commandId.trim() ||
+        commandId.length > 128
+      )
+        throw new RemoteStoreError("invalid_command");
+      const receipt = content.queue.commandReceipt(
+        { owner, runner, hub },
+        commandId,
+      );
+      if (receipt === undefined)
+        throw new RemoteStoreError("session_not_found");
+      // A connect may fail before any binding exists. Don't consume prior replies while waiting.
+      if (!binding || receipt?.status !== "accepted") {
+        return {
+          ...session,
+          commandId,
+          status: receipt?.status ?? "queued",
+          code: receipt?.code ?? null,
+          cursor: after,
+          reset: false,
+          hasMore: false,
+          replies: [],
+        };
+      }
+    }
+    if (!binding) throw new RemoteStoreError("session_not_found");
+    const min = content.minCursor(owner, runner);
+    const reset =
+      after > content.cursor(owner) ||
+      (after > 0 && min !== null && after < min - 1);
+    let cursor = reset ? 0 : after;
+    const page = content.eventsRawJsonPage(owner, cursor, runner, hub, 256);
+    // ACP streams named assistant segments. Other agents send completed messages or snapshots.
+    type Item = {
+      type?: string;
+      role?: string;
+      kind?: string;
+      text?: string;
+      content?: string;
+      phase?: string;
+    };
+    type Frame = {
+      cursor: number;
+      payload: {
+        event?: {
+          kind: string;
+          binding?: object | null;
+          raw?: {
+            params?: {
+              item?: Item;
+              items?: Item[];
+              itemId?: string;
+              delta?: string;
+            };
+          };
+        };
+      };
+    };
+    const frames = JSON.parse(`[${page.rawJson}]`) as Frame[];
+    const replies: {
+      cursor: number;
+      text: string;
+      clipped: boolean;
+      segment?: string;
+    }[] = [];
+    let remaining = 8000;
+    for (const frame of frames) {
+      const event = frame.payload.event;
+      const params = event?.raw?.params;
+      const segment =
+        event?.kind === "item/agentMessage/delta" &&
+        params?.itemId?.startsWith("acp_msg:")
+          ? params.itemId
+          : undefined;
+      let text = segment ? params?.delta : undefined;
+      if (
+        event?.kind === "item/completed" &&
+        params?.item?.type === "agentMessage" &&
+        params.item.phase !== "commentary"
+      )
+        text = params.item.text;
+      // Connect and preview replay history with a binding. Only the live
+      // transcript mirror sends a snapshot without one.
+      if (
+        event?.kind === "history/snapshot" &&
+        !event.binding &&
+        Array.isArray(params?.items)
+      ) {
+        const last = params.items.findLast(
+          (item) =>
+            item?.kind === "message" &&
+            (item.role === "assistant" || item.role === "user"),
+        );
+        if (last?.role === "assistant" && last.phase !== "commentary")
+          text = last.text ?? last.content;
+      }
+      if (typeof text === "string" && (segment ? text.length : text.trim())) {
+        if (replies.length && text.length > remaining) break;
+        const previous = replies.at(-1);
+        if (
+          segment &&
+          previous?.segment === segment &&
+          text.length <= remaining
+        ) {
+          previous.text += text;
+          previous.cursor = frame.cursor;
+        } else {
+          replies.push({
+            cursor: frame.cursor,
+            text: text.slice(0, remaining),
+            clipped: text.length > remaining,
+            ...(segment ? { segment } : {}),
+          });
+        }
+        remaining -= text.length;
+      }
+      cursor = frame.cursor;
+    }
+    return {
+      ...session,
+      ...(commandId ? { commandId, status: "accepted" } : {}),
+      cursor,
+      reset,
+      hasMore: page.hasMore || (frames.at(-1)?.cursor ?? cursor) > cursor,
+      replies,
     };
   });
 
@@ -280,5 +505,16 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
     const extras = `${truncated ? ',"truncated":true' : ""}${page.hasMore ? ',"has_more":true' : ""}`;
     const body = `{"events":[${page.rawJson}]${extras}}`;
     return reply.type("application/json; charset=utf-8").send(body);
+  });
+
+  const crossDevice = registerRemoteCrossDeviceRoutes({
+    app,
+    resolveActor,
+    requireDevice,
+    isOnline,
+    now: deps.now,
+  });
+  app.addHook("preClose", async () => {
+    crossDevice.close();
   });
 }

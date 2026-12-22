@@ -1,3 +1,4 @@
+use super::native_slash::{goal_objective, slash_parts};
 use super::prompt_attachments::{prepare_prompt_input, validate_prompt_payload};
 use super::session_control::{configure_codex_unload, is_codex_thread_id};
 use super::*;
@@ -38,6 +39,22 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 return Err(NativeError::rejected("invalid_initial_prompt"));
             }
             validate_prompt_payload(&init.text, &init.attachments)?;
+            if let Some((name, args)) = slash_parts(&init.text) {
+                if name != "goal"
+                    || agent_type.as_deref().is_some_and(|kind| kind != "codex")
+                    || *mode != ConnectMode::Create
+                {
+                    return Err(NativeError::rejected("slash_not_supported"));
+                }
+                let objective = goal_objective(args)
+                    .ok_or_else(|| NativeError::rejected("goal_requires_objective"))?;
+                if objective.chars().take(4_001).count() > 4_000 {
+                    return Err(NativeError::rejected("goal_objective_too_long"));
+                }
+                if !init.attachments.is_empty() {
+                    return Err(NativeError::rejected("goal_attachments_unsupported"));
+                }
+            }
         }
         {
             let is_codex = provider_session_id
@@ -138,16 +155,10 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             if model.as_ref().is_some_and(|model| model.trim().is_empty()) {
                 return Err(NativeError::rejected("invalid_model"));
             }
-            let (effective_sandbox, effective_policy) = match permission_mode.as_deref() {
-                Some("plan") => (CodexSandbox::ReadOnly, CodexApprovalPolicy::OnRequest),
-                Some("acceptEdits") => {
-                    (CodexSandbox::WorkspaceWrite, CodexApprovalPolicy::OnRequest)
-                }
-                Some("bypassPermissions") => {
-                    (CodexSandbox::DangerFullAccess, CodexApprovalPolicy::Never)
-                }
-                _ => (*sandbox, *approval_policy),
-            };
+            let (effective_sandbox, effective_policy) = permission_mode
+                .as_deref()
+                .and_then(CodexSandbox::for_mode)
+                .unwrap_or((*sandbox, *approval_policy));
             let mut params = json!({"cwd": cwd, "sandbox": effective_sandbox, "approvalPolicy": effective_policy,
                 "approvalsReviewer": "user"});
             if let Some(model) = model {
@@ -393,6 +404,11 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             .get(hub_id)
             .cloned()
             .ok_or_else(|| NativeError::rejected("session_not_bound"))?;
+        if let Some(("goal", args)) = slash_parts(text)
+            && is_codex_thread_id(&session.provider_session_id)
+        {
+            return self.execute_codex_goal(&session, client_cmd_id, text, args);
+        }
         if session.current_turn_id.is_some()
             && matches!(
                 session.execution_state,
@@ -438,7 +454,15 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            turn_params["permissionMode"] = json!(mode);
+            if is_codex_thread_id(&session.provider_session_id)
+                && let Some((sandbox, policy)) = CodexSandbox::for_mode(mode)
+            {
+                turn_params["approvalPolicy"] = json!(policy);
+                turn_params["approvalsReviewer"] = json!("user");
+                turn_params["sandboxPolicy"] = sandbox.turn_policy();
+            } else {
+                turn_params["permissionMode"] = json!(mode);
+            }
         }
         let mut result = self
             .transport
@@ -469,34 +493,13 @@ impl<T: NativeTransport> NativeSessionHost<T> {
         if (emit_user_message || !prepared.preview_images.is_empty())
             && (!prepared.display_text.trim().is_empty() || !prepared.preview_images.is_empty())
         {
-            let mut user_item = json!({
-                "id": format!("user:{turn_id}"),
-                "type": "userMessage",
-                "text": prepared.display_text
-            });
-            if !prepared.preview_images.is_empty() {
-                user_item["images"] = Value::Array(prepared.preview_images);
-            }
-            self.pending_historical_events.push_back(HostEvent {
-                event_id: uuid::Uuid::new_v4().to_string(),
-                host_generation: self.generation.clone(),
-                binding: Some(updated_binding.clone()),
-                hub_session_id: Some(hub_id.to_owned()),
-                provider_session_id: Some(updated_binding.provider_session_id.clone()),
-                kind: "item/completed".to_string(),
-                raw: json!({
-                    "method": "item/completed",
-                    "params": {
-                        "threadId": updated_binding.provider_session_id,
-                        "turnId": turn_id,
-                        "item": user_item
-                    }
-                }),
-                approval_id: None,
-                approval: None,
-                question_id: None,
-                question: None,
-            });
+            self.publish_user_message(
+                &updated_binding,
+                &turn_id,
+                &format!("user:{turn_id}"),
+                prepared.display_text,
+                prepared.preview_images,
+            );
         }
         result["binding"] = json!(updated_binding);
         Ok(result)
@@ -531,6 +534,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
         match &command.command {
             RemoteAction::SendPrompt {
                 text,
+                expected_turn_id,
                 acquire_control,
                 effort,
                 model,
@@ -538,7 +542,35 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 attachments,
             } => {
                 validate_prompt_payload(text, attachments)?;
+                if let Some(turn) = expected_turn_id {
+                    if !session.control_connected
+                        || !is_codex_thread_id(&session.provider_session_id)
+                        || *acquire_control
+                        || effort.is_some()
+                        || model.is_some()
+                        || permission_mode.is_some()
+                    {
+                        return Err(NativeError::rejected("steer_not_supported"));
+                    }
+                    return self.steer_turn(&session, command, turn, text, attachments);
+                }
+                let mut goal_command = false;
+                if let Some((name, _)) = slash_parts(text) {
+                    goal_command =
+                        name == "goal" && is_codex_thread_id(&session.provider_session_id);
+                    if goal_command && !attachments.is_empty() {
+                        return Err(NativeError::rejected("goal_attachments_unsupported"));
+                    }
+                    if !goal_command
+                        && !self
+                            .transport
+                            .supports_native_slash(&session.provider_session_id, name)
+                    {
+                        return Err(NativeError::rejected("slash_not_supported"));
+                    }
+                }
                 if session.current_turn_id.is_some()
+                    && !goal_command
                     && matches!(
                         session.execution_state,
                         ExecutionState::Running
@@ -586,14 +618,9 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 if !approval.supported {
                     return Err(NativeError::rejected("approval_type_not_supported"));
                 }
-                let decision = if *approved { "accept" } else { "decline" };
-                if approval
-                    .available_decisions
-                    .as_ref()
-                    .is_some_and(|allowed| !allowed.contains(&json!(decision)))
-                {
-                    return Err(NativeError::rejected("approval_decision_not_available"));
-                }
+                let decision =
+                    PendingApproval::decision(approval.available_decisions.as_deref(), *approved)
+                        .ok_or_else(|| NativeError::rejected("approval_decision_not_available"))?;
                 self.transport
                     .respond(approval.request_id.clone(), json!({"decision": decision}))?;
                 self.approvals.remove(approval_id);
@@ -692,7 +719,10 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                         "turn/interrupt",
                         json!({"threadId": session.provider_session_id, "turnId": turn_id}),
                     ) {
-                        Ok(value) => Ok(value),
+                        Ok(value) => {
+                            self.stop_codex_commands(&session.provider_session_id, turn_id)?;
+                            Ok(value)
+                        }
                         Err(err)
                             if !err.outcome_unknown
                                 && is_already_finished_interrupt_error(&err.code) =>

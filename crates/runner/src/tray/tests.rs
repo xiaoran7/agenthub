@@ -43,7 +43,7 @@ fn display_host_strips_bootstrap_path_query_and_fragment() {
     );
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "desktop-ui"))]
 #[test]
 fn hash_navigation_script_normalizes_hash_and_dispatches_change() {
     let script = super::desktop_window::build_hash_navigation_script("settings/gateway");
@@ -54,7 +54,7 @@ fn hash_navigation_script_normalizes_hash_and_dispatches_change() {
     assert!(script2.contains("\"#usage\""));
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "desktop-ui"))]
 #[test]
 fn window_size_persistence_ignores_below_minimum_and_stores_valid_rect() {
     let dir = tempfile::tempdir().expect("temp dir");
