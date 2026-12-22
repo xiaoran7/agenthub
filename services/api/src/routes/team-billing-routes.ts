@@ -38,6 +38,7 @@ export function registerTeamBillingRoutes(ctx: GatewayRouteContext): void {
     loginRateLimitSecret,
     secureCookies,
     invalidateAllStreamAuth,
+    getRemoteHooks,
   } = ctx;
 
   if (options.billingProvider !== undefined) {
@@ -337,6 +338,7 @@ export function registerTeamBillingRoutes(ctx: GatewayRouteContext): void {
         403,
       );
     }
+    getRemoteHooks()?.invalidateSessionCache?.();
     return reply.send({ updated: true });
   });
 

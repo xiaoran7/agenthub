@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `PATCH /v1/team/members/:userId` 更新成员角色成功后立即调用 `invalidateSessionCache()` 仅刷新 `RemoteAuthCache` 会话角色缓存（避免唤醒全站 SSE 流重验），并在 `RemoteAuthCache.resolveActor()` 加入 `sessionEpoch` 计数防止并发在途查询将旧角色回填进缓存，补齐回归单测（`services/api/src/{remote-auth-cache,remote-routes}.ts`, `services/api/src/routes/team-billing-routes.ts`, `services/api/test/remote-perf-caches.test.ts`）。
 - 对齐公开仓 CI（锁定 Action SHA、PostgreSQL TCP 就绪探测），整理 Rust/文档格式并拆分 `projection_bounds.rs` 满足 800 行门禁；同步 `README`、`llms*.txt` 与 `CITATION.cff` 至 `v2.8.80` 并清理测试夹具中的真实设备/尾网标识。
 
 ## [2.8.80] - 2026-12-18
