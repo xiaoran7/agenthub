@@ -21,14 +21,7 @@ import {
   workingSessionEntries,
   type ProviderKind,
 } from "../../lib/session-tree";
-import {
-  SIDEBAR_WIDTH_DEFAULT,
-  SIDEBAR_WIDTH_MAX,
-  SIDEBAR_WIDTH_MIN,
-  clampSidebarWidth,
-  nextSidebarPresetWidth,
-  nextSidebarWidthForKey,
-} from "../../lib/sidebar-resizer";
+import { useSidebarResizer } from "../../lib/sidebar-resizer";
 import { filterDeviceGroups, sessionKey } from "./remote-model-options";
 
 export interface SessionBreadcrumb {
@@ -70,26 +63,7 @@ export function useRemoteSidebarState({
   setSettingsOpen,
   onOpenCommandPalette,
 }: UseRemoteSidebarStateParams) {
-  const [sidebarWidth, setSidebarWidth] = useState(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const saved = localStorage.getItem("agenthub_remote_sidebar_width");
-        if (saved) {
-          const parsed = parseInt(saved, 10);
-          if (
-            !isNaN(parsed) &&
-            parsed >= SIDEBAR_WIDTH_MIN &&
-            parsed <= SIDEBAR_WIDTH_MAX
-          ) {
-            return parsed;
-          }
-        }
-      } catch {
-        // ignore storage errors in restricted contexts
-      }
-    }
-    return SIDEBAR_WIDTH_DEFAULT;
-  });
+  const { sidebarWidth, resizerProps } = useSidebarResizer();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     if (typeof window !== "undefined") {
       try {
@@ -103,11 +77,6 @@ export function useRemoteSidebarState({
     return false;
   });
 
-  const currentSidebarWidthRef = useRef(sidebarWidth);
-  currentSidebarWidthRef.current = sidebarWidth;
-  const isResizingRef = useRef(false);
-  const didDragResizerRef = useRef(false);
-  const cleanResizerListenersRef = useRef<(() => void) | null>(null);
   const mobileDrawerRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -146,8 +115,6 @@ export function useRemoteSidebarState({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      isResizingRef.current = false;
-      cleanResizerListenersRef.current?.();
       if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
     };
   }, []);
@@ -190,75 +157,6 @@ export function useRemoteSidebarState({
       }
       return next;
     });
-  };
-
-  const persistSidebarWidth = (nextWidth: number) => {
-    const clamped = clampSidebarWidth(nextWidth);
-    setSidebarWidth(clamped);
-    try {
-      localStorage.setItem("agenthub_remote_sidebar_width", String(clamped));
-    } catch {
-      // ignore storage errors in restricted contexts
-    }
-  };
-
-  const handleResizerMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    isResizingRef.current = true;
-    didDragResizerRef.current = false;
-    const startX = e.clientX;
-    const startWidth = currentSidebarWidthRef.current;
-    let latestWidth = startWidth;
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      if (!isResizingRef.current) return;
-      const delta = moveEvent.clientX - startX;
-      if (Math.abs(delta) >= 3) {
-        didDragResizerRef.current = true;
-      }
-      latestWidth = clampSidebarWidth(startWidth + delta);
-      setSidebarWidth(latestWidth);
-    };
-
-    const onMouseUp = () => {
-      isResizingRef.current = false;
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-      cleanResizerListenersRef.current = null;
-      if (didDragResizerRef.current) {
-        persistSidebarWidth(latestWidth);
-      }
-    };
-
-    cleanResizerListenersRef.current = () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-  };
-
-  const handleResizerKeyDown = (e: React.KeyboardEvent) => {
-    const nextWidth = nextSidebarWidthForKey(
-      currentSidebarWidthRef.current,
-      e.key,
-    );
-    if (nextWidth === null) return;
-    e.preventDefault();
-    persistSidebarWidth(nextWidth);
-  };
-
-  const cycleSidebarWidthPreset = () => {
-    persistSidebarWidth(nextSidebarPresetWidth(currentSidebarWidthRef.current));
-  };
-
-  const handleResizerClick = () => {
-    if (didDragResizerRef.current) {
-      didDragResizerRef.current = false;
-      return;
-    }
-    cycleSidebarWidthPreset();
   };
 
   useEffect(() => {
@@ -752,10 +650,7 @@ export function useRemoteSidebarState({
     sidebarWidth,
     sidebarCollapsed,
     toggleSidebar,
-    handleResizerMouseDown,
-    handleResizerKeyDown,
-    handleResizerClick,
-    cycleSidebarWidthPreset,
+    resizerProps,
     mobileDrawerRef,
     searchInputRef,
     providerFilter,

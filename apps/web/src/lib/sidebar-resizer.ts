@@ -1,8 +1,17 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+
 export const SIDEBAR_WIDTH_MIN = 180;
 export const SIDEBAR_WIDTH_MAX = 520;
 export const SIDEBAR_WIDTH_DEFAULT = 280;
 export const SIDEBAR_WIDTH_STEP = 16;
-export const SIDEBAR_WIDTH_PRESETS = [220, 280, 380] as const;
+
+const SIDEBAR_WIDTH_STORAGE_KEY = "agenthub_remote_sidebar_width";
 
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return SIDEBAR_WIDTH_DEFAULT;
@@ -33,19 +42,123 @@ export function nextSidebarWidthForKey(
   }
 }
 
-export function nextSidebarPresetWidth(currentWidth: number): number {
-  const clamped = clampSidebarWidth(currentWidth);
-  for (const preset of SIDEBAR_WIDTH_PRESETS) {
-    if (preset > clamped) {
-      return preset;
-    }
-  }
-  return SIDEBAR_WIDTH_PRESETS[0];
+export interface SidebarResizerProps {
+  role: "separator";
+  tabIndex: 0;
+  "aria-orientation": "vertical";
+  "aria-label": string;
+  "aria-valuemin": number;
+  "aria-valuemax": number;
+  "aria-valuenow": number;
+  "aria-valuetext": string;
+  title: string;
+  onMouseDown: (e: ReactMouseEvent) => void;
+  onKeyDown: (e: ReactKeyboardEvent) => void;
+  onDoubleClick: () => void;
 }
 
-export function getSidebarWidthPresetLabel(width: number): string {
-  const clamped = clampSidebarWidth(width);
-  if (clamped <= SIDEBAR_WIDTH_PRESETS[0]) return "紧凑";
-  if (clamped >= SIDEBAR_WIDTH_PRESETS[2]) return "宽屏";
-  return "默认";
+export function useSidebarResizer() {
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+        if (saved) {
+          const parsed = parseInt(saved, 10);
+          if (
+            !isNaN(parsed) &&
+            parsed >= SIDEBAR_WIDTH_MIN &&
+            parsed <= SIDEBAR_WIDTH_MAX
+          ) {
+            return parsed;
+          }
+        }
+      } catch {
+        // ignore storage errors in restricted contexts
+      }
+    }
+    return SIDEBAR_WIDTH_DEFAULT;
+  });
+
+  const currentWidthRef = useRef(sidebarWidth);
+  currentWidthRef.current = sidebarWidth;
+  const isResizingRef = useRef(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      isResizingRef.current = false;
+      cleanupRef.current?.();
+    };
+  }, []);
+
+  const persistSidebarWidth = (nextWidth: number) => {
+    const clamped = clampSidebarWidth(nextWidth);
+    setSidebarWidth(clamped);
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
+  };
+
+  const onMouseDown = (e: ReactMouseEvent) => {
+    e.preventDefault();
+    isResizingRef.current = true;
+    const startX = e.clientX;
+    const startWidth = currentWidthRef.current;
+    let latestWidth = startWidth;
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      if (!isResizingRef.current) return;
+      latestWidth = clampSidebarWidth(startWidth + moveEvent.clientX - startX);
+      setSidebarWidth(latestWidth);
+    };
+
+    const onMouseUp = () => {
+      isResizingRef.current = false;
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      cleanupRef.current = null;
+      if (latestWidth !== startWidth) {
+        persistSidebarWidth(latestWidth);
+      }
+    };
+
+    cleanupRef.current = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const nextWidth = nextSidebarWidthForKey(currentWidthRef.current, e.key);
+    if (nextWidth === null) return;
+    e.preventDefault();
+    persistSidebarWidth(nextWidth);
+  };
+
+  const onDoubleClick = () => {
+    persistSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
+  };
+
+  const resizerProps: SidebarResizerProps = {
+    role: "separator",
+    tabIndex: 0,
+    "aria-orientation": "vertical",
+    "aria-label": "调整侧边栏宽度",
+    "aria-valuemin": SIDEBAR_WIDTH_MIN,
+    "aria-valuemax": SIDEBAR_WIDTH_MAX,
+    "aria-valuenow": sidebarWidth,
+    "aria-valuetext": `${sidebarWidth}px`,
+    title: "拖拽、按方向键调整或双击重置侧边栏宽度",
+    onMouseDown,
+    onKeyDown,
+    onDoubleClick,
+  };
+
+  return { sidebarWidth, resizerProps };
 }

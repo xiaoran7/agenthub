@@ -277,6 +277,7 @@ export function RemoteCommandPalette({
                       id={`${listboxId}-opt-${flatIndex}`}
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={selected}
                       className={`remote-palette-row ${selected ? "selected" : ""}`}
                       onMouseEnter={() => setActiveIndex(flatIndex)}
