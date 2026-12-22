@@ -239,6 +239,11 @@
 .remote-sidebar-resizer:active {
   background: var(--cds-clay, var(--remote-terracotta));
 }
+.remote-sidebar-resizer:focus-visible {
+  background: var(--cds-clay, var(--remote-terracotta));
+  outline: 2px solid var(--remote-terracotta);
+  outline-offset: 1px;
+}
 .remote-header-left {
   display: flex;
   align-items: center;

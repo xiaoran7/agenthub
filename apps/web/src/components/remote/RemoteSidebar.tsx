@@ -9,6 +9,7 @@ import type {
   TreeSessionItem,
   WorkingSessionEntry,
 } from "../../lib/session-tree";
+import type { SidebarResizerProps } from "../../lib/sidebar-resizer";
 import { AttentionQueue } from "../AttentionQueue";
 import { SettingsIcon } from "../remote-console-constants";
 import { RemoteSessionTree } from "./RemoteSessionTree";
@@ -35,7 +36,7 @@ export interface RemoteSidebarProps {
   onSidebarTouchEnd: React.TouchEventHandler<HTMLElement>;
   onCloseMobileDrawer: (restoreFocus?: boolean) => void;
   onToggleSidebar: () => void;
-  onResizerMouseDown: (e: React.MouseEvent) => void;
+  resizerProps: SidebarResizerProps;
   searchOpen: boolean;
   setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>;
   sessionSearchQuery: string;
@@ -108,7 +109,7 @@ export function RemoteSidebar({
   onSidebarTouchEnd,
   onCloseMobileDrawer,
   onToggleSidebar,
-  onResizerMouseDown,
+  resizerProps,
   searchOpen,
   setSearchOpen,
   sessionSearchQuery,
@@ -344,6 +345,7 @@ export function RemoteSidebar({
               type="text"
               className="remote-sidebar-search-input"
               placeholder="搜索会话、Agent、模型或目录…"
+              aria-label="搜索会话、Agent、模型或目录"
               value={sessionSearchQuery}
               autoFocus
               onChange={(e) => setSessionSearchQuery(e.target.value)}
@@ -515,12 +517,8 @@ export function RemoteSidebar({
           )}
         </div>
       </aside>
-      {!sidebarCollapsed && (
-        <div
-          className="remote-sidebar-resizer"
-          onMouseDown={onResizerMouseDown}
-          title="拖拽调整侧边栏宽度"
-        />
+      {!sidebarCollapsed && !isMobile && (
+        <div className="remote-sidebar-resizer" {...resizerProps} />
       )}
     </>
   );

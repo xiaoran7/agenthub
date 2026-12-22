@@ -51,6 +51,7 @@ export function RemoteCommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const pressedOutsideRef = useRef(false);
   const inputId = useId();
+  const listboxId = useId();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -76,9 +77,23 @@ export function RemoteCommandPalette({
     ],
   );
 
+  const clampedActiveIndex =
+    items.length > 0 ? Math.min(activeIndex, items.length - 1) : -1;
+  const activeDescendantId =
+    clampedActiveIndex >= 0
+      ? `${listboxId}-opt-${clampedActiveIndex}`
+      : undefined;
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query, open]);
+
+  useEffect(() => {
+    if (!open || !activeDescendantId || typeof document === "undefined") return;
+    document
+      .getElementById(activeDescendantId)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeDescendantId]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -197,11 +212,17 @@ export function RemoteCommandPalette({
             ref={inputRef}
             id={inputId}
             type="search"
+            role="combobox"
+            aria-expanded={open}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-activedescendant={activeDescendantId}
             className="remote-palette-input"
             placeholder="切换会话、搜索目录或执行操作…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActiveIndex((prev) =>
@@ -216,8 +237,10 @@ export function RemoteCommandPalette({
                 );
               } else if (e.key === "Enter") {
                 e.preventDefault();
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                const chosen = items[activeIndex];
+                const chosen =
+                  clampedActiveIndex >= 0
+                    ? items[clampedActiveIndex]
+                    : undefined;
                 if (chosen) executeItem(chosen);
               }
             }}
@@ -225,14 +248,19 @@ export function RemoteCommandPalette({
           <button
             type="button"
             className="remote-palette-close-btn"
-            aria-label="关闭快速切换"
+            aria-label="Esc 关闭快速切换"
             onClick={onClose}
           >
             Esc
           </button>
         </div>
 
-        <div className="remote-palette-results" role="listbox">
+        <div
+          id={listboxId}
+          className="remote-palette-results"
+          role="listbox"
+          aria-label="会话与快捷操作结果"
+        >
           {grouped.length === 0 ? (
             <div className="remote-palette-empty">未找到匹配的会话或操作</div>
           ) : (
@@ -242,12 +270,14 @@ export function RemoteCommandPalette({
                   {group.label}
                 </div>
                 {group.entries.map(({ item, flatIndex }) => {
-                  const selected = flatIndex === activeIndex;
+                  const selected = flatIndex === clampedActiveIndex;
                   return (
                     <button
                       key={item.id}
+                      id={`${listboxId}-opt-${flatIndex}`}
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={selected}
                       className={`remote-palette-row ${selected ? "selected" : ""}`}
                       onMouseEnter={() => setActiveIndex(flatIndex)}

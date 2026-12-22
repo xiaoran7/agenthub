@@ -4,8 +4,10 @@ import {
   formatSyncTimestamp,
   staleReasonLabel,
 } from "../../lib/remote-insights-client";
+import { useRovingTablist } from "../../lib/useRovingTablist";
 
 type CapFilter = "all" | "mcp" | "skills" | "hooks";
+const CAP_FILTER_TABS: readonly CapFilter[] = ["all", "mcp", "skills", "hooks"];
 
 export interface RunnerInsightsCapabilitiesTabProps {
   capabilities: RemoteCapabilitiesSnapshot | undefined;
@@ -27,6 +29,12 @@ export function RunnerInsightsCapabilitiesTab({
   onRefresh,
 }: RunnerInsightsCapabilitiesTabProps) {
   const [filter, setFilter] = useState<CapFilter>("all");
+  const { getTabProps } = useRovingTablist<CapFilter>({
+    tabs: CAP_FILTER_TABS,
+    activeTab: filter,
+    onSelectTab: setFilter,
+    hasPanel: false,
+  });
   const [query, setQuery] = useState("");
 
   const q = query.trim().toLowerCase();
@@ -86,8 +94,7 @@ export function RunnerInsightsCapabilitiesTab({
             <button
               key={key}
               type="button"
-              role="tab"
-              aria-selected={filter === key}
+              {...getTabProps(key)}
               className={`ri-seg-btn${filter === key ? " active" : ""}`}
               onClick={() => setFilter(key)}
             >

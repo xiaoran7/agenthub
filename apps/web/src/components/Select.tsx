@@ -467,7 +467,7 @@ export function Select({
                     <button
                       type="button"
                       className="cds-select-sheet-close"
-                      aria-label="关闭选项列表"
+                      aria-label="完成，关闭选项列表"
                       onClick={() => close(true)}
                     >
                       完成

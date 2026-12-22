@@ -15,6 +15,11 @@ import {
   formatUsd,
   staleReasonLabel,
 } from "../../lib/remote-insights-client";
+import { useRovingTablist } from "../../lib/useRovingTablist";
+
+const USAGE_PERIOD_TABS: readonly UsagePeriod[] = USAGE_PERIOD_OPTIONS.map(
+  (opt) => opt.value,
+);
 
 type ChartMetric = "cost" | "tokens" | "calls";
 type HeatmapRange = "16d" | "20w";
@@ -232,6 +237,13 @@ export function RunnerInsightsUsageTab({
     });
   }, [selectedRunnerId, summaryRunners, metric, digest?.cost]);
 
+  const { getTabProps } = useRovingTablist<UsagePeriod>({
+    tabs: USAGE_PERIOD_TABS,
+    activeTab: period,
+    onSelectTab: onPeriodChange,
+    hasPanel: false,
+  });
+
   return (
     <div className="ri-stack">
       <div className="ri-toolbar">
@@ -240,8 +252,7 @@ export function RunnerInsightsUsageTab({
             <button
               key={opt.value}
               type="button"
-              role="tab"
-              aria-selected={period === opt.value}
+              {...getTabProps(opt.value)}
               className={`ri-seg-btn${period === opt.value ? " active" : ""}`}
               onClick={() => onPeriodChange(opt.value)}
             >
