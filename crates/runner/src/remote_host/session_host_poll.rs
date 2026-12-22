@@ -50,6 +50,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
 
     pub(crate) fn mark_lost(&mut self) {
         self.alive = false;
+        self.codex_commands.clear();
         self.control_idle_since.clear();
         self.control_release_checks.clear();
         self.approvals.clear();
@@ -77,6 +78,28 @@ impl<T: NativeTransport> NativeSessionHost<T> {
         let mut question: Option<PendingQuestionSnapshot> = None;
         let mut kind = method.to_string();
         if let Some(binding) = hub_id.as_ref().and_then(|id| self.sessions.get_mut(id)) {
+            if method == "turn/completed"
+                && let Some(turn_id) = params["turn"]["id"].as_str()
+            {
+                self.codex_commands
+                    .remove(&(binding.provider_session_id.clone(), turn_id.to_owned()));
+            } else if super::session_control::is_codex_thread_id(&binding.provider_session_id)
+                && let Some(turn_id) = params["turnId"].as_str()
+                && params["item"]["type"] == "commandExecution"
+                && let Some(process) = params["item"]["processId"].as_str()
+            {
+                let key = (binding.provider_session_id.clone(), turn_id.to_owned());
+                if method == "item/started" && binding.current_turn_id.as_deref() == Some(turn_id) {
+                    self.codex_commands
+                        .entry(key)
+                        .or_default()
+                        .insert(process.to_owned());
+                } else if method == "item/completed"
+                    && let Some(active) = self.codex_commands.get_mut(&key)
+                {
+                    active.remove(process);
+                }
+            }
             match method {
                 "thread/closed" if binding.execution_state == ExecutionState::ReleasingControl => {
                     self.control_idle_since.remove(&binding.hub_session_id);
@@ -347,12 +370,16 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                                     hub_session_id: binding.hub_session_id.clone(),
                                     host_generation: self.generation.clone(),
                                     turn_id: turn_id.into(),
-                                    can_approve: available_decisions
-                                        .as_ref()
-                                        .is_none_or(|values| values.contains(&json!("accept"))),
-                                    can_decline: available_decisions
-                                        .as_ref()
-                                        .is_none_or(|values| values.contains(&json!("decline"))),
+                                    can_approve: PendingApproval::decision(
+                                        available_decisions.as_deref(),
+                                        true,
+                                    )
+                                    .is_some(),
+                                    can_decline: PendingApproval::decision(
+                                        available_decisions.as_deref(),
+                                        false,
+                                    )
+                                    .is_some(),
                                     tool_name: tool_name.clone(),
                                     command_preview: command_preview.clone(),
                                     path: path.clone(),

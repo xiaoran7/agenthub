@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::{JsonOptMap, JsonOptStr, JsonOptU64};
 
@@ -133,4 +133,36 @@ pub(super) struct RolloutLine<'a> {
     pub(super) timestamp: JsonOptStr<'a>,
     #[serde(borrow)]
     pub(super) payload: JsonOptMap<RolloutPayload<'a>>,
+}
+
+/// Subagent session spawned from a parent Codex multi-agent conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexSubagentEntry {
+    pub id: String,
+    #[serde(default)]
+    pub provider_session_id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub parent: String,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default)]
+    pub execution_state: String,
+    #[serde(default)]
+    pub is_running: bool,
+    pub last_activity_at_ms: i64,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    pub request_count: u64,
 }

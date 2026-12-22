@@ -5,7 +5,11 @@ import { WebSocket } from "ws";
 import { createGatewayApp } from "../src/app.js";
 import { DevelopmentIdentityAuthenticator } from "../src/auth.js";
 import { InMemoryGatewayStore } from "../src/store.js";
-import { RemoteContentStore } from "../src/remote-store.js";
+import {
+  RUNNER_HELLO_LIST_FIELDS,
+  RemoteContentStore,
+  projectRunnerHello,
+} from "../src/remote-store.js";
 
 const runner = "dev_" + "b".repeat(32);
 
@@ -286,5 +290,45 @@ test("the session list tags active sessions with their authoritative discovery p
     assert.equal(body.sessions[0].provider, "claude_desktop");
   } finally {
     await gateway.close();
+  }
+});
+
+test("projectRunnerHello preserves pending_questions in thin runner list snapshots", () => {
+  assert.ok(RUNNER_HELLO_LIST_FIELDS.includes("pending_questions"));
+  const projected = projectRunnerHello({
+    host_generation: "gen-1",
+    device_name: "Studio",
+    pending_approvals: [],
+    pending_questions: [{ question_id: "q-1", hub_session_id: "hub-1" }],
+    discovery: { candidates: [{ provider_session_id: "heavy" }] },
+  });
+  assert.deepEqual(projected?.pending_questions, [
+    { question_id: "q-1", hub_session_id: "hub-1" },
+  ]);
+  assert.equal("discovery" in (projected ?? {}), false);
+});
+
+test("revoked device returns 404 device_not_found on /v3/remote/runners/:runner/hello even when content exists", async () => {
+  const devices = new InMemoryGatewayStore();
+  const remoteContent = new RemoteContentStore(":memory:");
+  await devices.registerDevice("owner", runner, "a".repeat(64));
+  remoteContent.receive("owner", runner, 1, fullReady);
+  await devices.revokeDevice("owner", runner);
+  const app = createGatewayApp({
+    store: devices,
+    authenticator: new DevelopmentIdentityAuthenticator(),
+    remoteContent,
+  });
+  try {
+    const res = await app.inject({
+      method: "GET",
+      url: `/v3/remote/runners/${runner}/hello`,
+      headers: ownerHeaders,
+    });
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.json().error, "device_not_found");
+  } finally {
+    remoteContent.close();
+    await app.close();
   }
 });

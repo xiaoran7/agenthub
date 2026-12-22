@@ -144,7 +144,7 @@ fun AgentPlatformApp(
     }
 
     val appCtx = LocalContext.current.applicationContext
-    SyncNotificationsAndPermissionEffect(signedIn = ui.signedIn, settings = ui.notificationSettings)
+    SyncNotificationsAndPermissionEffect(signedIn = ui.signedIn, config = ui.config, settings = ui.notificationSettings)
     val appVisible by AppVisibility.visible.collectAsState()
     LaunchedEffect(appVisible, ui.signedIn, ui.notificationSettings, ui.config == null) {
         if (appVisible && ui.signedIn) {

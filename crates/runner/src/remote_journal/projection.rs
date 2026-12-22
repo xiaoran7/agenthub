@@ -5,90 +5,8 @@ const MAX_PROJECTED_HISTORY_ITEM_BYTES: usize = 512 * 1024;
 const MAX_PROJECTED_HISTORY_TOTAL_BYTES: usize = 3 * 1024 * 1024;
 const MAX_PROJECTED_HISTORY_ITEMS: usize = 2000;
 const MAX_PROJECTED_HISTORY_IMAGE_BYTES: usize = 900 * 1024;
-const MAX_PROJECTED_LIVE_USER_IMAGE_BYTES: usize = 400 * 1024;
 const MAX_PROJECTED_USER_CONTENT_BYTES: usize = 65_536;
 pub(crate) const MAX_PROJECTED_FRAME_BYTES: usize = 4 * 1024 * 1024;
-
-fn bound_utf8_string(mut text: String, max_bytes: usize) -> String {
-    crate::collectors::truncate_utf8_bytes(&mut text, max_bytes);
-    text
-}
-
-fn bound_chars(text: &str, max_chars: usize) -> String {
-    text.chars().take(max_chars).collect()
-}
-
-fn json_escaped_byte_len(text: &str) -> usize {
-    let mut len = 2usize; // surrounding quotes
-    for byte in text.bytes() {
-        len += match byte {
-            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
-            0x00..=0x1f => 6, // \u00XX
-            _ => 1,
-        };
-    }
-    len
-}
-
-fn bound_utf8_json_escaped(mut text: String, max_escaped_bytes: usize) -> (String, bool) {
-    if json_escaped_byte_len(&text) <= max_escaped_bytes {
-        return (text, false);
-    }
-    let budget = max_escaped_bytes.saturating_sub(2);
-    let mut acc = 0usize;
-    let mut cut = 0usize;
-    for (idx, ch) in text.char_indices() {
-        let ch_json_len = if ch.is_ascii() {
-            match ch as u8 {
-                b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
-                0x00..=0x1f => 6,
-                _ => 1,
-            }
-        } else {
-            ch.len_utf8()
-        };
-        if acc.saturating_add(ch_json_len) > budget {
-            break;
-        }
-        acc += ch_json_len;
-        cut = idx + ch.len_utf8();
-    }
-    text.truncate(cut);
-    (text, true)
-}
-
-fn bound_json_strings(value: &mut Value, max_per_string: usize, remaining_bytes: &mut usize) {
-    match value {
-        Value::String(text) => {
-            let cap = max_per_string.min(*remaining_bytes);
-            if json_escaped_byte_len(text) > cap {
-                let (bounded, _) = bound_utf8_json_escaped(std::mem::take(text), cap);
-                *text = bounded;
-            }
-            *remaining_bytes = remaining_bytes.saturating_sub(json_escaped_byte_len(text));
-        }
-        Value::Array(items) => {
-            for item in items {
-                bound_json_strings(item, max_per_string, remaining_bytes);
-            }
-        }
-        Value::Object(map) => {
-            // Never truncate schema-validated image objects in place (which would corrupt
-            // `media_type`/`data` and trigger Gateway `unsafe_provider_event`); drop `images` instead.
-            map.remove("images");
-            for (key, val) in map.iter_mut() {
-                if matches!(
-                    key.as_str(),
-                    "type" | "kind" | "role" | "status" | "media_type"
-                ) {
-                    continue;
-                }
-                bound_json_strings(val, max_per_string, remaining_bytes);
-            }
-        }
-        _ => {}
-    }
-}
 
 fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()> {
     if serde_json::to_vec(frame)?.len() <= max_bytes {
@@ -244,7 +162,11 @@ pub(crate) fn codex_error_summary(detail: &Value) -> Value {
         {
             let bounded = value
                 .as_str()
-                .map(|text| bound_chars(text, MAX_ERROR_MESSAGE_CHARS))
+                .map(|text| {
+                    text.chars()
+                        .take(MAX_ERROR_MESSAGE_CHARS)
+                        .collect::<String>()
+                })
                 .map(Value::String)
                 .unwrap_or_else(|| value.clone());
             summary.insert(key.into(), bounded);
@@ -261,19 +183,15 @@ pub(crate) fn extract_text_from_value(value: &Value) -> Option<String> {
         return Some(s.to_string());
     }
     if let Some(arr) = value.as_array() {
-        let mut parts = Vec::new();
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                parts.push(s.to_string());
-            } else if let Some(text) = item.get("text").and_then(Value::as_str) {
-                parts.push(text.to_string());
-            } else if let Some(text) = item.get("output_text").and_then(Value::as_str) {
-                parts.push(text.to_string());
-            }
-        }
-        if !parts.is_empty() {
-            return Some(parts.join("\n"));
-        }
+        let parts: Vec<_> = arr
+            .iter()
+            .filter_map(|item| {
+                item.as_str()
+                    .or_else(|| item["text"].as_str())
+                    .or_else(|| item["output_text"].as_str())
+            })
+            .collect();
+        return (!parts.is_empty()).then(|| parts.join("\n"));
     }
     None
 }
@@ -282,11 +200,6 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
     let params = event.raw.get("params")?;
     match event.kind.as_str() {
         "history/snapshot" => params.get("items").and_then(Value::as_array).map(|items| {
-            // `conversation::load_session_conversation` stores message text
-            // under `content`, while every client reads `text` (the same
-            // key the live item events use). Project one canonical shape so
-            // a resumed session shows its history instead of an empty
-            // transcript, and drop fields no client understands.
             let mut text_budget =
                 MAX_PROJECTED_HISTORY_TOTAL_BYTES.saturating_sub(MAX_PROJECTED_HISTORY_IMAGE_BYTES);
             let mut truncated = items.len() > MAX_PROJECTED_HISTORY_ITEMS;
@@ -318,6 +231,21 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                             .saturating_add(key.len() + 4 + json_escaped_byte_len(&bounded_meta));
                         out.insert(key.into(), json!(bounded_meta));
                     }
+                }
+                if let Some(duration) = item.get("duration_ms").and_then(Value::as_u64) {
+                    out.insert("duration_ms".into(), json!(duration));
+                    meta_bytes += 35;
+                }
+                if let Some(turn_id) = item["turn_id"]
+                    .as_str()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                {
+                    out.insert("turn_id".into(), json!(turn_id));
+                    meta_bytes += 50;
+                }
+                if let Some(phase @ ("commentary" | "final_answer")) = item["phase"].as_str() {
+                    out.insert("phase".into(), json!(phase));
+                    meta_bytes += phase.len() + 12;
                 }
                 text_budget = text_budget.saturating_sub(meta_bytes);
                 let raw_text = item
@@ -365,12 +293,18 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
             .pointer("/turn/id")
             .and_then(Value::as_str)
             .map(|id| json!({"params":{"turn":{"id":bound_chars(id, 256)}}})),
+        "thread/availableCommands/updated" => params
+            .get("commands")
+            .map(|commands| json!({"params": {"commands": commands}})),
         "turn/completed" => params
             .pointer("/turn/id")
             .and_then(Value::as_str)
             .map(|id| {
                 let mut turn = serde_json::Map::new();
                 turn.insert("id".into(), json!(bound_chars(id, 256)));
+                if let Some(duration) = params.pointer("/turn/durationMs").and_then(Value::as_u64) {
+                    turn.insert("durationMs".into(), json!(duration));
+                }
                 if let Some(status) = params
                     .pointer("/turn/status")
                     .and_then(Value::as_str)
@@ -629,7 +563,7 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                         user_item["text"] =
                             json!(bound_utf8_string(text, MAX_PROJECTED_TEXT_BYTES));
                     }
-                    let mut img_budget = MAX_PROJECTED_LIVE_USER_IMAGE_BYTES;
+                    let mut img_budget = crate::conversation::images::LIVE_IMAGE_BUDGET;
                     let imgs = crate::conversation::images::sanitize_wire_images(
                         item.get("images"),
                         &mut img_budget,
@@ -674,11 +608,18 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
                         raw_text
                     };
                     let text = bound_utf8_string(cleaned_text, MAX_PROJECTED_TEXT_BYTES);
-                    Some(json!({"params":{"item":{
+                    let mut answer = json!({"item":{
                         "id": id,
                         "type": "agentMessage",
                         "text": text
-                    }}}))
+                    }});
+                    if let Some(phase @ ("commentary" | "final_answer")) = item["phase"].as_str() {
+                        answer["item"]["phase"] = json!(phase);
+                    }
+                    if let Some(turn_id) = params.get("turnId").and_then(Value::as_str) {
+                        answer["turnId"] = json!(bound_chars(turn_id, 256));
+                    }
+                    Some(json!({"params": answer}))
                 }
                 "commandExecution" => {
                     let mut cmd_item = json!({"id": id, "type": "commandExecution"});

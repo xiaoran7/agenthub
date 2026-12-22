@@ -314,42 +314,6 @@ fn claude_transcript_collector_hides_sessions_with_no_assistant_output() {
 }
 
 #[test]
-fn claude_output_detection_accepts_shapes_and_rejects_lookalikes() {
-    let output = |value: Value| is_assistant_output(&value);
-
-    // Text array form and plain string form both count as output.
-    assert!(output(serde_json::json!({
-        "type":"assistant","message":{"role":"assistant",
-        "content":[{"type":"text","text":"hi"}]}
-    })));
-    assert!(output(serde_json::json!({
-        "type":"assistant","message":{"role":"assistant","content":"hi"}
-    })));
-    // Assistant turns that are pure tool calls produced no visible reply.
-    assert!(!output(serde_json::json!({
-        "type":"assistant","message":{"role":"assistant",
-        "content":[{"type":"tool_use","name":"Bash"}]}
-    })));
-    assert!(!output(serde_json::json!({
-        "type":"assistant","message":{"role":"assistant",
-        "content":[{"type":"text","text":"   "}]}
-    })));
-    // A subagent transcript is not output the user ever saw.
-    assert!(!output(serde_json::json!({
-        "type":"assistant","isSidechain":true,
-        "message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}
-    })));
-    // Prompts and tool results are not assistant output.
-    assert!(!output(serde_json::json!({
-        "type":"user","message":{"role":"user","content":"hi"}
-    })));
-    assert!(!output(serde_json::json!({
-        "type":"user","message":{"role":"user",
-        "content":[{"type":"tool_result","content":"hi"}]}
-    })));
-}
-
-#[test]
 fn claude_context_collector_keeps_explicit_runtime_metadata_only() {
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().join("projects").join("encoded-project");
@@ -431,63 +395,43 @@ fn local_prompt_titles_ignore_provider_control_messages() {
 
 #[test]
 fn test_claude_prompt_extraction_filters_tool_results_and_synthetics() {
-    use serde_json::json;
+    let extract = |line: &str| {
+        let mut context =
+            LocalSessionContext::new(crate::domain::AgentType::ClaudeCode, "s-prompt".to_owned());
+        apply_claude_context_line(line, &mut context);
+        (context.turn_ended, context.title)
+    };
 
-    // 1. Tool result message in role=user should NEVER be extracted as prompt
-    let tool_result_line = json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": "toolu_123",
-                    "content": "cargo test --workspace succeeded"
-                }
-            ]
-        }
-    });
-    assert_eq!(extract_claude_prompt_text(&tool_result_line), None);
-
-    // 2. Synthetic injected commands should be ignored
-    let synthetic_line = json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": "<command-name>/doctor</command-name>"
-        }
-    });
-    assert_eq!(extract_claude_prompt_text(&synthetic_line), None);
-
-    // 3. Genuine human prompt should be cleanly extracted
-    let real_prompt_line = json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": "请帮我重构网络连接池逻辑"
-        }
-    });
+    // 1. Tool result message in role=user must never be treated as a human prompt
     assert_eq!(
-        extract_claude_prompt_text(&real_prompt_line).as_deref(),
-        Some("请帮我重构网络连接池逻辑")
+        extract(
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_123","content":"cargo test --workspace succeeded"}]}}"#
+        ),
+        (None, None)
     );
 
-    // 4. Image-only prompt gets [image] label
-    let image_line = json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [
-                {
-                    "type": "image",
-                    "source": { "type": "base64", "data": "abc" }
-                }
-            ]
-        }
-    });
+    // 2. Synthetic injected commands must be ignored
     assert_eq!(
-        extract_claude_prompt_text(&image_line).as_deref(),
-        Some("[image]")
+        extract(
+            r#"{"type":"user","message":{"role":"user","content":"<command-name>/doctor</command-name>"}}"#
+        ),
+        (None, None)
+    );
+
+    // 3. Genuine human prompt opens a turn and becomes the session title
+    assert_eq!(
+        extract(
+            r#"{"type":"user","message":{"role":"user","content":"请帮我重构网络连接池逻辑"}}"#
+        ),
+        (Some(false), Some("请帮我重构网络连接池逻辑".to_owned()))
+    );
+
+    // 4. Image-only prompt opens a turn and gets the [image] label
+    assert_eq!(
+        extract(
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"abc"}}]}}"#
+        ),
+        (Some(false), Some("[image]".to_owned()))
     );
 }
 
@@ -827,6 +771,13 @@ fn codex_handshake_kills_a_silent_process_at_the_deadline() {
 }
 
 #[test]
+fn advanced_efforts_survive_the_cli_allowlist() {
+    assert_eq!(sanitize_effort("Ultra"), Some("ultra"));
+    assert_eq!(sanitize_effort("persistent"), Some("persistent"));
+    assert_eq!(sanitize_effort("unsupported"), None);
+}
+
+#[test]
 fn turn_options_pass_reasoning_effort_per_provider() {
     let args_for = |agent, options: TurnOptions<'_>| {
         let mut command = Command::new("placeholder");
@@ -920,21 +871,6 @@ fn turn_options_pass_reasoning_effort_per_provider() {
     assert!(crate::collectors::process::is_safe_model_id(
         "claude-opus-4-6[1m]"
     ));
-}
-
-#[test]
-fn turn_options_support_explicit_session_exists_override() {
-    let opt_new = TurnOptions {
-        session_exists: Some(false),
-        ..Default::default()
-    };
-    assert_eq!(opt_new.session_exists, Some(false));
-
-    let opt_resume = TurnOptions {
-        session_exists: Some(true),
-        ..Default::default()
-    };
-    assert_eq!(opt_resume.session_exists, Some(true));
 }
 
 #[test]

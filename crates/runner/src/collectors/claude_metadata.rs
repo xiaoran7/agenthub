@@ -354,43 +354,6 @@ struct ClaudeTranscriptLine {
 /// True when a transcript record is real assistant output rather than a prompt,
 /// a tool result, or provider bookkeeping. Used only to decide whether a
 /// session is worth listing; the record body is never retained.
-#[cfg(test)]
-pub(crate) fn is_assistant_output(value: &Value) -> bool {
-    let record_type = value
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let role = value
-        .pointer("/message/role")
-        .or_else(|| value.get("role"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let is_assistant =
-        record_type == "assistant" || (record_type.is_empty() && role == "assistant");
-    if !is_assistant
-        || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        || value.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
-        || value.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
-    {
-        return false;
-    }
-    value
-        .pointer("/message/content")
-        .or_else(|| value.get("content"))
-        .and_then(|content| match content {
-            Value::String(text) => Some(!text.trim().is_empty()),
-            Value::Array(blocks) => Some(blocks.iter().any(|block| {
-                block.get("type").and_then(Value::as_str) == Some("text")
-                    && block
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| !text.trim().is_empty())
-            })),
-            _ => None,
-        })
-        .unwrap_or(false)
-}
-
 fn record_is_assistant_output(record: &ClaudeTranscriptLine) -> bool {
     let record_type = record.record_type.as_deref().unwrap_or_default();
     let role = record

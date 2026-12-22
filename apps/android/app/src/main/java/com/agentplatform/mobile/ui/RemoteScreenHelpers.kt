@@ -305,6 +305,15 @@ internal fun RemoteSessionLayout(
                 onOpenSettings = onOpenSettings,
             )
 
+            val subNav = LocalSubagentNavigator.current
+            if (subNav.family?.isViewingSubagent == true && subNav.onOpenParent != null) {
+                SubagentContextBanner(
+                    family = subNav.family,
+                    onOpenParent = subNav.onOpenParent,
+                    onOpenSwitcher = onOpenSwitcher,
+                )
+            }
+
             if (showFindBar) {
                 FindInChatBar(
                     query = findQuery,

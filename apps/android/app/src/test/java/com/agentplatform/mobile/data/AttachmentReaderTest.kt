@@ -1,12 +1,18 @@
 package com.agentplatform.mobile.data
 
+import com.agentplatform.mobile.ui.MAX_ATTACHMENT_WIRE_BYTES
 import com.agentplatform.mobile.ui.estimatedDecodedBytes
+import com.agentplatform.mobile.ui.estimatedWireBytes
+import com.agentplatform.mobile.ui.mergeAttachmentsWithinBudget
+import com.agentplatform.mobile.ui.mergeQueuedPrompt
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -338,6 +344,61 @@ class AttachmentReaderTest {
 
         val b64 = RemoteAttachment("b.png", "image/png", "A".repeat(400), "base64")
         assertEquals(300L, b64.estimatedDecodedBytes())
+    }
+
+    @Test
+    fun `short invalid binary payloads are rejected and attachment instances get distinct stable ids`() {
+        assertFalse(AttachmentReader.isText("bom.txt", "text/plain", byteArrayOf(0xFF.toByte(), 0xFE.toByte())))
+        assertFalse(AttachmentReader.isText("single.txt", "text/plain", byteArrayOf(0x80.toByte())))
+        assertFalse(
+            AttachmentReader.isText(
+                "bad3.txt",
+                "text/plain",
+                byteArrayOf(0xE2.toByte(), 0x82.toByte(), 0xFF.toByte()),
+            ),
+        )
+        assertTrue(AttachmentReader.isText("ok.txt", "text/plain", "hello".toByteArray()))
+
+        val a = RemoteAttachment("same.txt", "text/plain", "hello", "utf8")
+        val b = RemoteAttachment("same.txt", "text/plain", "hello", "utf8")
+        assertTrue(a.id.isNotBlank())
+        assertNotEquals(a.id, b.id)
+    }
+
+    @Test
+    fun `mergeAttachmentsWithinBudget and mergeQueuedPrompt enforce decoded wire and escape byte limits`() {
+        val bigBinary1 = RemoteAttachment("a.bin", "application/octet-stream", "A".repeat(4_800_000), "base64")
+        val bigBinary2 = RemoteAttachment("b.bin", "application/octet-stream", "B".repeat(4_800_000), "base64")
+        val wireMerged = mergeAttachmentsWithinBudget(listOf(bigBinary1), listOf(bigBinary2))
+        assertEquals(1, wireMerged.attachments.size)
+        assertEquals("a.bin", wireMerged.attachments.single().name)
+        assertEquals(1, wireMerged.droppedCount)
+
+        val bigText1 = RemoteAttachment("a.txt", "text/plain", "x".repeat(4_000_000), "utf8")
+        val bigText2 = RemoteAttachment("b.txt", "text/plain", "y".repeat(4_000_000), "utf8")
+        val decodedMerged = mergeAttachmentsWithinBudget(listOf(bigText1), listOf(bigText2))
+        assertEquals(1, decodedMerged.attachments.size)
+        assertEquals("a.txt", decodedMerged.attachments.single().name)
+        assertEquals(1, decodedMerged.droppedCount)
+
+        val escaped1 = RemoteAttachment("q1.json", "application/json", "\"".repeat(2_500_000), "utf8")
+        val escaped2 = RemoteAttachment("q2.json", "application/json", "\"".repeat(2_500_000), "utf8")
+        val escapedMerged = mergeAttachmentsWithinBudget(listOf(escaped1), listOf(escaped2))
+        assertEquals(1, escapedMerged.attachments.size)
+        assertEquals(1, escapedMerged.droppedCount)
+
+        val q1 = mergeQueuedPrompt(null, "第一条", listOf(bigBinary1))
+        val qNoOp = mergeQueuedPrompt(q1, "   ", listOf(bigBinary2))
+        assertEquals(1, qNoOp!!.count)
+        assertEquals(1, qNoOp.attachments.size)
+
+        val q2 = mergeQueuedPrompt(q1, "第二条", listOf(bigBinary2))
+        assertNotNull(q2)
+        assertEquals(2, q2!!.count)
+        assertEquals(1, q2.attachments.size)
+        assertEquals("a.bin", q2.attachments.single().name)
+        assertTrue(q2.attachments.sumOf { it.estimatedDecodedBytes() } <= AttachmentReader.MAX_TOTAL_BYTES)
+        assertTrue(q2.attachments.sumOf { it.estimatedWireBytes() } <= MAX_ATTACHMENT_WIRE_BYTES)
     }
 
     private fun attachment(name: String) =

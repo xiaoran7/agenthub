@@ -1,7 +1,6 @@
 package com.agentplatform.mobile.ui
 
 import android.Manifest
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -39,10 +38,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.runtime.LaunchedEffect
 import com.agentplatform.mobile.AgentHubApplication
 import com.agentplatform.mobile.notify.AgentMonitorService
 import com.agentplatform.mobile.notify.AgentNotifications
+import com.agentplatform.mobile.data.findActivity
+import com.agentplatform.mobile.notify.FcmPushManager
+import com.agentplatform.mobile.notify.NotificationChannelDiagnostics
 import com.agentplatform.mobile.notify.NotificationPrefsStore
 import com.agentplatform.mobile.notify.NotificationSettings
 import com.agentplatform.mobile.notify.formatMinuteOfDay
@@ -64,6 +65,7 @@ internal fun NotificationSettingsBody(
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasPermission by remember { mutableStateOf(AgentNotifications.hasNotificationPermission(context)) }
     var headsUpReady by remember { mutableStateOf(AgentNotifications.channelHeadsUpReady(context)) }
+    var batteryIgnored by remember { mutableStateOf(NotificationChannelDiagnostics.isIgnoringBatteryOptimizations(context)) }
     var testStatus by remember { mutableStateOf<String?>(null) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var backgroundSettingsUnavailable by remember { mutableStateOf(false) }
@@ -81,21 +83,50 @@ internal fun NotificationSettingsBody(
                 if (event == Lifecycle.Event.ON_RESUME) {
                     hasPermission = AgentNotifications.hasNotificationPermission(context)
                     headsUpReady = AgentNotifications.channelHeadsUpReady(context)
+                    batteryIgnored = NotificationChannelDiagnostics.isIgnoringBatteryOptimizations(context)
                 }
             }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var settingsPromptedBefore by remember { mutableStateOf(false) }
+
+    fun openSystemNotificationSettings() {
+        val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+        val fallbackIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        )
+        runCatching { context.startActivity(notifIntent) }
+            .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+    }
+
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             hasPermission = granted || AgentNotifications.hasNotificationPermission(context)
+            val app = context.applicationContext as? AgentHubApplication
+            val store = app?.notificationPrefsStore ?: NotificationPrefsStore(context.applicationContext)
             val followUp = pendingAction
             pendingAction = null
             if (hasPermission) {
+                store.setNotificationPermissionPermanentlyDenied(false)
+                AgentNotifications.ensureChannels(context)
                 AgentMonitorService.sync(context, settings)
+                if (app?.controller?.state?.signedIn == true) {
+                    FcmPushManager.syncRegistration(context, app.controller.state.config, settings, force = true)
+                }
                 followUp?.invoke()
             } else {
+                val canAskAgain =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        context.findActivity()
+                            ?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+                if (settingsPromptedBefore && !canAskAgain) {
+                    store.setNotificationPermissionPermanentlyDenied(true)
+                }
                 testStatus = "未授予系统通知权限，请在系统设置中允许 AgentHub 发送通知。"
             }
         }
@@ -105,7 +136,20 @@ internal fun NotificationSettingsBody(
             hasPermission = true
             action()
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val store =
+                (context.applicationContext as? AgentHubApplication)?.notificationPrefsStore
+                    ?: NotificationPrefsStore(context.applicationContext)
+            val canShowRationale =
+                context.findActivity()
+                    ?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+            if (store.isNotificationPermissionPermanentlyDenied() && !canShowRationale) {
+                openSystemNotificationSettings()
+                testStatus = "请在系统设置中开启通知权限后返回。"
+                return
+            }
             pendingAction = action
+            settingsPromptedBefore = store.hasPromptedNotificationPermission()
+            store.markNotificationPermissionPrompted()
             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             action()
@@ -165,6 +209,56 @@ internal fun NotificationSettingsBody(
                     ensurePermissionThen = ::ensurePermissionThen,
                     onUpdate = onUpdate,
                 )
+            }
+
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "横幅与后台权限",
+                        style = OrcaType.section,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OrcaHelpTip(text = "国产系统侧载应用可能默认关闭悬浮通知或设为静默，点击直达系统设置开启悬浮通知、响铃及允许后台高耗电与自启动。")
+                }
+                Spacer(Modifier.height(6.dp))
+                OrcaListGroup {
+                    OrcaRow(
+                        title = "横幅弹窗与铃声设置",
+                        statusColor = if (hasPermission && !headsUpReady) OrcaColors.accentAmber else null,
+                        statusText = if (hasPermission && !headsUpReady) "静默中 · 去开启" else "悬浮通知与提示音",
+                        onClick = {
+                            if (!NotificationChannelDiagnostics.openAlertChannelOrAppSettings(context)) {
+                                backgroundSettingsUnavailable = true
+                            }
+                        },
+                    )
+                    OrcaRowDivider()
+                    OrcaRow(
+                        title = "忽略电池优化",
+                        statusColor = if (!batteryIgnored) OrcaColors.accentAmber else null,
+                        statusText = if (batteryIgnored) "已放行" else "去开启",
+                        onClick = {
+                            if (!NotificationChannelDiagnostics.requestIgnoreBatteryOptimizations(context)) {
+                                backgroundSettingsUnavailable = true
+                            }
+                        },
+                    )
+                    OrcaRowDivider()
+                    OrcaRow(
+                        title = "后台耗电与自启动",
+                        onClick = {
+                            if (!NotificationChannelDiagnostics.openOemBackgroundPowerSettings(context)) {
+                                backgroundSettingsUnavailable = true
+                            }
+                        },
+                    )
+                    if (backgroundSettingsUnavailable) {
+                        OrcaRowDivider()
+                        Box(Modifier.padding(horizontal = OrcaSpace.rowH, vertical = 8.dp)) {
+                            OrcaInlineError("请在系统设置中打开 AgentHub 的悬浮通知、响铃与后台耗电权限。")
+                        }
+                    }
+                }
             }
 
             item {
@@ -313,53 +407,7 @@ internal fun NotificationSettingsBody(
                             else onUpdate { it.copy(backgroundMonitor = false) }
                         },
                     )
-                    if (settings.backgroundMonitor) {
-                        OrcaRowDivider()
-                        OrcaRow(
-                            title = "系统通知与横幅设置",
-                            statusColor = if (!headsUpReady) OrcaColors.accentAmber else null,
-                            statusText = if (!headsUpReady) "横幅未开启" else null,
-                            onClick = {
-                                val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                }
-                                val fallbackIntent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null),
-                                )
-                                try {
-                                    context.startActivity(notifIntent)
-                                } catch (_: ActivityNotFoundException) {
-                                    try {
-                                        context.startActivity(fallbackIntent)
-                                    } catch (_: ActivityNotFoundException) {
-                                        backgroundSettingsUnavailable = true
-                                    }
-                                }
-                            },
-                        )
-                        OrcaRowDivider()
-                        OrcaRow(
-                            title = "后台耗电管理",
-                            onClick = {
-                                val intent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null),
-                                )
-                                try {
-                                    context.startActivity(intent)
-                                } catch (_: ActivityNotFoundException) {
-                                    backgroundSettingsUnavailable = true
-                                }
-                            },
-                        )
-                        if (backgroundSettingsUnavailable) {
-                            OrcaRowDivider()
-                            Box(Modifier.padding(horizontal = OrcaSpace.rowH, vertical = 8.dp)) {
-                                OrcaInlineError("请在系统设置中打开 AgentHub 的通知与耗电管理。")
-                            }
-                        }
-                    }
+
                     OrcaRowDivider()
                     OrcaSwitchRow(
                         title = "ntfy 频道订阅",
@@ -545,36 +593,3 @@ private fun QuietTimeStepper(
     }
 }
 
-/**
- * Syncs [AgentMonitorService] immediately upon sign-in and requests Android 13+
- * `POST_NOTIFICATIONS` permission once so real completion/approval notifications
- * work out of the box without requiring users to dig into Settings first.
- */
-@Composable
-internal fun SyncNotificationsAndPermissionEffect(
-    signedIn: Boolean,
-    settings: NotificationSettings,
-) {
-    val context = LocalContext.current
-    val permissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted && signedIn) {
-                AgentMonitorService.sync(context, settings)
-            }
-        }
-    LaunchedEffect(signedIn, settings) {
-        if (!signedIn) return@LaunchedEffect
-        AgentMonitorService.sync(context, settings)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !AgentNotifications.hasNotificationPermission(context)
-        ) {
-            val store =
-                (context.applicationContext as? AgentHubApplication)?.notificationPrefsStore
-                    ?: NotificationPrefsStore(context.applicationContext)
-            if (!store.hasPromptedNotificationPermission()) {
-                store.markNotificationPermissionPrompted()
-                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-}

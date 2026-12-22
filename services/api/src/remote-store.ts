@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { RemoteArchives } from "./remote-archives.js";
+import { RemoteQueue } from "./remote-queue.js";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -93,6 +95,8 @@ const EVENT_RETENTION_BYTES = 256 * 1024 * 1024;
 export class RemoteContentStore {
   readonly replayEpoch = randomUUID();
   private db: DatabaseSync;
+  readonly archives: RemoteArchives;
+  readonly queue: RemoteQueue;
   private closed = false;
   private readonly listeners = new Set<RemoteChangeListener>();
   private readonly pluginListeners = new Set<RemotePluginChangeListener>();
@@ -140,6 +144,8 @@ export class RemoteContentStore {
     this.db = new DatabaseSync(path);
     this.db.exec(REMOTE_STORE_SCHEMA);
     migrateRemoteStoreSchema(this.db);
+    this.archives = new RemoteArchives(this.db);
+    this.queue = new RemoteQueue(this.db);
   }
 
   private stmt(sql: string): StatementSync {
@@ -275,6 +281,7 @@ export class RemoteContentStore {
       const previousOwner = String(prior.owner);
       this.transaction(() => {
         resetRunnerOwnerInSqlite((sql) => this.stmt(sql), runner, owner);
+        this.archives.forgetRunner(previousOwner, runner);
       });
       this.runnerEventSizes.delete(runner);
       this.helloCache.delete(runner);
@@ -307,31 +314,22 @@ export class RemoteContentStore {
     return wm;
   }
 
-  private cacheRunnerHello(runner: string, entry: CachedRunnerHello): void {
-    this.helloCache.set(runner, entry);
-  }
-
   private loadRunnerHelloEntry(runner: string): CachedRunnerHello | undefined {
     const cached = this.helloCache.get(runner);
     if (cached !== undefined) return cached;
     const entry = loadRunnerHelloFromSqlite((sql) => this.stmt(sql), runner);
     if (!entry) return undefined;
-    this.cacheRunnerHello(runner, entry);
+    this.helloCache.set(runner, entry);
     return entry;
   }
 
-  runners(
-    owner: string,
-  ): Array<{ runner_id: string; hello: Record<string, unknown> | null }> {
-    const rows = this.stmt(
-      "SELECT runner FROM remote_runners WHERE owner=? ORDER BY runner",
-    ).all(owner) as Array<{ runner: string }>;
-    return rows.map((row) => {
-      const id = String(row.runner);
+  runners(owner: string, thin = false) {
+    return this.ownerRunnersList(owner).map((id) => {
       const entry = this.loadRunnerHelloEntry(id);
+      const hello = thin ? entry?.thin : entry?.full;
       return {
         runner_id: id,
-        hello: entry && entry.owner === owner ? entry.full : null,
+        hello: entry?.owner === owner && hello ? { ...hello } : null,
       };
     });
   }
@@ -348,19 +346,8 @@ export class RemoteContentStore {
     return ids;
   }
 
-  thinRunners(
-    owner: string,
-  ): Array<{ runner_id: string; hello: Record<string, unknown> | null }> {
-    return this.ownerRunnersList(owner).map((id) => {
-      const entry = this.loadRunnerHelloEntry(id);
-      return {
-        runner_id: id,
-        hello:
-          entry && entry.owner === owner && entry.thin
-            ? { ...entry.thin }
-            : null,
-      };
-    });
+  thinRunners(owner: string) {
+    return this.runners(owner, true);
   }
 
   deviceNames(owner: string): Map<string, string> {
@@ -387,6 +374,17 @@ export class RemoteContentStore {
 
   sessions(owner: string): RemoteSession[] {
     return readSessionsCached(this.hotCache, (sql) => this.stmt(sql), owner);
+  }
+
+  patchComposer(owner: string, runner: string, hub: string, patch: string) {
+    const row = this.stmt(
+      `UPDATE remote_sessions SET composer=json_set(json_patch(coalesce(composer,'{}'),?),
+       '$.revision',coalesce(json_extract(composer,'$.revision'),0)+1)
+       WHERE owner=? AND runner=? AND hub=? RETURNING composer`,
+    ).get(patch, owner, runner, hub);
+    if (!row) throw new RemoteStoreError("session_not_found");
+    this.hotCache.ownerSessions.delete(owner);
+    return JSON.parse(String(row.composer)) as Record<string, unknown>;
   }
 
   session(
@@ -471,7 +469,7 @@ export class RemoteContentStore {
     this.stmt(
       "UPDATE remote_runners SET hello=? WHERE runner=? AND owner=?",
     ).run(JSON.stringify(nextHello), runner, owner);
-    this.cacheRunnerHello(runner, {
+    this.helloCache.set(runner, {
       owner,
       full: nextHello,
       thin: projectRunnerHello(nextHello),
@@ -501,17 +499,19 @@ export class RemoteContentStore {
     owner: string,
     runner: string,
     command: RemoteCommand,
+    fromQueue = false,
   ): { seq: number; command: RemoteCommand } {
     this.register(owner, runner);
-    const queued = this.transaction(() =>
-      submitRemoteCommandInSqlite(
+    const queued = this.transaction(() => {
+      if (fromQueue) this.queue.markSending(owner, runner, command);
+      return submitRemoteCommandInSqlite(
         (sql) => this.stmt(sql),
         () => this.watermarks(runner).command_seq + 1,
         owner,
         runner,
         command,
-      ),
-    );
+      );
+    });
     this.queryCache.onCommandSubmitted(owner, runner, command, queued.seq);
     return queued;
   }
@@ -595,7 +595,7 @@ export class RemoteContentStore {
       writeBindings: (o, r, bindings) => this.writeBindings(o, r, bindings),
       saveBinding: (o, r, binding) => this.saveBinding(o, r, binding),
       deleteBinding: (o, r, hub) => this.deleteBinding(o, r, hub),
-      cacheRunnerHello: (r, entry) => this.cacheRunnerHello(r, entry),
+      cacheRunnerHello: (r, entry) => this.helloCache.set(r, entry),
       onFrameCommitted: (info) => {
         this.hotCache.onFrameCommitted(info);
         this.queryCache.onFrameCommitted(info);

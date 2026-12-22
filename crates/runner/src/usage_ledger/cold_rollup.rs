@@ -38,9 +38,7 @@ pub(crate) struct ColdHourBucket {
     pub(crate) errors: u64,
     pub(crate) recovered: u64,
     pub(crate) retried: u64,
-    pub(crate) floor_out: u64,
-    pub(crate) floor_ms: u64,
-    pub(crate) floor_n: u64,
+    pub(crate) timing: Timing,
 }
 
 impl ColdHourBucket {
@@ -62,9 +60,7 @@ impl ColdHourBucket {
         acc.tokens = acc.tokens.saturating_add(self.total_tokens());
         acc.cost += self.cost;
         acc.errors = acc.errors.saturating_add(self.errors);
-        acc.timing.floor_out = acc.timing.floor_out.saturating_add(self.floor_out);
-        acc.timing.floor_ms = acc.timing.floor_ms.saturating_add(self.floor_ms);
-        acc.timing.floor_n = acc.timing.floor_n.saturating_add(self.floor_n);
+        acc.timing.merge(&self.timing);
     }
 }
 
@@ -114,7 +110,12 @@ pub(crate) const ROLLUP_SCHEMA_SQL: &str = "
         retried INTEGER NOT NULL,
         floor_out INTEGER NOT NULL,
         floor_ms INTEGER NOT NULL,
-        floor_n INTEGER NOT NULL
+        floor_n INTEGER NOT NULL,
+        decode_out INTEGER NOT NULL DEFAULT 0,
+        decode_ms INTEGER NOT NULL DEFAULT 0,
+        decode_n INTEGER NOT NULL DEFAULT 0,
+        ttft_ms INTEGER NOT NULL DEFAULT 0,
+        ttft_n INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_cold_hour_file ON cold_hour_rollups(file_path);
     CREATE INDEX IF NOT EXISTS idx_cold_hour_t ON cold_hour_rollups(half_hour_ms);
@@ -162,9 +163,7 @@ pub(crate) fn upsert_file_rollups(
         errors: u64,
         recovered: u64,
         retried: u64,
-        floor_out: u64,
-        floor_ms: u64,
-        floor_n: u64,
+        timing: Timing,
     }
     struct SessAcc<'a> {
         agent: &'static str,
@@ -211,11 +210,7 @@ pub(crate) fn upsert_file_rollups(
         if r.retried {
             h.retried = h.retried.saturating_add(1);
         }
-        if let Some(ms) = r.floor_ms() {
-            h.floor_out = h.floor_out.saturating_add(r.output);
-            h.floor_ms = h.floor_ms.saturating_add(ms);
-            h.floor_n = h.floor_n.saturating_add(1);
-        }
+        h.timing.observe(r);
 
         let total = r.total_tokens();
         let s = sessions
@@ -269,8 +264,9 @@ pub(crate) fn upsert_file_rollups(
         "INSERT INTO cold_hour_rollups (
             file_path, half_hour_ms, max_t, agent, provider, model, has_error,
             calls, input, output, cache_read, cache_write, cost,
-            errors, recovered, retried, floor_out, floor_ms, floor_n
-        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            errors, recovered, retried, floor_out, floor_ms, floor_n,
+            decode_out, decode_ms, decode_n, ttft_ms, ttft_n
+        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
     )?;
     for ((hh, agent, provider, model, has_err), acc) in hours {
         ins_h.execute(params![
@@ -290,9 +286,14 @@ pub(crate) fn upsert_file_rollups(
             acc.errors as i64,
             acc.recovered as i64,
             acc.retried as i64,
-            acc.floor_out as i64,
-            acc.floor_ms as i64,
-            acc.floor_n as i64,
+            acc.timing.floor_out as i64,
+            acc.timing.floor_ms as i64,
+            acc.timing.floor_n as i64,
+            acc.timing.decode_out as i64,
+            acc.timing.decode_ms as i64,
+            acc.timing.decode_n as i64,
+            acc.timing.ttft_ms as i64,
+            acc.timing.ttft_n as i64,
         ])?;
     }
 
@@ -350,7 +351,7 @@ pub(crate) fn backfill_rollups_from_v3(conn: &mut Connection) -> rusqlite::Resul
     {
         let mut stmt = conn.prepare(
             "SELECT file_path, t, asked, agent, provider, model, session, cwd,
-                    input, output, cache_read, cache_write, duration_ms, error,
+                    input, output, cache_read, cache_write, duration_ms, ttft_ms, error,
                     cost, retried, recovered
                FROM usage_records",
         )?;
@@ -363,7 +364,8 @@ pub(crate) fn backfill_rollups_from_v3(conn: &mut Connection) -> rusqlite::Resul
             let session: String = row.get(6)?;
             let cwd: String = row.get(7)?;
             let duration_ms = row.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u64);
-            let error: Option<String> = row.get(13)?;
+            let ttft_ms = row.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64);
+            let error: Option<String> = row.get(14)?;
             let rec = LedgerRecord {
                 t: row.get(1)?,
                 asked: row.get(2)?,
@@ -377,10 +379,11 @@ pub(crate) fn backfill_rollups_from_v3(conn: &mut Connection) -> rusqlite::Resul
                 cache_read: row.get::<_, i64>(10)?.max(0) as u64,
                 cache_write: row.get::<_, i64>(11)?.max(0) as u64,
                 duration_ms,
+                ttft_ms,
                 error: error.map(&mut intern_local),
-                cost: row.get(14)?,
-                retried: row.get::<_, i64>(15)? != 0,
-                recovered: row.get::<_, i64>(16)? != 0,
+                cost: row.get(15)?,
+                retried: row.get::<_, i64>(16)? != 0,
+                recovered: row.get::<_, i64>(17)? != 0,
             };
             by_file.entry(file_path).or_default().push(rec);
         }
@@ -418,7 +421,8 @@ pub(crate) fn load_cold_rollup_snapshot(
         let mut stmt = conn.prepare(
             "SELECT file_path, half_hour_ms, max_t, agent, provider, model, has_error,
                     calls, input, output, cache_read, cache_write, cost,
-                    errors, recovered, retried, floor_out, floor_ms, floor_n
+                    errors, recovered, retried, floor_out, floor_ms, floor_n,
+                    decode_out, decode_ms, decode_n, ttft_ms, ttft_n
                FROM cold_hour_rollups",
         )?;
         let mut rows = stmt.query([])?;
@@ -456,9 +460,7 @@ pub(crate) fn load_cold_rollup_snapshot(
                 errors: 0,
                 recovered: 0,
                 retried: 0,
-                floor_out: 0,
-                floor_ms: 0,
-                floor_n: 0,
+                timing: Timing::default(),
             });
             b.max_t = b.max_t.max(max_t);
             b.calls = b.calls.saturating_add(row.get::<_, i64>(7)?.max(0) as u64);
@@ -480,15 +482,16 @@ pub(crate) fn load_cold_rollup_snapshot(
             b.retried = b
                 .retried
                 .saturating_add(row.get::<_, i64>(15)?.max(0) as u64);
-            b.floor_out = b
-                .floor_out
-                .saturating_add(row.get::<_, i64>(16)?.max(0) as u64);
-            b.floor_ms = b
-                .floor_ms
-                .saturating_add(row.get::<_, i64>(17)?.max(0) as u64);
-            b.floor_n = b
-                .floor_n
-                .saturating_add(row.get::<_, i64>(18)?.max(0) as u64);
+            b.timing.merge(&Timing {
+                floor_out: row.get::<_, i64>(16)?.max(0) as u64,
+                floor_ms: row.get::<_, i64>(17)?.max(0) as u64,
+                floor_n: row.get::<_, i64>(18)?.max(0) as u64,
+                decode_out: row.get::<_, i64>(19)?.max(0) as u64,
+                decode_ms: row.get::<_, i64>(20)?.max(0) as u64,
+                decode_n: row.get::<_, i64>(21)?.max(0) as u64,
+                ttft_ms: row.get::<_, i64>(22)?.max(0) as u64,
+                ttft_n: row.get::<_, i64>(23)?.max(0) as u64,
+            });
         }
     }
 
@@ -557,7 +560,7 @@ pub(crate) fn query_recent_cold_records(
     let fetch_cap = (limit.saturating_mul(2)).max(limit + 64) as i64;
     let mut stmt = conn.prepare(
         "SELECT file_path, t, asked, agent, provider, model, session, cwd,
-                input, output, cache_read, cache_write, duration_ms, error,
+                input, output, cache_read, cache_write, duration_ms, ttft_ms, error,
                 cost, retried, recovered
            FROM usage_records
           WHERE t >= ?1
@@ -582,7 +585,8 @@ pub(crate) fn query_recent_cold_records(
         }
         let agent_str: String = row.get(3)?;
         let duration_ms = row.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u64);
-        let error: Option<String> = row.get(13)?;
+        let ttft_ms = row.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64);
+        let error: Option<String> = row.get(14)?;
         out.push(LedgerRecord {
             t: row.get(1)?,
             asked: row.get(2)?,
@@ -596,14 +600,54 @@ pub(crate) fn query_recent_cold_records(
             cache_read: row.get::<_, i64>(10)?.max(0) as u64,
             cache_write: row.get::<_, i64>(11)?.max(0) as u64,
             duration_ms,
+            ttft_ms,
             error: error.map(&mut intern_local),
-            cost: row.get(14)?,
-            retried: row.get::<_, i64>(15)? != 0,
-            recovered: row.get::<_, i64>(16)? != 0,
+            cost: row.get(15)?,
+            retried: row.get::<_, i64>(16)? != 0,
+            recovered: row.get::<_, i64>(17)? != 0,
         });
         if out.len() >= limit {
             break;
         }
     }
     Ok(out)
+}
+
+fn table_has_column(conn: &Connection, table: &str, col: &str) -> bool {
+    conn.prepare(&format!("PRAGMA table_info({table})"))
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(1))
+                .map(|rows| rows.flatten().any(|c| c == col))
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn ensure_v5_columns(conn: &Connection) -> rusqlite::Result<()> {
+    if !table_has_column(conn, "usage_records", "ttft_ms") {
+        conn.execute("ALTER TABLE usage_records ADD COLUMN ttft_ms INTEGER", [])?;
+    }
+    for col in ["decode_out", "decode_ms", "decode_n", "ttft_ms", "ttft_n"] {
+        if !table_has_column(conn, "cold_hour_rollups", col) {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE cold_hour_rollups ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"
+                ),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Drops legacy `source = 'other'` entries (Antigravity transcript-only rows lacking
+/// TTFT/duration) so the runner re-indexes `conversations/*.db` while keeping `claude`/`codex`.
+pub(crate) fn purge_legacy_other_source(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         DELETE FROM usage_records WHERE file_path IN (SELECT path FROM indexed_files WHERE source = 'other');
+         DELETE FROM cold_hour_rollups WHERE file_path IN (SELECT path FROM indexed_files WHERE source = 'other');
+         DELETE FROM cold_session_rollups WHERE file_path IN (SELECT path FROM indexed_files WHERE source = 'other');
+         DELETE FROM indexed_files WHERE source = 'other';
+         COMMIT;",
+    )
 }

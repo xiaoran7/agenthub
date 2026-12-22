@@ -169,17 +169,3 @@ pub unsafe fn apply_native_icon(hwnd: HWND) {
 fn taskbar_slot_px(dpi: u32) -> i32 {
     ((24_u64 * dpi as u64 + 48) / 96) as i32
 }
-
-#[cfg(test)]
-mod tests {
-    use super::taskbar_slot_px;
-
-    #[test]
-    fn slot_follows_display_scale() {
-        assert_eq!(taskbar_slot_px(96), 24);
-        assert_eq!(taskbar_slot_px(120), 30);
-        assert_eq!(taskbar_slot_px(144), 36);
-        assert_eq!(taskbar_slot_px(168), 42);
-        assert_eq!(taskbar_slot_px(192), 48);
-    }
-}

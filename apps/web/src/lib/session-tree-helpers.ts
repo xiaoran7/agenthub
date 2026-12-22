@@ -1,3 +1,10 @@
+import {
+  buildSubagentIndexFromCandidates,
+  isKnownSubagentSession,
+  type DiscoverySubagent,
+  type SubagentIndex,
+  type SubagentLink,
+} from "@xiaoran7/agenthub-remote-core/subagents";
 import type { PluginTreeHint, ProviderDescriptor } from "./session-tree";
 
 /**
@@ -267,4 +274,33 @@ export function sanitizeSessionTitle(raw?: string | null): string {
   if (titleSanitizeCache.size >= 2048) titleSanitizeCache.clear();
   titleSanitizeCache.set(raw, result);
   return result;
+}
+
+export type { DiscoverySubagent, SubagentIndex, SubagentLink };
+export { isKnownSubagentSession };
+
+export function buildTreeSubagentIndex(
+  candidates: ReadonlyArray<{
+    runner_id: string;
+    provider_session_id: string;
+    workspace_path: string;
+    title?: string | null | undefined;
+    provider?: string | undefined;
+    subagents?: DiscoverySubagent[] | undefined;
+  }>,
+): SubagentIndex {
+  return buildSubagentIndexFromCandidates(
+    candidates
+      .filter((c) => c.subagents && c.subagents.length > 0)
+      .map((c) => ({
+        runnerId: c.runner_id,
+        candidate: {
+          provider_session_id: c.provider_session_id,
+          workspace_path: c.workspace_path,
+          title: c.title ?? null,
+          provider: c.provider,
+          subagents: c.subagents,
+        },
+      })),
+  );
 }

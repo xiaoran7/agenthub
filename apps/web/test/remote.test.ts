@@ -1278,8 +1278,8 @@ test("session-state helpers bound LRU records purely under StrictMode double-inv
   assert.equal(merged.nextEvents.length, 2);
 
   assert.equal(checkAttachmentSize(0), "empty");
-  assert.equal(checkAttachmentSize(7 * 1024 * 1024), "ok");
-  assert.equal(checkAttachmentSize(8 * 1024 * 1024), "too_large");
+  assert.equal(checkAttachmentSize(6 * 1024 * 1024), "ok");
+  assert.equal(checkAttachmentSize(6 * 1024 * 1024 + 1), "too_large");
 
   const largeData = "A".repeat(2048);
   const k = buildCommandAttemptKey(

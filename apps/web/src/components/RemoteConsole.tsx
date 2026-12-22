@@ -30,6 +30,7 @@ import {
 import { RemoteComposer } from "./remote/RemoteComposer";
 import { RemoteConsoleModals } from "./remote/RemoteConsoleModals";
 import { RemoteHeader } from "./remote/RemoteHeader";
+import { useSubagentNav } from "./remote/RemoteSubagentSwitcher";
 import { RemoteInterventionDock } from "./remote/RemoteInterventionDock";
 import { RemoteSidebar } from "./remote/RemoteSidebar";
 import { RemoteTimeline } from "./remote/RemoteTimeline";
@@ -422,6 +423,9 @@ export function RemoteConsole({
     );
   };
 
+  const sub = useSubagentNav(sync, session, selectUserSession, launchState);
+  const readOnly = isReadOnlyExternal || sub.viewingSubagent;
+
   return (
     <div className="remote-console" ref={mobile.consoleRootRef}>
       {!(mobile.isMobile && mobile.mobileDrawerOpen) && (
@@ -556,7 +560,7 @@ export function RemoteConsole({
           connected={connected}
           codexSession={codexSession}
           canTakeControl={canTakeControl}
-          isReadOnlyExternal={isReadOnlyExternal}
+          isReadOnlyExternal={readOnly}
           canReleaseControl={canReleaseSession}
           canDetachSession={canDetachSession}
           busy={dispatch.busy}
@@ -583,6 +587,7 @@ export function RemoteConsole({
             void dispatch.submit({ action: "release_control" })
           }
           onDetachSession={handleDetachSession}
+          subagentNav={sub}
         />
 
         {sync.error && (
@@ -624,7 +629,7 @@ export function RemoteConsole({
               allKnownPlugins={sync.allKnownPlugins}
               isMobile={mobile.isMobile}
               connected={connected}
-              isReadOnlyExternal={isReadOnlyExternal}
+              isReadOnlyExternal={readOnly}
               releasingControl={releasingControl}
               busy={dispatch.busy}
               sessionLoading={sync.sessionLoading}
@@ -691,7 +696,7 @@ export function RemoteConsole({
               isMobile={mobile.isMobile}
               connected={connected}
               canTakeControl={canTakeControl}
-              isReadOnlyExternal={isReadOnlyExternal}
+              isReadOnlyExternal={readOnly}
               canSend={composer.canSend}
               busy={dispatch.busy}
               isTurnExecuting={composer.isTurnExecuting}
