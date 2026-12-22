@@ -78,6 +78,17 @@ async function compressOversizedImageIfNeeded(
   return null;
 }
 
+const batchBytes = 10 * 1024 * 1024;
+
+export function attachmentsFit(
+  files: RemoteAttachment[],
+  onError: (message: string) => void,
+) {
+  if (new Blob([JSON.stringify(files)]).size <= batchBytes) return true;
+  onError("附件编码后合计超过 10 MiB，请减少附件大小");
+  return false;
+}
+
 export async function readSelectedAttachments(
   fileList: FileList | File[],
   onError: (message: string) => void,
@@ -85,14 +96,15 @@ export async function readSelectedAttachments(
   const files = Array.from(fileList);
   if (files.length === 0) return [];
   const loaded: RemoteAttachment[] = [];
-  for (const file of files.slice(0, 16)) {
+  let bytes = 2;
+  for (const file of files) {
     const sizeStatus = checkAttachmentSize(file.size);
     if (sizeStatus === "empty") {
       onError(`附件 ${file.name} 为空文件（0 字节），已跳过`);
       continue;
     }
     if (sizeStatus === "too_large") {
-      onError(`附件 ${file.name} 超过 7.5MB 大小限制`);
+      onError(`附件 ${file.name} 超过 6 MiB 大小限制`);
       continue;
     }
     const isText =
@@ -120,20 +132,19 @@ export async function readSelectedAttachments(
             data: compressed.base64,
             encoding: "base64",
           });
-          continue;
-        }
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const result =
-              typeof reader.result === "string" ? reader.result : "";
-            const comma = result.indexOf(",");
-            resolve(comma >= 0 ? result.slice(comma + 1) : result);
-          };
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(file);
-        });
-        if (base64) {
+        } else {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const result =
+                typeof reader.result === "string" ? reader.result : "";
+              const comma = result.indexOf(",");
+              resolve(comma >= 0 ? result.slice(comma + 1) : result);
+            };
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+          });
+          if (!base64) throw new Error("empty_file");
           loaded.push({
             name: file.name || "image.png",
             media_type: file.type || "application/octet-stream",
@@ -141,6 +152,13 @@ export async function readSelectedAttachments(
             encoding: "base64",
           });
         }
+      }
+      bytes +=
+        new Blob([JSON.stringify(loaded.at(-1))]).size +
+        Number(loaded.length > 1);
+      if (bytes > batchBytes) {
+        onError("附件编码后合计超过 10 MiB，本次选择未添加");
+        return [];
       }
     } catch {
       onError(`读取附件 ${file.name} 失败`);

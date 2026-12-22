@@ -5,3 +5,4 @@ export * from "./live-progress.js";
 export * from "./cache.js";
 export * from "./chat-ux.js";
 export * from "./acp.js";
+export * from "./subagents.js";

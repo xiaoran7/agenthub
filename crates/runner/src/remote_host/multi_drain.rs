@@ -320,6 +320,14 @@ impl MultiProviderTransport {
                         }
                         if msg.get("method").and_then(Value::as_str) == Some("turn/completed") {
                             self.acp_active_turns.remove(session_id);
+                        } else if msg["method"] == "thread/availableCommands/updated"
+                            && let Some(commands) =
+                                msg.pointer("/params/commands").and_then(Value::as_array)
+                        {
+                            server.available_commands = commands
+                                .iter()
+                                .filter_map(|command| command["name"].as_str().map(str::to_owned))
+                                .collect();
                         }
                         messages.push(msg);
                     }

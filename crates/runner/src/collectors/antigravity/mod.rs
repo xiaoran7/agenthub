@@ -56,6 +56,8 @@ pub struct AntigravitySubagentEntry {
     pub completion_tokens: u64,
     pub cache_read_tokens: u64,
     pub request_count: u64,
+    #[serde(default)]
+    pub is_running: bool,
 }
 
 /// Rich remote session DTO for Antigravity, matching Claude Desktop / Coding Assistant fidelity.
@@ -138,8 +140,36 @@ pub fn find_antigravity_session_detail(
             .as_deref()
             .and_then(|p| read_antigravity_transcript_metrics(p).ok())
             .unwrap_or_default();
-        let cwd = db_rec.and_then(|r| r.workspace_uri.clone()).or(metrics.cwd);
-        let title = db_rec.and_then(|r| r.title.clone()).or(metrics.title);
+        let mut cwd = db_rec.and_then(|r| r.workspace_uri.clone()).or(metrics.cwd);
+        if cwd.is_none() {
+            let mut cursor = db_rec.and_then(|r| r.parent_conversation_id.clone());
+            let mut hops = 0u8;
+            while let Some(pid) = cursor
+                && hops < 8
+            {
+                if let Some(parent_rec) = db.get(&pid) {
+                    if let Some(uri) = parent_rec.workspace_uri.clone() {
+                        cwd = Some(uri);
+                        break;
+                    }
+                    cursor = parent_rec
+                        .parent_conversation_id
+                        .clone()
+                        .filter(|next| next != &pid);
+                } else {
+                    break;
+                }
+                hops += 1;
+            }
+        }
+        let title = db_rec
+            .and_then(|r| {
+                r.title
+                    .clone()
+                    .or_else(|| r.preview.clone())
+                    .or_else(|| r.agent_name.clone())
+            })
+            .or(metrics.title);
         let cwd_path = cwd.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let cwd_path = dunce::canonicalize(&cwd_path).unwrap_or(cwd_path);
         #[cfg(not(test))]
@@ -413,7 +443,11 @@ pub(crate) fn collect_antigravity_sessions_detailed_from(
                     } else {
                         item.agent_name.clone()
                     },
-                    description: item.preview.clone(),
+                    description: if !item.preview.is_empty() {
+                        item.preview.clone()
+                    } else {
+                        item.title.clone().unwrap_or_default()
+                    },
                     parent: direct_parent,
                     depth: item.depth.max(1),
                     last_activity_at_ms: item.last_activity_at_ms,
@@ -422,6 +456,7 @@ pub(crate) fn collect_antigravity_sessions_detailed_from(
                     completion_tokens: item.completion_tokens,
                     cache_read_tokens: item.cache_read_tokens,
                     request_count: item.request_count,
+                    is_running: item.is_running,
                 });
         }
     }

@@ -306,14 +306,26 @@ class SessionLogicTest {
     }
 
     @Test
-    fun `the ledger does not grow without bound`() {
+    fun `command ledger scopes identical payloads by host generation and supports cached hash forget`() {
         val ledger = CommandLedger()
-        val key = ledger.keyFor("r/h", "send_prompt", "body")
-        ledger.forget("r/h", "send_prompt", "body")
+        val payload = """{"action":"interrupt"}"""
+        val h1 = ledger.computeHash("r1/h1/gen-1", "interrupt", payload)
+        val h2 = ledger.computeHash("r1/h1/gen-2", "interrupt", payload)
+        assertNotEquals(h1, h2)
 
-        assertEquals(0, ledger.size)
-        assertNotEquals(key, ledger.keyFor("r/h", "send_prompt", "body"))
-        assertEquals(1, ledger.size)
+        val k1 = ledger.keyForHash(h1)
+        val k2 = ledger.keyForHash(h2)
+        assertNotEquals(k1, k2)
+        assertEquals(k1, ledger.keyForHash(h1))
+
+        ledger.forgetHashIfPermanent(h1, status = 400, code = "host_generation_mismatch")
+        assertEquals(k1, ledger.keyForHash(h1))
+
+        ledger.forgetHashIfPermanent(h1, status = 400, code = "invalid_model")
+        assertNotEquals(k1, ledger.keyForHash(h1))
+
+        ledger.forgetHash(h2)
+        assertNotEquals(k2, ledger.keyForHash(h2))
     }
 
     // -------------------------------------------------------------- composer

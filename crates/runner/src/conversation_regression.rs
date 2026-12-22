@@ -6,6 +6,121 @@ fn message(role: &str, text: &str) -> Value {
 }
 
 #[test]
+fn codex_turn_duration_survives_append_and_full_reload() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("rollout-duration.jsonl")).unwrap();
+    let mut answer = message("assistant", "完成");
+    answer["payload"]["phase"] = json!("final_answer");
+    let done = json!({"type":"event_msg","payload":{"type":"task_complete","duration_ms":1434539}});
+    let read = || load_session_conversation(home.path(), AgentType::Codex, "duration");
+    writeln!(file, "{}", message("user", "检查")).unwrap();
+    writeln!(file, "{answer}").unwrap();
+    assert!(read()[1].get("duration_ms").is_none());
+    writeln!(file, "{done}").unwrap();
+    let items = read();
+    assert_eq!(items[1]["duration_ms"], 1434539);
+    writeln!(file, "{}", message("user", "继续")).unwrap();
+    writeln!(file, "{}", message("assistant", "进行中")).unwrap();
+    writeln!(file, "{done}").unwrap();
+    let items = read();
+    assert_eq!(items.len(), 4);
+    assert!(items[3].get("duration_ms").is_none());
+    fs::copy(
+        dir.join("rollout-duration.jsonl"),
+        dir.join("rollout-full.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(
+        load_session_conversation(home.path(), AgentType::Codex, "full"),
+        items
+    );
+}
+
+#[test]
+fn codex_compaction_retracts_only_its_own_final_on_append_and_reopen() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("rollout-handoff.jsonl")).unwrap();
+    let answer = |text: &str| {
+        let mut item = message("assistant", text);
+        item["payload"]["phase"] = json!("final_answer");
+        item
+    };
+    let compact =
+        json!({"type":"compacted","payload":{"message":"summary:\n交接目标\n继续处理\n"}});
+    let read = || load_session_conversation(home.path(), AgentType::Codex, "handoff");
+    writeln!(file, "{}", message("user", "请总结")).unwrap();
+    writeln!(file, "{}", answer("交接目标\n继续处理")).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_complete"}})
+    )
+    .unwrap();
+    writeln!(file, "{compact}").unwrap();
+    writeln!(file, "{}", message("user", "继续")).unwrap();
+    writeln!(
+        file,
+        "{}",
+        answer("交接目标\n继续处理\n<oai-mem-citation>note</oai-mem-citation>")
+    )
+    .unwrap();
+    assert_eq!(read().len(), 4);
+    writeln!(file, "{}", json!({"type":"token_usage_record"})).unwrap();
+    writeln!(file, "{compact}").unwrap();
+    writeln!(file, "{}", answer("正常回复")).unwrap();
+    writeln!(file, "{compact}").unwrap();
+    let items = read();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[1]["text"], "交接目标\n继续处理");
+    assert_eq!(items[3]["text"], "正常回复");
+    fs::copy(
+        dir.join("rollout-handoff.jsonl"),
+        dir.join("rollout-reopened.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(
+        load_session_conversation(home.path(), AgentType::Codex, "reopened"),
+        items
+    );
+}
+
+#[test]
+fn codex_large_inline_screenshots_share_one_frame_without_dropping_the_prompt() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut png = std::io::Cursor::new(Vec::new());
+    let image = image::RgbImage::from_fn(640, 480, |col, row| {
+        let color = (col + row * 640).wrapping_mul(2654435761).to_le_bytes();
+        image::Rgb([color[3], color[1], color[2]])
+    });
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let encoded = STANDARD.encode(png.into_inner());
+    assert!(encoded.len() > images::MAX_IMAGE_B64_CHARS);
+    let mut prompt = message("user", "看图");
+    let blocks = prompt["payload"]["content"].as_array_mut().unwrap();
+    for index in 0..17 {
+        blocks.push(json!({"type":"input_image","image_url":format!("data:image/png;base64,{encoded}"),"name":format!("screen-{index}.png")}));
+    }
+    blocks.push(json!({"type":"input_image","image_url":"data:image/png;base64,invalid"}));
+    let items = normalize_local_conversation_items(&prompt);
+    let previews = items[0]["images"].as_array().unwrap();
+    assert_eq!(items[0]["text"], "看图");
+    assert_eq!(previews.len(), 17);
+    assert!(serde_json::to_vec(previews).unwrap().len() <= images::HISTORY_IMAGE_BUDGET);
+    for (index, preview) in previews.iter().enumerate() {
+        assert!(images::is_verified_image_object(
+            preview.as_object().unwrap()
+        ));
+        assert_eq!(preview["name"], format!("screen-{index}.png"));
+        let bytes = STANDARD.decode(preview["data"].as_str().unwrap()).unwrap();
+        assert!(image::load_from_memory(&bytes).is_ok());
+    }
+}
+
+#[test]
 fn oversized_rollout_keeps_real_opening_and_latest_answer_after_tool_flood() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join(".codex/sessions");

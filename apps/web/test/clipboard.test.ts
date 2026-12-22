@@ -1,32 +1,27 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { copyTextToClipboard } from "../src/lib/clipboard";
 
-test("copyTextToClipboard returns false on empty text", async () => {
-  assert.equal(await copyTextToClipboard(""), false);
-});
-
-test("copyTextToClipboard uses navigator.clipboard.writeText when available", async (t) => {
-  const originalNavigator = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "navigator",
-  );
+function stubGlobal(t: TestContext, key: string, value: unknown): void {
+  const original = Object.getOwnPropertyDescriptor(globalThis, key);
   t.after(() => {
-    if (originalNavigator) {
-      Object.defineProperty(globalThis, "navigator", originalNavigator);
+    if (original) {
+      Object.defineProperty(globalThis, key, original);
     } else {
-      Reflect.deleteProperty(globalThis, "navigator");
+      Reflect.deleteProperty(globalThis, key);
     }
   });
+  Object.defineProperty(globalThis, key, { configurable: true, value });
+}
+
+test("copyTextToClipboard rejects empty text and uses navigator.clipboard.writeText when available", async (t) => {
+  assert.equal(await copyTextToClipboard(""), false);
 
   let copied = "";
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    value: {
-      clipboard: {
-        writeText: async (text: string) => {
-          copied = text;
-        },
+  stubGlobal(t, "navigator", {
+    clipboard: {
+      writeText: async (text: string) => {
+        copied = text;
       },
     },
   });
@@ -36,34 +31,10 @@ test("copyTextToClipboard uses navigator.clipboard.writeText when available", as
 });
 
 test("copyTextToClipboard falls back to execCommand and honors its boolean result", async (t) => {
-  const originalNavigator = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "navigator",
-  );
-  const originalDocument = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "document",
-  );
-  t.after(() => {
-    if (originalNavigator) {
-      Object.defineProperty(globalThis, "navigator", originalNavigator);
-    } else {
-      Reflect.deleteProperty(globalThis, "navigator");
-    }
-    if (originalDocument) {
-      Object.defineProperty(globalThis, "document", originalDocument);
-    } else {
-      Reflect.deleteProperty(globalThis, "document");
-    }
-  });
-
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    value: {
-      clipboard: {
-        writeText: async () => {
-          throw new Error("denied");
-        },
+  stubGlobal(t, "navigator", {
+    clipboard: {
+      writeText: async () => {
+        throw new Error("denied");
       },
     },
   });
@@ -79,21 +50,18 @@ test("copyTextToClipboard falls back to execCommand and honors its boolean resul
       removed = true;
     },
   };
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    value: {
-      body: fakeBody,
-      createElement: () => ({
-        value: "",
-        style: {},
-        parentNode: null,
-        setAttribute() {},
-        focus() {},
-        select() {},
-        setSelectionRange() {},
-      }),
-      execCommand: () => execResult,
-    },
+  stubGlobal(t, "document", {
+    body: fakeBody,
+    createElement: () => ({
+      value: "",
+      style: {},
+      parentNode: null,
+      setAttribute() {},
+      focus() {},
+      select() {},
+      setSelectionRange() {},
+    }),
+    execCommand: () => execResult,
   });
 
   assert.equal(await copyTextToClipboard("fallback-ok"), true);

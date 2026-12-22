@@ -32,6 +32,43 @@ function withTempStore<T>(
   });
 }
 
+test("terminal frames suppress only the matching pending approval", async () => {
+  await withTempStore(async (content) => {
+    const alerts: string[] = [];
+    const tokens = content.fcmTokens();
+    tokens.upsert("owner", "live_token_12345678901234567890", "Pixel");
+    const dispatcher = new RemoteFcmDispatcher(tokens, {
+      enabled: true,
+      async sendDataMessage(_token, data) {
+        if (data.approval_id) alerts.push(data.approval_id);
+        return "sent";
+      },
+    });
+    const send = (hub: string, turn: string) =>
+      dispatcher.onRunnerFrame("owner", "runner", {
+        event: {
+          kind: "approval_requested",
+          hub_session_id: hub,
+          approval: { approval_id: turn, turn_id: turn },
+        },
+      });
+    const pending = [
+      send("a", "finished"),
+      send("a", "current"),
+      send("b", "other"),
+    ];
+    await dispatcher.onRunnerFrame("owner", "runner", {
+      event: {
+        kind: "turn/completed",
+        hub_session_id: "a",
+        raw: { params: { turn: { id: "finished" } } },
+      },
+    });
+    await Promise.all(pending);
+    assert.deepEqual(alerts.sort(), ["current", "other"]);
+  });
+});
+
 test("parseFcmServiceAccount accepts raw JSON and base64 and rejects invalid input", () => {
   const { privateKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,
@@ -141,6 +178,19 @@ test("RemoteFcmDispatcher classifies approval, reply with snippet, desktop idle,
     const dispatcher = new RemoteFcmDispatcher(tokens, transport, () => clock);
     tokens.upsert("owner-1", "live_token_12345678901234567890", "Pixel");
     tokens.upsert("owner-1", "dead_token_12345678901234567890", "OldPhone");
+
+    const transient = dispatcher.onRunnerFrame("owner-1", "dev-1", {
+      event: {
+        kind: "approval_requested",
+        hub_session_id: "hub-1",
+        approval: { approval_id: "auto" },
+      },
+    });
+    await dispatcher.onRunnerFrame("owner-1", "dev-1", {
+      event: { kind: "approval_resolved", approval_id: "auto" },
+    });
+    assert.equal(await transient, null);
+    assert.equal(sentPayloads.length, 0);
 
     const apprRes = await dispatcher.onRunnerFrame("owner-1", "dev-1", {
       event: {
@@ -742,4 +792,116 @@ test("RemoteFcmTokenStore migrates legacy schema and preserves cross-owner token
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("FcmHttpV1Client sends pure data-only HIGH alerts on v3 channels without GMS proxy hijack, uses NORMAL priority for cancels, and tracks mid-turn deltas", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  const captured: Array<Record<string, unknown>> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("oauth2.googleapis.com")) {
+      return new Response(
+        JSON.stringify({ access_token: "ya29.hybrid", expires_in: 3600 }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    captured.push(
+      JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+    );
+    return new Response(JSON.stringify({ name: "projects/demo/messages/2" }), {
+      status: 200,
+    });
+  };
+  const client = new FcmHttpV1Client(
+    {
+      project_id: "demo-proj",
+      client_email: "svc@demo-proj.iam.gserviceaccount.com",
+      private_key: privateKey,
+      token_uri: "https://oauth2.googleapis.com/token",
+    },
+    mockFetch,
+  );
+  assert.equal(
+    await client.sendDataMessage(
+      "good_token_12345678901234567890",
+      { type: "approval", title: "需审批", body: "允许 npm test" },
+      "Android Phone",
+    ),
+    "sent",
+  );
+  assert.equal(
+    await client.sendDataMessage(
+      "good_token_12345678901234567890",
+      { type: "reply", title: "已完成", body: "全部测试通过" },
+      "Osmat · Android Phone",
+    ),
+    "sent",
+  );
+  assert.equal(
+    await client.sendDataMessage("good_token_12345678901234567890", {
+      type: "cancel_approval",
+      approval_id: "appr-1",
+    }),
+    "sent",
+  );
+
+  const m0 = captured[0]!.message as Record<string, any>;
+  assert.equal(m0.notification, undefined);
+  assert.equal(m0.android.notification, undefined);
+  assert.equal(m0.android.priority, "HIGH");
+  assert.equal(m0.android.ttl, "3600s");
+  assert.equal(m0.data.title, "需审批");
+  assert.equal(m0.data.channel_id, "agenthub_requests_v3");
+
+  const m1 = captured[1]!.message as Record<string, any>;
+  assert.equal(m1.notification, undefined);
+  assert.equal(m1.android.notification, undefined);
+  assert.equal(m1.data.channel_id, "osmat_alerts_v3");
+
+  const m2 = captured[2]!.message as Record<string, any>;
+  assert.equal(m2.notification, undefined);
+  assert.equal(m2.data.channel_id, undefined);
+  assert.equal(m2.android.priority, "NORMAL");
+  assert.equal(m2.android.ttl, "300s");
+
+  // Mid-turn delta marks session running so subsequent idle fires reply even without prior turn/started
+  await withTempStore(async (content) => {
+    const sent: Array<Record<string, string>> = [];
+    const transport: FcmTransport = {
+      enabled: true,
+      async sendDataMessage(_tok, data) {
+        sent.push(data);
+        return "sent";
+      },
+    };
+    const dispatcher = new RemoteFcmDispatcher(
+      content.fcmTokens(),
+      transport,
+      () => 1_700_000_000_000,
+    );
+    content
+      .fcmTokens()
+      .upsert("owner-mid", "good_token_12345678901234567890", "vivo");
+    await dispatcher.onRunnerFrame("owner-mid", "dev-1", {
+      event: {
+        kind: "item/agentMessage/delta",
+        hub_session_id: "hub-mid",
+        raw: { params: { delta: "刚跑完验证" } },
+      },
+    });
+    await dispatcher.onRunnerFrame("owner-mid", "dev-1", {
+      event: {
+        kind: "thread/status/changed",
+        hub_session_id: "hub-mid",
+        binding: { execution_state: "idle", title: "热修任务" },
+      },
+    });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]?.type, "reply");
+    assert.equal(sent[0]?.body, "刚跑完验证");
+  });
 });

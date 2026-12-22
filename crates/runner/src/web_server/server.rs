@@ -34,7 +34,10 @@ pub fn serve(
         });
     }
 
-    crate::tray::start_tray(bootstrap_url, stopped.clone());
+    let tray_enabled = config.enable_tray;
+    if tray_enabled {
+        crate::tray::start_tray(bootstrap_url, stopped.clone());
+    }
 
     let server_stopped = stopped.clone();
     let server_handler = handler.clone();
@@ -99,7 +102,9 @@ pub fn serve(
                     }
                 }
             }
-            crate::tray::stop_tray();
+            if tray_enabled {
+                crate::tray::stop_tray();
+            }
         })?;
 
     Ok(actual_port)

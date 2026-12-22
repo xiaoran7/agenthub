@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 
+import { registerV1StreamRoute } from "../src/app-helpers.js";
 import {
   ChangeBroker,
   PostgresChangeBroker,
@@ -27,6 +29,76 @@ test("change broker keeps notifications owner scoped", () => {
 
   unsubscribe();
   assert.equal(broker.subscriberCount("owner-1"), 0);
+});
+
+test("/v1/stream backpressure buffers updates while write-paused and flushes on drain", async () => {
+  const broker = new ChangeBroker();
+  let streamHandler:
+    ((req: unknown, rep: unknown) => Promise<void>) | undefined;
+  const openSet = new Set<(destroy?: boolean) => void>();
+  const revalSet = new Set<() => void>();
+  registerV1StreamRoute(
+    {
+      get: (
+        _path: string,
+        handler: (req: unknown, rep: unknown) => Promise<void>,
+      ) => {
+        streamHandler = handler;
+      },
+    } as never,
+    { authenticate: () => "owner-drain" },
+    broker,
+    openSet,
+    revalSet,
+    60_000,
+  );
+  const written: string[] = [];
+  let pauseNext = false;
+  const rawRes = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    writableEnded: false,
+    writeHead: () => {},
+    end: () => {
+      rawRes.writableEnded = true;
+    },
+    destroy: () => {
+      rawRes.destroyed = true;
+    },
+    write: (chunk: string) => {
+      written.push(chunk);
+      return !pauseNext;
+    },
+  });
+  const rawReq = Object.assign(new EventEmitter(), {
+    socket: { setNoDelay: () => {}, setTimeout: () => {} },
+  });
+  await streamHandler!(
+    { raw: rawReq },
+    { hijack: () => {}, raw: rawRes, status: () => ({ send: () => {} }) },
+  );
+  try {
+    assert.equal(written.length, 2); // retry + ready
+    pauseNext = true;
+    broker.publish("owner-drain", {
+      device_id: message.device_id,
+      accepted: 1,
+    });
+    assert.equal(written.length, 3);
+    pauseNext = false;
+    broker.publish("owner-drain", {
+      device_id: message.device_id,
+      accepted: 2,
+    });
+    assert.equal(written.length, 3);
+    rawRes.emit("drain");
+    assert.equal(written.length, 4);
+    assert.equal(
+      written[3],
+      `event: sessions\ndata: ${JSON.stringify({ device_id: message.device_id, accepted: 2 })}\n\n`,
+    );
+  } finally {
+    for (const closeFn of openSet) closeFn();
+  }
 });
 
 test(

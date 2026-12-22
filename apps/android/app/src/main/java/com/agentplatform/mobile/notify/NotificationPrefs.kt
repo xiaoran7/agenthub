@@ -114,6 +114,54 @@ fun toPlainNotificationText(raw: String, maxChars: Int = 240): String {
     return cleaned.take(maxChars - 1).trimEnd() + "…"
 }
 
+/**
+ * Determines whether the app should automatically request Android 13+
+ * `POST_NOTIFICATIONS` on cold startup (before or after sign-in).
+ */
+internal fun shouldAutoRequestNotificationPermission(
+    sdkInt: Int,
+    hasPermission: Boolean,
+    alreadyRequestedThisLaunch: Boolean,
+    permanentlyDenied: Boolean,
+    shouldShowRationale: Boolean,
+): Boolean {
+    if (sdkInt < 33 || hasPermission || alreadyRequestedThisLaunch) return false
+    if (permanentlyDenied && !shouldShowRationale) return false
+    return true
+}
+
+internal data class FcmZeroBarMigrationResult(
+    val backgroundMonitor: Boolean,
+    val ntfyEnabled: Boolean,
+    val shouldPersistMigration: Boolean,
+)
+
+/**
+ * Pure one-time migration that disables legacy foreground-service channels
+ * (`backgroundMonitor` and `ntfyEnabled`) when upgrading onto an FCM-enabled build
+ * while preserving saved ntfy server/topic/token credentials if the user re-enables them.
+ */
+internal fun resolveFcmZeroBarMigration(
+    fcmConfigured: Boolean,
+    fcmPushEnabled: Boolean,
+    migratedV2: Boolean,
+    storedBackgroundMonitor: Boolean?,
+    storedNtfyEnabled: Boolean,
+): FcmZeroBarMigrationResult {
+    if (fcmConfigured && fcmPushEnabled && !migratedV2) {
+        return FcmZeroBarMigrationResult(
+            backgroundMonitor = false,
+            ntfyEnabled = false,
+            shouldPersistMigration = true,
+        )
+    }
+    return FcmZeroBarMigrationResult(
+        backgroundMonitor = storedBackgroundMonitor ?: !fcmConfigured,
+        ntfyEnabled = storedNtfyEnabled,
+        shouldPersistMigration = false,
+    )
+}
+
 class NotificationPrefsStore(context: Context) {
     private val appCtx = context.applicationContext
     private val prefs = appCtx.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
@@ -134,23 +182,35 @@ class NotificationPrefsStore(context: Context) {
                 }
                 secureStore.loadAuxiliarySecret(AUX_NTFY_TOKEN)
             }
+        val fcmEnabled = prefs.getBoolean(KEY_FCM_ENABLED, true)
+        val migration =
+            resolveFcmZeroBarMigration(
+                fcmConfigured = BuildConfig.FCM_CONFIGURED,
+                fcmPushEnabled = fcmEnabled,
+                migratedV2 = prefs.getBoolean(KEY_FCM_ZERO_BAR_V2, false),
+                storedBackgroundMonitor =
+                    if (prefs.contains(KEY_BG_MONITOR)) prefs.getBoolean(KEY_BG_MONITOR, false) else null,
+                storedNtfyEnabled = prefs.getBoolean(KEY_NTFY_ENABLED, false),
+            )
+        if (migration.shouldPersistMigration) {
+            prefs.edit()
+                .putBoolean(KEY_BG_MONITOR, migration.backgroundMonitor)
+                .putBoolean(KEY_NTFY_ENABLED, migration.ntfyEnabled)
+                .putBoolean(KEY_FCM_BG_MIGRATED, true)
+                .putBoolean(KEY_FCM_ZERO_BAR_V2, true)
+                .apply()
+        }
         return NotificationSettings(
             notifyApprovals = prefs.getBoolean(KEY_APPROVALS, true),
             notifyReplies = prefs.getBoolean(KEY_REPLIES, true),
             notifyErrors = prefs.getBoolean(KEY_ERRORS, true),
             inAppBanner = prefs.getBoolean(KEY_IN_APP_BANNER, true),
-            fcmPushEnabled = prefs.getBoolean(KEY_FCM_ENABLED, true),
-            backgroundMonitor =
-                if (BuildConfig.FCM_CONFIGURED && prefs.getBoolean(KEY_FCM_ENABLED, true) && !prefs.getBoolean(KEY_FCM_BG_MIGRATED, false)) {
-                    prefs.edit().putBoolean(KEY_BG_MONITOR, false).putBoolean(KEY_FCM_BG_MIGRATED, true).apply()
-                    false
-                } else {
-                    prefs.getBoolean(KEY_BG_MONITOR, !BuildConfig.FCM_CONFIGURED)
-                },
+            fcmPushEnabled = fcmEnabled,
+            backgroundMonitor = migration.backgroundMonitor,
             quietHoursEnabled = prefs.getBoolean(KEY_QUIET_ENABLED, false),
             quietFromMinute = prefs.getInt(KEY_QUIET_FROM, 22 * 60),
             quietUntilMinute = prefs.getInt(KEY_QUIET_UNTIL, 7 * 60),
-            ntfyEnabled = prefs.getBoolean(KEY_NTFY_ENABLED, false),
+            ntfyEnabled = migration.ntfyEnabled,
             ntfyServer = prefs.getString(KEY_NTFY_SERVER, "https://ntfy.sh").orEmpty().ifBlank { "https://ntfy.sh" },
             ntfyTopic = prefs.getString(KEY_NTFY_TOPIC, "").orEmpty(),
             ntfyToken = token,
@@ -171,7 +231,12 @@ class NotificationPrefsStore(context: Context) {
             .putBoolean(KEY_IN_APP_BANNER, settings.inAppBanner)
             .putBoolean(KEY_FCM_ENABLED, settings.fcmPushEnabled)
             .putBoolean(KEY_BG_MONITOR, settings.backgroundMonitor)
-            .putBoolean(KEY_FCM_BG_MIGRATED, true)
+            .apply {
+                if (BuildConfig.FCM_CONFIGURED) {
+                    putBoolean(KEY_FCM_BG_MIGRATED, true)
+                    putBoolean(KEY_FCM_ZERO_BAR_V2, true)
+                }
+            }
             .putBoolean(KEY_QUIET_ENABLED, settings.quietHoursEnabled)
             .putInt(KEY_QUIET_FROM, settings.quietFromMinute)
             .putInt(KEY_QUIET_UNTIL, settings.quietUntilMinute)
@@ -189,9 +254,33 @@ class NotificationPrefsStore(context: Context) {
         prefs.edit().putBoolean(KEY_PERMISSION_PROMPTED, true).apply()
     }
 
+    fun isNotificationPermissionPermanentlyDenied(): Boolean =
+        prefs.getBoolean(KEY_PERMISSION_PERMANENTLY_DENIED, false)
+
+    fun setNotificationPermissionPermanentlyDenied(denied: Boolean) {
+        prefs.edit().putBoolean(KEY_PERMISSION_PERMANENTLY_DENIED, denied).apply()
+    }
+
+    fun hasAutoPromptedBatteryOptimization(): Boolean =
+        prefs.getBoolean(KEY_AUTO_BATTERY_PROMPTED_V1, false)
+
+    fun markAutoPromptedBatteryOptimization() {
+        prefs.edit().putBoolean(KEY_AUTO_BATTERY_PROMPTED_V1, true).apply()
+    }
+
+    fun isOemFloatConfirmedV3(): Boolean =
+        prefs.getBoolean(KEY_OEM_FLOAT_CONFIRMED_V3, false)
+
+    fun setOemFloatConfirmedV3(confirmed: Boolean) {
+        prefs.edit().putBoolean(KEY_OEM_FLOAT_CONFIRMED_V3, confirmed).apply()
+    }
+
     private companion object {
         const val STORE_NAME = "agent_platform_notifications"
         const val KEY_PERMISSION_PROMPTED = "notification_permission_prompted"
+        const val KEY_PERMISSION_PERMANENTLY_DENIED = "notification_permission_permanently_denied"
+        const val KEY_AUTO_BATTERY_PROMPTED_V1 = "auto_battery_prompted_v1"
+        const val KEY_OEM_FLOAT_CONFIRMED_V3 = "oem_float_confirmed_v3"
         const val AUX_NTFY_TOKEN = "ntfy_token"
         const val KEY_APPROVALS = "notify_approvals"
         const val KEY_REPLIES = "notify_replies"
@@ -199,6 +288,7 @@ class NotificationPrefsStore(context: Context) {
         const val KEY_IN_APP_BANNER = "in_app_banner"
         const val KEY_FCM_ENABLED = "fcm_push_enabled"
         const val KEY_FCM_BG_MIGRATED = "fcm_bg_monitor_migrated"
+        const val KEY_FCM_ZERO_BAR_V2 = "fcm_zero_bar_migrated_v2"
         const val KEY_BG_MONITOR = "background_monitor"
         const val KEY_QUIET_ENABLED = "quiet_hours_enabled"
         const val KEY_QUIET_FROM = "quiet_from_minute"

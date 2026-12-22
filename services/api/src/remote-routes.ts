@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { registerRemoteQueue } from "./remote-queue.js";
 import { parseRemoteCommand } from "@agent-pulse/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
@@ -18,12 +19,23 @@ import {
   registerRemoteInsightsRoutes,
 } from "./remote-insights.js";
 import {
+  PendingHostRpcBroker,
+  dispatchHostRpcResultFrame,
+  registerRemoteHostRpcRoutes,
+} from "./remote-host-rpc.js";
+import {
   PendingPluginCommandBroker,
   parsePluginStateFrame,
   registerRemotePluginRoutes,
 } from "./remote-plugins.js";
-import { enforceMemberCommandPolicy } from "./remote-member-policy.js";
-import { registerRemoteQueryRoutes } from "./remote-query-routes.js";
+import {
+  registerRemoteQueryRoutes,
+  type QueryRouteConn,
+} from "./remote-query-routes.js";
+import {
+  enforceMemberCommandPolicy,
+  requireCommandCapabilities,
+} from "./remote-member-policy.js";
 import { RemoteFcmDispatcher } from "./remote-fcm.js";
 import { registerRemoteFcmRoutes } from "./remote-fcm-routes.js";
 import { RemoteContentStore, RemoteStoreError } from "./remote-store.js";
@@ -38,23 +50,13 @@ const MAX_WS_CONNECTIONS = 256;
 const MAX_UNAUTH_WS_CONNECTIONS = 64;
 const MAX_UNAUTH_WS_PER_IP = 8;
 
-interface Connection {
-  socket: WebSocket;
-  owner: string;
-  runner: string;
-  generation: string;
+interface Connection extends QueryRouteConn {
   offered: number;
   receiptReplay?: { offered: number; through: number };
   lastSeen: number;
   verifiedAt: number;
   supportsPlugins?: boolean;
   supportsPluginsV2?: boolean;
-  supportsCodexSessionControl?: boolean;
-  supportsUniversalPreview?: boolean;
-  supportsRemoteFs?: boolean;
-  supportsSessionRelease?: boolean;
-  supportsRunnerInsights?: boolean;
-  supportsConnectInitialPrompt?: boolean;
 }
 
 export interface RemoteControlHooks {
@@ -96,11 +98,10 @@ export function registerRemoteRoutes(
   const pluginBroker = new PendingPluginCommandBroker();
   const fsBroker = new PendingFsCommandBroker();
   const insightsBroker = new PendingInsightsCommandBroker();
-  const streams = new Set<(destroySocket?: boolean) => void>();
-  const ownerStreams = new Map<
-    string,
-    Set<(destroySocket?: boolean) => void>
-  >();
+  const hostRpcBroker = new PendingHostRpcBroker();
+  type CloseStream = (destroySocket?: boolean) => void;
+  const streams = new Set<CloseStream>();
+  const ownerStreams = new Map<string, Set<CloseStream>>();
   const streamRevalidators = new Set<() => void>();
   const sockets = new Set<WebSocket>();
   const unauthSockets = new Set<WebSocket>();
@@ -146,6 +147,7 @@ export function registerRemoteRoutes(
       pluginBroker.rejectForRunner(runner, "runner_offline");
       fsBroker.rejectForRunner(runner, "runner_offline");
       insightsBroker.rejectForRunner(runner, "runner_offline");
+      hostRpcBroker.rejectForRunner(runner, "runner_offline");
       content.deleteRunnerPlugins(runner, expectedOwner);
       insightsCache.deleteForRunner(runner, expectedOwner);
       if (conn) {
@@ -199,6 +201,10 @@ export function registerRemoteRoutes(
       transmit(connection, frame),
     );
   app.setErrorHandler(createRemoteErrorHandler(app));
+  const advanceQueue = registerRemoteQueue(
+    { app, content, connections, resolveActor, requireDevice },
+    pump,
+  );
   app.get("/v3/remote/ws", { websocket: true }, (socket, request) => {
     const clientIp = request.ip || "unknown";
     const ipUnauthCount = unauthByIp.get(clientIp) ?? 0;
@@ -318,6 +324,7 @@ export function registerRemoteRoutes(
                 device.device_id,
                 "runner_offline",
               );
+              hostRpcBroker.rejectForRunner(device.device_id, "runner_offline");
               previous.socket.close(1000, "connection_replaced");
             }
             const caps = Array.isArray(frame.capabilities)
@@ -343,6 +350,7 @@ export function registerRemoteRoutes(
               supportsCodexSessionControl: caps.includes(
                 "codex_session_control",
               ),
+              supportsCodexTurnSteer: caps.includes("codex_turn_steer"),
               supportsUniversalPreview: caps.includes("universal_preview"),
               supportsRemoteFs: caps.includes("remote_fs"),
               supportsSessionRelease: caps.includes("session_release"),
@@ -350,6 +358,7 @@ export function registerRemoteRoutes(
               supportsConnectInitialPrompt: caps.includes(
                 "connect_initial_prompt",
               ),
+              supportsHostRpc: caps.includes("host_rpc"),
             };
             connection = nextConnection;
             releaseUnauth(socket, clientIp);
@@ -374,6 +383,7 @@ export function registerRemoteRoutes(
               // exists, so it has to pull its own watermark back instead of
               // rejecting every replayed command as already-seen.
               command_seq: marks.command_seq,
+              available_commands: true,
               ...(supportsReceiptReplay ? { receipt_replay: true } : {}),
             });
             pump(nextConnection);
@@ -421,6 +431,7 @@ export function registerRemoteRoutes(
             }
             transmit(connection, { type: "ack", seq: ackSeq });
             if (ackSeq > prevSeq) {
+              advanceQueue(connection, framePayload);
               const fcmOwner = connection.owner;
               const fcmRunner = connection.runner;
               void fcm
@@ -461,8 +472,17 @@ export function registerRemoteRoutes(
               connection.generation,
               frame,
             );
+          } else if (frame.type === "host_rpc_result") {
+            dispatchHostRpcResultFrame(
+              hostRpcBroker,
+              connection.owner,
+              connection.runner,
+              connection.generation,
+              frame,
+            );
           } else if (frame.type === "heartbeat") {
             transmit(connection, { type: "heartbeat_ack" });
+            advanceQueue(connection);
             pump(connection);
           } else throw new RemoteStoreError("invalid_frame");
         })
@@ -475,6 +495,7 @@ export function registerRemoteRoutes(
             pluginBroker.rejectForRunner(connection.runner, "runner_offline");
             fsBroker.rejectForRunner(connection.runner, "runner_offline");
             insightsBroker.rejectForRunner(connection.runner, "runner_offline");
+            hostRpcBroker.rejectForRunner(connection.runner, "runner_offline");
             presence.scheduleOffline(
               connection.runner,
               options?.offlineGraceMs ?? 0,
@@ -528,6 +549,7 @@ export function registerRemoteRoutes(
         pluginBroker.rejectForRunner(connection.runner, "runner_offline");
         fsBroker.rejectForRunner(connection.runner, "runner_offline");
         insightsBroker.rejectForRunner(connection.runner, "runner_offline");
+        hostRpcBroker.rejectForRunner(connection.runner, "runner_offline");
         presence.scheduleOffline(
           connection.runner,
           options?.offlineGraceMs ?? 0,
@@ -617,6 +639,16 @@ export function registerRemoteRoutes(
     ...(options.now ? { now: options.now } : {}),
   });
 
+  registerRemoteHostRpcRoutes({
+    app,
+    connections,
+    broker: hostRpcBroker,
+    resolveActor,
+    requireDevice,
+    transmit,
+    ...(options.now ? { now: options.now } : {}),
+  });
+
   registerRemoteQueryRoutes({
     app,
     devices,
@@ -627,9 +659,11 @@ export function registerRemoteRoutes(
     pluginBroker,
     fsBroker,
     insightsBroker,
+    hostRpcBroker,
     isOnline,
-    resolveOwner,
+    resolveActor,
     requireDevice,
+    now,
   });
   app.post<{ Params: { runner: string } }>(
     "/v3/remote/runners/:runner/commands",
@@ -678,41 +712,7 @@ export function registerRemoteRoutes(
       if (!onlineConn) throw new RemoteStoreError("runner_offline");
       if (command.host_generation !== onlineConn.generation)
         throw new RemoteStoreError("host_generation_mismatch");
-      const action = command.command;
-      const needsCodexControl =
-        (action.action === "send_prompt" &&
-          action.acquire_control !== undefined) ||
-        (action.action === "connect" && action.mode === "take_control");
-      const needsReleaseControl = action.action === "release_control";
-      const needsDetachSession = action.action === "detach_session";
-      const isCodexUuid =
-        action.action === "connect" &&
-        typeof action.provider_session_id === "string" &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
-          action.provider_session_id,
-        );
-      const needsCodexPreview =
-        action.action === "connect" && action.mode === "preview" && isCodexUuid;
-      const needsUniversalPreview =
-        action.action === "connect" &&
-        action.mode === "preview" &&
-        !isCodexUuid;
-      const needsConnectInitialPrompt =
-        action.action === "connect" && action.initial_prompt !== undefined;
-      if (
-        (needsCodexControl && !onlineConn.supportsCodexSessionControl) ||
-        (needsReleaseControl &&
-          !onlineConn.supportsSessionRelease &&
-          !onlineConn.supportsCodexSessionControl) ||
-        (needsDetachSession && !onlineConn.supportsSessionRelease) ||
-        (needsCodexPreview &&
-          !onlineConn.supportsUniversalPreview &&
-          !onlineConn.supportsCodexSessionControl) ||
-        (needsUniversalPreview && !onlineConn.supportsUniversalPreview) ||
-        (needsConnectInitialPrompt && !onlineConn.supportsConnectInitialPrompt)
-      ) {
-        throw new RemoteStoreError("runner_upgrade_required");
-      }
+      requireCommandCapabilities(command.command, onlineConn);
       if (command.command.action === "connect") {
         const workspaceStatus = content.workspaceStatus(
           owner,
@@ -784,6 +784,7 @@ export function registerRemoteRoutes(
     pluginBroker.rejectAll("runner_offline");
     fsBroker.rejectAll("runner_offline");
     insightsBroker.rejectAll("runner_offline");
+    hostRpcBroker.rejectAll("runner_offline");
     for (const close of [...streams]) close(true);
     for (const socket of [...sockets]) socket.terminate();
     app.server.closeIdleConnections?.();

@@ -117,12 +117,14 @@ pub(crate) fn network_loop(
                         "plugins",
                         "plugins_v2",
                         "codex_session_control",
+                        "codex_turn_steer",
                         "universal_preview",
                         "remote_fs",
                         "session_release",
                         "runner_insights",
                         "receipt_replay",
-                        "connect_initial_prompt"
+                        "connect_initial_prompt",
+                        "host_rpc"
                     ],
                 }),
             )?;
@@ -149,6 +151,7 @@ pub(crate) fn network_loop(
                 .as_i64()
                 .filter(|&seq| seq >= 0)
                 .ok_or_else(|| anyhow::anyhow!("invalid_remote_ack"))?;
+            let supports_available_commands = ack["available_commands"] == true;
             let server_command_seq = match ack.get("command_seq") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(
@@ -256,6 +259,14 @@ pub(crate) fn network_loop(
                         }
                         if !supports_receipt_replay && let Some(payload) = payload.as_object_mut() {
                             payload.remove("receipt_replay");
+                        }
+                        if !supports_available_commands
+                            && payload.pointer("/event/kind").and_then(Value::as_str)
+                                == Some("thread/availableCommands/updated")
+                            && let Some(event) =
+                                payload.get_mut("event").and_then(Value::as_object_mut)
+                        {
+                            event.remove("raw");
                         }
                         crate::privacy::sanitize_workspace_paths_in_json(&mut payload);
                         let wire_bytes = queue_write(

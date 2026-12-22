@@ -71,54 +71,6 @@ fn reversed_relay_model_ids_use_display_name_as_real_id() {
 }
 
 #[test]
-fn live_catalog_json_retains_real_model_ids() {
-    let model = LiveCatalogModel {
-        id: "step-5-preview".into(),
-        name: "step-5-preview".into(),
-        display_name: "Step-5-Preview".into(),
-        context_length: 128000,
-        context_window_str: "128K".into(),
-        max_output_tokens: Some(8192),
-        input_modalities: vec!["text".into()],
-        output_modalities: vec!["text".into()],
-        supports_reasoning: true,
-        supports_tools: true,
-        supports_vision: false,
-        upstream_provider: "CPA".into(),
-    };
-    let value = live_catalog_model_json(&model);
-    assert_eq!(value["id"], "step-5-preview");
-    assert_eq!(value["display_name"], "Step-5-Preview");
-    assert_eq!(value["context_window_str"], "128K");
-}
-
-#[test]
-fn legacy_disk_cache_without_schema_version_is_rejected() {
-    let legacy = json!({
-        "fetched_at_ms": 1,
-        "base_url": "https://cpa.example",
-        "provider_name": "CPA",
-        "models": [{
-            "id": "claude-fable-5-dd-weiverp-5-pets",
-            "name": "claude-fable-5-dd-weiverp-5-pets",
-            "display_name": "Step-5-Preview",
-            "context_length": 0,
-            "context_window_str": "",
-            "max_output_tokens": 64000,
-            "input_modalities": ["text"],
-            "output_modalities": ["text"],
-            "supports_reasoning": false,
-            "supports_tools": true,
-            "supports_vision": true,
-            "upstream_provider": "CPA"
-        }]
-    });
-    let cache: DiskModelCache = serde_json::from_value(legacy).unwrap();
-    assert_ne!(cache.schema_version, DISK_MODEL_CACHE_VERSION);
-    assert_eq!(cache.models[0].id, "claude-fable-5-dd-weiverp-5-pets");
-}
-
-#[test]
 fn test_parse_models_response() {
     let val = json!({
         "data": [

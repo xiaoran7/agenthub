@@ -101,6 +101,11 @@ pub struct Part {
 /// one short, fast reply stand for a long, slow one.
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Timing {
+    pub decode_out: u64,
+    pub decode_ms: u64,
+    pub decode_n: u64,
+    pub ttft_ms: u64,
+    pub ttft_n: u64,
     pub floor_out: u64,
     pub floor_ms: u64,
     pub floor_n: u64,
@@ -108,10 +113,39 @@ pub struct Timing {
 
 impl Timing {
     pub(crate) fn observe(&mut self, record: &LedgerRecord) {
-        if let Some(ms) = record.floor_ms() {
+        if let Some(ttft) = record.measured_ttft_ms() {
+            self.ttft_ms = self.ttft_ms.saturating_add(ttft);
+            self.ttft_n = self.ttft_n.saturating_add(1);
+        }
+        if let Some(w) = record.decode_window_ms() {
+            self.decode_out = self.decode_out.saturating_add(record.output);
+            self.decode_ms = self.decode_ms.saturating_add(w);
+            self.decode_n = self.decode_n.saturating_add(1);
+        } else if let Some(ms) = record.floor_ms() {
             self.floor_out = self.floor_out.saturating_add(record.output);
             self.floor_ms = self.floor_ms.saturating_add(ms);
             self.floor_n = self.floor_n.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn merge(&mut self, other: &Timing) {
+        self.decode_out = self.decode_out.saturating_add(other.decode_out);
+        self.decode_ms = self.decode_ms.saturating_add(other.decode_ms);
+        self.decode_n = self.decode_n.saturating_add(other.decode_n);
+        self.ttft_ms = self.ttft_ms.saturating_add(other.ttft_ms);
+        self.ttft_n = self.ttft_n.saturating_add(other.ttft_n);
+        self.floor_out = self.floor_out.saturating_add(other.floor_out);
+        self.floor_ms = self.floor_ms.saturating_add(other.floor_ms);
+        self.floor_n = self.floor_n.saturating_add(other.floor_n);
+    }
+
+    /// Measured decode speed in tokens per second; 0 when none measured.
+    pub fn decode_speed(&self) -> f64 {
+        if self.decode_ms == 0 {
+            0.0
+        } else {
+            self.decode_out as f64 / (self.decode_ms as f64 / 1000.0)
         }
     }
 

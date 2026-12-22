@@ -370,6 +370,8 @@ pub(crate) fn sanitize_effort(raw: &str) -> Option<&'static str> {
         "high" => Some("high"),
         "xhigh" => Some("xhigh"),
         "max" => Some("max"),
+        "ultra" => Some("ultra"),
+        "persistent" => Some("persistent"),
         "minimal" => Some("minimal"),
         "none" => Some("none"),
         _ => None,

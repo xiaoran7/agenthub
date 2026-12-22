@@ -41,6 +41,7 @@ fn spawn_daemon(
             .arg("--identity")
             .arg(identity_path)
             .arg("daemon")
+            .args(["--web-port", "0"])
             .arg("--codex-binary")
             .arg(codex_binary)
             .arg("--workspace")
@@ -268,6 +269,7 @@ fn daemon_ipc_resumes_same_native_session_after_restart_and_three_turns() {
         host_generation: Some(generation.clone()),
         command: RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "Do not use tools. Reply exactly AGENTHUB_DAEMON_OK.".into(),
             effort: None,
             model: None,
@@ -286,6 +288,7 @@ fn daemon_ipc_resumes_same_native_session_after_restart_and_three_turns() {
         host_generation: Some(generation),
         command: RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "Without tools, repeat the exact marker from the previous turn.".into(),
             effort: None,
             model: None,
@@ -371,6 +374,7 @@ fn daemon_ipc_resumes_same_native_session_after_restart_and_three_turns() {
         host_generation: Some(restarted_generation),
         command: RemoteAction::SendPrompt {
             acquire_control: false,
+            expected_turn_id: None,
             text: "Without tools, reply exactly AGENTHUB_RESTART_OK.".into(),
             effort: None,
             model: None,

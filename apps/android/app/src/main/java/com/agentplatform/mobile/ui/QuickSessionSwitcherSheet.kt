@@ -55,19 +55,35 @@ internal fun computeSwitcherSummary(
     plugins: List<AgentPlugin>,
     runnerId: String,
     hubId: String,
+    currentProviderSessionId: String = "",
 ): SwitcherSummary {
     val all = buildAttentionQueue(snapshot, plugins)
     val other = all.filterNot { it.entry.runnerId == runnerId && it.entry.hubSessionId == hubId }
+    val subIndex = buildSubagentIndex(snapshot)
+    val family = resolveSessionFamily(snapshot, runnerId, currentProviderSessionId)
     val otherRunning =
         snapshot.sessions.count { row ->
             row.online &&
                 row.binding.executionState.busy &&
-                !(row.runnerId == runnerId && row.binding.hubSessionId == hubId)
+                !(row.runnerId == runnerId && row.binding.hubSessionId == hubId) &&
+                !isKnownSubagentSession(subIndex, row.runnerId, row.binding.providerSessionId)
+        }
+    val subagentBadge =
+        when {
+            family == null -> 0
+            family.runningCount > 0 -> family.runningCount
+            else -> family.subagents.size
+        }
+    val badge =
+        when {
+            other.isNotEmpty() -> other.size
+            otherRunning > 0 -> otherRunning
+            else -> subagentBadge
         }
     return SwitcherSummary(
         allAttention = all,
         otherAttention = other,
-        badgeCount = if (other.isNotEmpty()) other.size else otherRunning,
+        badgeCount = badge,
     )
 }
 
@@ -139,6 +155,8 @@ internal fun QuickSessionSwitcherSheet(
     attention: List<AttentionItem>,
     plugins: List<AgentPlugin>,
     currentSessionKey: String,
+    currentRunnerId: String = currentSessionKey.substringBefore('/', ""),
+    currentProviderSessionId: String = "",
     resolvingApprovalId: String?,
     onSelectSession: (String) -> Unit,
     onOpenCandidate: ((TreeEntry.Candidate) -> Unit)?,
@@ -151,6 +169,11 @@ internal fun QuickSessionSwitcherSheet(
         remember(snapshot, attention, plugins) {
             buildQuickSwitcherSections(snapshot, attention, plugins)
         }
+    val family =
+        remember(snapshot, currentRunnerId, currentProviderSessionId) {
+            resolveSessionFamily(snapshot, currentRunnerId, currentProviderSessionId)
+        }
+    val currentHostOnline = remember(snapshot, currentRunnerId) { snapshot.host(currentRunnerId)?.online == true }
     val hosts = remember(snapshot.hosts) { snapshot.hosts.filterNot { it.revoked } }
     val showDevice = hosts.size > 1
     val onlineHost = remember(hosts) { hosts.firstOrNull { it.online } }
@@ -185,6 +208,7 @@ internal fun QuickSessionSwitcherSheet(
                     )
                     val summary =
                         buildList {
+                            if (family != null) add("${family.subagents.size} 个子代理")
                             if (sections.attention.isNotEmpty()) add("${sections.attention.size} 待处理")
                             if (sections.running.isNotEmpty()) add("${sections.running.size} 运行中")
                             if (isEmpty()) add("共 ${sections.totalCount} 个会话")
@@ -220,7 +244,7 @@ internal fun QuickSessionSwitcherSheet(
                 }
             }
 
-            if (sections.totalCount == 0) {
+            if (sections.totalCount == 0 && family == null) {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xxl),
                     contentAlignment = Alignment.Center,
@@ -236,6 +260,57 @@ internal fun QuickSessionSwitcherSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
                     contentPadding = PaddingValues(vertical = OrcaSpace.xs),
                 ) {
+                    if (family != null) {
+                        item(key = "switcher-heading-subagents") {
+                            val label =
+                                if (family.runningCount > 0) {
+                                    "本会话 · 子代理 (${family.subagents.size} · ${family.runningCount} 运行中)"
+                                } else {
+                                    "本会话 · 子代理 (${family.subagents.size})"
+                                }
+                            SwitcherSectionHeading(label)
+                        }
+                        item(key = "sw-parent:${family.runnerId}/${family.parentProviderSessionId}") {
+                            val parentTitle = sanitizeSessionTitle(family.parentTitle).ifBlank { "主会话" }
+                            val wsLabel = workspaceLabel(family.parentWorkspacePath)
+                            SwitcherParentSessionRow(
+                                title = parentTitle,
+                                subtitle = listOfNotNull("主会话", wsLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                isCurrent = !family.isViewingSubagent,
+                                onClick = {
+                                    onDismiss()
+                                    if (family.isViewingSubagent) {
+                                        val fallback = parentToCandidateEntry(family, snapshot, plugins)
+                                        openSubagentOrParent(snapshot, family.runnerId, family.parentProviderSessionId, fallback, onSelectSession, onOpenCandidate)
+                                    }
+                                },
+                            )
+                        }
+                        items(
+                            family.subagents,
+                            key = { "sw-sub:${it.runnerId}/${it.previewSessionId}" },
+                        ) { link ->
+                            val isCurrentSub =
+                                family.isViewingSubagent && family.activeSubagent?.previewSessionId == link.previewSessionId
+                            val existingSub =
+                                snapshot.sessions.any {
+                                    it.runnerId == link.runnerId && it.binding.providerSessionId == link.previewSessionId
+                                }
+                            SwitcherSubagentRow(
+                                link = link,
+                                isCurrent = isCurrentSub,
+                                enabled = existingSub || (currentHostOnline && onOpenCandidate != null),
+                                onClick = {
+                                    onDismiss()
+                                    if (!isCurrentSub) {
+                                        val cand = subagentToCandidateEntry(link, snapshot, plugins)
+                                        openSubagentOrParent(snapshot, link.runnerId, link.previewSessionId, cand, onSelectSession, onOpenCandidate)
+                                    }
+                                },
+                            )
+                        }
+                    }
+
                     if (sections.attention.isNotEmpty()) {
                         item(key = "switcher-heading-attention") {
                             SwitcherSectionHeading("待你处理 · ${sections.attention.size}")

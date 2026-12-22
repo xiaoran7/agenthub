@@ -525,6 +525,7 @@ fun buildSessionTree(
         }
     }
 
+    val subagentIndex = buildSubagentIndex(snapshot)
     val grouped =
         LinkedHashMap<String, LinkedHashMap<EngineKind, LinkedHashMap<String, ArrayList<TreeEntry>>>>(hostCount * 2 + 1)
     val seenActiveKeys = HashSet<String>(snapshot.sessions.size * 2 + 1)
@@ -540,6 +541,7 @@ fun buildSessionTree(
     for (session in snapshot.sessions) {
         if (session.runnerId in revoked) continue
         val binding = session.binding
+        if (isKnownSubagentSession(subagentIndex, session.runnerId, binding.providerSessionId)) continue
         val activeKey = "active:${session.runnerId}/${binding.hubSessionId}"
         if (!seenActiveKeys.add(activeKey)) continue
         val effectivePlugins = pluginsByRunner[session.runnerId] ?: plugins

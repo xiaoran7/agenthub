@@ -77,8 +77,37 @@ pub struct Cli {
     )]
     pub fallback_server: Vec<String>,
 
+    #[arg(
+        long,
+        global = true,
+        env = "AGENTHUB_NO_TRAY",
+        default_value_t = false,
+        value_parser = clap::builder::BoolishValueParser::new(),
+        help = "Disable the native AgentHub system tray icon (for headless/embedded hosts like Osmat)"
+    )]
+    pub no_tray: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+impl Cli {
+    /// Returns true when the native AgentHub tray should be suppressed
+    /// (`--no-tray`, `AGENTHUB_NO_TRAY=1`, or `OSMAT_EMBEDDED_RUNNER=1`).
+    pub fn is_tray_disabled(&self) -> bool {
+        if self.no_tray {
+            return true;
+        }
+        std::env::var("OSMAT_EMBEDDED_RUNNER")
+            .ok()
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -523,7 +552,13 @@ mod tests {
 
     #[test]
     fn remote_run_disables_web_by_default_and_accepts_explicit_web_flag() {
-        let cli_default = Cli::try_parse_from([
+        let parse_web = |args: &[&str]| match Cli::try_parse_from(args).expect("parse cli").command
+        {
+            Some(Command::RemoteRun { web, .. } | Command::Daemon { web, .. }) => web,
+            other => panic!("unexpected command: {other:?}"),
+        };
+
+        let mut remote_args = vec![
             "agenthub-runner",
             "remote-run",
             "--codex-binary",
@@ -534,50 +569,45 @@ mod tests {
             "runner.db",
             "--server",
             "https://example.com",
-        ])
-        .expect("parse remote-run without --web");
-        match cli_default.command {
-            Some(Command::RemoteRun { web, .. }) => {
-                assert!(!web, "remote-run --web must default to false")
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
+        ];
+        assert!(
+            !parse_web(&remote_args),
+            "remote-run --web must default to false"
+        );
+        remote_args.push("--web");
+        assert!(
+            parse_web(&remote_args),
+            "remote-run --web must enable web console"
+        );
+        assert!(
+            parse_web(&[
+                "agenthub-runner",
+                "daemon",
+                "--codex-binary",
+                "codex",
+                "--workspace",
+                ".",
+            ]),
+            "daemon --web remains true by default"
+        );
+    }
 
-        let cli_enabled = Cli::try_parse_from([
-            "agenthub-runner",
-            "remote-run",
-            "--codex-binary",
-            "codex",
-            "--workspace",
-            ".",
-            "--db",
-            "runner.db",
-            "--server",
-            "https://example.com",
-            "--web",
-        ])
-        .expect("parse remote-run with --web");
-        match cli_enabled.command {
-            Some(Command::RemoteRun { web, .. }) => {
-                assert!(web, "remote-run --web must enable web console")
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
+    #[test]
+    fn no_tray_global_flag_works_for_web_and_daemon() {
+        let cli_default =
+            Cli::try_parse_from(["agenthub-runner", "web", "--open-browser", "false"])
+                .expect("parse default web");
+        assert!(!cli_default.no_tray);
 
-        let cli_daemon = Cli::try_parse_from([
+        let cli_no_tray = Cli::try_parse_from([
             "agenthub-runner",
-            "daemon",
-            "--codex-binary",
-            "codex",
-            "--workspace",
-            ".",
+            "web",
+            "--no-tray",
+            "--open-browser",
+            "false",
         ])
-        .expect("parse daemon");
-        match cli_daemon.command {
-            Some(Command::Daemon { web, .. }) => {
-                assert!(web, "daemon --web remains true by default")
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
+        .expect("parse web --no-tray");
+        assert!(cli_no_tray.no_tray);
+        assert!(cli_no_tray.is_tray_disabled());
     }
 }

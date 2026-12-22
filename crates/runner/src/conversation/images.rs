@@ -16,11 +16,14 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{ImageReader, Limits, codecs::jpeg::JpegEncoder};
 use serde_json::{Value, json};
 
-pub(crate) const MAX_IMAGES_PER_MESSAGE: usize = 6;
+pub(crate) const LIVE_IMAGE_BUDGET: usize = 400 * 1024;
 pub(crate) const MAX_IMAGE_RAW_BYTES: usize = 192 * 1024;
 pub(crate) const MAX_IMAGE_B64_CHARS: usize = 262_144;
+pub(crate) const HISTORY_IMAGE_BUDGET: usize = 448 * 1024;
 const IMAGE_PREVIEW_CACHE_CAP: usize = 96;
 
 #[derive(Clone)]
@@ -265,14 +268,84 @@ pub(crate) fn build_image_entry(media_type: &str, data: &str, name: Option<&str>
     Some(Value::Object(obj))
 }
 
-pub(crate) fn parse_image_data_uri(uri: &str, name: Option<&str>) -> Option<Value> {
+pub(crate) fn inline_image_limit(blocks: &[Value]) -> usize {
+    let count = blocks
+        .iter()
+        .filter(|block| {
+            matches!(
+                block["type"].as_str(),
+                Some("input_image" | "image_url" | "image" | "local_image" | "localImage")
+            )
+        })
+        .count();
+    preview_limit(HISTORY_IMAGE_BUDGET, count)
+}
+
+pub(crate) fn preview_limit(budget: usize, count: usize) -> usize {
+    (budget / count.max(1))
+        .saturating_sub(192)
+        .clamp(1024, MAX_IMAGE_B64_CHARS)
+}
+
+pub(crate) fn fit_preview(image: Value, remaining: &mut usize) -> Option<Value> {
+    let cost = image["data"].as_str()?.len()
+        + image["media_type"].as_str()?.len()
+        + image.get("name").map_or(0, |name| name.to_string().len())
+        + 48;
+    *remaining = remaining.checked_sub(cost)?;
+    Some(image)
+}
+
+fn parse_image_data_uri(uri: &str, name: Option<&str>, limit: usize) -> Option<Value> {
     let rest = uri.trim().strip_prefix("data:")?;
     let (meta, payload) = rest.split_once(',')?;
     let mime = meta.split(';').next()?.trim();
     if !meta.to_ascii_lowercase().contains(";base64") {
         return None;
     }
-    build_image_entry(mime, payload, name)
+    build_preview(mime, payload, name, limit)
+}
+
+pub(crate) fn build_preview(
+    mime: &str,
+    payload: &str,
+    name: Option<&str>,
+    limit: usize,
+) -> Option<Value> {
+    if !is_supported_image_mime(mime) {
+        return None;
+    }
+    if payload.len() <= limit {
+        return build_image_entry(mime, payload, name);
+    }
+    if payload.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = STANDARD.decode(payload).ok()?;
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    let mut edge = image.width().max(image.height()).min(1440);
+    loop {
+        let preview = image.thumbnail(edge, edge).into_rgb8();
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 82)
+            .encode_image(&preview)
+            .ok()?;
+        if jpeg.len().div_ceil(3) * 4 <= limit {
+            return build_image_entry("image/jpeg", &STANDARD.encode(jpeg), name);
+        }
+        if edge <= 48 {
+            return None;
+        }
+        edge = edge * 3 / 4;
+    }
 }
 
 fn percent_decode_utf8(input: &str) -> Option<String> {
@@ -474,13 +547,14 @@ pub(crate) fn read_local_image_preview(raw_path: &str, name_hint: Option<&str>) 
 /// `transcript.jsonl` `<ADDITIONAL_METADATA>` uploaded image paths.
 pub(crate) fn extract_antigravity_user_images(raw_text: &str, record: &Value) -> Vec<Value> {
     let mut out = Vec::new();
+    let mut remaining = HISTORY_IMAGE_BUDGET;
     let media_arr = record
         .pointer("/userInput/media")
         .or_else(|| record.get("media"))
         .and_then(Value::as_array);
     if let Some(entries) = media_arr {
         for entry in entries {
-            if out.len() >= MAX_IMAGES_PER_MESSAGE {
+            if remaining < 48 {
                 break;
             }
             let mime = entry
@@ -507,7 +581,7 @@ pub(crate) fn extract_antigravity_user_images(raw_text: &str, record: &Value) ->
                 .flatten()
                 .or_else(|| build_image_entry(mime, inline_data, name))
                 .or_else(|| build_image_entry("image/jpeg", thumb, name));
-            if let Some(img) = preview {
+            if let Some(img) = preview.and_then(|image| fit_preview(image, &mut remaining)) {
                 out.push(img);
             }
         }
@@ -549,10 +623,12 @@ pub(crate) fn extract_antigravity_user_images(raw_text: &str, record: &Value) ->
             }
             continue;
         };
-        if out.len() >= MAX_IMAGES_PER_MESSAGE {
+        if remaining < 48 {
             break;
         }
-        if let Some(img) = read_local_image_preview(candidate, None) {
+        if let Some(img) = read_local_image_preview(candidate, None)
+            .and_then(|image| fit_preview(image, &mut remaining))
+        {
             out.push(img);
         }
     }
@@ -560,7 +636,7 @@ pub(crate) fn extract_antigravity_user_images(raw_text: &str, record: &Value) ->
 }
 
 /// Extracts a bounded image preview from a single Claude Code / Codex content block.
-pub(crate) fn extract_single_content_block_image(block: &Value) -> Option<Value> {
+pub(crate) fn extract_single_content_block_image(block: &Value, limit: usize) -> Option<Value> {
     let btype = block
         .get("type")
         .and_then(Value::as_str)
@@ -576,7 +652,7 @@ pub(crate) fn extract_single_content_block_image(block: &Value) -> Option<Value>
                 .unwrap_or("");
             let data = source.get("data").and_then(Value::as_str).unwrap_or("");
             let name = block.get("name").and_then(Value::as_str);
-            build_image_entry(mime, data, name)
+            build_preview(mime, data, name, limit)
         }
         "input_image" | "image_url" => {
             let raw_url = block
@@ -585,7 +661,7 @@ pub(crate) fn extract_single_content_block_image(block: &Value) -> Option<Value>
                 .or_else(|| block.get("url").and_then(Value::as_str))
                 .unwrap_or("");
             if raw_url.starts_with("data:") {
-                parse_image_data_uri(raw_url, block.get("name").and_then(Value::as_str))
+                parse_image_data_uri(raw_url, block.get("name").and_then(Value::as_str), limit)
             } else {
                 None
             }
@@ -605,7 +681,7 @@ pub(crate) fn sanitize_wire_images(raw: Option<&Value>, budget_bytes: &mut usize
     };
     let mut kept = Vec::new();
     for entry in arr {
-        if kept.len() >= MAX_IMAGES_PER_MESSAGE {
+        if *budget_bytes < 48 {
             break;
         }
         let Some(mime) = entry.get("media_type").and_then(Value::as_str) else {
@@ -615,15 +691,11 @@ pub(crate) fn sanitize_wire_images(raw: Option<&Value>, budget_bytes: &mut usize
             continue;
         };
         let name = entry.get("name").and_then(Value::as_str);
-        let Some(clean) = build_image_entry(mime, data, name) else {
-            continue;
-        };
-        let cost = data.len() + mime.len() + name.map_or(0, str::len) + 48;
-        if cost > *budget_bytes {
-            continue;
+        if let Some(clean) =
+            build_image_entry(mime, data, name).and_then(|image| fit_preview(image, budget_bytes))
+        {
+            kept.push(clean);
         }
-        *budget_bytes = budget_bytes.saturating_sub(cost);
-        kept.push(clean);
     }
     kept
 }
