@@ -579,7 +579,7 @@ class SessionNotificationMonitor(private val context: Context) {
     private fun isCurrentConfig(sourceConfig: AppConfig?): Boolean {
         if (sourceConfig == null) return true
         val app = context.applicationContext as? AgentHubApplication ?: return true
-        return app.controller.state.config?.normalized() == sourceConfig.normalized()
+        return app.secureConfigStore.load()?.normalized() == sourceConfig.normalized()
     }
 
     private fun scheduleApprovalLocked(

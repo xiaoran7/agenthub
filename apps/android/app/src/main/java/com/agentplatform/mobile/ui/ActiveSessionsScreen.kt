@@ -99,6 +99,7 @@ internal fun buildActiveSessionsOverview(
 
     val waitingSessionKeys =
         filteredWaiting.mapTo(HashSet()) { "${it.entry.runnerId}/${it.entry.hubSessionId}" }
+    val subagentIndex = buildSubagentIndex(snapshot)
     val seenProviderKeys = HashSet<String>()
     val running = mutableListOf<WorkingSessionItem>()
     val held = mutableListOf<WorkingSessionItem>()
@@ -107,6 +108,7 @@ internal fun buildActiveSessionsOverview(
         if (session.runnerId in revoked) continue
         if (runnerFilter != null && session.runnerId != runnerFilter) continue
         val binding = session.binding
+        if (isKnownSubagentSession(subagentIndex, session.runnerId, binding.providerSessionId)) continue
         if (binding.providerSessionId.isNotBlank()) {
             seenProviderKeys += "${session.runnerId}/${binding.providerSessionId}"
         }

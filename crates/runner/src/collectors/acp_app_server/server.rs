@@ -156,6 +156,7 @@ impl AcpAppServer {
             pending_permissions: HashMap::new(),
             active_turns: HashMap::new(),
             active_tools: HashMap::new(),
+            available_commands: Default::default(),
             turn_segments: HashMap::new(),
             eof_reached: false,
             deferred_read_error: None,

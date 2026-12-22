@@ -8,6 +8,7 @@ pub struct NativeSessionHost<T: NativeTransport> {
     pub(crate) cwd_canon_cache: HashMap<String, PathBuf>,
     pub(crate) sessions: HashMap<String, SessionBinding>,
     pub(crate) native_to_hub: HashMap<String, String>,
+    pub(super) codex_commands: HashMap<(String, String), HashSet<String>>,
     pub(crate) newly_created: HashSet<String>,
     pub(crate) control_idle_since: HashMap<String, Instant>,
     pub(super) managed_process_idle_timeout: Option<Duration>,
@@ -33,6 +34,83 @@ pub struct NativeSessionHost<T: NativeTransport> {
 }
 
 impl<T: NativeTransport> NativeSessionHost<T> {
+    pub(super) fn publish_user_message(
+        &mut self,
+        session: &SessionBinding,
+        turn: &str,
+        id: &str,
+        text: String,
+        images: Vec<Value>,
+    ) {
+        let mut item = json!({"id": id, "type": "userMessage", "text": text});
+        if !images.is_empty() {
+            item["images"] = Value::Array(images);
+        }
+        self.pending_historical_events.push_back(HostEvent {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            host_generation: self.generation.clone(),
+            binding: Some(session.clone()),
+            hub_session_id: Some(session.hub_session_id.clone()),
+            provider_session_id: Some(session.provider_session_id.clone()),
+            kind: "item/completed".to_string(),
+            raw: json!({
+                "method": "item/completed",
+                "params": {"threadId": session.provider_session_id, "turnId": turn, "item": item}
+            }),
+            approval_id: None,
+            approval: None,
+            question_id: None,
+            question: None,
+        });
+    }
+
+    pub(super) fn steer_turn(
+        &mut self,
+        session: &SessionBinding,
+        command: &RemoteCommand,
+        turn: &str,
+        text: &str,
+        attachments: &[PromptAttachment],
+    ) -> Result<Value, NativeError> {
+        if session.current_turn_id.as_deref() != Some(turn)
+            || session.execution_state != ExecutionState::Running
+        {
+            return Err(NativeError::rejected("turn_changed"));
+        }
+        let prepared = super::prompt_attachments::prepare_prompt_input(
+            &session.hub_session_id,
+            &command.client_cmd_id,
+            text,
+            attachments,
+        )?;
+        let mut input = vec![json!({
+            "type": "text", "text": prepared.effective_text, "text_elements": []
+        })];
+        input.extend(prepared.codex_extra_inputs);
+        let response = self.transport.request(
+            "turn/steer",
+            json!({
+                "threadId": session.provider_session_id,
+                "expectedTurnId": turn,
+                "clientUserMessageId": command.client_cmd_id,
+                "input": input
+            }),
+        )?;
+        if response["turnId"].as_str() != Some(turn) {
+            return Err(NativeError::uncertain("provider_missing_turn_id"));
+        }
+        if !prepared.preview_images.is_empty() {
+            self.publish_user_message(
+                session,
+                turn,
+                &command.client_cmd_id,
+                prepared.display_text,
+                prepared.preview_images,
+            );
+        }
+        Ok(json!({"turn":{"id":turn}}))
+    }
+
     pub fn new(transport: T, workspaces: Vec<PathBuf>) -> Result<Self, NativeError> {
         let mut workspaces = workspaces
             .into_iter()
@@ -60,6 +138,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             cwd_canon_cache: HashMap::new(),
             sessions: HashMap::new(),
             native_to_hub: HashMap::new(),
+            codex_commands: HashMap::new(),
             newly_created: HashSet::new(),
             control_idle_since: HashMap::new(),
             managed_process_idle_timeout: super::session_control::managed_process_idle_timeout(
@@ -81,6 +160,34 @@ impl<T: NativeTransport> NativeSessionHost<T> {
     pub fn generation(&self) -> &str {
         &self.generation
     }
+
+    pub(super) fn stop_codex_commands(
+        &mut self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<(), NativeError> {
+        let Some(processes) = self
+            .codex_commands
+            .remove(&(thread_id.into(), turn_id.into()))
+        else {
+            return Ok(());
+        };
+        let mut confirmed = true;
+        for process in processes {
+            confirmed &= self
+                .transport
+                .request(
+                    "thread/backgroundTerminals/terminate",
+                    json!({"threadId": thread_id, "processId": process}),
+                )
+                .is_ok_and(|reply| reply["terminated"] == true);
+        }
+        if !confirmed {
+            return Err(NativeError::rejected("codex_command_stop_unconfirmed"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_managed_process_idle_timeout(&mut self, setting: Option<&str>) {
         self.managed_process_idle_timeout =
             super::session_control::managed_process_idle_timeout(setting);
@@ -100,14 +207,14 @@ impl<T: NativeTransport> NativeSessionHost<T> {
             .iter()
             .filter(|(_, approval)| approval.supported)
             .map(|(approval_id, approval)| {
-                let decisions = approval.available_decisions.as_ref();
+                let decisions = approval.available_decisions.as_deref();
                 PendingApprovalSnapshot {
                     approval_id: approval_id.clone(),
                     hub_session_id: approval.hub_session_id.clone(),
                     host_generation: self.generation.clone(),
                     turn_id: approval.turn_id.clone(),
-                    can_approve: decisions.is_none_or(|values| values.contains(&json!("accept"))),
-                    can_decline: decisions.is_none_or(|values| values.contains(&json!("decline"))),
+                    can_approve: PendingApproval::decision(decisions, true).is_some(),
+                    can_decline: PendingApproval::decision(decisions, false).is_some(),
                     tool_name: approval.tool_name.clone(),
                     command_preview: approval.command_preview.clone(),
                     path: approval.path.clone(),
@@ -503,13 +610,14 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                     .or_else(|| thread.get("calls").and_then(Value::as_u64))
                     .unwrap_or(1);
 
+                let state = execution_state(&thread["status"]);
                 let mut cand = json!({
                     "provider_session_id": id,
                     "provider": thread["provider"],
                     "resumable": thread["resumable"],
                     "workspace_path": cwd,
                     "title": title,
-                    "execution_state": execution_state(&thread["status"]),
+                    "execution_state": state,
                     "control_connected": false,
                     "model": model,
                     "input_tokens": in_tok,
@@ -527,6 +635,21 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 if archived {
                     cand["archived"] = json!(true);
                 }
+                if thread["desktop_active"].is_boolean() {
+                    cand["desktop_active"] = json!(matches!(
+                        state,
+                        ExecutionState::Running
+                            | ExecutionState::AwaitingInput
+                            | ExecutionState::AwaitingPermission
+                    ));
+                }
+                if let Some(subs) = thread
+                    .get("subagents")
+                    .and_then(Value::as_array)
+                    .filter(|arr| !arr.is_empty())
+                {
+                    cand["subagents"] = Value::Array(subs.clone());
+                }
                 candidates.push(cand);
             }
             if let Some(next) = response["nextCursor"].as_str() {
@@ -535,7 +658,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
                 break;
             }
         }
-        Ok(json!({"candidates": candidates, "has_more": false}))
+        Ok(json!({"candidates": candidates, "has_more": false, "codex_goal": true}))
     }
 
     pub fn handle_command(&mut self, command: RemoteCommand) -> CommandReceipt {

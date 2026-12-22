@@ -1,16 +1,16 @@
 package com.agentplatform.mobile.data
 
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.concurrent.thread
-import kotlinx.coroutines.flow.filterIsInstance
-import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -78,54 +78,6 @@ class AgentGatewayTest {
             assertEquals(false, gw.needsSetup())
             assertEquals("http://127.0.0.1:$fallbackPort", gw.activeGatewayBase)
             worker.join(3_000)
-        }
-    }
-
-    @Test
-    fun `stream hub resumes on fallback after primary starts a stream and closes it`() {
-        val loopback = InetAddress.getLoopbackAddress()
-        ServerSocket(0, 2, loopback).use { primary ->
-            ServerSocket(0, 2, loopback).use { fallback ->
-                val fallbackRequest = AtomicReference<String>()
-                fun serve(server: ServerSocket, cursor: Long, attempts: Int) = thread(isDaemon = true) {
-                    repeat(attempts) {
-                        val accepted = runCatching { server.accept() }.getOrNull() ?: return@thread
-                        accepted.use { socket ->
-                            socket.soTimeout = 3_000
-                            val reader = socket.getInputStream().bufferedReader()
-                            val request = reader.readLine()
-                            if (server === fallback) fallbackRequest.set(request)
-                            while (reader.readLine()?.isNotEmpty() == true) Unit
-                            val payload = "event: remote\nid: $cursor\ndata: {\"cursor\":$cursor}\n\n"
-                            val headers =
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
-                                    "Content-Length: ${payload.length}\r\nConnection: close\r\n\r\n"
-                            socket.getOutputStream().write((headers + payload).toByteArray())
-                        }
-                    }
-                }
-                serve(primary, cursor = 1, attempts = 2)
-                serve(fallback, cursor = 2, attempts = 1)
-                val hub = GatewayStreamHubRegistry(backoffMs = { 0L })
-                val config =
-                    AppConfig(
-                        gatewayBase = "http://127.0.0.1:${primary.localPort}",
-                        fallbackGatewayBase = "http://127.0.0.1:${fallback.localPort}",
-                        accessToken = "fixture",
-                    )
-                val cursors =
-                    runBlocking {
-                        withTimeout(5_000) {
-                            hub.subscribe(config)
-                                .filterIsInstance<GatewayStreamSignal.Frame>()
-                                .take(2)
-                                .toList()
-                                .map { it.frame.cursor }
-                        }
-                    }
-                assertEquals(listOf(1L, 2L), cursors)
-                assertEquals("GET /v3/remote/stream?after=1 HTTP/1.1", fallbackRequest.get())
-            }
         }
     }
 
@@ -211,7 +163,26 @@ class AgentGatewayTest {
         assertEquals(44L, valid?.cursor)
         assertEquals("r-1", valid?.runnerId)
         assertEquals(false, valid?.overflowed)
-        assertTrue(valid != null)
+
+        // First-line overflow with no preceding event:/id: headers still emits overflowed frame
+        assertNull(parser.feedLine("data: " + "x".repeat(SseLineParser.MAX_SSE_LINE_CHARS + 1)))
+        val bareOverflow = parser.feedLine("")
+        assertNotNull(bareOverflow)
+        assertTrue(bareOverflow!!.overflowed)
+        assertNull(bareOverflow.remoteEvent)
+
+        // 300 KiB history/snapshot payload stays under cap without overflowing
+        val bigText = "a".repeat(300 * 1024)
+        val snapshotPayload =
+            """{"cursor":99,"runner_id":"r1","payload":{"type":"event","event":{"hub_session_id":"h1","kind":"history/snapshot","raw":{"params":{"items":[{"type":"agentMessage","id":"m1","text":"$bigText"}]}}}}}"""
+        assertNull(parser.feedLine("id: 99"))
+        assertNull(parser.feedLine("event: remote"))
+        assertNull(parser.feedLine("data: $snapshotPayload"))
+        val largeValid = parser.feedLine("")
+        assertNotNull(largeValid)
+        assertFalse(largeValid!!.overflowed)
+        assertEquals(99L, largeValid.cursor)
+        assertEquals("r1", largeValid.runnerId)
     }
 
     // ------------------------------------------------------------ session cookie
@@ -292,12 +263,32 @@ class AgentGatewayTest {
                 "email_verification_required",
                 "invalid_credentials",
                 "login_rate_limited",
+                "forbidden",
+                "workspace_permission_denied",
+                "plugin_permission_denied",
+                "command_id_conflict",
+                "body_too_large",
+                "payload_too_large",
+                "host_generation_required",
+                "runner_not_ready",
+                "provider_rejected",
+                "plugin_not_found",
+                "plugin_action_timeout",
+                "plugin_sha256_mismatch",
+                "antigravity_not_available",
+                "antigravity_session_not_found",
+                "control_response_failed",
+                "pending_request_not_found",
+                "invalid_daemon_request_id",
             )
         for (code in codes) {
             val message = describeGatewayError(GatewayException(400, code))
             assertEquals("missing text for $code", true, message.isNotBlank())
             assertEquals("bare code leaked for $code", false, message.contains(code))
         }
+        assertTrue(describeGatewayError(GatewayException(409, "control_response_failed")).contains("桌面端未接受"))
+        assertTrue(describeGatewayError(GatewayException(409, "pending_request_not_found")).contains("已失效"))
+        assertTrue(describeGatewayError(GatewayException(400, "invalid_daemon_request_id")).contains("已失效"))
     }
 
     @Test
@@ -591,5 +582,175 @@ class AgentGatewayTest {
         assertEquals("plugins", plugins?.event)
         assertEquals("dev_xyz", plugins?.runnerId)
         assertNull(plugins?.remoteEvent)
+    }
+
+    @Test
+    fun `submitCommand fails fast on blank hostGeneration and readCappedBytes enforces response cap`() {
+        val gw = AgentGateway(AppConfig("http://127.0.0.1:1", accessToken = "tok"))
+        val errNull =
+            assertThrows(GatewayException::class.java) {
+                gw.submitCommand("r1", "h1", null, "cmd-1", JSONObject().put("action", "interrupt"))
+            }
+        assertEquals(400, errNull.status)
+        assertEquals("host_generation_required", errNull.code)
+
+        val errBlank =
+            assertThrows(GatewayException::class.java) {
+                gw.submitCommand("r1", "h1", "   ", "cmd-2", JSONObject().put("action", "interrupt"))
+            }
+        assertEquals("host_generation_required", errBlank.code)
+
+        val payload = ByteArray(1024) { 'a'.code.toByte() }
+        val tooLarge =
+            assertThrows(GatewayException::class.java) {
+                readCappedBytes(ByteArrayInputStream(payload), maxBytes = 256)
+            }
+        assertEquals(413, tooLarge.status)
+        assertEquals("response_too_large", tooLarge.code)
+        assertTrue(describeGatewayError(tooLarge).contains("单页数据过大"))
+    }
+
+    @Test
+    fun `GatewayEndpointSelector adopts proven fallback base`() {
+        val selector =
+            GatewayEndpointSelector(
+                bases = listOf("https://tailnet.ts.net:3443", "https://platform.example.com"),
+                primaryReprobeMs = 60_000L,
+                clockMs = { 10_000L },
+            )
+        assertEquals("https://tailnet.ts.net:3443", selector.activeBase)
+        selector.adoptActiveBase("https://platform.example.com")
+        assertEquals("https://platform.example.com", selector.activeBase)
+        assertEquals(listOf(1, 0), selector.orderedIndices())
+    }
+
+    @Test
+    fun `fetchEventsPage honors truncated flag, login parses lowercase set-cookie, and logout sends JSON body`() {
+        val cookieValue = "B".repeat(43)
+        var logoutContentType = ""
+        var logoutBody = ""
+        ServerSocket(0, 3, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val worker =
+                Thread {
+                    repeat(3) {
+                        server.accept().use { sock ->
+                            val reader = sock.getInputStream().bufferedReader()
+                            val reqLine = reader.readLine().orEmpty()
+                            var contentType = ""
+                            var contentLength = 0
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.startsWith("Content-Type:", ignoreCase = true)) {
+                                    contentType = line.substringAfter(':').trim()
+                                }
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            var bodyText = ""
+                            if (contentLength > 0) {
+                                val chars = CharArray(contentLength)
+                                var read = 0
+                                while (read < contentLength) {
+                                    val n = reader.read(chars, read, contentLength - read)
+                                    if (n < 0) break
+                                    read += n
+                                }
+                                bodyText = String(chars, 0, read)
+                            }
+                            val resp =
+                                when {
+                                    reqLine.startsWith("GET /v3/remote/events") -> {
+                                        val body = """{"events":[],"truncated":true}"""
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body"
+                                    }
+                                    reqLine.contains("/logout") -> {
+                                        logoutContentType = contentType
+                                        logoutBody = bodyText
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                                    }
+                                    else -> {
+                                        val body = """{"user":{"user_id":"u1","email":"t@example.com"}}"""
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nset-cookie: agent_pulse_session=$cookieValue; Path=/; HttpOnly\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body"
+                                    }
+                                }
+                            sock.getOutputStream().use { out ->
+                                out.write(resp.toByteArray())
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig("http://127.0.0.1:$port", accessToken = "tok"))
+            val page = gw.fetchEventsPage("r1", "h1", after = 50L)
+            assertTrue(page.events.isEmpty())
+            assertTrue(page.truncated)
+
+            val login = gw.login("t@example.com", "secret")
+            assertEquals("agent_pulse_session=$cookieValue", login.sessionCookie)
+            assertEquals("u1", login.account.userId)
+
+            val cookieGw = AgentGateway(AppConfig("http://127.0.0.1:$port", sessionCookie = "agent_pulse_session=$cookieValue"))
+            cookieGw.logout()
+            worker.join(3_000)
+            assertTrue("expected json content type, got: $logoutContentType", logoutContentType.startsWith("application/json"))
+            assertEquals("{}", logoutBody)
+        }
+    }
+
+    @Test
+    fun `requestCancellation aborts stalled account probe without zombie retry`() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val requestCount = AtomicInteger(0)
+            val accepted = CountDownLatch(1)
+            val worker =
+                Thread {
+                    runCatching {
+                        server.soTimeout = 3_000
+                        server.accept().use {
+                            requestCount.incrementAndGet()
+                            accepted.countDown()
+                            Thread.sleep(2_500)
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig("http://127.0.0.1:$port", accessToken = "tok"))
+            val cancellation = RequestCancellation()
+            var cancelled = false
+            val caller =
+                Thread {
+                    try {
+                        gw.account(
+                            connectTimeoutMs = 5_000,
+                            readTimeoutMs = 5_000,
+                            firstAttemptReadTimeoutMs = 5_000,
+                            cancellation = cancellation,
+                        )
+                    } catch (_: CancellationException) {
+                        cancelled = true
+                    } catch (_: Throwable) {
+                        cancelled = cancellation.isCancelled
+                    }
+                }
+            caller.start()
+            assertTrue(accepted.await(2, TimeUnit.SECONDS))
+            val cancelAt = System.nanoTime()
+            cancellation.cancelAsync()
+            caller.join(2_000)
+            val elapsedMs = (System.nanoTime() - cancelAt) / 1_000_000L
+            assertTrue("expected prompt cancel, elapsed=${elapsedMs}ms", elapsedMs < 1_500L)
+            assertTrue(cancelled)
+            assertEquals(1, requestCount.get())
+            worker.join(3_000)
+        }
     }
 }

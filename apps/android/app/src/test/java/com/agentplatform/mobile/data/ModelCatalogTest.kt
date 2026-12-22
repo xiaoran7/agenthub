@@ -285,8 +285,97 @@ class ModelCatalogTest {
             listOf(CatalogModel("acp-model", "ACP Model")),
             modelsForEngine(catalog, EngineKind.PLUGIN, "acp", "acp_1"),
         )
+        val codexFlatCatalog =
+            ModelCatalog(
+                flat = listOf(CatalogModel("gpt-5-codex", "GPT-5 Codex")),
+                agents = mapOf("zcode" to listOf(CatalogModel("glm-5", "GLM 5"))),
+            )
+        assertTrue(modelsForEngine(codexFlatCatalog, EngineKind.CODEX, "acp", "acp_999").isEmpty())
+        assertEquals("Gemini CLI", displayEngineLabel(EngineKind.PLUGIN, "gemini_123", "gemini_cli"))
         assertEquals("ACP", displayEngineLabel(EngineKind.PLUGIN, "acp_1", null))
+        assertEquals("ACP", displayEngineLabel(EngineKind.CODEX, "acp_999", "acp"))
         assertEquals("ZCode", displayEngineLabel(EngineKind.PLUGIN, "zcode_1", null))
+        assertEquals("Antigravity", displayEngineLabel(EngineKind.ANTIGRAVITY, "antigravity_1", "antigravity"))
+    }
+
+    @Test
+    fun `every native engine reads a catalog key the runner publishes and launchable gates plugins`() {
+        val published = setOf("claude_code", "claude_desktop", "codex", "antigravity", "deepseek_harness")
+        for (engine in EngineKind.entries.filter { it != EngineKind.PLUGIN }) {
+            assertTrue(
+                "$engine maps to no published catalog key",
+                engine.catalogKeys.any { it in published },
+            )
+        }
+
+        val withoutPlugin = EngineKind.launchable(enabledPluginIds = emptySet())
+        assertEquals(listOf(EngineKind.CODEX, EngineKind.CLAUDE_CODE, EngineKind.ANTIGRAVITY), withoutPlugin)
+        assertFalse(EngineKind.CLAUDE_DESKTOP in withoutPlugin)
+        assertFalse(EngineKind.DEEPSEEK_HARNESS in withoutPlugin)
+        assertFalse(EngineKind.PLUGIN in withoutPlugin)
+
+        val withPlugin = EngineKind.launchable(enabledPluginIds = setOf("grok_build"))
+        assertTrue(EngineKind.PLUGIN in withPlugin)
+        assertFalse(EngineKind.CLAUDE_DESKTOP in withPlugin)
+    }
+
+    @Test
+    fun `isProviderKnown rejects blank or opaque placeholders and accepts real providers`() {
+        assertFalse(isProviderKnown("", null))
+        assertFalse(isProviderKnown("opaque-id-123", null))
+        assertTrue(isProviderKnown("", "claude_code"))
+        assertTrue(isProviderKnown("", "plugin:opencode"))
+        assertTrue(isProviderKnown("claude_9f2a10", null))
+        assertTrue(isProviderKnown("0196a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", null))
+    }
+
+    @Test
+    fun `resolveAvailableAgents uses probed launchable agents and falls back on legacy runners`() {
+        val probedHost =
+            HostDevice(
+                runnerId = "runner-1",
+                online = true,
+                revoked = false,
+                hello =
+                    HostHello.Empty.copy(
+                        hostGeneration = "gen-1",
+                        availableAgents =
+                            listOf(
+                                AvailableAgent("codex", "Codex", "native", available = true, launchable = true),
+                                AvailableAgent("claude_code", "Claude Code", "native", available = false, launchable = false, reason = "not_installed"),
+                                AvailableAgent("antigravity", "Antigravity", "native", available = true, launchable = false, reason = "daemon_offline"),
+                                AvailableAgent("plugin:opencode", "OpenCode", "plugin", available = true, launchable = true),
+                            ),
+                    ),
+            )
+        val probed = EngineKind.resolveAvailableAgents(probedHost, plugins = emptyList())
+        assertEquals(listOf("codex", "plugin:opencode"), probed.map { it.wire })
+        assertEquals(listOf("Codex", "OpenCode"), probed.map { it.label })
+
+        val legacyHost =
+            HostDevice(
+                runnerId = "runner-legacy",
+                online = true,
+                revoked = false,
+                hello = HostHello.Empty.copy(hostGeneration = "gen-1"),
+            )
+        val plugin =
+            AgentPlugin(
+                id = "opencode",
+                name = "OpenCode",
+                version = "1.0.0",
+                description = "",
+                category = "agent",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+            )
+        val fallback = EngineKind.resolveAvailableAgents(legacyHost, plugins = listOf(plugin))
+        assertTrue(fallback.any { it.wire == "codex" })
+        assertTrue(fallback.any { it.wire == "claude_code" })
+        assertTrue(fallback.any { it.wire == "opencode" })
     }
 
     // ------------------------------------------------------------ matching ids
@@ -322,6 +411,8 @@ class ModelCatalogTest {
         assertEquals(1_000_000, inferModelContextWindow("gemini-3.8-flash", null))
         assertEquals(1_000_000, inferModelContextWindow("claude-sonnet-5", null))
         assertEquals(200_000, inferModelContextWindow("gpt-5-codex", null))
+        assertEquals(1_000_000L, inferModelContextWindow("gemini-4-carbon-high", "antigravity"))
+        assertEquals(200_000L, inferModelContextWindow("claude-opus-4-6-thinking", "antigravity"))
     }
 
     @Test

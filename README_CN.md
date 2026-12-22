@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v2.8.59-176650?style=flat-square" alt="v2.8.59" />
+  <img src="https://img.shields.io/badge/version-v2.8.80-176650?style=flat-square" alt="v2.8.80" />
   <img src="https://img.shields.io/badge/tests-1%2C350%20passing-10b981?style=flat-square" alt="1,350 passing tests" />
   <a href="LICENSE"><img src="https://img.shields.io/github/license/xiaoran7/agenthub?style=flat-square&color=64748b" alt="MIT" /></a>
   <img src="https://img.shields.io/badge/Rust-2024-f97316?style=flat-square" alt="Rust 2024" />

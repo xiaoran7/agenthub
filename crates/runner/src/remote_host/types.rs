@@ -46,6 +46,9 @@ pub trait NativeTransport {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, NativeError>;
     fn respond(&mut self, id: Value, result: Value) -> Result<(), NativeError>;
     fn drain(&mut self) -> Result<Vec<Value>, NativeError>;
+    fn supports_native_slash(&self, _session_id: &str, _name: &str) -> bool {
+        false
+    }
     fn codex_is_shared(&self) -> bool {
         false
     }
@@ -85,6 +88,28 @@ pub enum CodexApprovalPolicy {
     Untrusted,
     OnRequest,
     Never,
+}
+
+impl CodexSandbox {
+    pub(super) fn for_mode(mode: &str) -> Option<(Self, CodexApprovalPolicy)> {
+        match mode {
+            "plan" => Some((Self::ReadOnly, CodexApprovalPolicy::OnRequest)),
+            "acceptEdits" => Some((Self::WorkspaceWrite, CodexApprovalPolicy::OnRequest)),
+            "bypassPermissions" => Some((Self::DangerFullAccess, CodexApprovalPolicy::Never)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn turn_policy(self) -> Value {
+        match self {
+            Self::ReadOnly => json!({"type": "readOnly", "networkAccess": false}),
+            Self::WorkspaceWrite => json!({
+                "type": "workspaceWrite", "writableRoots": [], "networkAccess": false,
+                "excludeTmpdirEnvVar": false, "excludeSlashTmp": false
+            }),
+            Self::DangerFullAccess => json!({"type": "dangerFullAccess"}),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +187,8 @@ pub enum RemoteAction {
     },
     SendPrompt {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         acquire_control: bool,
         /// Per-turn reasoning effort. Providers that do not accept one ignore it.
@@ -315,6 +342,34 @@ pub(crate) struct PendingApproval {
     pub(crate) diff: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) risk_level: Option<String>,
+}
+
+impl PendingApproval {
+    pub(crate) fn decision(allowed: Option<&[Value]>, approved: bool) -> Option<&'static str> {
+        let requested = if approved { "accept" } else { "decline" };
+        if allowed.is_none_or(|values| values.iter().any(|value| value == requested)) {
+            Some(requested)
+        } else if !approved
+            && allowed.is_some_and(|values| values.iter().any(|value| value == "cancel"))
+        {
+            Some("cancel")
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn approval_uses_only_advertised_decisions() {
+    let choices = [json!("accept"), json!("cancel")];
+    assert_eq!(
+        PendingApproval::decision(Some(&choices), false),
+        Some("cancel")
+    );
+    assert_eq!(PendingApproval::decision(Some(&choices[..1]), false), None);
+    assert_eq!(PendingApproval::decision(Some(&choices[1..]), true), None);
+    assert_eq!(PendingApproval::decision(None, false), Some("decline"));
 }
 
 pub(crate) struct PendingQuestion {

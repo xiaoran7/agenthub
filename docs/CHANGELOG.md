@@ -1,8 +1,105 @@
 # Changelog
+
 ## [Unreleased]
-### Changed
-- 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
+
 - 在 `RemoteSessionTree` 中使用 `useMemo` 构建 `sessionsByKey` `Map` 替代渲染循环内的 `sessions.find(...)` 线性扫描，降低侧边栏会话查找复杂度。
+- 对齐公开仓 CI（锁定 Action SHA、PostgreSQL TCP 就绪探测），整理 Rust/文档格式并拆分 `projection_bounds.rs` 满足 800 行门禁；同步 `README`、`llms*.txt` 与 `CITATION.cff` 至 `v2.8.80` 并清理测试夹具中的真实设备/尾网标识。
+
+## [2.8.80] - 2026-12-18
+
+- 按仓库格式规范整理现有文件，将委派回执校验移回存储校验模块。
+
+- 委派长回复游标停在未完整返回的片段之前，下页可继续读取。单条超过预算的回复明确标记截断。
+
+- 归档标记只接受当前账号实际拥有的工作站，拒绝其他账号或已移交设备的会话键。
+
+- 修复委派任务在重新接入或预览会话后重复返回上一条答复的问题。历史快照只推进读取游标，实时镜像仍可返回新的助手消息。
+
+- 委派回复接口可按 `commandId` 查询排队、接单和失败状态。工作站在建立会话前拒绝任务时也能读到对应错误码。
+
+- 同账号工作站按会话游标提供已完成的助手答复、ACP 文字片段与运行状态，供跨端委派读取进展。
+
+- Remote v3 会话快照为所有者和管理员提供账号内的归档标记。桌面和手机可通过 `POST /v3/remote/archives` 按键归档或恢复工作站会话，包括尚未绑定的候选会话。
+
+## [2.8.79] - 2026-12-17
+
+- 外部 CLI 启动参数保留模型声明的 Ultra 和持续档位。
+- 工作站预览、网关事件校验和共享客户端按字节处理图片，取消单条 6 张的截断。大图按可用空间生成缩略图，原图仍交给执行端。
+- 工作站 Web 的新建、跟进和队列编辑取消 16 件截断。单件 6 MiB，编码后的附件合计最多 10 MiB，超出时保留原草稿。
+
+## [2.8.78] - 2026-12-17
+
+- 工作站和网关按指令字节数校验附件，允许同一轮发送超过 16 张小图。保留单条请求的 10 MiB 传输上限和历史预览预算。
+
+## [2.8.77] - 2026-12-17
+
+- 网关按会话持久化待发消息。工作站上报就绪且无进行中的任务、审批、问题或未确认指令后，按序投递。拒绝和结果未明的消息留在队首，支持取回编辑和取消。
+- 远程文字草稿支持主动保存和版本冲突检测，不同步未发送的附件。
+- 工作区所有者和管理员可以在已绑定会话保存模型、思考强度和审批偏好。同一会话的设置随会话列表同步，不影响当前运行中的任务。
+- Windows 工作站可应用户请求在系统浏览器打开本机网页。网关和工作站分别校验协议及回环地址，不开放端口。
+
+## [2.8.76] - 2026-12-15
+
+- 网关按工作站握手中的 `codex_turn_steer` 能力放行即时补充。旧工作站在指令入库前收到升级提示，避免反复断线和重投。带图补充按指令编号保留预览。
+- 任务结束或工作站失联时取消相应的延迟审批提醒，保留其他会话和其他轮次的提醒。
+- 本机发现接口使用与工作站上线时相同的 Agent 探测结果。直连客户端可读取可用性、启动能力和不可用原因。
+- 手机审批推送按用户、工作站和审批编号合并，自动解决的短时请求不再发出横幅。
+- 工作区成员在普通会话补充消息时沿用当前轮次权限，受限会话仍拒绝该操作。
+- 受控 Codex 会话支持在 `send_prompt` 中指定 `expected_turn_id`，通过 `turn/steer` 向当前轮补充消息。轮次已切换或会话未受控时拒绝，普通发消息仍保留忙碌检查。
+
+## [2.8.75] - 2026-12-13
+
+- Codex 中断后只终止本线程、本轮仍在执行的命令。进程终止未获确认时返回 `codex_command_stop_unconfirmed`，保留其他会话的控制权。
+- Codex 续发按所选模式同步设置 `sandboxPolicy` 与 `approvalPolicy`，从跳过审批切回自动时恢复工作区限制和按需确认。
+- 实时回复和历史快照保留 `commentary`、`final_answer`，历史消息携带原生回合编号。网关按白名单校验，升级时先更新 API 再更新 Runner。
+- 原生三轮接续测试使用系统分配的临时控制台端口，避免与正在运行的工作站争用端口。
+
+## [2.8.74] - 2026-12-12
+
+- 会话文件列表按已验证目录和条目名返回相对路径，修复点击文件时误用工作区编号的问题。上级目录、绝对路径和敏感文件仍由工作站拦截。
+- 文件权限、二进制预览和路径错误返回对应的业务错误码，避免代理替换 502 响应而丢失原因。
+
+## [2.8.73] - 2026-12-12
+
+- 远程事件保留最终回复的轮次和实测工作时长，网关只接收非负安全整数。升级时先更新网关再更新 Runner。
+- Windows 单窗口操控检查实际焦点、遮挡和系统输入回执，失焦时停止输入。审批按原生可用项选择拒绝或取消。
+- 工作站文件列表与限长文本预览按绑定会话解析根目录，限制所有者和管理员，阻止越界、链接和敏感路径。
+- Codex 完整读取和增量追加都会把 `task_complete.duration_ms` 附到该轮最终回复，供 Osmat 在历史会话中显示实际用时。未结束或已中断的回合不推算耗时。
+- Codex 历史会话按消息内的图片数量分配预览空间。超过预算的内嵌 PNG、JPEG、WebP 在本机缩放为 JPEG 预览，保留原始日志、图片顺序及传输上限。
+- 全量和增量读取时，只有压缩记录与尚未结束回合的最后回复正文吻合才移除交接摘要，保留同名标题、已完成回复及后续消息。
+
+## [2.8.72] - 2026-12-12
+
+### Added
+- **远端原生命令**：Codex `/goal` 通过 App Server 管理同一线程的持久目标。ACP 会话转发实际公布的命令，Runner 只接受已公布的命令名。Gateway 在现有握手中声明目录事件支持，旧 Gateway 继续接收原序号与会话状态。
+
+### Changed
+- 新建会话省略提供方时，`/goal` 沿用默认 Codex。设置目标后直接复用该次请求的线程绑定。
+- Codex 发现与只读镜像按线程日志的开始、完成和中断事件同步状态。长工具输出和独立 App Server 的目录合并均保留实际运行态。Windows 持续写入的文件可能保留旧修改时间，判定过期时同步核对日志内的活动时间。
+- **工程规范补充（`AGENTS.md`）**：补充 Karpathy 四原则、奥卡姆剃刀与"先做通再对 `git diff` 做一轮减法审查"两步法约束，明确防过度防御、Fail Fast 与同步清理死代码/守卫脚本红线。
+
+## [2.8.71] - 2026-12-10
+### Added
+- **Runner 原生无托盘/无 WebView2 嵌入模式（`crates/runner/Cargo.toml`, `crates/runner/build.rs`, `crates/runner/src/{lib,main,daemon,device_name}.rs`, `runner_cli/{args,helpers}.rs`, `tray/{mod,non_windows,theme,tests}.rs`, `tray_menu/mod.rs`, `web_server/{types,server,tests}.rs`）**：将 Windows 托盘图标与 WebView2 控制台拆为默认开启的可选 Cargo feature `desktop-ui`（含 `webview2-com`/`windows` 可选依赖及 `OSMAT_RUNNER_ICON` 自定义图标支持），使用 `--no-default-features` 即可编出零托盘、零 WebView2 的纯无头嵌入式 Runner（如 `osmat-runner`）；同时在运行时新增全局 `--no-tray`（`AGENTHUB_NO_TRAY`）/ `OSMAT_EMBEDDED_RUNNER` 与 `OSMAT_RUNNER_HOME` 原生支持，保持独立 `agenthub-runner` 默认体验 100% 向后兼容。
+- **Android 启动期主动权限申请与底部引导弹层（`ProactivePermissionEffect.kt`, `NotificationChannelDiagnostics.kt`, `NotificationPrefs.kt`, `NotificationSettingsSheet.kt`, `AndroidManifest.xml`）**：补齐 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 权限声明与启动/恢复期主动权限分级编排；系统通知未开或曾被拒绝时不再静默放弃，直接滑出底部弹层直达系统通知页；通知就绪后自动弹出系统原生一键"忽略电池优化"授权框，并在渠道被静默降级或处于 vivo/小米/OPPO/华为等默认关闭侧载"悬浮通知"的系统时主动弹出底部引导弹层一键开启悬浮通知与铃声（`versionCode = 208`）。
+
+## [2.8.70] - 2026-12-10
+### Fixed
+- **修复 Android 横幅悬浮弹窗与通知铃声静默问题（`AgentNotifications.kt`, `NotificationChannelDiagnostics.kt`, `FcmPushManager.kt`, `AgentHubApplication.kt`, `NotificationSettingsSheet.kt`, `AndroidManifest.xml`, `services/api/src/remote-fcm.ts`）**：将审批、回复、异常通知渠道轮换为 `agenthub_{requests,replies,errors}_v3`（清理旧通道）并显式绑定系统默认提示音与 `AudioAttributes(USAGE_NOTIFICATION, CONTENT_TYPE_SONIFICATION)`、振动波形与呼吸灯，通知构建升级为 `PRIORITY_MAX` + `CATEGORY_MESSAGE`；禁用 Android 10+ GMS 通知代理劫持（`setNotificationDelegationEnabled(false)` 与 Manifest 元数据），Gateway FCM 回归纯 `data` 高优载荷以保留原生交互按钮、去重、撤回与渠道降级提示音兜底；在通知设置页常显"横幅弹窗与铃声设置"及 OEM"后台耗电与自启动"直达入口。
+
+## [2.8.69] - 2026-12-09
+### Added & Fixed
+- **打通 Antigravity 会话库（`conversations/*.db`）Protobuf 采集与全端实测解码速度/TTFT 统计（`crates/runner/src/usage_ledger/{collector_antigravity_db,collector_extra,collector_magpie,types,digest,digest_agg,cold_rollup,cold_rollup_digest,index_db,tests}.rs`, `insights_commands.rs`, `resources/dashboard/{06-usage-core,07-usage-charts}.js`, `packages/{contracts,remote-core}`, `services/api/src/remote-insights-merge.ts`, `apps/web`, `apps/android`）**：新增只读 WAL 安全的 `collector_antigravity_db.rs`，直接解析 `~/.gemini/antigravity(-insiders|-cli)/conversations/<id>.db` 中明文 `CortexStepMetadata`（`created_at` / `viewable_at` / `finished_generating_at`、`cache_write`、`response_id` 跨步合并）与 `gen_metadata` 模型名（自动剥离单字母 Gemini 部署后缀，保留 `-xhigh` 等变体，且 `.db`+`.db-wal` 联合指纹防漏刷，缺失 `.db` 时回退 `transcript*.jsonl`）；同步在 `collector_magpie.rs` 补采网关 `ttft_ms`，于 `Timing` 与 `usage_index.db`（Schema v4 -> v5 无损升级：新增 `ttft_ms` 与 `decode_*` 列，仅清旧 `source="other"` 触发 Antigravity 重建而完整保留 `claude`/`codex` 历史）区分实测解码速度（`decode_window >= 100ms`）与整轮下限速度（`floor_ms`），并全链路同步至控制台图表/KPI、API 多机聚合、`@xiaoran7/agenthub-remote-core`（新增 `formatOutputSpeed`）、Web 与 Android。
+- **全仓测试套件贡献度审计与精简重构（`services/api/test`, `apps/web/test`, `packages/remote-core/test`, `apps/android/app/src/test`, `crates/runner`）**：按贡献度评分清理低价值、重复、僵死及源码字符串匹配单测，并将 API/Web/Android 全部 20 个历史补丁桶文件迁移合并至规范领域套件（共享核心用例归位至 `packages/remote-core/test/`，同步清理 3 处失效的 Rust `#[cfg(test)]` 影子辅助函数并保留 `v2.8.64` CSS 变量完整性护栏），净减 4,632 行测试与辅助代码（-7.3%）、16 个测试文件/内联模块与 129 条冗余用例，零生产逻辑改动，全栈 TS/Rust/Android 验证与行数门禁全部通过（1,267 passed / 0 failed / 9 env-gated skipped）。
+- **跨端移动节点中继与 Runner 远程操控非敏会话通告（`remote-cross-device-routes.ts`, `remote-query-routes.ts`, `remote-routes.ts`, `remote-cross-device.test.ts`）**：新增严格按账号隔离的 `/v3/remote/mobile-nodes/{heartbeat,poll,result,invoke}` 移动节点中继接口（支持 45s TTL 自动过期、白名单动作校验与关停清理），以及 `/v3/remote/runners/:runner/remote-control/{announce,session}` 非敏远程操控元数据通告与查询接口（硬禁第三方公共中继且绝不接收或存储明文 PIN），供 Osmat 等客户端直接复用统一平台账号与 Runner 通道；并补齐团队工作区 `owner/admin` 角色门禁、`1kb.ren`/`iroh.link`/内嵌凭据/伪造内网域名过滤、调用断连队列清理与 `?wait_ms=` 长轮询支持。
+## [2.8.68] - 2026-12-08
+### Added & Fixed
+- **全引擎子代理只读实时预览与会话切换架构（`crates/runner`, `packages/remote-core`, `apps/android`, `apps/web`）**：在 Runner 侧打通 Antigravity（含父工作区继承与 daemon 直探）、Claude Code/Desktop（复合只读 ID `claude_sub_<parent>__<sub_id>` 直读 `subagents/(workflows/*/)?agent-*.jsonl` 并拒绝 `resume`）、Codex（含活跃状态标记与 `thread/read` 本地回退）及 ACP 插件的子代理发现与预览链路；移除 `agent_probe.rs` 对 `subagents` 的一刀切删除，改由 `subagent_wire.rs` 按运行中优先、单会话最多 16 项、描述 120 字符与 960 KiB 预算优先剥离旧空闲子代理的方式安全下发；在 `@xiaoran7/agenthub-remote-core` 新增 `subagents` 单一真相源模块并同步 Android/Web：Android 右上角切换会话弹窗置顶"本会话 · 子代理"家族分区（支持主会话与多级子代理秒切、顶栏子代理上下文返回条、消息流 `查看子代理` 直跳及顶层列表去重防污染），Web 侧边栏与顶栏同步提供子代理树展开、切换浮层与只读上下文条。
+- **消除升级 FCM 后遗留 `ntfy` / 后台守护触发的常驻通知条（`NotificationPrefs.kt`, `FcmPushSettingsSection.kt`, `AgentHubActivity.kt`, `FcmPushTest.kt`）**：修复非 FCM 构建保存设置时误锁死迁移标志的缺陷，新增一次性零常驻 v2 迁移在启用 FCM 的构建上自动关闭历史遗留的 `backgroundMonitor` 与 `ntfyEnabled`（保留已填 ntfy 凭据供手动复开），打开"系统推送"时同步关停两项备选前台守护通道并在网络恢复时自动补注册 FCM（`versionCode = 205`）。
+- **消除后台监控线程初始化 AppController 隐患（SessionNotificationMonitor.kt, FcmPushTest.kt）**：将 SessionNotificationMonitor.isCurrentConfig 由访问 `app.controller.state.config` 改为读取线程安全的 `app.secureConfigStore.load()`，避免进程被回收后由后台监控服务冷拉起时在 IO 线程触发主线程 AppController 初始化；在 FcmPushTest 补充 `notify/` 目录静态护栏单测。
+## [2.8.67] - 2026-12-08
+### Fixed
+- **新增 Android 启动自动请求通知权限并修复冷登录漏注册 FCM 与后台深链线程隐患（`NotificationPrefs.kt`, `NotificationSettingsSheet.kt`, `AgentPlatformApp.kt`, `AgentNotifications.kt`, `FcmPushTest.kt`）**：解除 `SyncNotificationsAndPermissionEffect` 对 `signedIn` 的前置阻塞，冷启动待 `Activity` 进入 `RESUMED` 后即自动弹出 Android 13+ 系统通知授权框（已授权不复弹、首次拒绝可重试、永久拒绝自动退避且设置页点「授权」直达系统通知开关）；补齐异步冷登录及授权回调中的 `FcmPushManager.syncRegistration` 触发，避免首次登录停留在未注册状态；将 `AgentNotifications.buildOpenSessionIntent` 改为直接从线程安全的 `secureConfigStore` 读取配置，杜绝后台进程被 FCM 冷唤醒时在非主线程初始化 `AppController`（Android 16 模拟器全链路实测通过，`versionCode = 204`）。
 ## [2.8.66] - 2026-12-08
 ### Changed
 - **按 `ui-design` 规范精简 Android 通知、图标与设置页信息密度（`OrcaComponents.kt`, `FcmPushSettingsSection.kt`, `FcmPushManager.kt`, `AgentNotifications.kt`, `NotificationSettingsSheet.kt`, `AppIconScreen.kt`, `SettingsAppearanceSection.kt`, `WallpaperSettingsSheet.kt`, `SettingsScreen.kt`, `SettingsSubScreens.kt`）**：新增渐进披露内联帮助组件 `OrcaHelpTip`（点击 `?` 弹出轻量说明浮窗）并扩展 `OrcaSectionHeader`/`OrcaSwitchRow` 支持可选 `?` 提示与右侧实时状态点；全面清除通知、图标、外观、壁纸、网关设置中的括号附注（`（...）`）、"状态："前缀、内部配置名与大段冗余副标题说明，将系统推送测试、后台跳转及本地测试通知统一收敛为干净的直达列表行并按「消息推送 / 提醒内容 / 免打扰 / 备选通道」重构信息层级（`versionCode = 203`）。

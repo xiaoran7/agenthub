@@ -8,6 +8,7 @@ export {
   formatCompactTokens,
   formatSeriesBucketLabel,
   formatSyncTimestamp,
+  formatOutputSpeed,
   formatThroughputFloor,
   formatUsd,
   getCachedUsageSummary,

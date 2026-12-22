@@ -533,6 +533,12 @@ impl NativeTransport for MultiProviderTransport {
         self.handle_drain()
     }
 
+    fn supports_native_slash(&self, session_id: &str, name: &str) -> bool {
+        self.acp_servers
+            .get(session_id)
+            .is_some_and(|server| server.available_commands.contains(name))
+    }
+
     fn codex_is_shared(&self) -> bool {
         self.codex.as_ref().is_some_and(CodexAppServer::is_shared)
     }
@@ -765,10 +771,7 @@ impl MultiProviderTransport {
             {
                 server.respond_by_key(&actual_id, result)
             } else {
-                let d = result
-                    .get("decision")
-                    .and_then(Value::as_str)
-                    .unwrap_or("decline");
+                let d = result["decision"].as_str().unwrap_or("decline");
                 server.respond_permission(id, d)
             };
             res.map_err(|e| log_fail("acp", e))?;

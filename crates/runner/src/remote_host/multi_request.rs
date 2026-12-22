@@ -25,6 +25,7 @@ impl MultiProviderTransport {
                         "thread/start"
                             | "thread/resume"
                             | "turn/start"
+                            | "turn/steer"
                             | "turn/interrupt"
                             | "thread/archive"
                             | "thread/unarchive"
@@ -56,7 +57,7 @@ impl MultiProviderTransport {
                 }
                 Err(_) => {
                     self.handle_codex_transport_loss();
-                    if method == "turn/start" {
+                    if matches!(method, "turn/start" | "turn/steer") {
                         Err(NativeError::uncertain("codex_provider_lost"))
                     } else {
                         Err(NativeError::rejected("codex_provider_lost"))
@@ -260,10 +261,6 @@ impl MultiProviderTransport {
                         .unwrap_or_else(|_| json!({"data": [], "nextCursor": null}))
                 };
                 if let Some(items) = response["data"].as_array_mut() {
-                    let mut seen_codex: std::collections::HashSet<String> = items
-                        .iter()
-                        .filter_map(|i| i.get("id").and_then(Value::as_str).map(str::to_owned))
-                        .collect();
                     // `codex app-server`'s `thread/list` omits archived and non-default-provider
                     // historical threads; merge them from state_5.sqlite and disk rollouts.
                     if is_first_page
@@ -271,13 +268,7 @@ impl MultiProviderTransport {
                         && let Ok(local) = crate::collectors::collect_codex_local_threads(5000)
                         && let Some(local_items) = local.get("data").and_then(Value::as_array)
                     {
-                        for local_item in local_items {
-                            if let Some(id) = local_item.get("id").and_then(Value::as_str)
-                                && seen_codex.insert(id.to_owned())
-                            {
-                                items.push(local_item.clone());
-                            }
-                        }
+                        crate::collectors::codex::merge_local_codex_threads(items, local_items);
                     }
                     for item in items.iter_mut() {
                         item["provider"] = json!("codex");
@@ -311,12 +302,29 @@ impl MultiProviderTransport {
                     });
                     for item in items.iter() {
                         if let (Some(id), Some(cwd)) = (item["id"].as_str(), item["cwd"].as_str()) {
+                            let provider = item["provider"].as_str();
                             self.remember_discovered_session(
                                 id,
                                 cwd,
-                                item["provider"].as_str(),
+                                provider,
                                 item["model"].as_str(),
                             );
+                            if let Some(subs) = item.get("subagents").and_then(Value::as_array) {
+                                for sub in subs {
+                                    if let Some(sub_sid) = sub
+                                        .get("provider_session_id")
+                                        .or_else(|| sub.get("id"))
+                                        .and_then(Value::as_str)
+                                    {
+                                        self.remember_discovered_session(
+                                            sub_sid,
+                                            cwd,
+                                            provider,
+                                            sub.get("model").and_then(Value::as_str),
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -352,7 +360,27 @@ impl MultiProviderTransport {
                 {
                     return Err(NativeError::rejected("session_provider_unavailable"));
                 }
-                self.codex_request(method, params)
+                let fallback_sid = session_id.to_owned();
+                let param_cwd = params.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+                let result = self.codex_request(method, params);
+                if method == "thread/read" && result.is_err() && !fallback_sid.is_empty() {
+                    if let Some((cwd, title, is_running)) =
+                        crate::collectors::find_codex_local_thread_info(
+                            &fallback_sid,
+                            param_cwd.as_deref(),
+                        )
+                    {
+                        return Ok(json!({
+                            "thread": {
+                                "id": fallback_sid,
+                                "cwd": cwd.to_string_lossy(),
+                                "status": { "type": if is_running { "active" } else { "idle" } },
+                                "name": title.unwrap_or(fallback_sid)
+                            }
+                        }));
+                    }
+                }
+                result
             }
         }
     }

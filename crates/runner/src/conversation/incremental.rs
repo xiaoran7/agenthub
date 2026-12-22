@@ -160,6 +160,8 @@ pub(crate) struct IncrementalTranscriptState {
     pub(crate) item_sizes: Vec<usize>,
     pub(crate) claude_trackers: super::claude::ClaudeTranscriptTrackers,
     pub(crate) codex_call_map: HashMap<String, usize>,
+    pub(crate) codex_final: Option<String>,
+    pub(crate) codex_turn: Option<String>,
     pub(crate) seen_uuids: HashSet<String>,
 }
 
@@ -175,9 +177,41 @@ pub(crate) fn process_record_into_items(
     value: &Value,
     claude_trackers: &mut super::claude::ClaudeTranscriptTrackers,
     codex_call_map: &mut HashMap<String, usize>,
+    codex_final: &mut Option<String>,
+    codex_turn: &mut Option<String>,
     items: &mut Vec<Value>,
     item_sizes: &mut Vec<usize>,
 ) {
+    if value["type"] == "compacted" {
+        if let Some(answer) = codex_final.take()
+            && let Some(summary) = value.pointer("/payload/message").and_then(Value::as_str)
+            && let Some(prefix) = summary.trim_end().strip_suffix(&answer)
+            && (prefix.is_empty() || prefix.ends_with('\n'))
+        {
+            items.pop();
+            item_sizes.pop();
+        }
+        return;
+    }
+    if matches!(
+        value["payload"]["type"].as_str(),
+        Some("task_started" | "task_complete" | "turn_aborted")
+    ) {
+        if codex_final.is_some()
+            && value["payload"]["type"] == "task_complete"
+            && let Some(duration) = value["payload"]["duration_ms"].as_u64()
+            && let (Some(answer), Some(size)) = (items.last_mut(), item_sizes.last_mut())
+        {
+            answer["duration_ms"] = json!(duration);
+            *size = json_serialized_len(answer) + 1;
+        }
+        *codex_final = None;
+        *codex_turn = if value["payload"]["type"] == "task_started" {
+            value["payload"]["turn_id"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
+    }
     let normalized = normalize_local_conversation_items(value);
     let normalized = super::claude::apply_claude_record_state(
         claude_trackers,
@@ -207,6 +241,24 @@ pub(crate) fn process_record_into_items(
     };
 
     super::codex::merge_codex_call_outputs(codex_call_map, value, items, normalized);
+    if items.len() > before_len {
+        *codex_final = super::codex::compaction_candidate(value);
+        if value["type"] == "response_item" && payload_type == "message" {
+            for message in &mut items[before_len..] {
+                if message["kind"] != "message" {
+                    continue;
+                }
+                if let Some(turn_id) = codex_turn.as_deref() {
+                    message["turn_id"] = json!(turn_id);
+                }
+                if message["role"] == "assistant"
+                    && let Some(phase @ ("commentary" | "final_answer")) = payload["phase"].as_str()
+                {
+                    message["phase"] = json!(phase);
+                }
+            }
+        }
+    }
     super::claude::record_appended_claude_tools(claude_trackers, value, items, before_len);
 
     if let Some(idx) = maybe_updated_idx
@@ -324,6 +376,8 @@ pub(crate) fn try_advance_incremental(
             value,
             &mut state.claude_trackers,
             &mut state.codex_call_map,
+            &mut state.codex_final,
+            &mut state.codex_turn,
             &mut state.items,
             &mut state.item_sizes,
         );
@@ -346,7 +400,11 @@ pub(crate) fn json_serialized_len_without_images(item: &Value) -> usize {
         .max(32)
 }
 
-pub(crate) fn trim_conversation_images_to_budget(output: &mut [Value], mut max_image_bytes: usize) {
+pub(crate) fn trim_conversation_images_to_budget(output: &mut [Value], text_bytes: usize) {
+    let mut max_image_bytes = (MAX_CONVERSATION_RESPONSE_BYTES
+        + super::images::HISTORY_IMAGE_BUDGET)
+        .saturating_sub(text_bytes)
+        .min(900 * 1024);
     for item in output.iter_mut().rev() {
         let Some(obj) = item.as_object_mut() else {
             continue;
@@ -475,7 +533,7 @@ pub(crate) fn budget_conversation_with_sizes(
             output.push(items[kept_indices[pos]].clone());
         }
     }
-    trim_conversation_images_to_budget(&mut output, 900 * 1024);
+    trim_conversation_images_to_budget(&mut output, bytes);
     if truncated {
         output.insert(
             output.len().min(1),

@@ -1,154 +1,181 @@
 use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    fs::File,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime},
 };
 
-const CODEX_RUNNING_MAX_STALE_MS: i64 = 30 * 60 * 1_000;
+use crate::usage_ledger::{contains, read_bounded_ledger_line};
 
-/// Non-invasive tail check for whether an on-disk Codex `.jsonl` rollout currently
-/// has an unfinished turn (`task_started` without `task_complete`/`turn_aborted`)
-/// or an unexited background `exec_command` session (`Process running with session ID`).
-pub(crate) fn is_codex_rollout_running(path: &Path) -> bool {
-    codex_rollout_running_state(path) == Some(true)
+use super::{BoundedLruCache, ROLLOUT_LINE_LIMIT};
+
+#[derive(Clone, Copy, Default)]
+struct TurnCheckpoint {
+    offset: u64,
+    running: Option<bool>,
 }
 
-/// Returns `Some(true)` when explicit rollout lifecycle records show active work,
-/// `Some(false)` when explicit terminal records (`task_complete`/`turn_aborted`) or
-/// archive/stale thresholds confirm idle, and `None` when the tail has no lifecycle
-/// markers (so callers avoid overriding an authoritative live state).
+type TurnCache = BoundedLruCache<PathBuf, (SystemTime, u64, TurnCheckpoint)>;
+const STALE_AFTER: Duration = Duration::from_secs(30 * 60);
+
 pub(crate) fn codex_rollout_running_state(path: &Path) -> Option<bool> {
-    if path
-        .file_name()
-        .and_then(|v| v.to_str())
-        .is_some_and(|n| n.ends_with(".zst"))
+    if path.extension().is_some_and(|ext| ext == "zst") {
+        return Some(false);
+    }
+    let mut file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let modified = metadata.modified().ok()?;
+    if modified.elapsed().is_ok_and(|age| age > STALE_AFTER)
+        && !super::read_codex_rollout_summary_cached(path).is_some_and(|summary| {
+            crate::usage_ledger::now_epoch_ms().saturating_sub(summary.last_event_at_ms)
+                <= STALE_AFTER.as_millis() as i64
+        })
     {
         return Some(false);
     }
-    let mut file = fs::File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    let length = meta.len();
-    if length == 0 {
-        return None;
-    }
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    if modified_ms > 0 && now_ms.saturating_sub(modified_ms) > CODEX_RUNNING_MAX_STALE_MS {
-        return Some(false);
-    }
 
-    let mut tail = Vec::new();
-    for limit in [64 * 1024u64, 256 * 1024u64] {
-        let start = length.saturating_sub(limit);
-        file.seek(SeekFrom::Start(start)).ok()?;
-        tail.clear();
-        (&mut file)
-            .take(length - start)
-            .read_to_end(&mut tail)
-            .ok()?;
-        let state = codex_rollout_tail_state(&tail, start == 0);
-        if state == Some(true) || start == 0 || limit == 256 * 1024 {
-            return state;
+    static CACHE: OnceLock<Mutex<TurnCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BoundedLruCache::new(32)));
+    let cached = cache.lock().ok()?.get(path).copied();
+    let length = metadata.len();
+    let (checkpoint, check_earlier_events) = match cached {
+        Some((stamp, size, previous)) if size == length && stamp == modified => {
+            return previous.running;
         }
+        Some((_, size, previous)) if size < length => (previous, false),
+        _ => {
+            let tail = length.saturating_sub(64 * 1024);
+            file.seek(SeekFrom::Start(tail)).ok()?;
+            let mut reader = BufReader::new((&mut file).take(length - tail));
+            let skipped = if tail > 0 {
+                reader.skip_until(b'\n').ok()?
+            } else {
+                0
+            };
+            (
+                TurnCheckpoint {
+                    offset: tail + skipped as u64,
+                    running: None,
+                },
+                tail > 0,
+            )
+        }
+    };
+    file.seek(SeekFrom::Start(checkpoint.offset)).ok()?;
+    let mut next = scan_turn_events(
+        &mut BufReader::new((&mut file).take(length - checkpoint.offset)),
+        checkpoint,
+    )?;
+    if check_earlier_events && next.running.is_none() {
+        file.rewind().ok()?;
+        next = scan_turn_events(
+            &mut BufReader::new(file.take(length)),
+            TurnCheckpoint::default(),
+        )?;
     }
-    None
+    cache
+        .lock()
+        .ok()?
+        .insert(path.to_owned(), (modified, length, next));
+    next.running
 }
 
-fn codex_rollout_tail_state(tail: &[u8], starts_at_beginning: bool) -> Option<bool> {
-    let mut lines = tail.split(|b| *b == b'\n');
-    if !starts_at_beginning {
-        let _ = lines.next();
-    }
-    let mut turn_active: Option<bool> = None;
-    let mut open_bg_sessions: HashSet<String> = HashSet::new();
-    let mut open_calls: HashSet<String> = HashSet::new();
-    let mut call_args_by_id: HashMap<String, String> = HashMap::new();
-
-    for line in lines {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+fn scan_turn_events(
+    reader: &mut impl BufRead,
+    mut checkpoint: TurnCheckpoint,
+) -> Option<TurnCheckpoint> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let (bytes, terminated, oversized) =
+            read_bounded_ledger_line(reader, &mut buf, ROLLOUT_LINE_LIMIT).ok()?;
+        if bytes == 0 {
+            return Some(checkpoint);
         }
-        let Ok(val) = serde_json::from_slice::<serde_json::Value>(line) else {
-            continue;
-        };
-        let payload = val.get("payload").unwrap_or(&val);
-        let ptype = payload
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        match ptype {
-            "task_started" => {
-                turn_active = Some(true);
+        if !oversized
+            && [
+                b"\"task_started\"".as_slice(),
+                b"\"task_complete\"",
+                b"\"turn_aborted\"",
+            ]
+            .iter()
+            .any(|marker| contains(&buf, marker))
+            && let Ok(event) = serde_json::from_slice::<serde_json::Value>(&buf)
+            && event["type"] == "event_msg"
+        {
+            match event["payload"]["type"].as_str() {
+                Some("task_started") => checkpoint.running = Some(true),
+                Some("task_complete" | "turn_aborted") => checkpoint.running = Some(false),
+                _ => {}
             }
-            "task_complete" | "turn_aborted" => {
-                turn_active = Some(false);
-                open_calls.clear();
-                if ptype == "turn_aborted" {
-                    open_bg_sessions.clear();
-                }
-            }
-            "function_call" | "custom_tool_call" => {
-                if let Some(cid) = payload
-                    .get("call_id")
-                    .or_else(|| payload.get("callId"))
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    open_calls.insert(cid.to_owned());
-                    if let Some(args) = payload
-                        .get("arguments")
-                        .or_else(|| payload.get("input"))
-                        .and_then(serde_json::Value::as_str)
-                    {
-                        call_args_by_id.insert(cid.to_owned(), args.to_owned());
-                    }
-                }
-            }
-            "function_call_output" | "custom_tool_call_output" => {
-                let cid = payload
-                    .get("call_id")
-                    .or_else(|| payload.get("callId"))
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                open_calls.remove(cid);
-                let out = payload
-                    .get("output")
-                    .or_else(|| payload.get("content"))
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                if out.contains("Process running with session ID ")
-                    && !out.contains("Process exited with code ")
-                    && let Some(sid) = crate::conversation::codex::extract_codex_bg_session_id(out)
-                {
-                    open_bg_sessions.insert(sid);
-                } else if out.contains("Process exited with code ") {
-                    let args = call_args_by_id.get(cid).map(String::as_str).unwrap_or("");
-                    if let Some(sid) = crate::conversation::codex::extract_codex_bg_session_id(args)
-                        .or_else(|| crate::conversation::codex::extract_codex_bg_session_id(out))
-                    {
-                        open_bg_sessions.remove(&sid);
-                    }
-                }
-            }
-            _ => {}
+        }
+        if !terminated {
+            return Some(checkpoint);
+        }
+        checkpoint.offset += bytes as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
+    #[test]
+    fn long_desktop_turn_survives_discovery_and_settles_on_its_own_terminal_event() {
+        let mut log = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_started"}})
+        )
+        .unwrap();
+        writeln!(log, "{}", json!({"type":"response_item","payload":{"type":"function_call_output","output":"x".repeat(512 * 1024)}})).unwrap();
+        assert_eq!(codex_rollout_running_state(log.path()), Some(true));
+        let mut native = vec![
+            json!({"id":"desktop","status":{"type":"notLoaded"}}),
+            json!({"id":"other","status":{"type":"active","activeFlags":["waitingOnApproval"]}}),
+        ];
+        let local = [
+            json!({"id":"desktop","desktop_active":true,"last_activity_at_ms":1234}),
+            json!({"id":"other","desktop_active":false}),
+        ];
+        crate::collectors::codex::merge_local_codex_threads(&mut native, &local);
+        assert_eq!(native.len(), 2);
+        assert_eq!(native[0]["status"]["type"], "active");
+        assert_eq!(native[1]["status"]["activeFlags"][0], "waitingOnApproval");
+        for (kind, expected) in [
+            ("task_complete", false),
+            ("task_started", true),
+            ("turn_aborted", false),
+        ] {
+            writeln!(
+                log,
+                "{}",
+                json!({"type":"event_msg","payload":{"type":kind}})
+            )
+            .unwrap();
+            assert_eq!(codex_rollout_running_state(log.path()), Some(expected));
         }
     }
 
-    if turn_active == Some(true) || !open_calls.is_empty() || !open_bg_sessions.is_empty() {
-        Some(true)
-    } else if turn_active == Some(false) {
-        Some(false)
-    } else {
-        None
+    #[test]
+    fn growing_windows_rollout_can_have_an_old_file_modification_time() {
+        let mut log = tempfile::NamedTempFile::new().unwrap();
+        let old_time = SystemTime::now() - STALE_AFTER * 2;
+        let old_stamp = chrono::DateTime::<chrono::Utc>::from(old_time).to_rfc3339();
+        writeln!(
+            log,
+            "{}",
+            json!({"timestamp":old_stamp,"type":"event_msg","payload":{"type":"task_started"}})
+        )
+        .unwrap();
+        log.as_file().set_modified(old_time).unwrap();
+        assert_eq!(codex_rollout_running_state(log.path()), Some(false));
+        writeln!(log, "{}", json!({"timestamp":chrono::Utc::now().to_rfc3339(),"type":"response_item","payload":{"type":"function_call_output","output":"done"}})).unwrap();
+        log.as_file().set_modified(old_time).unwrap();
+        assert_eq!(codex_rollout_running_state(log.path()), Some(true));
     }
 }
