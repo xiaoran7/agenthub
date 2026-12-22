@@ -60,6 +60,7 @@ interface Connection {
 export interface RemoteControlHooks {
   revokeRunner: (runner: string, expectedOwner?: string) => void;
   invalidateStreamAuth: () => void;
+  invalidateSessionCache?: () => void;
   invalidateDevices?: (owner?: string, runner?: string) => void;
 }
 
@@ -162,6 +163,7 @@ export function registerRemoteRoutes(
         revalidate();
       }
     },
+    invalidateSessionCache: () => authCache.invalidateSessions(),
     invalidateDevices(owner?: string, runner?: string): void {
       if (runner !== undefined) authCache.invalidateDevice(runner, owner);
       else authCache.invalidateOwnerDevices(owner);

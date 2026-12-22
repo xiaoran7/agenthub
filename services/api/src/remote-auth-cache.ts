@@ -41,6 +41,7 @@ export class RemoteAuthCache {
   private readonly sessions = new Map<string, CachedSession>();
   private readonly devicesById = new Map<string, CachedDevice>();
   private readonly devicesByOwner = new Map<string, CachedDeviceList>();
+  private sessionEpoch = 0;
 
   constructor(
     private readonly accounts: AccountStore | undefined,
@@ -72,13 +73,18 @@ export class RemoteAuthCache {
             throw new AuthenticationError();
           }
         }
+        const epoch = this.sessionEpoch;
         const identity = await currentSessionIdentity(
           this.accounts,
           request,
           nowDate,
           this.secureCookies,
         );
-        if (this.sessionTtlMs > 0 && identity !== undefined) {
+        if (
+          this.sessionTtlMs > 0 &&
+          identity !== undefined &&
+          epoch === this.sessionEpoch
+        ) {
           this.setBounded(
             this.sessions,
             digest,
@@ -147,6 +153,7 @@ export class RemoteAuthCache {
   }
 
   invalidateSessions(): void {
+    this.sessionEpoch += 1;
     this.sessions.clear();
   }
 

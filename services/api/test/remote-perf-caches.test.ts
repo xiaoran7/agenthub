@@ -318,6 +318,69 @@ test("RemoteAuthCache caches device lookups within TTL, bypasses when TTL=0, and
   assert.equal(webCalls, 5);
 });
 
+test("RemoteAuthCache.resolveActor drops stale in-flight query results when invalidated concurrently", async () => {
+  const nowMs = 10_000;
+  const auth = new BearerTokenAuthenticator(
+    "owner-a",
+    "0123456789abcdef0123456789abcdef",
+  );
+  const store = new InMemoryGatewayStore();
+  const accounts = new InMemoryAccountStore();
+  let calls = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let currentRole: "admin" | "member" = "admin";
+  const wrappedAccounts = Object.assign(Object.create(accounts), {
+    async findWebSession(): Promise<SessionIdentity | undefined> {
+      calls += 1;
+      const roleSnapshot = currentRole;
+      if (calls === 1) {
+        await firstGate;
+      }
+      return {
+        actor_user_id: "user-b",
+        workspace_owner_id: "owner-a",
+        role: roleSnapshot,
+      };
+    },
+  }) as InMemoryAccountStore;
+
+  const cache = new RemoteAuthCache(
+    wrappedAccounts,
+    store,
+    auth,
+    () => new Date(nowMs),
+    false,
+    5_000,
+    5_000,
+  );
+  const req = {
+    headers: {
+      cookie: "agent_pulse_session=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno01",
+    },
+  } as unknown as FastifyRequest;
+
+  // Start an in-flight resolveActor while role is still "admin".
+  const inFlight = cache.resolveActor(req);
+  // Role is demoted and cache is invalidated before the in-flight DB query settles.
+  currentRole = "member";
+  cache.invalidateSessions();
+  releaseFirst();
+  await inFlight;
+
+  // The stale in-flight result must not have been written back into the cache.
+  const next = await cache.resolveActor(req);
+  assert.equal(next.role, "member");
+  assert.equal(calls, 2);
+
+  // Subsequent lookup within TTL serves the fresh "member" role from cache.
+  const cached = await cache.resolveActor(req);
+  assert.equal(cached.role, "member");
+  assert.equal(calls, 2);
+});
+
 test("RunnerInsightsCache serves RAM hits, invalidates summary memo on save, and SingleFlightCoalescer dedupes RPCs", async () => {
   const { dir, dbPath } = makeTempDb("agenthub-insights-ram-");
   try {
