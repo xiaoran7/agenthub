@@ -1,4 +1,5 @@
 import { AgentHubLogoMark } from "./AgentHubLogoMark";
+import { FormFieldError, useFormFieldError } from "./FormFieldError";
 import { useEffect, useState, type FormEvent } from "react";
 
 import {
@@ -24,7 +25,17 @@ export function AccountGate({
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState("管理员");
   const [error, setError] = useState<string>();
+  const [errorTarget, setErrorTarget] = useState<
+    "all" | "password" | "confirm"
+  >("all");
   const [busy, setBusy] = useState(false);
+  const fieldError = useFormFieldError(error);
+
+  const clearError = () => {
+    if (error !== undefined) {
+      setError(undefined);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -47,15 +58,18 @@ export function AccountGate({
 
     if (needsSetup) {
       if (password.length < 10) {
+        setErrorTarget("password");
         setError("密码长度至少需要 10 个字符");
         return;
       }
       if (password !== confirmPassword) {
+        setErrorTarget("confirm");
         setError("两次输入的密码不一致");
         return;
       }
     }
 
+    setErrorTarget("all");
     setBusy(true);
     try {
       let account: AccountView;
@@ -120,7 +134,7 @@ export function AccountGate({
 
           <header className="account-heading">
             <span>{needsSetup ? "系统初次安装" : "开源自部署"}</span>
-            <h2>{needsSetup ? "初始化超级管理员" : "管理员登录"}</h2>
+            <h1>{needsSetup ? "初始化超级管理员" : "管理员登录"}</h1>
             <p>
               {needsSetup
                 ? "检测到服务器首次启动，请设定全局唯一的管理员账号。设置后将永久锁定公开注册。"
@@ -135,10 +149,14 @@ export function AccountGate({
                 <input
                   autoComplete="name"
                   maxLength={80}
-                  onChange={(event) => setDisplayName(event.target.value)}
+                  onChange={(event) => {
+                    clearError();
+                    setDisplayName(event.target.value);
+                  }}
                   placeholder="管理员显示名称"
                   required
                   value={displayName}
+                  {...fieldError.inputProps(errorTarget === "all")}
                 />
               </label>
             )}
@@ -151,13 +169,17 @@ export function AccountGate({
                 autoComplete={needsSetup ? "email" : "username"}
                 enterKeyHint="next"
                 inputMode="email"
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(event) => {
+                  clearError();
+                  setEmail(event.target.value);
+                }}
                 placeholder="admin@example.com"
                 required
                 spellCheck={false}
                 type="email"
                 value={email}
                 autoFocus
+                {...fieldError.inputProps(errorTarget === "all")}
               />
             </label>
 
@@ -172,11 +194,15 @@ export function AccountGate({
                   }
                   enterKeyHint={needsSetup ? "next" : "done"}
                   minLength={needsSetup ? 10 : undefined}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => {
+                    clearError();
+                    setPassword(event.target.value);
+                  }}
                   placeholder={needsSetup ? "至少 10 个字符" : "••••••••••"}
                   required
                   type={showPassword ? "text" : "password"}
                   value={password}
+                  {...fieldError.inputProps(true)}
                 />
                 <button
                   type="button"
@@ -227,20 +253,26 @@ export function AccountGate({
                 <input
                   autoComplete="new-password"
                   minLength={10}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  onChange={(event) => {
+                    clearError();
+                    setConfirmPassword(event.target.value);
+                  }}
                   placeholder="再次输入相同密码"
                   required
                   type={showPassword ? "text" : "password"}
                   value={confirmPassword}
+                  {...fieldError.inputProps(
+                    errorTarget === "all" || errorTarget === "confirm",
+                  )}
                 />
               </label>
             )}
 
-            {(error ?? notice) !== undefined && (
-              <p className="account-error" role="alert">
-                {error ?? notice}
-              </p>
-            )}
+            <FormFieldError
+              id={fieldError.id}
+              className="account-error"
+              message={error ?? notice}
+            />
 
             <button className="account-submit" disabled={busy} type="submit">
               {busy

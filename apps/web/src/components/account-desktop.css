@@ -64,7 +64,7 @@
   letter-spacing: 0.04em;
 }
 
-.account-heading h2 {
+.account-heading h1 {
   margin: 9px 0 10px;
   color: var(--remote-ink);
   font-family: var(--font-serif);
@@ -218,7 +218,7 @@
     padding: 25px 20px;
   }
 
-  .account-heading h2 {
+  .account-heading h1 {
     font-size: 27px;
   }
 }

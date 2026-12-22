@@ -23,6 +23,7 @@ import {
 } from "../lib/remote-ux-helpers";
 import { getProviderInfo } from "../lib/session-tree";
 import { useMobileConsoleLayout } from "./useMobileConsoleLayout";
+import { SkipLink } from "./SkipLink";
 import {
   buildSessionModelOptions,
   sessionKey,
@@ -434,6 +435,7 @@ export function RemoteConsole({
 
   return (
     <div className="remote-console" ref={mobile.consoleRootRef}>
+      <SkipLink targetId="remote-main-content" />
       <RemoteSidebar
         isMobile={mobile.isMobile}
         mobileDrawerOpen={mobile.mobileDrawerOpen}
@@ -536,6 +538,8 @@ export function RemoteConsole({
       />
 
       <main
+        id="remote-main-content"
+        tabIndex={-1}
         className="remote-main"
         inert={mobile.isMobile && mobile.mobileDrawerOpen ? true : undefined}
         onTouchStart={mobile.onMainTouchStart}

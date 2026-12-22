@@ -18,6 +18,7 @@ import {
 } from "../../lib/account";
 import { AvatarError, fileToAvatarDataUrl } from "../../lib/avatar";
 import { formatClock } from "../../lib/format";
+import { FormFieldError, useFormFieldError } from "../FormFieldError";
 import { ShieldIcon } from "../settings-constants";
 
 export interface AccountSettingsSectionProps {
@@ -37,9 +38,20 @@ export function AccountSettingsSection({
   const [accountAction, setAccountAction] = useState<string>();
   const [accountMessage, setAccountMessage] = useState<string>();
   const [accountError, setAccountError] = useState<string>();
+  const [passwordErrorTarget, setPasswordErrorTarget] = useState<
+    "none" | "mismatch" | "all"
+  >("none");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const passwordError = useFormFieldError(accountError);
+
+  const clearPasswordError = () => {
+    if (passwordErrorTarget !== "none") {
+      setPasswordErrorTarget("none");
+      setAccountError(undefined);
+    }
+  };
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(
     account.user.avatar_data_url,
   );
@@ -184,8 +196,10 @@ export function AccountSettingsSection({
 
   async function submitPasswordChange() {
     setAccountError(undefined);
+    setPasswordErrorTarget("none");
     setAccountMessage(undefined);
     if (newPassword !== confirmPassword) {
+      setPasswordErrorTarget("mismatch");
       setAccountError("两次输入的新密码不一致");
       return;
     }
@@ -204,6 +218,7 @@ export function AccountSettingsSection({
       setAccountMessage(`密码已更新，并撤销 ${revoked} 个其他登录会话。`);
       onAuditMutated();
     } catch (cause) {
+      setPasswordErrorTarget("all");
       setAccountError(accountErrorMessage(cause));
     } finally {
       setAccountAction(undefined);
@@ -319,9 +334,13 @@ export function AccountSettingsSection({
             <input
               autoComplete="current-password"
               minLength={10}
-              onChange={(event) => setCurrentPassword(event.target.value)}
+              onChange={(event) => {
+                clearPasswordError();
+                setCurrentPassword(event.target.value);
+              }}
               type="password"
               value={currentPassword}
+              {...passwordError.inputProps(passwordErrorTarget === "all")}
             />
           </label>
           <label>
@@ -329,9 +348,13 @@ export function AccountSettingsSection({
             <input
               autoComplete="new-password"
               minLength={10}
-              onChange={(event) => setNewPassword(event.target.value)}
+              onChange={(event) => {
+                clearPasswordError();
+                setNewPassword(event.target.value);
+              }}
               type="password"
               value={newPassword}
+              {...passwordError.inputProps(passwordErrorTarget !== "none")}
             />
           </label>
           <label>
@@ -339,9 +362,13 @@ export function AccountSettingsSection({
             <input
               autoComplete="new-password"
               minLength={10}
-              onChange={(event) => setConfirmPassword(event.target.value)}
+              onChange={(event) => {
+                clearPasswordError();
+                setConfirmPassword(event.target.value);
+              }}
               type="password"
               value={confirmPassword}
+              {...passwordError.inputProps(passwordErrorTarget !== "none")}
             />
           </label>
         </div>
@@ -402,11 +429,11 @@ export function AccountSettingsSection({
           {accountMessage}
         </p>
       )}
-      {accountError !== undefined && (
-        <p className="error-text" role="alert">
-          {accountError}
-        </p>
-      )}
+      <FormFieldError
+        id={passwordError.id}
+        className="error-text"
+        message={accountError}
+      />
     </section>
   );
 }

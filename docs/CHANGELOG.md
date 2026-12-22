@@ -1,6 +1,7 @@
 # Changelog
 ## [Unreleased]
 ### Changed
+- **Web 无障碍合规加固（`SkipLink.tsx`, `FormFieldError.tsx`, `RemoteConsole.tsx`, `ConsoleEntryGuard.tsx`, `AccountGate.tsx`, `RunnerInsightsPanel.tsx`, `ResetPasswordClient.tsx`, `AccountSettingsSection.tsx`, `SettingsPage.tsx`, `AppearanceAndAppSections.tsx`, `globals.css`, `account.css`, `account-desktop.css`）**：新增共享 `SkipLink` 与 `FormFieldError` 辅助组件，在控制台侧边栏前提供聚焦可见的跳至主内容链接（指向 `tabIndex={-1}` 的 `<main id="remote-main-content">`），将登录/初始化/错误兜底页主标题升为 `<h1>` 并保持视觉样式一致，移除洞察弹窗内重复 `<main>` 地标，并为登录、密码重置、账户改密与连接设置表单补齐 `aria-invalid`/`aria-describedby` 与 `role="alert"` 绑定。
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
 ## [2.8.66] - 2026-12-08
 ### Changed

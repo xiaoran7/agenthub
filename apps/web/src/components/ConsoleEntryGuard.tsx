@@ -32,7 +32,9 @@ export class ConsoleErrorBoundary extends Component<
             className="account-panel-inner"
             style={{ textAlign: "center", padding: "36px 24px" }}
           >
-            <h2 style={{ marginBottom: "8px" }}>控制台加载中断</h2>
+            <h1 style={{ fontSize: "1.5em", marginBottom: "8px" }}>
+              控制台加载中断
+            </h1>
             <p
               style={{
                 color: "var(--remote-muted)",
@@ -89,7 +91,9 @@ export function AuthBootstrapErrorScreen({
           className="account-panel-inner"
           style={{ textAlign: "center", padding: "36px 24px" }}
         >
-          <h2 style={{ marginBottom: "8px" }}>暂时无法连接控制台</h2>
+          <h1 style={{ fontSize: "1.5em", marginBottom: "8px" }}>
+            暂时无法连接控制台
+          </h1>
           <p
             style={{
               color: "var(--remote-muted)",

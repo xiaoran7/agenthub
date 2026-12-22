@@ -20,6 +20,7 @@ import {
   setTheme,
   type ThemeMode,
 } from "../../lib/theme";
+import { getFormFieldAriaProps } from "../FormFieldError";
 import {
   ConnectionIcon,
   INSTALL_HINTS,
@@ -121,6 +122,8 @@ export interface ConnectionSettingsSectionProps {
   account: AccountView | undefined;
   gatewayBase: string;
   userId: string;
+  errorId?: string | undefined;
+  hasError?: boolean | undefined;
   onGatewayBaseChange: (value: string) => void;
   onUserIdChange: (value: string) => void;
 }
@@ -129,9 +132,14 @@ export function ConnectionSettingsSection({
   account,
   gatewayBase,
   userId,
+  errorId,
+  hasError = false,
   onGatewayBaseChange,
   onUserIdChange,
 }: ConnectionSettingsSectionProps) {
+  const inputAriaProps = errorId
+    ? getFormFieldAriaProps(errorId, hasError)
+    : {};
   return (
     <section className="settings-section" aria-labelledby="connection-settings">
       <div className="settings-section-heading">
@@ -162,6 +170,7 @@ export function ConnectionSettingsSection({
               placeholder="留空使用当前源（开发代理）"
               autoComplete="off"
               spellCheck={false}
+              {...inputAriaProps}
             />
           </label>
           <p className="settings-hint">
@@ -174,6 +183,7 @@ export function ConnectionSettingsSection({
               onChange={(event) => onUserIdChange(event.target.value)}
               autoComplete="off"
               spellCheck={false}
+              {...inputAriaProps}
             />
           </label>
           <p className="settings-hint">

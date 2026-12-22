@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AgentHubLogoMark } from "./AgentHubLogoMark";
+import { FormFieldError, useFormFieldError } from "./FormFieldError";
 
 import {
   accountErrorMessage,
@@ -15,6 +16,13 @@ export function ResetPasswordClient() {
   const [confirmation, setConfirmation] = useState("");
   const [state, setState] = useState<ResetState>("ready");
   const [error, setError] = useState<string>();
+  const fieldError = useFormFieldError(error);
+
+  const clearError = () => {
+    if (error !== undefined) {
+      setError(undefined);
+    }
+  };
 
   useEffect(() => {
     const nextToken = consumeUrlHashToken();
@@ -84,10 +92,14 @@ export function ResetPasswordClient() {
                 <input
                   autoComplete="new-password"
                   minLength={10}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => {
+                    clearError();
+                    setPassword(event.target.value);
+                  }}
                   required
                   type="password"
                   value={password}
+                  {...fieldError.inputProps()}
                 />
               </label>
               <label>
@@ -95,17 +107,21 @@ export function ResetPasswordClient() {
                 <input
                   autoComplete="new-password"
                   minLength={10}
-                  onChange={(event) => setConfirmation(event.target.value)}
+                  onChange={(event) => {
+                    clearError();
+                    setConfirmation(event.target.value);
+                  }}
                   required
                   type="password"
                   value={confirmation}
+                  {...fieldError.inputProps()}
                 />
               </label>
-              {error !== undefined && (
-                <p className="account-error" role="alert">
-                  {error}
-                </p>
-              )}
+              <FormFieldError
+                id={fieldError.id}
+                className="account-error"
+                message={error}
+              />
               <button
                 className="account-submit"
                 disabled={state === "saving"}
