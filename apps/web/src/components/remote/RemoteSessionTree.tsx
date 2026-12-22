@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { RemoteSession } from "../../lib/remote-types";
 import {
   workspaceLabel,
@@ -71,6 +72,17 @@ export function RemoteSessionTree({
   onResumeCandidate,
   onCopySessionId,
 }: RemoteSessionTreeProps) {
+  const sessionsByKey = useMemo(() => {
+    const map = new Map<string, RemoteSession>();
+    for (const entry of sessions) {
+      const key = sessionKey(entry);
+      if (!map.has(key)) {
+        map.set(key, entry);
+      }
+    }
+    return map;
+  }, [sessions]);
+
   const visibleLimit = sessionSearchQuery
     ? Math.max(visibleSessionCount, 120)
     : visibleSessionCount;
@@ -145,9 +157,7 @@ export function RemoteSessionTree({
             const tokenDetail = formatSessionTokenDetail(item);
 
             if (item.kind === "active") {
-              const activeSession = sessions.find(
-                (entry) => sessionKey(entry) === item.sessionKey,
-              );
+              const activeSession = sessionsByKey.get(item.sessionKey);
               const isSelected = item.sessionKey === selected;
               const pendingCount =
                 pendingApprovalCounts.get(item.sessionKey) ?? 0;
