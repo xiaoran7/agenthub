@@ -17,10 +17,7 @@ import {
   deriveConsoleSessionFlags,
   findLatestCommandFailure,
 } from "../lib/remote-command-helpers";
-import {
-  formatDeclineFeedbackPrompt,
-  shouldShowContinueChip,
-} from "../lib/remote-ux-helpers";
+import { formatDeclineFeedbackPrompt } from "../lib/remote-ux-helpers";
 import { getProviderInfo } from "../lib/session-tree";
 import { useMobileConsoleLayout } from "./useMobileConsoleLayout";
 import {
@@ -365,18 +362,9 @@ export function RemoteConsole({
   );
 
   const latestFailure = findLatestCommandFailure(sync.commands);
-  const showContinueChip = shouldShowContinueChip({
-    connected,
-    canTakeControl,
-    isTurnExecuting: composer.isTurnExecuting,
-    executionState: session?.binding.execution_state,
-    hasTerminalFailure: Boolean(
-      (turnFailure && !turnFailure.retrying) || latestFailure,
-    ),
-    recentlyInterrupted: composer.recentlyInterrupted,
-    draftEmpty: !composer.text.trim() && composer.attachments.length === 0,
-    hasQueuedPrompt: Boolean(composer.activeQueuedPrompt),
-  });
+  const hasTerminalFailure = Boolean(
+    (turnFailure && !turnFailure.retrying) || latestFailure,
+  );
 
   const handleDetachSession = () => {
     void dispatch.submit({ action: "detach_session" }).then((ok) => {
@@ -683,6 +671,7 @@ export function RemoteConsole({
               }
             />
             <RemoteComposer
+              selected={selected}
               session={session}
               events={sync.events}
               candidate={
@@ -701,48 +690,25 @@ export function RemoteConsole({
               busy={dispatch.busy}
               isTurnExecuting={composer.isTurnExecuting}
               submittingInterrupt={dispatch.submittingInterrupt}
-              showContinueChip={showContinueChip}
+              hasTerminalFailure={hasTerminalFailure}
+              recentlyInterrupted={composer.recentlyInterrupted}
               onContinueInterrupted={composer.sendContinuePrompt}
-              text={composer.text}
-              setText={composer.setText}
-              attachments={composer.attachments}
-              onRemoveAttachment={(idx) =>
-                composer.setAttachments((prev) =>
-                  prev.filter((_, i) => i !== idx),
-                )
-              }
               activeQueuedPrompt={composer.activeQueuedPrompt}
               onSendQueuedNow={composer.sendQueuedNow}
               onEditQueued={composer.editQueuedPrompt}
               onCancelQueued={composer.cancelQueuedPrompt}
-              textareaRef={composer.textareaRef}
-              fileInputRef={composer.fileInputRef}
-              attachMenuRef={composer.attachMenuRef}
-              attachMenuOpen={composer.attachMenuOpen}
-              setAttachMenuOpen={composer.setAttachMenuOpen}
-              attachQuickPromptsOpen={composer.attachQuickPromptsOpen}
-              setAttachQuickPromptsOpen={composer.setAttachQuickPromptsOpen}
+              draftsBySessionRef={composer.draftsBySessionRef}
+              composerHandleRef={composer.composerHandleRef}
               permissionMode={permissionMode}
               onPermissionModeChange={(next) => {
                 setPermissionMode(next);
                 setPermissionModeTouched(true);
               }}
-              sessionModel={composer.sessionModel}
               sessionModelOptions={sessionModelOptions}
-              onSessionModelChange={composer.setSessionModel}
-              effort={composer.effort}
-              onEffortChange={composer.setEffort}
-              adjustTextareaHeight={composer.adjustTextareaHeight}
-              onFilesSelected={(files) =>
-                void composer.handleFilesSelected(files)
-              }
-              onPasteFromClipboard={() =>
-                void composer.handlePasteFromClipboardMenu()
-              }
-              onInsertCodeSnippet={composer.handleInsertCodeSnippet}
-              onSendCurrentPrompt={composer.sendCurrentPrompt}
-              onEnqueueCurrentPrompt={composer.enqueueCurrentPrompt}
+              onDispatchPrompt={composer.dispatchPromptPayload}
+              onEnqueuePromptText={composer.enqueuePromptText}
               onInterrupt={composer.interruptCurrentTurn}
+              setError={sync.setError}
             />
           </div>
         )}

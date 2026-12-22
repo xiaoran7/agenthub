@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { MutableRefObject } from "react";
 import type {
   DiscoveryCandidate,
   RemoteAttachment,
@@ -15,9 +15,16 @@ import {
 } from "../remote-console-constants";
 import { RemoteContextCapacity } from "../RemoteContextCapacity";
 import { Select } from "../Select";
-import type { EffortLevel } from "./useRemoteComposer";
+import type {
+  ComposerDraft,
+  ComposerPromptSettings,
+  EffortLevel,
+  RemoteComposerImperativeHandle,
+} from "./useRemoteComposer";
+import { useRemoteComposerInput } from "./useRemoteComposerInput";
 
 export interface RemoteComposerProps {
+  selected: string;
   session?: RemoteSession | undefined;
   events: RemoteEvent[];
   candidate?: DiscoveryCandidate | undefined;
@@ -30,40 +37,34 @@ export interface RemoteComposerProps {
   busy: boolean;
   isTurnExecuting: boolean;
   submittingInterrupt: boolean;
-  showContinueChip: boolean;
+  hasTerminalFailure: boolean;
+  recentlyInterrupted: boolean;
   onContinueInterrupted: () => void;
-  text: string;
-  setText: React.Dispatch<React.SetStateAction<string>>;
-  attachments: RemoteAttachment[];
-  onRemoveAttachment: (index: number) => void;
   activeQueuedPrompt?: QueuedPrompt | undefined;
   onSendQueuedNow: () => void;
   onEditQueued: () => void;
   onCancelQueued: () => void;
-  textareaRef: RefObject<HTMLTextAreaElement | null>;
-  fileInputRef: RefObject<HTMLInputElement | null>;
-  attachMenuRef: RefObject<HTMLDivElement | null>;
-  attachMenuOpen: boolean;
-  setAttachMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  attachQuickPromptsOpen: boolean;
-  setAttachQuickPromptsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  draftsBySessionRef: MutableRefObject<Record<string, ComposerDraft>>;
+  composerHandleRef: MutableRefObject<RemoteComposerImperativeHandle | null>;
   permissionMode: RemotePermissionMode;
   onPermissionModeChange: (mode: RemotePermissionMode) => void;
-  sessionModel: string;
   sessionModelOptions: Array<{ value: string; label: string }>;
-  onSessionModelChange: (model: string) => void;
-  effort: EffortLevel;
-  onEffortChange: (effort: EffortLevel) => void;
-  adjustTextareaHeight: () => void;
-  onFilesSelected: (files: FileList | File[]) => void;
-  onPasteFromClipboard: () => void;
-  onInsertCodeSnippet: () => void;
-  onSendCurrentPrompt: () => void;
-  onEnqueueCurrentPrompt: () => void;
+  onDispatchPrompt: (
+    rawText: string,
+    rawAttachments: RemoteAttachment[],
+    acquireControl: boolean,
+    settings: ComposerPromptSettings,
+  ) => void;
+  onEnqueuePromptText: (
+    draftText: string,
+    draftAttachments: RemoteAttachment[],
+  ) => void;
   onInterrupt: () => void;
+  setError: (msg: string) => void;
 }
 
 export function RemoteComposer({
+  selected,
   session,
   events,
   candidate,
@@ -76,38 +77,63 @@ export function RemoteComposer({
   busy,
   isTurnExecuting,
   submittingInterrupt,
-  showContinueChip,
+  hasTerminalFailure,
+  recentlyInterrupted,
   onContinueInterrupted,
-  text,
-  setText,
-  attachments,
-  onRemoveAttachment,
   activeQueuedPrompt,
   onSendQueuedNow,
   onEditQueued,
   onCancelQueued,
-  textareaRef,
-  fileInputRef,
-  attachMenuRef,
-  attachMenuOpen,
-  setAttachMenuOpen,
-  attachQuickPromptsOpen,
-  setAttachQuickPromptsOpen,
+  draftsBySessionRef,
+  composerHandleRef,
   permissionMode,
   onPermissionModeChange,
-  sessionModel,
   sessionModelOptions,
-  onSessionModelChange,
-  effort,
-  onEffortChange,
-  adjustTextareaHeight,
-  onFilesSelected,
-  onPasteFromClipboard,
-  onInsertCodeSnippet,
-  onSendCurrentPrompt,
-  onEnqueueCurrentPrompt,
+  onDispatchPrompt,
+  onEnqueuePromptText,
   onInterrupt,
+  setError,
 }: RemoteComposerProps) {
+  const {
+    text,
+    setText,
+    attachments,
+    removeAttachment,
+    effort,
+    setEffort,
+    sessionModel,
+    setSessionModel,
+    attachMenuOpen,
+    setAttachMenuOpen,
+    attachQuickPromptsOpen,
+    setAttachQuickPromptsOpen,
+    attachMenuRef,
+    fileInputRef,
+    textareaRef,
+    showContinueChip,
+    adjustTextareaHeight,
+    handleFilesSelected,
+    handlePasteFromClipboardMenu,
+    handleInsertCodeSnippet,
+    enqueueCurrentPrompt,
+    sendCurrentPrompt,
+  } = useRemoteComposerInput({
+    selected,
+    session,
+    connected,
+    canTakeControl,
+    canSend,
+    busy,
+    isTurnExecuting,
+    hasTerminalFailure,
+    recentlyInterrupted,
+    activeQueuedPrompt,
+    draftsBySessionRef,
+    composerHandleRef,
+    onDispatchPrompt,
+    onEnqueuePromptText,
+    setError,
+  });
   const canComposeControls = (connected || canTakeControl) && !busy;
   return (
     <div className="remote-composer-region">
@@ -141,7 +167,7 @@ export function RemoteComposer({
         className="remote-composer-card"
         onSubmit={(event) => {
           event.preventDefault();
-          onSendCurrentPrompt();
+          sendCurrentPrompt();
         }}
       >
         {activeQueuedPrompt && (
@@ -198,7 +224,7 @@ export function RemoteComposer({
                   type="button"
                   className="remote-attachment-remove"
                   aria-label={`移除附件 ${att.name}`}
-                  onClick={() => onRemoveAttachment(idx)}
+                  onClick={() => removeAttachment(idx)}
                 >
                   ×
                 </button>
@@ -223,7 +249,7 @@ export function RemoteComposer({
               const pastedFiles = event.clipboardData?.files;
               if (pastedFiles && pastedFiles.length > 0) {
                 event.preventDefault();
-                onFilesSelected(pastedFiles);
+                void handleFilesSelected(pastedFiles);
               }
             }}
             onKeyDown={(event) => {
@@ -248,7 +274,7 @@ export function RemoteComposer({
                 !isComposing
               ) {
                 event.preventDefault();
-                onSendCurrentPrompt();
+                sendCurrentPrompt();
               }
             }}
             placeholder={
@@ -284,7 +310,7 @@ export function RemoteComposer({
               hidden
               onChange={(event) => {
                 if (event.target.files) {
-                  onFilesSelected(event.target.files);
+                  void handleFilesSelected(event.target.files);
                   event.target.value = "";
                 }
               }}
@@ -366,7 +392,7 @@ export function RemoteComposer({
                     type="button"
                     role="menuitem"
                     className="remote-attach-menu-item"
-                    onClick={onPasteFromClipboard}
+                    onClick={() => void handlePasteFromClipboardMenu()}
                   >
                     <span
                       className="remote-attach-menu-icon"
@@ -403,7 +429,7 @@ export function RemoteComposer({
                     type="button"
                     role="menuitem"
                     className="remote-attach-menu-item"
-                    onClick={onInsertCodeSnippet}
+                    onClick={handleInsertCodeSnippet}
                   >
                     <span
                       className="remote-attach-menu-icon"
@@ -524,7 +550,7 @@ export function RemoteComposer({
                 value={sessionModel}
                 disabled={!canComposeControls}
                 options={sessionModelOptions}
-                onChange={onSessionModelChange}
+                onChange={setSessionModel}
               />
             </div>
             <div
@@ -538,7 +564,7 @@ export function RemoteComposer({
                 value={effort}
                 disabled={!canComposeControls}
                 options={EFFORT_OPTIONS}
-                onChange={(next) => onEffortChange(next as EffortLevel)}
+                onChange={(next) => setEffort(next as EffortLevel)}
               />
             </div>
             <RemoteContextCapacity
@@ -554,7 +580,7 @@ export function RemoteComposer({
                     className="remote-queue-btn"
                     title="加入待发队列，当前轮次完成后自动发送"
                     disabled={!connected || busy}
-                    onClick={onEnqueueCurrentPrompt}
+                    onClick={enqueueCurrentPrompt}
                   >
                     排队
                   </button>
