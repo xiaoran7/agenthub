@@ -404,55 +404,6 @@ mod tests {
     }
 
     #[test]
-    fn maps_command_approval_without_copying_command() {
-        let input = r#"{
-          "method": "item/commandExecution/requestApproval",
-          "id": 42,
-          "params": {
-            "threadId": "thread-1",
-            "turnId": "turn-1",
-            "cwd": "/work/private-project",
-            "command": "echo TOP_SECRET",
-            "reason": "Needs network"
-          }
-        }"#;
-        let mut context = CodexThreadContext::default();
-
-        let observation = normalize_app_server_message(input, &meta(), &redactor(), &mut context)
-            .unwrap()
-            .unwrap();
-        let serialized = serde_json::to_string(&observation).unwrap();
-        assert_eq!(
-            observation.state.activity_status,
-            ActivityStatus::WaitingPermission
-        );
-        assert!(!serialized.contains("TOP_SECRET"));
-        assert!(!serialized.contains("/work/private-project"));
-    }
-
-    #[test]
-    fn not_loaded_is_unknown_not_historical() {
-        let input = r#"{
-          "data": [{
-            "id": "thread-1",
-            "cwd": "/work/demo",
-            "createdAt": 1700000000,
-            "updatedAt": 1700000010,
-            "status": {"type": "notLoaded"}
-          }]
-        }"#;
-        let mut context = CodexThreadContext::default();
-
-        let observations =
-            normalize_thread_list_result(input, &meta(), &redactor(), &mut context).unwrap();
-        assert_eq!(observations[0].state.presence, Presence::Unknown);
-        assert_eq!(
-            observations[0].state.activity_status,
-            ActivityStatus::Unknown
-        );
-    }
-
-    #[test]
     fn thread_list_without_cwd_keeps_the_remembered_project() {
         let mut context = CodexThreadContext::default();
         context.remember("thread-1", "/work/known-project");

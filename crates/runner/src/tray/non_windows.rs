@@ -5,16 +5,15 @@ pub fn start_tray(_web_url: String, _stopped: Arc<AtomicBool>) {}
 pub fn stop_tray() {}
 
 pub fn open_desktop_window(url: &str) {
-    if !super::is_safe_http_url(url) {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    if super::is_safe_http_url(url) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open").arg(url).spawn();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        }
     }
 }
 
@@ -23,10 +22,13 @@ pub fn open_system_browser(url: &str) {
 }
 
 pub fn open_data_dir() {
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let dir = home.join(".agenthub");
+    let dir = crate::device_name::default_runner_home_dir().unwrap_or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join(".agenthub")
+    });
     let _ = std::fs::create_dir_all(&dir);
 }
 

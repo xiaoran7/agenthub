@@ -22,11 +22,11 @@ use super::{
 pub(super) mod catalog_cache;
 mod catalog_scan;
 mod liveness;
-mod schema;
+pub(crate) mod schema;
 mod session_index;
 pub(crate) use catalog_scan::should_defer_large_zst_rollout;
 use catalog_scan::{catalog_record, try_scan_large_rollout_head_tail, visit_catalog_lines};
-pub(crate) use liveness::{codex_rollout_running_state, is_codex_rollout_running};
+pub(crate) use liveness::codex_rollout_running_state;
 use schema::{RolloutLine, RolloutUsage};
 pub(crate) use session_index::load_codex_session_index;
 

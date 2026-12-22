@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { WebSocket } from "ws";
 import {
   InMemoryAccountStore,
   tokenDigest,
@@ -14,63 +12,11 @@ import { createGatewayApp } from "../src/app.js";
 import { AuthenticationError, BearerTokenAuthenticator } from "../src/auth.js";
 import { InMemoryGatewayStore } from "../src/store.js";
 import { RemoteContentStore } from "../src/remote-store.js";
-
-function makeRunnerKeys() {
-  const keys = generateKeyPairSync("ed25519");
-  const publicKey = keys.publicKey
-    .export({ format: "der", type: "spki" })
-    .subarray(-32)
-    .toString("hex");
-  return { keys, publicKey };
-}
-
-async function connectRunnerWs(
-  address: string,
-  runnerId: string,
-  generation: string,
-  capabilities: string[],
-  privateKey: KeyObject,
-) {
-  const ws = new WebSocket(address.replace("http:", "ws:") + "/v3/remote/ws");
-  const frames: Record<string, unknown>[] = [];
-  ws.on("message", (data) => {
-    frames.push(JSON.parse(data.toString()) as Record<string, unknown>);
-  });
-  const nextFrame = async (type: string): Promise<Record<string, unknown>> => {
-    for (let i = 0; i < 400; i++) {
-      const idx = frames.findIndex((f) => f.type === type);
-      if (idx >= 0) return frames.splice(idx, 1)[0]!;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    assert.fail(`missing frame ${type}`);
-  };
-  const challenge = await nextFrame("challenge");
-  const signed = Buffer.from(
-    `agenthub.remote.v3\n${runnerId}\n${String(challenge.nonce)}\n${generation}\n0`,
-  );
-  ws.send(
-    JSON.stringify({
-      type: "hello",
-      runner_id: runnerId,
-      host_generation: generation,
-      received_command_seq: 0,
-      capabilities,
-      signature: sign(null, signed, privateKey).toString("hex"),
-    }),
-  );
-  assert.equal((await nextFrame("hello_ack")).version, 3);
-  return { ws, frames, nextFrame };
-}
+import { connectRunnerWs, makeRunnerKeys } from "./test-helpers.js";
 
 function sampleUsage(cost: number, tokens: number, model: string) {
-  return {
-    period: "7d",
-    from: "2026-11-24",
-    to: "2026-11-30",
-    heat_from: "2025-11-30",
-    heat_to: "2026-11-30",
+  const m = {
     calls: 12,
-    sessions: 3,
     input: Math.floor(tokens * 0.7),
     output: Math.floor(tokens * 0.3),
     cache_read: Math.floor(tokens * 0.2),
@@ -78,62 +24,29 @@ function sampleUsage(cost: number, tokens: number, model: string) {
     tokens,
     cost,
     errors: 1,
-    recovered: 1,
-    retried: 1,
+    decode_out: 900,
+    decode_ms: 3000,
+    decode_n: 3,
+    ttft_ms: 6000,
+    ttft_n: 3,
     floor_out: 1200,
     floor_ms: 4000,
     floor_n: 2,
-    series: [
-      {
-        t: 1795910400000,
-        calls: 12,
-        input: Math.floor(tokens * 0.7),
-        output: Math.floor(tokens * 0.3),
-        cache_read: Math.floor(tokens * 0.2),
-        cache_write: 0,
-        tokens,
-        cost,
-        errors: 1,
-        floor_out: 1200,
-        floor_ms: 4000,
-        floor_n: 2,
-      },
-    ],
+  };
+  return {
+    period: "7d",
+    from: "2026-11-24",
+    to: "2026-11-30",
+    heat_from: "2025-11-30",
+    heat_to: "2026-11-30",
+    sessions: 3,
+    recovered: 1,
+    retried: 1,
+    ...m,
+    series: [{ t: 1795910400000, ...m }],
     by: {
-      model: [
-        {
-          id: model,
-          name: model,
-          calls: 12,
-          input: Math.floor(tokens * 0.7),
-          output: Math.floor(tokens * 0.3),
-          cache_read: Math.floor(tokens * 0.2),
-          cache_write: 0,
-          tokens,
-          cost,
-          errors: 1,
-          floor_out: 1200,
-          floor_ms: 4000,
-          floor_n: 2,
-        },
-      ],
-      agent: [
-        {
-          id: "claude_code",
-          name: "Claude Code",
-          calls: 12,
-          input: Math.floor(tokens * 0.7),
-          output: Math.floor(tokens * 0.3),
-          cache_read: Math.floor(tokens * 0.2),
-          cache_write: 0,
-          tokens,
-          cost,
-          errors: 1,
-          floor_out: 1200,
-          floor_ms: 4000,
-          floor_n: 2,
-        },
-      ],
+      model: [{ id: model, name: model, ...m }],
+      agent: [{ id: "claude_code", name: "Claude Code", ...m }],
       provider: [],
     },
     heat: [{ date: "2026-11-30", calls: 12, tokens, cost, errors: 1 }],
@@ -784,6 +697,33 @@ test("usage summary serves fresh SQLite cache without live RPC, compacts detail 
     assert.equal(secondBody.aggregate.cost, 3.2);
     assert.equal(secondBody.runners[0]?.stale, false);
 
+    // Per-runner /usage must NOT serve stripped 7d:summary cache (preserves session_rows)
+    const detailReq = fetch(
+      `${address}/v3/remote/runners/${runnerA}/usage?period=7d`,
+      { headers },
+    );
+    const cmdDetail = await r1.nextFrame("insights_command");
+    assert.equal(Boolean(cmdDetail.summary_only), false);
+    const fullDigest = sampleUsage(3.2, 95_000, "gpt-5.4");
+    fullDigest.session_rows[0]!.id = "sess-keep-1";
+    r1.ws.send(
+      JSON.stringify({
+        type: "insights_result",
+        request_id: cmdDetail.request_id,
+        action: "usage",
+        period: "7d",
+        ok: true,
+        usage: fullDigest,
+      }),
+    );
+    const detailRes = await detailReq;
+    assert.equal(detailRes.status, 200);
+    const detailBody = (await detailRes.json()) as {
+      usage: { session_rows: Array<{ id: string }> };
+    };
+    assert.equal(detailBody.usage.session_rows.length, 1);
+    assert.equal(detailBody.usage.session_rows[0]?.id, "sess-keep-1");
+
     // Explicit force=1 bypasses cache and dispatches a live RPC
     const forceReq = fetch(
       `${address}/v3/remote/usage/summary?period=7d&force=1`,
@@ -813,4 +753,25 @@ test("usage summary serves fresh SQLite cache without live RPC, compacts detail 
     await app.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("mergeUsageDigests preserves and sums measured decode speed and TTFT", async () => {
+  const { sanitizeRemoteUsageDigest, mergeUsageDigests } =
+    await import("../src/remote-insights-merge.js");
+  const a = sanitizeRemoteUsageDigest(
+    sampleUsage(1.5, 5000, "gemini-4-neon"),
+    "7d",
+  );
+  const b = sanitizeRemoteUsageDigest(
+    sampleUsage(2.5, 7000, "gemini-4-neon"),
+    "7d",
+  );
+  const merged = mergeUsageDigests("7d", [a, b]);
+  assert.equal(merged.decode_out, 1800);
+  assert.equal(merged.decode_ms, 6000);
+  assert.equal(merged.decode_n, 6);
+  assert.equal(merged.ttft_ms, 12000);
+  assert.equal(merged.ttft_n, 6);
+  assert.equal(merged.series[0]?.decode_out, 1800);
+  assert.equal(merged.by.model[0]?.decode_out, 1800);
 });

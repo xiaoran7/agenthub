@@ -14,6 +14,7 @@ fn record(t: i64, agent: &'static str, model: &str, input: u64, output: u64) -> 
         cache_read: 0,
         cache_write: 0,
         duration_ms: None,
+        ttft_ms: None,
         error: None,
         cost: calc_cost(model, input, output, 0),
         retried: false,
@@ -1332,6 +1333,303 @@ fn schema_v3_to_v4_backfill_migrates_losslessly() {
     assert!(!snap.sessions.is_empty());
     let sess_calls: u64 = snap.sessions.iter().map(|s| s.calls).sum();
     assert_eq!(sess_calls, 2);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+fn pb_put_varint(buf: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        buf.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn pb_put_field_varint(buf: &mut Vec<u8>, num: u32, v: u64) {
+    pb_put_varint(buf, u64::from(num) << 3);
+    pb_put_varint(buf, v);
+}
+
+fn pb_put_field_bytes(buf: &mut Vec<u8>, num: u32, data: &[u8]) {
+    pb_put_varint(buf, (u64::from(num) << 3) | 2);
+    pb_put_varint(buf, data.len() as u64);
+    buf.extend_from_slice(data);
+}
+
+fn pb_encode_timestamp_ms(ms: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let sec = (ms / 1000) as u64;
+    let nanos = ((ms % 1000) * 1_000_000) as u64;
+    pb_put_field_varint(&mut out, 1, sec);
+    if nanos > 0 {
+        pb_put_field_varint(&mut out, 2, nanos);
+    }
+    out
+}
+
+#[test]
+fn antigravity_db_reads_ttft_decode_speed_cache_write_and_merges_response() {
+    let dir = tempdir();
+    let db_path = dir.join("conv-ag-speed.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);",
+    )
+    .unwrap();
+
+    // gen_metadata 0 -> gemini-4-neon-d (single-letter deployment suffix stripped -> gemini-4-neon)
+    let mut gen0_inner = Vec::new();
+    pb_put_field_bytes(&mut gen0_inner, 19, b"gemini-4-neon-d");
+    let mut gen0 = Vec::new();
+    pb_put_field_bytes(&mut gen0, 1, &gen0_inner);
+    conn.execute(
+        "INSERT INTO gen_metadata (idx, data) VALUES (0, ?1)",
+        rusqlite::params![gen0],
+    )
+    .unwrap();
+
+    // gen_metadata 1 -> gemini-4-hydrogen-tiered-high (preserved intact)
+    let mut gen1_inner = Vec::new();
+    pb_put_field_bytes(&mut gen1_inner, 19, b"gemini-4-hydrogen-tiered-high");
+    let mut gen1 = Vec::new();
+    pb_put_field_bytes(&mut gen1, 1, &gen1_inner);
+    conn.execute(
+        "INSERT INTO gen_metadata (idx, data) VALUES (1, ?1)",
+        rusqlite::params![gen1],
+    )
+    .unwrap();
+
+    let base_ms: i64 = 1_796_810_000_000;
+    // Step 1 & Step 2 share response_id "resp-merge-1":
+    // Step 1 starts at +0ms, viewable at +2000ms; Step 2 ends at +4000ms with 500 output tokens -> 250 tok/s decode
+    let mut s1 = Vec::new();
+    pb_put_field_bytes(&mut s1, 1, &pb_encode_timestamp_ms(base_ms));
+    pb_put_field_bytes(&mut s1, 6, &pb_encode_timestamp_ms(base_ms + 2_000));
+    pb_put_field_bytes(&mut s1, 7, &pb_encode_timestamp_ms(base_ms + 3_000));
+    let mut u1 = Vec::new();
+    pb_put_field_varint(&mut u1, 2, 10_000);
+    pb_put_field_varint(&mut u1, 3, 200);
+    pb_put_field_bytes(&mut u1, 11, b"resp-merge-1");
+    pb_put_field_bytes(&mut s1, 9, &u1);
+
+    let mut s2 = Vec::new();
+    pb_put_field_bytes(&mut s2, 1, &pb_encode_timestamp_ms(base_ms + 2_500));
+    pb_put_field_bytes(&mut s2, 7, &pb_encode_timestamp_ms(base_ms + 4_000));
+    let mut u2 = Vec::new();
+    pb_put_field_varint(&mut u2, 2, 10_000);
+    pb_put_field_varint(&mut u2, 3, 500);
+    pb_put_field_varint(&mut u2, 4, 1_500);
+    pb_put_field_varint(&mut u2, 5, 40_000);
+    pb_put_field_bytes(&mut u2, 11, b"resp-merge-1");
+    pb_put_field_bytes(&mut s2, 9, &u2);
+
+    // Step 3 uses generator 1 with distinct response_id: ttft=1000ms, total=2000ms, out=300 -> 300 tok/s
+    let mut s3 = Vec::new();
+    pb_put_field_bytes(&mut s3, 1, &pb_encode_timestamp_ms(base_ms + 10_000));
+    pb_put_field_bytes(&mut s3, 6, &pb_encode_timestamp_ms(base_ms + 11_000));
+    pb_put_field_bytes(&mut s3, 7, &pb_encode_timestamp_ms(base_ms + 12_000));
+    let mut u3 = Vec::new();
+    pb_put_field_varint(&mut u3, 2, 2_000);
+    pb_put_field_varint(&mut u3, 3, 300);
+    pb_put_field_bytes(&mut u3, 11, b"resp-2");
+    pb_put_field_bytes(&mut s3, 9, &u3);
+    let mut loc3 = Vec::new();
+    pb_put_field_varint(&mut loc3, 3, 1);
+    pb_put_field_bytes(&mut s3, 20, &loc3);
+
+    conn.execute(
+        "INSERT INTO steps (idx, metadata) VALUES (1, ?1)",
+        rusqlite::params![s1],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO steps (idx, metadata) VALUES (2, ?1)",
+        rusqlite::params![s2],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO steps (idx, metadata) VALUES (3, ?1)",
+        rusqlite::params![s3],
+    )
+    .unwrap();
+    drop(conn);
+
+    let recs = read_antigravity_db_calls(&db_path, "conv-ag-speed", &dir, &HashMap::new(), None)
+        .expect("readable antigravity db");
+    assert_eq!(recs.len(), 2, "steps sharing response_id must merge");
+
+    let first = &recs[0];
+    assert_eq!(&*first.model, "gemini-4-neon");
+    assert_eq!(first.input, 10_000);
+    assert_eq!(first.output, 500);
+    assert_eq!(first.cache_write, 1_500);
+    assert_eq!(first.cache_read, 40_000);
+    assert_eq!(first.duration_ms, Some(4_000));
+    assert_eq!(first.ttft_ms, Some(2_000));
+    assert_eq!(first.decode_window_ms(), Some(2_000));
+
+    let second = &recs[1];
+    assert_eq!(&*second.model, "gemini-4-hydrogen-tiered-high");
+    assert_eq!(second.duration_ms, Some(2_000));
+    assert_eq!(second.ttft_ms, Some(1_000));
+    assert_eq!(second.decode_window_ms(), Some(1_000));
+
+    let mut timing = Timing::default();
+    timing.observe(first);
+    timing.observe(second);
+    assert_eq!(timing.decode_n, 2);
+    assert_eq!(timing.decode_out, 800);
+    assert_eq!(timing.decode_ms, 3_000);
+    assert_eq!(timing.ttft_n, 2);
+    assert_eq!(timing.ttft_ms, 3_000);
+    assert_eq!(
+        timing.floor_n, 0,
+        "measured decode calls do not double-count into floor"
+    );
+    assert!((timing.decode_speed() - (800.0 / 3.0)).abs() < 1e-6);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn decode_window_gates_short_burst_and_falls_back_to_floor() {
+    let now = chrono::Local::now().timestamp_millis();
+    // Burst reply (decode window 50ms < 100ms) with 1500 output over 5000ms falls back to floor.
+    let mut burst = record(now, "antigravity", "gemini-4-neon", 100, 1_500);
+    burst.asked = now - 5_000;
+    burst.duration_ms = Some(5_000);
+    burst.ttft_ms = Some(4_950);
+    assert_eq!(burst.decode_window_ms(), None);
+    assert_eq!(burst.floor_ms(), Some(5_000));
+
+    let mut timing = Timing::default();
+    timing.observe(&burst);
+    assert_eq!(timing.decode_n, 0);
+    assert_eq!(timing.floor_n, 1);
+    assert_eq!(timing.ttft_n, 1);
+    assert_eq!(timing.ttft_ms, 4_950);
+}
+
+#[test]
+fn schema_v4_to_v5_purges_legacy_other_and_preserves_claude() {
+    let _lock = TEST_MUTEX.lock().unwrap();
+    let dir = tempdir();
+    let db_path = dir.join("legacy_v4.db");
+    let now = chrono::Local::now().timestamp_millis();
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA auto_vacuum = INCREMENTAL;
+             PRAGMA journal_mode = WAL;
+             CREATE TABLE indexed_files (
+                 path TEXT PRIMARY KEY,
+                 source TEXT NOT NULL,
+                 file_len INTEGER NOT NULL,
+                 modified_ms INTEGER NOT NULL,
+                 record_count INTEGER NOT NULL,
+                 min_t INTEGER,
+                 max_t INTEGER,
+                 indexed_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE usage_records (
+                 file_path TEXT NOT NULL,
+                 t INTEGER NOT NULL,
+                 asked INTEGER NOT NULL,
+                 agent TEXT NOT NULL,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 session TEXT NOT NULL,
+                 cwd TEXT NOT NULL,
+                 input INTEGER NOT NULL,
+                 output INTEGER NOT NULL,
+                 cache_read INTEGER NOT NULL,
+                 cache_write INTEGER NOT NULL,
+                 duration_ms INTEGER,
+                 error TEXT,
+                 cost REAL NOT NULL,
+                 retried INTEGER NOT NULL,
+                 recovered INTEGER NOT NULL
+             );
+             CREATE TABLE cold_hour_rollups (
+                 file_path TEXT NOT NULL,
+                 half_hour_ms INTEGER NOT NULL,
+                 max_t INTEGER NOT NULL,
+                 agent TEXT NOT NULL,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 has_error INTEGER NOT NULL,
+                 calls INTEGER NOT NULL,
+                 input INTEGER NOT NULL,
+                 output INTEGER NOT NULL,
+                 cache_read INTEGER NOT NULL,
+                 cache_write INTEGER NOT NULL,
+                 cost REAL NOT NULL,
+                 errors INTEGER NOT NULL,
+                 recovered INTEGER NOT NULL,
+                 retried INTEGER NOT NULL,
+                 floor_out INTEGER NOT NULL,
+                 floor_ms INTEGER NOT NULL,
+                 floor_n INTEGER NOT NULL
+             );
+             CREATE TABLE cold_session_rollups (
+                 file_path TEXT NOT NULL,
+                 half_hour_ms INTEGER NOT NULL,
+                 session TEXT NOT NULL,
+                 agent TEXT NOT NULL,
+                 cwd TEXT NOT NULL,
+                 calls INTEGER NOT NULL,
+                 tokens INTEGER NOT NULL,
+                 cost REAL NOT NULL,
+                 errors INTEGER NOT NULL,
+                 first_t INTEGER NOT NULL,
+                 last_t INTEGER NOT NULL,
+                 latest_t INTEGER NOT NULL,
+                 latest_agent TEXT NOT NULL,
+                 latest_model TEXT NOT NULL,
+                 latest_context INTEGER NOT NULL,
+                 models_json TEXT NOT NULL
+             );
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO indexed_files VALUES ('/c.jsonl','claude',100,?1,1,?1,?1,?1),('/ag.jsonl','other',100,?1,1,?1,?1,?1)",
+            rusqlite::params![now - 3_600_000],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO usage_records VALUES ('/c.jsonl',?1,?2,'claude_code','Anthropic','claude-opus-4-6','sc','/r',100,1200,0,0,4000,NULL,0.1,0,0),('/ag.jsonl',?1,?1,'antigravity','Google','gemini-4-neon','sa','/r',100,1200,0,0,NULL,NULL,0.1,0,0)",
+            rusqlite::params![now - 3_600_000, now - 3_604_000],
+        )
+        .unwrap();
+        let hh = half_hour_start(now - 3_600_000);
+        conn.execute(
+            "INSERT INTO cold_hour_rollups VALUES ('/c.jsonl',?1,?2,'claude_code','Anthropic','claude-opus-4-6',0,1,100,1200,0,0,0.1,0,0,0,1200,4000,1),('/ag.jsonl',?1,?2,'antigravity','Google','gemini-4-neon',0,1,100,1200,0,0,0.1,0,0,0,0,0,0)",
+            rusqlite::params![hh, now - 3_600_000],
+        )
+        .unwrap();
+    }
+
+    let db = UsageIndexDb::open(&db_path).unwrap();
+    assert!(db.has_rollups());
+    let manifest = db.load_manifest().unwrap();
+    assert!(manifest.contains_key(Path::new("/c.jsonl")));
+    assert!(
+        !manifest.contains_key(Path::new("/ag.jsonl")),
+        "legacy other source must be purged on v4->v5 upgrade"
+    );
+    let snap = db.load_cold_rollup(&HashSet::new()).unwrap().unwrap();
+    assert_eq!(snap.buckets.len(), 1);
+    assert_eq!(snap.buckets[0].agent, "claude_code");
+    assert_eq!(snap.buckets[0].timing.floor_n, 1);
 
     fs::remove_dir_all(&dir).ok();
 }

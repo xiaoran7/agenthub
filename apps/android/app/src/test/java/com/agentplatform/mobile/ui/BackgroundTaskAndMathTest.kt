@@ -222,4 +222,37 @@ class BackgroundTaskAndMathTest {
         assertEquals(ToolState.COMPLETED, item.state)
         assertFalse(item.background)
     }
+
+    @Test
+    fun `completeRunningTools preserves background tasks and extractRunningBackgroundTasks surfaces them`() {
+        val fold = TranscriptFoldState(LinkedHashMap())
+        fold.put(
+            TranscriptItem(
+                id = "bg1",
+                kind = TranscriptKind.TOOL,
+                title = "run_command",
+                output = "Tool is running as a background task with task id: conv/task-854",
+                state = ToolState.RUNNING,
+                background = true,
+            ),
+        )
+        fold.put(
+            TranscriptItem(
+                id = "fg1",
+                kind = TranscriptKind.TOOL,
+                title = "run_command",
+                output = "ls",
+                state = ToolState.RUNNING,
+                background = false,
+            ),
+        )
+        fold.completeRunningTools()
+        assertEquals(ToolState.RUNNING, fold.byId("bg1")?.state)
+        assertEquals(ToolState.COMPLETED, fold.byId("fg1")?.state)
+
+        val blocks = listOf(ConversationBlock.Activity(fold.items.toList()))
+        val running = extractRunningBackgroundTasks(blocks)
+        assertEquals(1, running.size)
+        assertEquals("bg1", running[0].id)
+    }
 }

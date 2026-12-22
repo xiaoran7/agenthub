@@ -411,7 +411,9 @@ export function writeBindingsInSqlite(
         JSON.stringify(binding),
       );
     }
-    const sql = `INSERT INTO remote_sessions(owner,runner,hub,native,binding) VALUES ${placeholders} ON CONFLICT(runner,hub) DO UPDATE SET owner=excluded.owner, native=excluded.native, binding=excluded.binding`;
+    const sql = `INSERT INTO remote_sessions(owner,runner,hub,native,binding) VALUES ${placeholders} ON CONFLICT(runner,hub) DO UPDATE SET
+      composer=CASE WHEN owner=excluded.owner THEN composer END,
+      owner=excluded.owner, native=excluded.native, binding=excluded.binding`;
     (chunk.length === 1 ? stmt(sql) : db.prepare(sql)).run(...values);
   }
   syncPrivilegedBindingsInSqlite(stmt, owner, runner, rows);

@@ -227,7 +227,7 @@ impl CodexAppServer {
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "capabilities": {
-                    "experimentalApi": false,
+                    "experimentalApi": interactive,
                     "optOutNotificationMethods": if interactive { json!([]) } else { json!([
                         "thread/started",
                         "thread/name/updated",

@@ -8,6 +8,8 @@ import {
 } from "node:crypto";
 import test from "node:test";
 
+import { InMemoryAccountStore, SessionAuthenticator } from "../src/accounts.js";
+import { createGatewayApp } from "../src/app.js";
 import {
   encodeBase64Url,
   encryptPushPayload,
@@ -16,6 +18,11 @@ import {
   WebPushSender,
   type PushSubscription,
 } from "../src/push.js";
+import { InMemoryGatewayStore } from "../src/store.js";
+import {
+  makePushSubscription,
+  setupTeamOwnerAndMember,
+} from "./test-helpers.js";
 
 // RFC 8291 section 5, "Push Message Encryption Example".
 const rfcExample = {
@@ -238,6 +245,163 @@ test("push stays disabled unless the whole VAPID triple is configured", () => {
     }),
     keys,
   );
+});
+
+test("WebPushSender blocks redirects, returns failed on payload_too_large, and gone on invalid P-256 point", async () => {
+  const keys = generateVapidKeys();
+  const validSub = makePushSubscription("oversize");
+
+  const redirectSender = new WebPushSender(keys, async (_url, init) => {
+    assert.equal(init?.redirect, "error");
+    throw new TypeError("redirect disabled");
+  });
+  assert.equal(await redirectSender.send(validSub, '{"ok":true}'), "failed");
+
+  const okSender = new WebPushSender(
+    keys,
+    async () => new Response(null, { status: 201 }),
+  );
+  assert.equal(await okSender.send(validSub, "x".repeat(3100)), "failed");
+
+  const badPoint = Buffer.concat([
+    Buffer.from([0x04]),
+    Buffer.alloc(64, 0),
+  ]).toString("base64url");
+  assert.equal(
+    await okSender.send({ ...validSub, p256dh: badPoint }, "{}"),
+    "gone",
+  );
+});
+
+test("push subscriptions track subscriber_user_id, isolate quotas/deletes, and cascade on member removal", async () => {
+  const accounts = new InMemoryAccountStore();
+  const store = new InMemoryGatewayStore();
+  const vapid = generateVapidKeys();
+  const app = createGatewayApp({
+    accounts,
+    store,
+    authenticator: new SessionAuthenticator(accounts, false),
+    singleAdmin: false,
+    push: {
+      publicKey: vapid.publicKey,
+      sender: { send: async () => "delivered" },
+    },
+  });
+  try {
+    const { ownerId, ownerCookie, memberId, memberCookie } =
+      await setupTeamOwnerAndMember(app, accounts, "push");
+
+    const ownerSub = makePushSubscription("owner-0");
+    assert.equal(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/v1/push/subscriptions",
+          headers: { cookie: ownerCookie },
+          payload: {
+            endpoint: ownerSub.endpoint,
+            keys: { p256dh: ownerSub.p256dh, auth: ownerSub.auth },
+          },
+        })
+      ).statusCode,
+      204,
+    );
+
+    const overwriteAttempt = await app.inject({
+      method: "POST",
+      url: "/v1/push/subscriptions",
+      headers: { cookie: memberCookie },
+      payload: {
+        endpoint: ownerSub.endpoint,
+        keys: { p256dh: ownerSub.p256dh, auth: ownerSub.auth },
+      },
+    });
+    assert.equal(overwriteAttempt.statusCode, 403);
+    assert.equal(overwriteAttempt.json().error, "workspace_permission_denied");
+
+    for (let i = 0; i < 16; i += 1) {
+      const sub = makePushSubscription(`member-${i}`);
+      assert.equal(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/v1/push/subscriptions",
+            headers: { cookie: memberCookie },
+            payload: {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.p256dh, auth: sub.auth },
+            },
+          })
+        ).statusCode,
+        204,
+      );
+    }
+    const member17 = makePushSubscription("member-17");
+    const limitRes = await app.inject({
+      method: "POST",
+      url: "/v1/push/subscriptions",
+      headers: { cookie: memberCookie },
+      payload: {
+        endpoint: member17.endpoint,
+        keys: { p256dh: member17.p256dh, auth: member17.auth },
+      },
+    });
+    assert.equal(limitRes.statusCode, 400);
+    assert.equal(limitRes.json().error, "push_subscription_limit");
+
+    const ownerSub2 = makePushSubscription("owner-1");
+    assert.equal(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/v1/push/subscriptions",
+          headers: { cookie: ownerCookie },
+          payload: {
+            endpoint: ownerSub2.endpoint,
+            keys: { p256dh: ownerSub2.p256dh, auth: ownerSub2.auth },
+          },
+        })
+      ).statusCode,
+      204,
+    );
+
+    assert.equal(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: "/v1/push/subscriptions",
+          headers: { cookie: memberCookie },
+          payload: { endpoint: ownerSub.endpoint },
+        })
+      ).statusCode,
+      204,
+    );
+    assert.equal(
+      (await store.listPushSubscriptions(ownerId, ownerId)).length,
+      2,
+    );
+
+    assert.equal(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: `/v1/team/members/${memberId}`,
+          headers: { cookie: ownerCookie },
+        })
+      ).statusCode,
+      204,
+    );
+    assert.equal(
+      (await store.listPushSubscriptions(ownerId, memberId)).length,
+      0,
+    );
+    assert.equal(
+      (await store.listPushSubscriptions(ownerId, ownerId)).length,
+      2,
+    );
+  } finally {
+    await app.close();
+  }
 });
 
 function generateVapidKeys(): {

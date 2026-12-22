@@ -1,4 +1,4 @@
-# AgentHub (v2.8.59)
+# AgentHub (v2.8.80)
 
 > MIT self-hosted remote continuation and multi-PC control plane for official AI coding agents — Claude Code, OpenAI Codex (`--codex-shared`), Google Antigravity (`agy`), Claude Desktop, DeepSeek, and SHA-256 ACP v1 plugins (`gemini_cli`, `grok_build`, `zcode`) via Web PWA or native Android with 0 inbound ports and 0 API keys uploaded.
 

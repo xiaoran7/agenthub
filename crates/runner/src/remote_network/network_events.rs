@@ -36,6 +36,7 @@ pub(crate) fn handle_network_event<T: NativeTransport>(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -56,6 +57,7 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
     plugin_pool: Option<&PluginWorkerPool>,
     fs_pool: Option<&FsWorkerPool>,
     insights_pool: Option<&InsightsWorkerPool>,
+    host_rpc_pool: Option<&HostRpcWorkerPool>,
 ) -> Result<()> {
     match event {
         NetworkEvent::Connected(epoch, server_seq, server_command_seq)
@@ -78,19 +80,22 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
                     .reset_inbound_command_seq(server_command_seq)?;
                 command_seq.store(server_command_seq, Ordering::Release);
             }
-            if server_seq < acked {
-                eprintln!(
-                    "[Runner] Server sequence rewound: server_seq {server_seq} < acked {acked}. Rebasing unacknowledged outbox."
-                );
+            let snapshot = |host: &DurableHost<T>| {
                 let models_val = cached_models.and_then(CompressedJsonCache::inflate);
                 let discovery_val = cached_discovery.and_then(CompressedJsonCache::inflate);
-                let ready_payload = remote_ready_payload(
-                    durable,
+                remote_ready_payload(
+                    host,
                     codex_binary,
                     models_val.as_ref(),
                     discovery_val.as_ref(),
                     device_name,
+                )
+            };
+            if server_seq < acked {
+                eprintln!(
+                    "[Runner] Server sequence rewound: server_seq {server_seq} < acked {acked}. Rebasing unacknowledged outbox."
                 );
+                let ready_payload = snapshot(durable);
                 durable
                     .journal
                     .rebase_outbox_after_gateway_rewind(server_seq, &ready_payload)?;
@@ -117,6 +122,10 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
                         return Ok(());
                     }
                     Err(error) => return Err(error.into()),
+                }
+                if server_seq > 0 {
+                    let ready_payload = snapshot(durable);
+                    durable.journal.enqueue_remote(&ready_payload)?;
                 }
                 match durable.journal.compact_unacked_ready_outbox(server_seq) {
                     Ok(removed) if removed > 0 => {
@@ -259,6 +268,15 @@ pub(crate) fn handle_network_event_inner<T: NativeTransport>(
                         queue_control,
                         insights_pool,
                         codex_binary,
+                    );
+                }
+                Some("host_rpc") => {
+                    handle_host_rpc_command_frame(
+                        epoch,
+                        &frame,
+                        durable,
+                        queue_control,
+                        host_rpc_pool,
                     );
                 }
                 Some("heartbeat_ack") => {}

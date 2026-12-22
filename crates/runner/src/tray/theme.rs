@@ -49,7 +49,7 @@ pub fn remember_window_theme(dark: bool) -> Option<()> {
     let dir = home.join(".agenthub").join(SHELL_DIR);
     std::fs::create_dir_all(&dir).ok()?;
     std::fs::write(dir.join("theme.txt"), if dark { "dark" } else { "light" }).ok()?;
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "desktop-ui"))]
     super::windows::notify_ui_window_theme(dark);
     Some(())
 }

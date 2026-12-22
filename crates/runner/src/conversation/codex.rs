@@ -3,6 +3,25 @@ use super::*;
 
 pub(crate) const REDACTED_COLLAB_PLACEHOLDER: &str = "（加密协作载荷）";
 
+pub(crate) fn compaction_candidate(record: &Value) -> Option<String> {
+    let payload = &record["payload"];
+    if record["type"] != "response_item"
+        || payload["type"] != "message"
+        || payload["role"] != "assistant"
+        || payload["phase"] != "final_answer"
+    {
+        return None;
+    }
+    let mut text = extract_local_text(&payload["content"]);
+    if text.trim_end().ends_with("</oai-mem-citation>")
+        && let Some(start) = text.rfind("<oai-mem-citation>")
+    {
+        text.truncate(start);
+    }
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 fn is_fernet_token_line(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.len() >= 60

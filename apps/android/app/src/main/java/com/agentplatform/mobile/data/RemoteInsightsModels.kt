@@ -151,6 +151,12 @@ data class RemoteUsageDigest(
     val errors: Long,
     val floorOut: Long,
     val floorMs: Long,
+    val floorN: Long = 0L,
+    val decodeOut: Long = 0L,
+    val decodeMs: Long = 0L,
+    val decodeN: Long = 0L,
+    val ttftMs: Long = 0L,
+    val ttftN: Long = 0L,
     val series: List<RemoteUsageSeriesPoint>,
     val byModel: List<RemoteUsageRankRow>,
     val byAgent: List<RemoteUsageRankRow>,
@@ -175,6 +181,12 @@ data class RemoteUsageDigest(
                 errors = json.optLong("errors", 0L),
                 floorOut = json.optLong("floor_out", 0L),
                 floorMs = json.optLong("floor_ms", 0L),
+                floorN = json.optLong("floor_n", 0L),
+                decodeOut = json.optLong("decode_out", 0L),
+                decodeMs = json.optLong("decode_ms", 0L),
+                decodeN = json.optLong("decode_n", 0L),
+                ttftMs = json.optLong("ttft_ms", 0L),
+                ttftN = json.optLong("ttft_n", 0L),
                 series = json.optJSONArray("series").objects().map(RemoteUsageSeriesPoint::parse),
                 byModel = by?.optJSONArray("model").objects().mapNotNull(RemoteUsageRankRow::parse),
                 byAgent = by?.optJSONArray("agent").objects().mapNotNull(RemoteUsageRankRow::parse),
@@ -418,6 +430,18 @@ fun formatThroughputFloor(floorOut: Long, floorMs: Long): String {
     if (floorOut <= 0L || floorMs <= 0L) return "--"
     val tps = floorOut.toDouble() / (floorMs.toDouble() / 1000.0)
     return if (tps >= 100.0) "${tps.toInt()} tok/s" else String.format(Locale.US, "%.1f tok/s", tps)
+}
+
+fun formatOutputSpeedSub(digest: RemoteUsageDigest): String {
+    val hasDec = digest.decodeOut > 0L && digest.decodeMs > 0L
+    val hasFl = digest.floorOut > 0L && digest.floorMs > 0L
+    if (hasDec && (!hasFl || digest.decodeN >= digest.floorN)) {
+        return "实测 ${formatThroughputFloor(digest.decodeOut, digest.decodeMs)}"
+    }
+    if (hasFl) {
+        return "下限 ≥${formatThroughputFloor(digest.floorOut, digest.floorMs)}"
+    }
+    return "速度 --"
 }
 
 fun formatRelativeSyncTime(iso: String?): String {

@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { RemoteContentStore } from "../src/remote-store.js";
 
@@ -330,6 +331,54 @@ test("one runner cannot evict another runner's history", () => {
     assert.equal(quietEvents[0]?.runner_id, quiet);
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("receipted command pruning preserves unreceipted commands and corrupt JSON rows do not crash events()", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-prune-safe-"));
+  const dbPath = join(dir, "remote.db");
+  const content = new RemoteContentStore(dbPath, { maxReceiptedCommands: 3 });
+  try {
+    const wsId = "ws-new-" + "2".repeat(16);
+    for (let i = 1; i <= 5; i += 1) {
+      const sub = content.submit(owner, runner, {
+        client_cmd_id: `cmd-${i}`,
+        hub_session_id: "hub-prune",
+        host_generation: "gen-new",
+        command: { action: "connect", mode: "create", workspace_path: wsId },
+      });
+      if (i <= 4) {
+        content.receive(owner, runner, i, {
+          type: "receipt",
+          receipt: {
+            client_cmd_id: `cmd-${i}`,
+            hub_session_id: "hub-prune",
+            status: "accepted",
+            code: null,
+            result: null,
+          },
+        });
+      } else {
+        assert.equal(sub.seq, 5);
+      }
+    }
+    const history = content.commandHistory(owner, runner, "hub-prune");
+    assert.deepEqual(
+      history.map((h) => h.command.client_cmd_id),
+      ["cmd-2", "cmd-3", "cmd-4", "cmd-5"],
+    );
+
+    const rawDb = new DatabaseSync(dbPath);
+    rawDb
+      .prepare(
+        "INSERT INTO remote_events(owner,runner,runner_seq,hub,payload) VALUES (?,?,?,?,?)",
+      )
+      .run(owner, runner, 999, "hub-prune", "{corrupted-json");
+    rawDb.close();
+    assert.doesNotThrow(() => content.events(owner, 0));
+  } finally {
+    content.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

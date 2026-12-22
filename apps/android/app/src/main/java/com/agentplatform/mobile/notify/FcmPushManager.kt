@@ -477,11 +477,16 @@ object FcmPushManager {
 
     private fun ensureFirebaseInitialized(context: Context): Boolean =
         runCatching {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context) != null
-            } else {
-                true
+            val ready =
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    FirebaseApp.initializeApp(context) != null
+                } else {
+                    true
+                }
+            if (ready && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { FirebaseMessaging.getInstance().setNotificationDelegationEnabled(false) }
             }
+            ready
         }.getOrDefault(false)
 
     private fun saveLocalToken(context: Context, token: String) {

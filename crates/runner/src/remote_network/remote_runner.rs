@@ -9,12 +9,6 @@ use super::*;
 /// matches the collector default the local console already uses.
 const PROVIDER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often the Runner re-reads the provider's session list and republishes
-/// it to the Gateway.
-///
-/// The `ready` frame is the only channel that carries discovered sessions, so
-/// a discovery failure — or a session created after the last one — stayed
-/// invisible in the web console for the life of the process.
 const DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
 
 /// The shortest gap between two discovery republishes that a scan change can
@@ -280,6 +274,8 @@ pub fn run_with_local_control_and_endpoints(
     let fs_pool = FsWorkerPool::start(fs_tx);
     let (insights_tx, insights_rx) = mpsc::channel::<InsightsCommandTaskResult>();
     let insights_pool = InsightsWorkerPool::start(insights_tx, Some(binary.clone()));
+    let (host_rpc_tx, host_rpc_rx) = mpsc::channel::<HostRpcTaskResult>();
+    let host_rpc_pool = HostRpcWorkerPool::start(host_rpc_tx);
     let mut published_plugin_gen = crate::plugins::state_generation();
     while !control.stopped.load(Ordering::Acquire) {
         let polled_events = match durable.poll(current_server.is_some()) {
@@ -548,6 +544,7 @@ pub fn run_with_local_control_and_endpoints(
                 Some(&plugin_pool),
                 Some(&fs_pool),
                 Some(&insights_pool),
+                Some(&host_rpc_pool),
             )?;
         }
         let mut sent_plugin_any =
@@ -570,6 +567,17 @@ pub fn run_with_local_control_and_endpoints(
                     &mut pending_control,
                     &net_waker,
                     NetworkSend::InsightsResponse(res.epoch, res.frame),
+                );
+                sent_plugin_any = true;
+            }
+        }
+        while let Ok(res) = host_rpc_rx.try_recv() {
+            if active == Some(res.epoch) {
+                enqueue_control_frame(
+                    &control_tx,
+                    &mut pending_control,
+                    &net_waker,
+                    NetworkSend::Control(res.epoch, res.frame),
                 );
                 sent_plugin_any = true;
             }

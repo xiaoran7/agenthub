@@ -2,7 +2,7 @@ import type { RemoteCommand } from "./protocol.js";
 import { trimSupersededEvents } from "./remote-fold-helpers.js";
 import type { RemoteEvent } from "./remote-types.js";
 
-export const MAX_ATTACHMENT_BYTES = Math.floor(7.5 * 1024 * 1024);
+export const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024;
 export const MAX_CACHED_SESSIONS = 24;
 
 export type AttachmentSizeCheck = "ok" | "empty" | "too_large";
@@ -18,7 +18,6 @@ export interface BoundedSessionUpdateResult<T> {
   evictedKeys: string[];
 }
 
-/** Validate per-file attachment size: reject 0-byte empties and >7.5 MiB uploads. */
 export function checkAttachmentSize(byteLength: number): AttachmentSizeCheck {
   if (!Number.isFinite(byteLength) || byteLength <= 0) return "empty";
   if (byteLength > MAX_ATTACHMENT_BYTES) return "too_large";

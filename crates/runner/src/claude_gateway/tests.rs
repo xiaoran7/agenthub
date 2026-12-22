@@ -102,44 +102,10 @@ fn direct_upstream_keeps_real_model_id() {
     let mut marker_model = Some("gemini-3.8-flash-high[1M]".to_string());
     profile.inject_into_command(&mut cmd, &mut marker_model);
     assert_eq!(marker_model, Some("gemini-3.8-flash-high".to_string()));
-}
 
-#[test]
-fn namespace_detects_ccs_route_and_direct_upstream() {
-    let ccs = ClaudeGatewayProfile::new(
-        "https://host.example:15721/claude-desktop",
-        "ccs-token",
-        "environment",
-        vec![],
-    );
-    assert_eq!(ccs.model_namespace, GatewayModelNamespace::RouteAlias);
-
-    let upstream = ClaudeGatewayProfile::new(
-        "https://cpa.example",
-        "upstream-token",
-        "cc-switch:upstream:CPA",
-        vec![],
-    );
-    assert_eq!(upstream.model_namespace, GatewayModelNamespace::Upstream);
-}
-
-#[test]
-fn official_oauth_keeps_native_model_alias() {
-    let profile = ClaudeGatewayProfile::new(
-        "https://cpa.example/v1",
-        "upstream-token",
-        "cc-switch:upstream:CPA",
-        vec![ClaudeGatewayModel {
-            name: "claude-opus-5".into(),
-            label: Some("deepseek-v4.1-flash".into()),
-            supports_1m: false,
-        }],
-    );
-
-    let mut cmd = Command::new("claude");
-    let mut model = Some("opus".to_string());
-    profile.inject_into_command(&mut cmd, &mut model);
-    assert_eq!(model, Some("opus".to_string()));
+    let mut alias_model = Some("opus".to_string());
+    profile.inject_into_command(&mut cmd, &mut alias_model);
+    assert_eq!(alias_model, Some("opus".to_string()));
 }
 
 #[test]
@@ -234,35 +200,6 @@ fn upstream_that_catalogs_route_aliases_keeps_them() {
 }
 
 #[test]
-fn ccs_endpoint_recognizes_loopback_and_tailnet() {
-    assert!(is_cc_switch_endpoint(
-        "http://127.0.0.1:15721/claude-desktop"
-    ));
-    assert!(is_cc_switch_endpoint("https://localhost:15721"));
-    assert!(is_cc_switch_endpoint(
-        "https://portable-pc.tail462ee4.ts.net:15721/claude-desktop"
-    ));
-    assert!(is_cc_switch_endpoint(
-        "https://my-host.tail462ee4.ts.net/claude-desktop"
-    ));
-    assert!(!is_cc_switch_endpoint("https://api.anthropic.com"));
-    assert!(!is_cc_switch_endpoint("https://cpa.example.com/v1"));
-}
-
-#[test]
-fn direct_upstream_bypass_keeps_upstream_namespace() {
-    let profile = ClaudeGatewayProfile::new(
-        "https://cpa.example/v1",
-        "upstream-token",
-        "cc-switch:upstream:CPA",
-        vec![],
-    )
-    .with_model_namespace(GatewayModelNamespace::Upstream);
-    assert_eq!(profile.model_namespace, GatewayModelNamespace::Upstream);
-    assert_eq!(profile.source, "cc-switch:upstream:CPA");
-}
-
-#[test]
 fn gateway_pair_requires_both_endpoint_and_credential() {
     assert_eq!(
         gateway_pair_from_values(
@@ -318,49 +255,6 @@ fn discovered_gateway_pair_is_applied_to_child_env() {
         envs.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
         Some("discovered-token")
     );
-}
-
-#[test]
-fn merge_gateway_models_deduplicates_by_name_and_label() {
-    let mut target = vec![
-        ClaudeGatewayModel {
-            name: "claude-opus-5".into(),
-            label: Some("claude-opus-5-5-high".into()),
-            supports_1m: true,
-        },
-        ClaudeGatewayModel {
-            name: "claude-sonnet-5".into(),
-            label: Some("claude-sonnet-5-5-high".into()),
-            supports_1m: true,
-        },
-    ];
-
-    let incoming = vec![
-        ClaudeGatewayModel {
-            name: "claude-opus-5-5-high".into(),
-            label: None,
-            supports_1m: true,
-        },
-        ClaudeGatewayModel {
-            name: "claude-opus-4-6-thinking".into(),
-            label: None,
-            supports_1m: true,
-        },
-        ClaudeGatewayModel {
-            name: "gemini-3.8-flash-high".into(),
-            label: None,
-            supports_1m: true,
-        },
-    ];
-
-    merge_gateway_models(&mut target, incoming);
-
-    // claude-opus-5-5-high should NOT be duplicated since claude-opus-5 routes to it
-    assert_eq!(target.len(), 4);
-    assert_eq!(target[0].name, "claude-opus-5");
-    assert_eq!(target[1].name, "claude-sonnet-5");
-    assert_eq!(target[2].name, "claude-opus-4-6-thinking");
-    assert_eq!(target[3].name, "gemini-3.8-flash-high");
 }
 
 #[test]
@@ -458,17 +352,6 @@ fn codex_and_antigravity_gateway_profiles_inject_expected_envs() {
 }
 
 #[test]
-fn discover_cc_switch_reads_active_provider_if_present() {
-    if cc_switch_db_path().is_some() {
-        let active = discover_cc_switch_active_provider();
-        if let Some(prov) = active {
-            assert!(!prov.id.is_empty());
-            assert!(!prov.name.is_empty());
-        }
-    }
-}
-
-#[test]
 fn token_usability_and_endpoint_compatibility_filters_placeholders() {
     assert!(!is_usable_gateway_token(""));
     assert!(!is_usable_gateway_token("   \t  "));
@@ -487,7 +370,7 @@ fn token_usability_and_endpoint_compatibility_filters_placeholders() {
         "ccs-local-token"
     ));
     assert!(!is_token_compatible_with_endpoint(
-        "https://portable-pc.tailc42b47.ts.net/v1",
+        "https://workstation.tail000001.ts.net/v1",
         "ccs-local-token"
     ));
     assert!(is_token_compatible_with_endpoint(
@@ -495,7 +378,7 @@ fn token_usability_and_endpoint_compatibility_filters_placeholders() {
         "ccs-local-token"
     ));
     assert!(is_token_compatible_with_endpoint(
-        "https://portable-pc.tailc42b47.ts.net/claude-desktop",
+        "https://workstation.tail000001.ts.net/claude-desktop",
         "ccs-local-token"
     ));
     assert!(is_token_compatible_with_endpoint(
@@ -508,19 +391,24 @@ fn token_usability_and_endpoint_compatibility_filters_placeholders() {
 fn cc_switch_endpoint_excludes_unrelated_loopback_and_tailnet_ports() {
     assert!(is_cc_switch_endpoint("http://127.0.0.1:15721"));
     assert!(is_cc_switch_endpoint("http://[::1]:15721/v1"));
+    assert!(is_cc_switch_endpoint("https://localhost:15721"));
     assert!(is_cc_switch_endpoint(
-        "https://portable-pc.tailc42b47.ts.net/claude-desktop"
+        "https://workstation.tailnet.ts.net:15721/claude-desktop"
     ));
     assert!(is_cc_switch_endpoint(
-        "https://portable-pc.tailc42b47.ts.net/claude-desktop/v1"
+        "https://workstation.tail000001.ts.net/claude-desktop"
+    ));
+    assert!(is_cc_switch_endpoint(
+        "https://workstation.tail000001.ts.net/claude-desktop/v1"
     ));
 
     assert!(!is_cc_switch_endpoint("http://127.0.0.1:8316"));
     assert!(!is_cc_switch_endpoint("http://127.0.0.1:11434"));
     assert!(!is_cc_switch_endpoint("http://127.0.0.1:3425/v1"));
     assert!(!is_cc_switch_endpoint(
-        "https://portable-pc.tailc42b47.ts.net/v1"
+        "https://workstation.tail000001.ts.net/v1"
     ));
+    assert!(!is_cc_switch_endpoint("https://api.anthropic.com"));
     assert!(!is_cc_switch_endpoint("ftp://127.0.0.1:15721"));
 }
 

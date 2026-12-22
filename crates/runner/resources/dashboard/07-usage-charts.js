@@ -25,7 +25,7 @@ function drawLedgerTrend() {
   const max = Math.max(
     0,
     ...totals,
-    ...(speed ? pts.flatMap((p) => top.map((c) => ledFloor(partOf(p, c.id)))) : []),
+    ...(speed ? pts.flatMap((p) => top.map((c) => ledPartValue("speed", partOf(p, c.id)))) : []),
   );
   if (!(max > 0)) {
     const none = document.createElement("div");
@@ -34,7 +34,7 @@ function drawLedgerTrend() {
       ledMetric === "cost"
         ? "本周期没有已知价格的请求"
         : speed
-          ? "本周期没有可整轮计时的回复"
+          ? "本周期没有可计时的回复"
           : "本周期没有请求";
     plot.append(none);
     drawLedgerRank(d, bucket);
@@ -119,7 +119,7 @@ function drawLedgerTrend() {
     if (speed) {
       // Grouped bars: each active model in this bucket gets its own bar at its true speed
       const active = top
-        .map((c) => ({ ...c, v: ledFloor(partOf(p, c.id)) }))
+        .map((c) => ({ ...c, v: ledPartValue("speed", partOf(p, c.id)) }))
         .filter((c) => c.v > 0);
       const K = active.length;
       if (K === 0) return;
@@ -203,23 +203,24 @@ function drawLedgerTrend() {
     tip.append(head);
     const rows = top.map((c) => {
       const part = partOf(p, c.id);
-      return [nameOf(c), c.color, ledPartValue(ledMetric, part)];
+      return [nameOf(c), c.color, ledPartValue(ledMetric, part), part];
     });
     if (!speed) {
       rows.push([
         "其他",
         "var(--faint)",
         Math.max(0, totals[i] - rows.reduce((a, x) => a + x[2], 0)),
+        null,
       ]);
     }
-    for (const [nm, color, v] of rows.filter((x) => x[2] > 0).sort((a, b) => b[2] - a[2])) {
+    for (const [nm, color, v, part] of rows.filter((x) => x[2] > 0).sort((a, b) => b[2] - a[2])) {
       const row = document.createElement("div");
       const sw = document.createElement("i");
       sw.style.background = color;
       const label = document.createElement("span");
       label.textContent = nm;
       const val = document.createElement("em");
-      val.textContent = ledFormat(ledMetric, v);
+      val.textContent = ledFormat(ledMetric, v, part);
       row.append(sw, label, val);
       tip.append(row);
     }
@@ -228,7 +229,7 @@ function drawLedgerTrend() {
     const a = document.createElement("span");
     a.textContent = speed ? "本时段" : "总计";
     const b = document.createElement("em");
-    b.textContent = ledFormat(ledMetric, totals[i]);
+    b.textContent = ledFormat(ledMetric, totals[i], p);
     if (ledMetric !== "calls" && p.calls)
       b.textContent += ` · ${p.calls.toLocaleString()} 次请求`;
     sum.append(a, b);
@@ -313,6 +314,7 @@ function drawLedgerRank(d, bucket) {
       (acc, x) => {
         for (const k of [
           "calls", "tokens", "cost", "errors", "output",
+          "decode_out", "decode_ms", "decode_n", "ttft_ms", "ttft_n",
           "floor_out", "floor_ms", "floor_n",
         ])
           acc[k] = (acc[k] || 0) + (x[k] || 0);

@@ -11,6 +11,10 @@ pub use antigravity::*;
 pub mod capabilities;
 pub mod claude;
 pub use claude::*;
+pub use claude_subagent::{
+    CLAUDE_SUBAGENT_PREFIX, claude_subagent_session_id, find_claude_subagent_session_info,
+    find_claude_subagent_transcript_path, parse_claude_subagent_session_id,
+};
 pub mod claude_app_server;
 pub use claude_app_server::*;
 pub mod claude_context;
@@ -347,6 +351,8 @@ pub struct ClaudeSubagentEntry {
     #[serde(default)]
     pub cache_write_tokens: u64,
     pub request_count: u64,
+    #[serde(default)]
+    pub is_running: bool,
 }
 
 ///

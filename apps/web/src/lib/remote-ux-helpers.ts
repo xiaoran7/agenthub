@@ -80,7 +80,7 @@ export function buildLaunchConnectCommand(opts: BuildLaunchConnectOptions): {
   const trimmedNativeId = opts.nativeId.trim();
   const trimmedPrompt = (opts.initialPrompt ?? "").trim();
   const cleanEffort = (opts.effort ?? "").trim();
-  const cleanAttachments = (opts.attachments ?? []).slice(0, 16);
+  const cleanAttachments = opts.attachments ?? [];
   const hasSeedContent =
     trimmedPrompt.length > 0 || cleanAttachments.length > 0;
   const effectiveSandbox: "read-only" | "workspace-write" =

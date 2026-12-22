@@ -2,6 +2,12 @@ import { createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import type { RemoteFcmTokenStore } from "./remote-fcm-store.js";
+import {
+  cleanSnippet,
+  strField,
+  asObj,
+  workspaceBasename,
+} from "./remote-fcm-content.js";
 
 const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
@@ -26,7 +32,24 @@ export interface FcmTransport {
   sendDataMessage(
     token: string,
     data: Record<string, string>,
+    deviceLabel?: string,
   ): Promise<FcmDeliveryResult>;
+}
+
+function resolveNotificationChannelId(
+  type: string,
+  deviceLabel: string,
+): string {
+  if (/^osmat\b/i.test(deviceLabel.trim())) {
+    return "osmat_alerts_v3";
+  }
+  if (type === "approval" || type === "question") {
+    return "agenthub_requests_v3";
+  }
+  if (type === "error") {
+    return "agenthub_errors_v3";
+  }
+  return "agenthub_replies_v3";
 }
 
 export function parseFcmServiceAccount(raw: string): FcmServiceAccount | null {
@@ -199,30 +222,41 @@ export class FcmHttpV1Client implements FcmTransport {
   async sendDataMessage(
     token: string,
     data: Record<string, string>,
+    deviceLabel = "",
   ): Promise<FcmDeliveryResult> {
+    const msgType = (data.type ?? "").trim().toLowerCase();
+    const isSilentCancel =
+      msgType === "cancel_approval" || msgType === "cancel_question";
+    const channelId = resolveNotificationChannelId(msgType, deviceLabel);
+    const payloadData: Record<string, string> = isSilentCancel
+      ? data
+      : { ...data, channel_id: channelId };
+    const tokenTail = token.length > 6 ? token.slice(-6) : "***";
     try {
       const accessToken = await this.getAccessToken();
       const url = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.account.project_id)}/messages:send`;
+      const message: Record<string, unknown> = {
+        token,
+        data: payloadData,
+        android: {
+          priority: isSilentCancel ? "NORMAL" : "HIGH",
+          ttl: isSilentCancel ? "300s" : "3600s",
+        },
+      };
       const res = await this.fetchFn(url, {
         method: "POST",
         headers: {
           authorization: `Bearer ${accessToken}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({
-          message: {
-            token,
-            data,
-            android: {
-              priority: "HIGH",
-              ttl: "300s",
-            },
-          },
-        }),
+        body: JSON.stringify({ message }),
         signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
       if (res.ok) return "sent";
       const errText = await res.text().catch(() => "");
+      console.warn(
+        `[agenthub-fcm] send failed type=${msgType || "unknown"} token=...${tokenTail} status=${res.status} detail=${errText.slice(0, 180)}`,
+      );
       if (
         res.status === 404 ||
         errText.includes("UNREGISTERED") ||
@@ -234,47 +268,13 @@ export class FcmHttpV1Client implements FcmTransport {
         this.cachedToken = null;
       }
       return "failed";
-    } catch {
+    } catch (err) {
+      console.warn(
+        `[agenthub-fcm] send error type=${msgType || "unknown"} token=...${tokenTail} err=${err instanceof Error ? err.message : String(err)}`,
+      );
       return "failed";
     }
   }
-}
-
-function cleanSnippet(raw: unknown, maxChars = 240): string {
-  if (typeof raw !== "string") return "";
-  return raw
-    .replace(
-      /<(?:think|thinking|thought)>[\s\S]*?(?:<\/(?:think|thinking|thought)>|$)/giu,
-      " ",
-    )
-    .replace(/```[a-zA-Z0-9_-]*\s*[\s\S]*?```/gu, " [代码块] ")
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/[*_~#>]/gu, "")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, maxChars);
-}
-
-function strField(
-  obj: Record<string, unknown> | undefined,
-  key: string,
-): string {
-  const val = obj?.[key];
-  return typeof val === "string" ? val.trim() : "";
-}
-
-function asObj(val: unknown): Record<string, unknown> | undefined {
-  return typeof val === "object" && val !== null && !Array.isArray(val)
-    ? (val as Record<string, unknown>)
-    : undefined;
-}
-
-function workspaceBasename(path: string): string {
-  const trimmed = path.trim().replace(/[\\/]+$/u, "");
-  if (!trimmed) return "";
-  const parts = trimmed.split(/[\\/]/u);
-  return parts[parts.length - 1] ?? "";
 }
 
 export interface FcmSendSummary {
@@ -285,6 +285,16 @@ export interface FcmSendSummary {
 }
 
 export class RemoteFcmDispatcher {
+  private readonly approvalAlerts = new Map<
+    string,
+    {
+      owner: string;
+      runnerId: string;
+      hub: string;
+      turn: string;
+      cancel: () => void;
+    }
+  >();
   private readonly lastStateBySession = new Map<string, string>();
   private readonly snippetBySession = new Map<string, string>();
   private readonly titleBySession = new Map<string, string>();
@@ -360,8 +370,12 @@ export class RemoteFcmDispatcher {
     let failed = 0;
     let pruned = 0;
     await Promise.all(
-      tokens.map(async ({ token }) => {
-        const res = await this.transport!.sendDataMessage(token, data);
+      tokens.map(async ({ token, device_label }) => {
+        const res = await this.transport!.sendDataMessage(
+          token,
+          data,
+          device_label,
+        );
         if (res === "sent") {
           sent += 1;
         } else if (res === "unregistered") {
@@ -371,6 +385,9 @@ export class RemoteFcmDispatcher {
           failed += 1;
         }
       }),
+    );
+    console.log(
+      `[agenthub-fcm] dispatched type=${data.type ?? "unknown"} devices=${tokens.length} sent=${sent} failed=${failed} pruned=${pruned}`,
     );
     return { enabled: true, sent, failed, pruned };
   }
@@ -390,9 +407,54 @@ export class RemoteFcmDispatcher {
     payload: Record<string, unknown>,
     lookupTitle?: (hubId: string) => string | undefined,
   ): Promise<FcmSendSummary | null> {
+    const event = asObj(payload.event);
+    const lost = payload.type === "host_lost";
+    if (lost || event?.kind === "turn/completed") {
+      const hub = strField(event, "hub_session_id");
+      const turn = strField(
+        asObj(asObj(asObj(event?.raw)?.params)?.turn),
+        "id",
+      );
+      for (const alert of this.approvalAlerts.values()) {
+        if (alert.owner !== owner || alert.runnerId !== runnerId) continue;
+        if (
+          lost ||
+          (alert.hub === hub && (!turn || !alert.turn || alert.turn === turn))
+        ) {
+          alert.cancel();
+        }
+      }
+    }
     const pushData = this.classifyFrame(owner, runnerId, payload, lookupTitle);
     if (!pushData) return null;
     if (!this.transport?.enabled) return null;
+    if (pushData.approval_id) {
+      const key = JSON.stringify([owner, runnerId, pushData.approval_id]);
+      if (pushData.type === "cancel_approval") {
+        const alert = this.approvalAlerts.get(key);
+        if (alert) {
+          alert.cancel();
+          return null;
+        }
+      } else if (pushData.type === "approval") {
+        if (this.approvalAlerts.has(key)) return null;
+        const pending = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(true), 600);
+          this.approvalAlerts.set(key, {
+            owner,
+            runnerId,
+            hub: pushData.hub_session_id ?? "",
+            turn: strField(asObj(event?.approval), "turn_id"),
+            cancel() {
+              clearTimeout(timer);
+              resolve(false);
+            },
+          });
+        });
+        this.approvalAlerts.delete(key);
+        if (!pending) return null;
+      }
+    }
     return this.sendToOwner(owner, pushData);
   }
 
@@ -508,7 +570,22 @@ export class RemoteFcmDispatcher {
     if (!hubId) return null;
 
     const rawParams = asObj(asObj(ev.raw)?.params);
+    if (kind === "item/started" || kind === "item/reasoning/delta") {
+      this.rememberBounded(
+        this.lastStateBySession,
+        sessionKey,
+        "running",
+        MAX_STATE_CACHE,
+      );
+      return null;
+    }
     if (kind === "item/agentMessage/delta") {
+      this.rememberBounded(
+        this.lastStateBySession,
+        sessionKey,
+        "running",
+        MAX_STATE_CACHE,
+      );
       const delta = typeof rawParams?.delta === "string" ? rawParams.delta : "";
       if (delta) {
         const prev = this.snippetBySession.get(sessionKey) ?? "";

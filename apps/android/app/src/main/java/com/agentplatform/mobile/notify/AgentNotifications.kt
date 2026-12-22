@@ -22,6 +22,7 @@ import com.agentplatform.mobile.AgentHubApplication
 import com.agentplatform.mobile.R
 import com.agentplatform.mobile.data.AppConfig
 import com.agentplatform.mobile.data.AppIconManager
+import com.agentplatform.mobile.data.SecureConfigStore
 
 private typealias ActiveNotificationFactory = (presetId: String, silentUpdate: Boolean) -> Notification
 
@@ -35,10 +36,13 @@ private typealias ActiveNotificationFactory = (presetId: String, silentUpdate: B
 object AgentNotifications {
     private const val LEGACY_CHANNEL_CONNECTION = "agenthub_connection"
     const val CHANNEL_CONNECTION = "agenthub_connection_v2"
-    const val CHANNEL_REQUESTS = "agenthub_requests"
+    private const val LEGACY_CHANNEL_REQUESTS = "agenthub_requests"
+    const val CHANNEL_REQUESTS = "agenthub_requests_v3"
     private const val LEGACY_CHANNEL_REPLIES = "agenthub_replies"
-    const val CHANNEL_REPLIES = "agenthub_replies_v2"
-    const val CHANNEL_ERRORS = "agenthub_errors"
+    private const val LEGACY_CHANNEL_REPLIES_V2 = "agenthub_replies_v2"
+    const val CHANNEL_REPLIES = "agenthub_replies_v3"
+    private const val LEGACY_CHANNEL_ERRORS = "agenthub_errors"
+    const val CHANNEL_ERRORS = "agenthub_errors_v3"
 
     const val EXTRA_OPEN_SESSION_KEY = "open_session_key"
     const val EXTRA_DEEP_LINK_TOKEN = "deep_link_token"
@@ -87,6 +91,16 @@ object AgentNotifications {
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val alertSoundUri = NotificationChannelDiagnostics.defaultAlertSoundUri()
+        val alertAudioAttrs = NotificationChannelDiagnostics.defaultAlertAudioAttributes()
+        fun NotificationChannel.configureHeadsUpAlert(desc: String) {
+            description = desc
+            setSound(alertSoundUri, alertAudioAttrs)
+            enableVibration(true)
+            vibrationPattern = NotificationChannelDiagnostics.ALERT_VIBRATION_PATTERN
+            enableLights(true)
+            setShowBadge(true)
+        }
         val channels =
             listOf(
                 NotificationChannel(CHANNEL_CONNECTION, "后台实时监听", NotificationManager.IMPORTANCE_LOW).apply {
@@ -95,25 +109,22 @@ object AgentNotifications {
                     enableVibration(false)
                     setShowBadge(false)
                 },
-                NotificationChannel(CHANNEL_REQUESTS, "审批与提问请求", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "当电脑端 Agent 等待授权放行或等待你回答时立即提醒"
-                    enableVibration(true)
-                    setShowBadge(true)
+                NotificationChannel(CHANNEL_REQUESTS, "审批与提问横幅提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                    configureHeadsUpAlert("当电脑端 Agent 等待授权放行或等待你回答时弹出横幅并响铃")
                 },
-                NotificationChannel(CHANNEL_REPLIES, "任务完成与回复", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "当 Agent 完成一轮任务并给出回复时弹出横幅提醒"
-                    enableVibration(true)
-                    setShowBadge(true)
+                NotificationChannel(CHANNEL_REPLIES, "任务完成与回复横幅", NotificationManager.IMPORTANCE_HIGH).apply {
+                    configureHeadsUpAlert("当 Agent 完成一轮任务并给出回复时弹出横幅并响铃")
                 },
-                NotificationChannel(CHANNEL_ERRORS, "执行异常与断线", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "当 Agent 任务出错或电脑端连接中断时提醒"
-                    enableVibration(true)
-                    setShowBadge(true)
+                NotificationChannel(CHANNEL_ERRORS, "执行异常与断线横幅", NotificationManager.IMPORTANCE_HIGH).apply {
+                    configureHeadsUpAlert("当 Agent 任务出错或电脑端连接中断时弹出横幅并响铃")
                 },
             )
         manager.createNotificationChannels(channels)
         runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_CONNECTION) }
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_REQUESTS) }
         runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_REPLIES) }
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_REPLIES_V2) }
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ERRORS) }
         clearLegacyConversationShortcuts(context)
     }
 
@@ -122,10 +133,13 @@ object AgentNotifications {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
         ensureChannels(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return true
-        val req = manager.getNotificationChannel(CHANNEL_REQUESTS)
-        val rep = manager.getNotificationChannel(CHANNEL_REPLIES)
-        return (req == null || req.importance >= NotificationManager.IMPORTANCE_HIGH) &&
-            (rep == null || rep.importance >= NotificationManager.IMPORTANCE_HIGH)
+        return listOf(CHANNEL_REQUESTS, CHANNEL_REPLIES, CHANNEL_ERRORS).all { id ->
+            val ch = manager.getNotificationChannel(id)
+            ch == null || NotificationChannelDiagnostics.evaluateAlertChannelHeadsUpAndSoundReady(
+                importance = ch.importance,
+                hasSound = ch.sound != null,
+            )
+        }
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -233,7 +247,7 @@ object AgentNotifications {
     }
 
     private fun NotificationCompat.Builder.applyAlertBehavior(timestampMs: Long, silentUpdate: Boolean): NotificationCompat.Builder =
-        setPriority(NotificationCompat.PRIORITY_HIGH)
+        setPriority(if (silentUpdate) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MAX)
             .setDefaults(if (silentUpdate) 0 else NotificationCompat.DEFAULT_ALL)
             .setWhen(timestampMs)
             .setShowWhen(true)
@@ -549,7 +563,7 @@ object AgentNotifications {
             buildPrivateAlertBuilder(
                 context = context,
                 channelId = CHANNEL_ERRORS,
-                category = NotificationCompat.CATEGORY_ERROR,
+                category = NotificationCompat.CATEGORY_MESSAGE,
                 title = cleanTitle,
                 body = cleanBody,
                 openIntent = openSession,
@@ -629,6 +643,7 @@ object AgentNotifications {
             synchronized(activeLock) {
                 activeFactories[notificationId] = factory
             }
+            NotificationChannelDiagnostics.playFallbackSoundIfChannelMuted(context, notification.channelId)
         }
         return posted
     }
@@ -689,7 +704,7 @@ object AgentNotifications {
             data = Uri.parse("agenthub://notif/open/${Uri.encode(tag)}")
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             if (!sessionKey.isNullOrBlank()) {
-                val cfg = (context.applicationContext as? AgentHubApplication)?.controller?.state?.config
+                val cfg = (context.applicationContext as? AgentHubApplication)?.secureConfigStore?.load() ?: SecureConfigStore(context.applicationContext).load()
                 val token = cfg?.let { NotificationSessionLink.sign(context, it, sessionKey) }
                 if (token != null) {
                     putExtra(EXTRA_OPEN_SESSION_KEY, sessionKey)

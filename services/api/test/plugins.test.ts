@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { WebSocket } from "ws";
+import type { WebSocket } from "ws";
 import { createGatewayApp } from "../src/app.js";
 import { BearerTokenAuthenticator } from "../src/auth.js";
+import {
+  isForbiddenHost,
+  isSafeHttpsRegistryUrl,
+} from "../src/remote-plugin-ssrf.js";
+import {
+  PendingPluginCommandBroker,
+  normalizePluginList,
+} from "../src/remote-plugins.js";
+import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
 import { InMemoryGatewayStore } from "../src/store.js";
-import { RemoteContentStore } from "../src/remote-store.js";
 import type { RemotePluginsResponse } from "@agent-pulse/contracts";
+import { connectRunnerWs, makeDevice, makeRunnerKeys } from "./test-helpers.js";
 
 test("Runner-authoritative plugins API: ready sync, intermediate downloading state, action relay, and toggle", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agenthub-plugins-"));
@@ -19,11 +28,7 @@ test("Runner-authoritative plugins API: ready sync, intermediate downloading sta
   const token = "a".repeat(32);
   const owner = "test-owner-plugins";
   const runnerId = "dev_" + "c".repeat(32);
-  const keys = generateKeyPairSync("ed25519");
-  const publicKey = keys.publicKey
-    .export({ format: "der", type: "spki" })
-    .subarray(-32)
-    .toString("hex");
+  const { keys, publicKey } = makeRunnerKeys();
   await devices.registerDevice(owner, runnerId, publicKey);
 
   const app = createGatewayApp({
@@ -58,37 +63,15 @@ test("Runner-authoritative plugins API: ready sync, intermediate downloading sta
     assert.equal(offlineAction.statusCode, 503);
 
     // 3. Connect Runner with plugins_v2 capability and send ready.plugins.
-    ws = new WebSocket(address.replace("http:", "ws:") + "/v3/remote/ws");
-    const frames: Record<string, unknown>[] = [];
-    ws.on("message", (data) => {
-      frames.push(JSON.parse(data.toString()) as Record<string, unknown>);
-    });
-    const nextFrame = async (
-      type: string,
-    ): Promise<Record<string, unknown>> => {
-      for (let i = 0; i < 400; i++) {
-        const idx = frames.findIndex((f) => f.type === type);
-        if (idx >= 0) return frames.splice(idx, 1)[0]!;
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      assert.fail(`missing frame ${type}`);
-    };
-
-    const challenge = await nextFrame("challenge");
-    const signed = Buffer.from(
-      `agenthub.remote.v3\n${runnerId}\n${String(challenge.nonce)}\ngen-1\n0`,
+    const conn = await connectRunnerWs(
+      address,
+      runnerId,
+      "gen-1",
+      ["plugins", "plugins_v2"],
+      keys.privateKey,
     );
-    ws.send(
-      JSON.stringify({
-        type: "hello",
-        runner_id: runnerId,
-        host_generation: "gen-1",
-        received_command_seq: 0,
-        capabilities: ["plugins", "plugins_v2"],
-        signature: sign(null, signed, keys.privateKey).toString("hex"),
-      }),
-    );
-    assert.equal((await nextFrame("hello_ack")).version, 3);
+    ws = conn.ws;
+    const { frames, nextFrame } = conn;
     // Gateway must never push legacy plugins_sync when Runner is authoritative.
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(
@@ -429,5 +412,242 @@ test("Runner-authoritative plugins API: ready sync, intermediate downloading sta
     await app.close();
     remoteContent.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plugin SSRF guard blocks trailing dots, single-label hosts, reserved IPv4/IPv6, 6to4/Teredo, and private insecure URLs; normalizePluginList bounds output", () => {
+  const blockedUrls = [
+    "https://localhost./registry.json",
+    "https://example.com./registry.json",
+    "https://127.0.0.1./registry.json",
+    "https://metadata/registry.json",
+    "https://redis/registry.json",
+    "https://192.0.0.1/registry.json",
+    "https://198.18.0.1/registry.json",
+    "https://198.19.255.254/registry.json",
+    "https://[64:ff9b::127.0.0.1]/registry.json",
+    "https://[64:ff9b:1::1]/registry.json",
+    "https://[::ffff:0:127.0.0.1]/registry.json",
+    "https://[fec0::1]/registry.json",
+    "https://[100::1]/registry.json",
+    "https://[::ffff:198.18.0.1]/registry.json",
+    "https://[2002:7f00:0001::1]/registry.json",
+    "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/registry.json",
+  ];
+  for (const url of blockedUrls) {
+    assert.equal(
+      isSafeHttpsRegistryUrl(url),
+      false,
+      `expected SSRF guard to reject ${url}`,
+    );
+  }
+  assert.equal(isForbiddenHost("metadata"), true);
+  assert.equal(isForbiddenHost("example.com."), true);
+  assert.equal(isForbiddenHost("registry.example.com"), false);
+  assert.equal(
+    isSafeHttpsRegistryUrl("https://registry.example.com/plugins.json"),
+    true,
+  );
+  assert.equal(
+    isSafeHttpsRegistryUrl("https://[2606:4700:4700::1111]/plugins.json"),
+    true,
+  );
+
+  const prevInsecure = process.env.AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY;
+  process.env.AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY = "1";
+  try {
+    assert.equal(
+      isSafeHttpsRegistryUrl("http://plugins.example.com/registry.json"),
+      true,
+    );
+    assert.equal(
+      isSafeHttpsRegistryUrl("http://169.254.169.254/latest/meta-data/"),
+      false,
+    );
+    assert.equal(
+      isSafeHttpsRegistryUrl("http://127.0.0.1:8080/registry.json"),
+      false,
+    );
+  } finally {
+    if (prevInsecure === undefined) {
+      delete process.env.AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY;
+    } else {
+      process.env.AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY = prevInsecure;
+    }
+  }
+
+  const normalized = normalizePluginList(
+    Array.from({ length: 150 }, (_, i) => ({
+      id: `plg_${i}`,
+      name: "N".repeat(400),
+      description: "D".repeat(3000),
+      icon: "I".repeat(3000),
+    })),
+  );
+  assert.equal(normalized.length, 128);
+  assert.equal(normalized[0]!.name.length, 256);
+  assert.equal(normalized[0]!.description.length, 2048);
+  assert.equal(normalized[0]!.icon?.length, 2048);
+});
+
+test("PendingPluginCommandBroker caps per-runner at 8, cleans up on abort, avoids unrelated runner fallback, notifies SSE on plugin_status, and rejects on eviction", async () => {
+  const broker = new PendingPluginCommandBroker(8, 256);
+  const pending: Array<Promise<unknown>> = [];
+  for (let i = 0; i < 8; i += 1) {
+    pending.push(broker.register(`req-${i}`, "dev_r1", 5_000).catch(() => {}));
+  }
+  assert.throws(
+    () => broker.register("req-9", "dev_r1", 5_000),
+    (err: unknown) =>
+      err instanceof RemoteStoreError && err.code === "plugin_busy",
+  );
+  broker.rejectAll("cleanup");
+  await Promise.all(pending);
+  assert.equal(broker.pendingCount, 0);
+
+  const devices = new InMemoryGatewayStore();
+  const content = new RemoteContentStore(":memory:");
+  const dev = makeDevice("plugins-broker-dev");
+  const token = "k".repeat(32);
+  const owner = "owner-m2";
+  await devices.registerDevice(owner, dev.deviceId, dev.publicKey);
+
+  const app = createGatewayApp({
+    store: devices,
+    remoteContent: content,
+    authenticator: new BearerTokenAuthenticator(owner, token),
+  });
+  let ws: WebSocket | undefined;
+  try {
+    const addr = await app.listen({ host: "127.0.0.1", port: 0 });
+    const authHeaders = { authorization: `Bearer ${token}` };
+    const conn = await connectRunnerWs(
+      addr,
+      dev.deviceId,
+      "gen-m2",
+      ["plugins", "plugins_v2"],
+      dev.privateKey,
+    );
+    ws = conn.ws;
+
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 1,
+        payload: {
+          type: "ready",
+          host_generation: "gen-m2",
+          workspaces: [],
+          sessions: [],
+          plugins: [
+            {
+              id: "zcode",
+              name: "ZCode",
+              displayName: "ZCode",
+              installed: true,
+              enabled: true,
+              runtimeStatus: "idle",
+            },
+          ],
+        },
+      }),
+    );
+    await conn.nextFrame("ack");
+
+    // Toggle for unknown plugin without explicit runner returns 503 instead of hitting unrelated runner
+    const badToggle = await app.inject({
+      method: "POST",
+      url: "/v3/remote/plugins/other_plugin/toggle",
+      headers: authHeaders,
+      payload: { enabled: true },
+    });
+    assert.equal(badToggle.statusCode, 503);
+    assert.equal(
+      conn.frames.some((f) => f.type === "plugin_command"),
+      false,
+    );
+
+    // 9 sequential aborted HTTP requests clean up slots so none hit 429
+    for (let i = 0; i < 9; i += 1) {
+      const ac = new AbortController();
+      const reqPromise = fetch(
+        `${addr}/v3/remote/runners/${dev.deviceId}/plugins/action`,
+        {
+          method: "POST",
+          headers: { ...authHeaders, "content-type": "application/json" },
+          body: JSON.stringify({ action: "refresh_catalog" }),
+          signal: ac.signal,
+        },
+      ).catch(() => null);
+      await conn.nextFrame("plugin_command");
+      ac.abort();
+      await reqPromise;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    // plugin_status pushes event: plugins on /v3/remote/stream
+    let sseBuf = "";
+    const sseReq = httpGet(`${addr}/v3/remote/stream`, {
+      headers: authHeaders,
+      agent: false,
+    });
+    await new Promise<void>((resolve, reject) => {
+      sseReq.on("error", reject);
+      sseReq.on("response", (res) => {
+        if (res.statusCode !== 200) {
+          reject(new Error(`unexpected SSE status ${res.statusCode}`));
+          return;
+        }
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          sseBuf += chunk;
+        });
+        resolve();
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 2,
+        payload: {
+          type: "plugin_status",
+          plugin_id: "zcode",
+          runtime_status: "running",
+        },
+      }),
+    );
+    await conn.nextFrame("ack");
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline && !sseBuf.includes("event: plugins")) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    sseReq.destroy();
+    assert.ok(
+      sseBuf.includes("event: plugins") && sseBuf.includes(dev.deviceId),
+      `expected event: plugins on plugin_status, got: ${sseBuf}`,
+    );
+
+    // Revoking device in store + /v3/remote/sessions eviction rejects pending plugin action with 503
+    const actionPromise = app.inject({
+      method: "POST",
+      url: `/v3/remote/runners/${dev.deviceId}/plugins/action`,
+      headers: authHeaders,
+      payload: { action: "refresh_catalog" },
+    });
+    await conn.nextFrame("plugin_command");
+    await devices.revokeDevice(owner, dev.deviceId);
+    const sessionsRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/sessions",
+      headers: authHeaders,
+    });
+    assert.equal(sessionsRes.statusCode, 200);
+    const actionRes = await actionPromise;
+    assert.equal(actionRes.statusCode, 503);
+    assert.equal(actionRes.json().error, "runner_offline");
+  } finally {
+    ws?.terminate();
+    content.close();
+    await app.close();
   }
 });

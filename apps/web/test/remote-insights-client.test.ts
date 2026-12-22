@@ -3,10 +3,15 @@ import test from "node:test";
 import { remoteRequest } from "../src/lib/remote-client";
 import type { RemoteRequest } from "../src/lib/remote-types";
 import {
+  formatUsageMetricPair,
+  sortUsageRowsByMetric,
+} from "../src/components/remote/RunnerInsightsUsageTab.js";
+import {
   fetchRunnerCapabilities,
   fetchRunnerUsage,
   clearUsageSummaryCache,
   fetchUsageSummary,
+  formatCacheHitRate,
   getCachedUsageSummary,
   isCachedUsageSummaryFresh,
   preloadUsageSummary,
@@ -144,4 +149,39 @@ test("preloadUsageSummary warms cache with low priority and does not block when 
   assert.equal(getCachedUsageSummary("7d")?.aggregate.cost, 0.42);
   assert.equal(isCachedUsageSummaryFresh("7d"), true);
   clearUsageSummaryCache();
+});
+
+test("formatCacheHitRate uses uncached input + cacheRead + cacheWrite denominator", () => {
+  assert.equal(formatCacheHitRate(40_000, 20_000, 0), "33.3%");
+  assert.equal(formatCacheHitRate(6_302_626, 68_289_792, 0), "91.6%");
+  assert.equal(formatCacheHitRate(100, 100, 100), "33.3%");
+  assert.equal(formatCacheHitRate(1, 100_000, 0), "99.9%");
+  assert.equal(formatCacheHitRate(0, 10_000, 0), "100%");
+  assert.equal(formatCacheHitRate(0, 0, 0), "0%");
+});
+
+test("sortUsageRowsByMetric respects cost, tokens, and calls", () => {
+  const rows = [
+    { id: "hy4-free", cost: 605.7, tokens: 230_880_000, calls: 1225 },
+    { id: "step-5-preview", cost: 419.6, tokens: 1_060_000_000, calls: 6514 },
+    {
+      id: "gemini-3.8-flash-n",
+      cost: 288.2,
+      tokens: 2_600_000_000,
+      calls: 14840,
+    },
+  ];
+  assert.deepEqual(
+    sortUsageRowsByMetric(rows, "cost").map((r) => r.id),
+    ["hy4-free", "step-5-preview", "gemini-3.8-flash-n"],
+  );
+  assert.deepEqual(
+    sortUsageRowsByMetric(rows, "tokens").map((r) => r.id),
+    ["gemini-3.8-flash-n", "step-5-preview", "hy4-free"],
+  );
+  assert.deepEqual(
+    sortUsageRowsByMetric(rows, "calls").map((r) => r.id),
+    ["gemini-3.8-flash-n", "step-5-preview", "hy4-free"],
+  );
+  assert.equal(formatUsageMetricPair(rows[2]!, "tokens"), "2.60B · $288.2");
 });

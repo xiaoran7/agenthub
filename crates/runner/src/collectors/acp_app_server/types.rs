@@ -57,6 +57,7 @@ pub struct AcpAppServer {
     pub(crate) pending_permissions: HashMap<String, PendingPermissionRequest>,
     pub(crate) active_turns: HashMap<String, String>,
     pub(crate) active_tools: HashMap<String, AcpPendingTool>,
+    pub(crate) available_commands: std::collections::HashSet<String>,
     pub(crate) turn_segments: HashMap<String, AcpTurnSegment>,
     pub(crate) eof_reached: bool,
     pub(crate) deferred_read_error: Option<CollectorError>,
