@@ -337,6 +337,7 @@ export function registerTeamBillingRoutes(ctx: GatewayRouteContext): void {
         403,
       );
     }
+    invalidateAllStreamAuth();
     return reply.send({ updated: true });
   });
 

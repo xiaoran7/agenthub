@@ -1,5 +1,7 @@
 # Changelog
 ## [Unreleased]
+### Security & Fixed
+- `PATCH /v1/team/members/:userId` 更新成员角色成功后立即调用 `invalidateAllStreamAuth()` 刷新 `RemoteAuthCache` 会话角色缓存，防止被降级管理员在 `streamAuthRevalidateMs` 窗口内继续保留 `/v3/remote/*` 管理员权限，并补齐回归单测（`services/api/src/routes/team-billing-routes.ts`, `services/api/test/remote-perf-caches.test.ts`）。
 ### Changed
 - 固定 GitHub Actions 依赖，PostgreSQL 集成测试通过 TCP 健康检查后连接临时服务。统一 Rust 和前端格式，提取远程事件载荷校验，复用现有截断函数。
 ## [2.8.66] - 2026-12-08

@@ -5,7 +5,12 @@ import { join } from "node:path";
 import test from "node:test";
 import type { FastifyRequest } from "fastify";
 import type { RemoteCommand, RemoteUsageDigest } from "@agent-pulse/contracts";
-import { InMemoryAccountStore, type SessionIdentity } from "../src/accounts.js";
+import {
+  InMemoryAccountStore,
+  SessionAuthenticator,
+  type SessionIdentity,
+} from "../src/accounts.js";
+import { createGatewayApp } from "../src/app.js";
 import { BearerTokenAuthenticator } from "../src/auth.js";
 import { RemoteAuthCache } from "../src/remote-auth-cache.js";
 import { SingleFlightCoalescer } from "../src/remote-insights-cache.js";
@@ -465,6 +470,129 @@ test("superseded large history/snapshot rows collapse in ring + sqlite and compa
     assert.equal(sqlParsed[0]?.payload.event?.event_id, "e3");
     reopened.close();
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PATCH /v1/team/members/:userId immediately invalidates cached RemoteAuthCache roles", async () => {
+  const { dir, dbPath } = makeTempDb("agenthub-role-cache-invalidation-");
+  const now = new Date("2026-12-06T00:00:00.000Z");
+  const accounts = new InMemoryAccountStore();
+  const store = new InMemoryGatewayStore();
+  const remoteContent = new RemoteContentStore(dbPath);
+  const app = createGatewayApp({
+    accounts,
+    store,
+    authenticator: new SessionAuthenticator(accounts),
+    now: () => now,
+    singleAdmin: false,
+    remoteContent,
+    remoteRoutes: {
+      streamAuthRevalidateMs: 5_000,
+    },
+  });
+
+  const cookieOf = (response: { headers: Record<string, unknown> }): string => {
+    const value = response.headers["set-cookie"];
+    if (typeof value !== "string") {
+      assert.fail("response did not set a session cookie");
+    }
+    return value.split(";", 1)[0] ?? "";
+  };
+
+  try {
+    const register = (email: string, displayName: string) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/auth/register",
+        payload: {
+          email,
+          display_name: displayName,
+          password: "correct horse battery staple",
+        },
+      });
+
+    const ownerRes = await register("owner@example.com", "Owner");
+    const adminRes = await register("admin@example.com", "Admin");
+    assert.equal(ownerRes.statusCode, 201);
+    assert.equal(adminRes.statusCode, 201);
+    const ownerCookie = cookieOf(ownerRes);
+    const adminCookie = cookieOf(adminRes);
+    const ownerId = ownerRes.json().user.user_id as string;
+    const adminId = adminRes.json().user.user_id as string;
+    accounts.setSubscription(ownerId, { plan: "team", status: "active" });
+
+    const inviteRes = await app.inject({
+      method: "POST",
+      url: "/v1/team/invitations",
+      headers: { cookie: ownerCookie },
+      payload: { email: "admin@example.com", role: "admin" },
+    });
+    assert.equal(inviteRes.statusCode, 201);
+    const token = new URLSearchParams(
+      (inviteRes.json().invitation_url as string).slice(1),
+    ).get("token");
+    assert.ok(token);
+
+    const acceptRes = await app.inject({
+      method: "POST",
+      url: "/v1/team/invitations/accept",
+      headers: { cookie: adminCookie },
+      payload: { token },
+    });
+    assert.equal(acceptRes.statusCode, 200);
+
+    const switchRes = await app.inject({
+      method: "POST",
+      url: "/v1/team/workspace",
+      headers: { cookie: adminCookie },
+      payload: { workspace_owner_id: ownerId },
+    });
+    assert.equal(switchRes.statusCode, 200);
+
+    // 1. Admin populates RemoteAuthCache within the 5000ms TTL.
+    const beforeDemotion = await app.inject({
+      method: "GET",
+      url: "/v3/remote/usage/summary",
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(beforeDemotion.statusCode, 200);
+
+    // 2. Owner demotes admin to member.
+    const demoteRes = await app.inject({
+      method: "PATCH",
+      url: `/v1/team/members/${adminId}`,
+      headers: { cookie: ownerCookie },
+      payload: { role: "member" },
+    });
+    assert.equal(demoteRes.statusCode, 200);
+
+    // 3. Immediate request within TTL must be rejected with HTTP 403.
+    const afterDemotion = await app.inject({
+      method: "GET",
+      url: "/v3/remote/usage/summary",
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(afterDemotion.statusCode, 403);
+
+    // 4. Promoting back to admin also takes effect immediately without waiting for TTL.
+    const promoteRes = await app.inject({
+      method: "PATCH",
+      url: `/v1/team/members/${adminId}`,
+      headers: { cookie: ownerCookie },
+      payload: { role: "admin" },
+    });
+    assert.equal(promoteRes.statusCode, 200);
+
+    const afterPromotion = await app.inject({
+      method: "GET",
+      url: "/v3/remote/usage/summary",
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(afterPromotion.statusCode, 200);
+  } finally {
+    await app.close();
+    remoteContent.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
