@@ -271,7 +271,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 6px 10px;
+  padding: 3px 6px 3px 10px;
   min-height: 32px;
   margin-bottom: 8px;
   border-radius: var(--radius-lg, 8px);
@@ -303,7 +303,9 @@
   border: none !important;
   background: transparent !important;
   color: var(--cds-text-muted, var(--remote-muted)) !important;
-  padding: 0 4px !important;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
+  padding: 0 !important;
   font-size: 14px !important;
   line-height: 1 !important;
   cursor: pointer !important;
@@ -311,6 +313,7 @@
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
+  flex-shrink: 0;
   transition: all 0.12s ease !important;
 }
 .remote-search-clear:hover {

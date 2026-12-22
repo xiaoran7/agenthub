@@ -263,8 +263,8 @@
 .remote-notice button[aria-label="关闭提示"] {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   padding: 0 !important;
   border: 0 !important;
   background: transparent !important;
@@ -273,6 +273,7 @@
   line-height: 1;
   cursor: pointer;
   border-radius: 4px;
+  flex-shrink: 0;
 }
 .remote-notice button[aria-label="关闭提示"]:hover {
   background: rgba(0, 0, 0, 0.06) !important;
