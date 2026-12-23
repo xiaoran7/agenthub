@@ -492,6 +492,15 @@ export function upsertSnapshotSessions(
     return nextSessions;
   };
   for (const update of updates) {
+    const runnerRow = prev.runners.find((r) => r.runner_id === update.runnerId);
+    const activeGen = runnerRow?.hello?.host_generation;
+    if (
+      typeof activeGen === "string" &&
+      activeGen.length > 0 &&
+      update.binding.host_generation !== activeGen
+    ) {
+      continue;
+    }
     const list = nextSessions ?? prev.sessions;
     const idx = list.findIndex(
       (s) =>
@@ -499,9 +508,6 @@ export function upsertSnapshotSessions(
         s.binding.hub_session_id === update.binding.hub_session_id,
     );
     if (idx < 0) {
-      const runnerRow = prev.runners.find(
-        (r) => r.runner_id === update.runnerId,
-      );
       const inserted: RemoteSession = {
         runner_id: update.runnerId,
         binding: update.binding,
@@ -527,6 +533,7 @@ export function upsertSnapshotSessions(
         : update.binding;
     const nextTitle = incomingTitle || prevTitle;
     if (
+      prevBinding.host_generation !== nextBinding.host_generation ||
       prevBinding.provider_session_id !== nextBinding.provider_session_id ||
       prevBinding.control_connected !== nextBinding.control_connected ||
       prevBinding.execution_state !== nextBinding.execution_state ||
