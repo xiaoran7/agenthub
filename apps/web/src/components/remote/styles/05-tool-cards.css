@@ -185,7 +185,10 @@ details[open] > .remote-tool-summary > .remote-disclosure {
 .remote-card-mini-copy {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   padding: 2px 7px;
   font-size: 11px;
   font-family: inherit;
