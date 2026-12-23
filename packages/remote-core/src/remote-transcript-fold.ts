@@ -148,7 +148,15 @@ export function conversationItems(
         commandsKey,
         activeTurnId,
       );
-  const turnActive = (fold.currentTurnId ?? activeTurnId) !== null;
+  const staleExternalTurn =
+    activeTurnId !== null &&
+    fold.lastCompletedTurnId !== undefined &&
+    (fold.lastCompletedTurnId === null ||
+      fold.lastCompletedTurnId === activeTurnId ||
+      fold.seenTurnIds.has(activeTurnId));
+  const turnActive =
+    fold.currentTurnId !== null ||
+    (activeTurnId !== null && !staleExternalTurn);
 
   // Incremental output fast path: reuse the immutable prefix of already-stabilized
   // conversation items and only recompute items from `dirtyStart` onward.
@@ -296,6 +304,7 @@ function buildConversationItems(
     renderedPromptCmdIds: new Set(),
     promptedTurnIds: new Set(),
     currentTurnId: null,
+    lastCompletedTurnId: undefined,
     seenTurnIds: new Set(),
     activeTurnId,
     runningToolsByTurn: new Map(),
@@ -370,6 +379,7 @@ function continueFold(
     renderedPromptCmdIds: previous.renderedPromptCmdIds,
     promptedTurnIds: previous.promptedTurnIds,
     currentTurnId: previous.currentTurnId,
+    lastCompletedTurnId: previous.lastCompletedTurnId,
     seenTurnIds: previous.seenTurnIds,
     activeTurnId: previous.activeTurnId,
     runningToolsByTurn: previous.runningToolsByTurn,

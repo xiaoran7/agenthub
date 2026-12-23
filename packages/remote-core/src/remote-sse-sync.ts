@@ -140,7 +140,10 @@ export function parseDirectSseBatch(
           runner_id: parsed.runner_id,
           payload: payload as RemoteEvent["payload"],
         });
-        if (payload.event?.kind === "turn/completed") {
+        if (
+          payload.event?.kind === "turn/completed" ||
+          payload.event?.kind === "session_detached"
+        ) {
           needsDetailReconcile = true;
         }
         continue;
@@ -165,7 +168,11 @@ export function parseDirectSseBatch(
         continue;
       }
 
-      if (payload.type === "ready" || payload.type === "host_lost") {
+      if (
+        payload.type === "ready" ||
+        payload.type === "host_lost" ||
+        payload.type === "session_detached"
+      ) {
         relevant = true;
         needsDetailReconcile = true;
         const cursor = extractFrameCursor(parsed.cursor, frame.id);

@@ -294,6 +294,20 @@ export function receiveRemoteFrame(
             hub !== null &&
             (binding === undefined || binding.current_turn_id === null)
           ) {
+            if (binding === undefined) {
+              const existing = ctx.runnerBindings(owner, runner).get(hub);
+              if (
+                existing &&
+                (existing.execution_state !== "idle" ||
+                  existing.current_turn_id !== null)
+              ) {
+                binding = {
+                  ...existing,
+                  execution_state: "idle",
+                  current_turn_id: null,
+                };
+              }
+            }
             helloApprovalUpdate = {
               kind: "clear_hub",
               hostGeneration: eventGen,
@@ -335,6 +349,8 @@ export function receiveRemoteFrame(
         const reportedBinding = receipt.result?.binding;
         if (reportedBinding && reportedBinding.hub_session_id !== hub)
           throw new RemoteStoreError("binding_conflict");
+        if (receipt.status === "accepted" && receipt.result?.detached === true)
+          detachHub = hub;
         if (payload.receipt_replay !== true && queued.receipt === null) {
           if (
             reportedBinding &&
@@ -342,11 +358,6 @@ export function receiveRemoteFrame(
               reportedBinding.host_generation === activeGeneration)
           )
             binding = reportedBinding;
-          if (
-            receipt.status === "accepted" &&
-            receipt.result?.detached === true
-          )
-            detachHub = hub;
           const cmdGen =
             typeof command.host_generation === "string"
               ? command.host_generation
@@ -518,6 +529,7 @@ export function receiveRemoteFrame(
             ...binding,
             control_connected: false,
             execution_state: "unknown",
+            current_turn_id: null,
           })),
         );
         helloApprovalUpdate = {

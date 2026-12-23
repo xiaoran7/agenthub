@@ -14,6 +14,7 @@ import {
   type RemoteCommandRecord,
   type RemoteEvent,
 } from "../src/fold.js";
+import { parseDirectSseBatch } from "../src/remote-sse-sync.js";
 
 test("image previews keep file order and stop at the byte budget", () => {
   const files = Array.from({ length: 24 }, (_, index) => ({
@@ -207,4 +208,110 @@ test("conversationItems renders awaiting user prompt from atomic connect.initial
   assert.equal(items[0]?.id, "cmd-atomic-fold-1");
   assert.equal(items[0]?.kind, "user");
   assert.equal(items[0]?.text, "atomic first prompt");
+});
+
+test("conversationItems clears turnActive after turn/completed even with stale activeTurnId", () => {
+  const started: RemoteEvent = {
+    cursor: 1,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turn: { id: "turn-1" } } },
+      },
+    },
+  };
+  const delta: RemoteEvent = {
+    cursor: 2,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/agentMessage/delta",
+        raw: {
+          params: {
+            turnId: "turn-1",
+            itemId: "a-1",
+            delta: "Done.\n<oai-mem",
+          },
+        },
+      },
+    },
+  };
+  const completed: RemoteEvent = {
+    cursor: 3,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/completed",
+        raw: { params: { turn: { id: "turn-1", status: "completed" } } },
+      },
+    },
+  };
+
+  const scope = "r1/hub-stale-active-turn/";
+  // While turn is active, streaming hides partial `<oai-mem` citation prefix.
+  const activePass = conversationItems([started, delta], [], scope, "turn-1");
+  assert.equal(activePass[0]?.text, "Done.");
+
+  // Once turn/completed arrives incrementally, stale activeTurnId="turn-1" must not keep turnActive=true.
+  const completedPass = conversationItems(
+    [started, delta, completed],
+    [],
+    scope,
+    "turn-1",
+  );
+  assert.equal(completedPass[0]?.text, "Done.\n<oai-mem");
+
+  // A genuinely new unseen activeTurnId="turn-2" still activates streaming mode.
+  const nextTurnPass = conversationItems(
+    [started, delta, completed],
+    [],
+    scope,
+    "turn-2",
+  );
+  assert.equal(nextTurnPass[0]?.text, "Done.");
+});
+
+test("parseDirectSseBatch triggers needsDetailReconcile on session_detached", () => {
+  const eventBatch = parseDirectSseBatch(
+    [
+      {
+        id: "23",
+        event: "remote",
+        data: JSON.stringify({
+          cursor: 23,
+          runner_id: "r1",
+          payload: {
+            type: "event",
+            event: { hub_session_id: "hub-1", kind: "session_detached" },
+          },
+        }),
+      },
+    ],
+    "r1",
+    "hub-1",
+  );
+  assert.equal(eventBatch.relevant, true);
+  assert.equal(eventBatch.needsDetailReconcile, true);
+
+  const metaBatch = parseDirectSseBatch(
+    [
+      {
+        id: "24",
+        event: "remote",
+        data: JSON.stringify({
+          cursor: 24,
+          runner_id: "r1",
+          payload: { type: "session_detached", hub_session_id: "hub-1" },
+        }),
+      },
+    ],
+    "r1",
+    "hub-1",
+  );
+  assert.equal(metaBatch.relevant, true);
+  assert.equal(metaBatch.needsDetailReconcile, true);
 });

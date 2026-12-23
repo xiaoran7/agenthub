@@ -3,6 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import Fastify from "fastify";
+import { RunnerPresence } from "../src/presence.js";
+import { PendingFsCommandBroker } from "../src/remote-fs.js";
+import { PendingInsightsCommandBroker } from "../src/remote-insights.js";
+import { PendingPluginCommandBroker } from "../src/remote-plugins.js";
+import { registerRemoteQueryRoutes } from "../src/remote-query-routes.js";
 import { RemoteContentStore } from "../src/remote-store.js";
 
 test("detach_session receipt and session_detached event unbind active remote_sessions row", () => {
@@ -117,6 +123,215 @@ test("detach_session receipt and session_detached event unbind active remote_ses
     assert.equal(store.sessions(owner).length, 0);
     assert.equal(store.session(owner, runner, "hub-ag-2"), undefined);
   } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("terminal state cleanup handles turn/completed binding:null, host_lost, offline projection, and detach receipt_replay", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-terminal-state-"));
+  const store = new RemoteContentStore(join(dir, "remote.db"));
+  const app = Fastify();
+  try {
+    const owner = "owner-term";
+    const runner = "runner-term";
+    const gen = "gen-term-1";
+    const ws = "ws-term-0123456789abcdef";
+    store.register(owner, runner);
+
+    const runningBinding = {
+      hub_session_id: "hub-term-1",
+      provider_session_id: "codex-term-1",
+      workspace_path: ws,
+      host_generation: gen,
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-99",
+    };
+
+    // 1. turn/completed with binding: null transitions stored row to idle + null turn id.
+    store.receive(
+      owner,
+      runner,
+      1,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen,
+        workspaces: [ws],
+        sessions: [runningBinding],
+      },
+      gen,
+    );
+    store.receive(
+      owner,
+      runner,
+      2,
+      {
+        type: "event",
+        event: {
+          event_id: "evt-tc-null-binding",
+          host_generation: gen,
+          binding: null,
+          hub_session_id: "hub-term-1",
+          provider_session_id: "codex-term-1",
+          kind: "turn/completed",
+          raw: { params: { turn: { id: "turn-99", status: "completed" } } },
+          approval_id: null,
+          approval: null,
+          question_id: null,
+          question: null,
+        },
+      },
+      gen,
+    );
+    assert.equal(
+      store.session(owner, runner, "hub-term-1")?.execution_state,
+      "idle",
+    );
+    assert.equal(
+      store.session(owner, runner, "hub-term-1")?.current_turn_id,
+      null,
+    );
+
+    // 2. host_lost clears current_turn_id as well as control_connected/execution_state.
+    store.receive(
+      owner,
+      runner,
+      3,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen,
+        workspaces: [ws],
+        sessions: [runningBinding],
+      },
+      gen,
+    );
+    store.receive(
+      owner,
+      runner,
+      4,
+      { type: "host_lost", host_generation: gen, reason: "ws_closed" },
+      gen,
+    );
+    const afterHostLost = store.session(owner, runner, "hub-term-1");
+    assert.equal(afterHostLost?.control_connected, false);
+    assert.equal(afterHostLost?.execution_state, "unknown");
+    assert.equal(afterHostLost?.current_turn_id, null);
+
+    // 3. GET /v3/remote/sessions projects offline runners as non-running while preserving online control_connected.
+    store.receive(
+      owner,
+      runner,
+      5,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen,
+        workspaces: [ws],
+        sessions: [runningBinding],
+      },
+      gen,
+    );
+    let online = false;
+    const connections = new Map<
+      string,
+      { socket: never; owner: string; runner: string; generation: string }
+    >();
+    registerRemoteQueryRoutes({
+      app,
+      devices: {
+        listDevices: async () => [
+          {
+            device_id: runner,
+            owner_id: owner,
+            device_name: "term-dev",
+            revoked: false,
+          },
+        ],
+        getRegisteredDevices: async () => new Map(),
+      } as never,
+      content: store,
+      connections,
+      presence: new RunnerPresence(),
+      pluginBroker: new PendingPluginCommandBroker(),
+      fsBroker: new PendingFsCommandBroker(),
+      insightsBroker: new PendingInsightsCommandBroker(),
+      isOnline: () => online,
+      resolveActor: async () => ({ owner, role: "owner" }),
+      requireDevice: async () => ({
+        device_id: runner,
+        owner_id: owner,
+        public_key: "pk",
+        created_at: "2026-01-01T00:00:00Z",
+        last_seen_at: "2026-01-01T00:00:00Z",
+      }),
+    });
+
+    const offlineRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/sessions",
+    });
+    const offlineBody = offlineRes.json() as {
+      sessions: Array<{
+        online: boolean;
+        binding: {
+          control_connected: boolean;
+          execution_state: string;
+          current_turn_id: string | null;
+        };
+      }>;
+    };
+    assert.equal(offlineBody.sessions[0]?.online, false);
+    assert.equal(offlineBody.sessions[0]?.binding.control_connected, false);
+    assert.equal(offlineBody.sessions[0]?.binding.execution_state, "unknown");
+    assert.equal(offlineBody.sessions[0]?.binding.current_turn_id, null);
+
+    online = true;
+    connections.set(runner, {
+      socket: {} as never,
+      owner,
+      runner,
+      generation: gen,
+    });
+    const onlineRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/sessions",
+    });
+    const onlineBody = onlineRes.json() as typeof offlineBody;
+    assert.equal(onlineBody.sessions[0]?.online, true);
+    assert.equal(onlineBody.sessions[0]?.binding.control_connected, true);
+    assert.equal(onlineBody.sessions[0]?.binding.execution_state, "running");
+    assert.equal(onlineBody.sessions[0]?.binding.current_turn_id, "turn-99");
+
+    // 4. detach_session receipt with receipt_replay: true still unbinds the hub.
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-detach-replay-1",
+      hub_session_id: "hub-term-1",
+      host_generation: gen,
+      command: { action: "detach_session" },
+    });
+    store.receive(
+      owner,
+      runner,
+      6,
+      {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-detach-replay-1",
+          hub_session_id: "hub-term-1",
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      gen,
+    );
+    assert.equal(store.session(owner, runner, "hub-term-1"), undefined);
+  } finally {
+    await app.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

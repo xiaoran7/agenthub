@@ -57,6 +57,7 @@ export interface ConversationFold {
   renderedPromptCmdIds: Set<string>;
   promptedTurnIds: Set<string>;
   currentTurnId: string | null;
+  lastCompletedTurnId: string | null | undefined;
   seenTurnIds: Set<string>;
   activeTurnId: string | null;
   runningToolsByTurn: Map<string, ConversationItem>;
@@ -316,9 +317,9 @@ export function foldEventsInto(
     if (evtTurnId) fold.seenTurnIds.add(evtTurnId);
 
     if (native.kind === "turn/started") {
-      const turn = p.turn as { id?: string } | undefined;
-      const turnId = turn?.id ?? evtTurnId;
+      const turnId = evtTurnId;
       fold.currentTurnId = turnId ?? null;
+      fold.lastCompletedTurnId = undefined;
       const command = prompts.get(turnId ?? "");
       if (command?.command.command.action === "send_prompt") {
         const { images, nonImageLabels } = extractCommandAttachmentImages(
@@ -339,6 +340,7 @@ export function foldEventsInto(
       }
     } else if (native.kind === "turn/completed") {
       fold.currentTurnId = null;
+      fold.lastCompletedTurnId = evtTurnId ?? null;
       closeOpenThinkingAndToolsOnTurnComplete(fold);
     } else if (native.kind === "turn/plan/updated") {
       const rawPlan = Array.isArray(p.plan)
