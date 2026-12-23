@@ -43,21 +43,24 @@ export function formatSseRemoteFrameForPayload(
   runner: string,
   rawPayload: string,
   rawEventJson: string,
+  parsedPayload?: Record<string, unknown>,
 ): string {
-  if (
-    rawPayload.length <= SSE_COMPACT_SNAPSHOT_THRESHOLD_BYTES ||
-    !isNonEmptyHistorySnapshotPayloadJson(rawPayload)
-  ) {
+  if (rawPayload.length <= SSE_COMPACT_SNAPSHOT_THRESHOLD_BYTES) {
     return formatSseRemoteFrame(cursor, rawEventJson);
   }
-  const parsed = safeJsonParse<{
-    type?: unknown;
-    event?: Record<string, unknown>;
-  } | null>(rawPayload, null);
-  const ev = parsed?.event;
-  if (!ev || typeof ev !== "object") {
+  let parsed: unknown;
+  if (parsedPayload !== undefined) {
+    parsed = parsedPayload;
+  } else {
+    if (!rawPayload.includes('"history/snapshot"')) {
+      return formatSseRemoteFrame(cursor, rawEventJson);
+    }
+    parsed = safeJsonParse<Record<string, unknown> | null>(rawPayload, null);
+  }
+  if (!isNonEmptyHistorySnapshotPayload(parsed)) {
     return formatSseRemoteFrame(cursor, rawEventJson);
   }
+  const ev = parsed.event;
   const compactEvent: Record<string, unknown> = {
     kind: "history/snapshot_updated",
     ...(typeof ev.event_id === "string" ? { event_id: ev.event_id } : {}),
@@ -98,6 +101,27 @@ export function isReadyPayloadJson(rawPayload: string): boolean {
   );
 }
 
+export function isNonEmptyHistorySnapshotPayload(
+  parsed: unknown,
+): parsed is Record<string, unknown> & { event: Record<string, unknown> } {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return false;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.type !== "event") return false;
+  const event = obj.event as
+    { kind?: unknown; raw?: { params?: { items?: unknown } } } | undefined;
+  if (!event || typeof event !== "object" || Array.isArray(event)) {
+    return false;
+  }
+  const items = event.raw?.params?.items;
+  return (
+    event.kind === "history/snapshot" &&
+    Array.isArray(items) &&
+    items.length > 0
+  );
+}
+
 /**
  * Verifies whether a serialized event payload is a genuine non-empty
  * `history/snapshot` frame (immune to delta text mentioning `"history/snapshot"`).
@@ -110,18 +134,7 @@ export function isNonEmptyHistorySnapshotPayloadJson(
     rawPayload,
     null,
   );
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return false;
-  }
-  if (parsed.type !== "event") return false;
-  const event = parsed.event as
-    { kind?: unknown; raw?: { params?: { items?: unknown } } } | undefined;
-  const items = event?.raw?.params?.items;
-  return (
-    event?.kind === "history/snapshot" &&
-    Array.isArray(items) &&
-    items.length > 0
-  );
+  return isNonEmptyHistorySnapshotPayload(parsed);
 }
 
 /**
@@ -134,25 +147,29 @@ export function collapseSupersededSnapshotRows<
 >(rows: readonly T[]): T[] {
   if (rows.length <= 1) return rows.slice();
   let lastSnapshotIdx = -1;
-  let snapshotCount = 0;
+  let supersededIndices: Set<number> | null = null;
   for (let i = rows.length - 1; i >= 0; i--) {
-    if (isNonEmptyHistorySnapshotPayloadJson(rows[i]!.payload)) {
-      if (lastSnapshotIdx < 0) lastSnapshotIdx = i;
-      snapshotCount += 1;
-    }
-  }
-  if (snapshotCount <= 1 || lastSnapshotIdx <= 0) return rows.slice();
-  const out: T[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
+    const payload = rows[i]!.payload;
     if (
-      i < lastSnapshotIdx &&
-      row.payload.length >= LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES &&
-      isNonEmptyHistorySnapshotPayloadJson(row.payload)
+      lastSnapshotIdx >= 0 &&
+      payload.length < LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES
     ) {
       continue;
     }
-    out.push(row);
+    if (isNonEmptyHistorySnapshotPayloadJson(payload)) {
+      if (lastSnapshotIdx < 0) {
+        lastSnapshotIdx = i;
+      } else {
+        supersededIndices ??= new Set<number>();
+        supersededIndices.add(i);
+      }
+    }
+  }
+  if (supersededIndices === null) return rows.slice();
+  const out: T[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (supersededIndices.has(i)) continue;
+    out.push(rows[i]!);
   }
   return out;
 }

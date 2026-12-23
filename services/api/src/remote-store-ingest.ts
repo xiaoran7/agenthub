@@ -551,8 +551,8 @@ export function receiveRemoteFrame(
         )
         .run(owner, runner, seq, hub, storedPayload, payloadBytes);
       const eventId = Number(insertResult.lastInsertRowid);
-      const isTranscriptResume =
-        hub !== null && isResumeTranscriptPayload(storable);
+      const isNonEmptyHistorySnapshot = isResumeTranscriptPayload(storable);
+      const isTranscriptResume = hub !== null && isNonEmptyHistorySnapshot;
       const isApprovalsResume =
         hub === null && isResumeApprovalsPayload(storable);
       if (isTranscriptResume && hub !== null) {
@@ -583,6 +583,8 @@ export function receiveRemoteFrame(
         payloadBytes,
         isTranscriptResume,
         isApprovalsResume,
+        isNonEmptyHistorySnapshot,
+        parsedPayload: storable,
         prunedThrough: trimmed.prunedThrough,
         runnerSeq: seq,
         ...(readyDeviceName ? { deviceName: readyDeviceName } : {}),
