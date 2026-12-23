@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -9,7 +12,17 @@ import {
 } from "../src/components/FormFieldError";
 import { SkipLink, canFocusSkipTarget } from "../src/components/SkipLink";
 import { AuthBootstrapErrorScreen } from "../src/components/ConsoleEntryGuard";
+import { GatewayStatusSheet } from "../src/components/SettingsActionSheets";
 import { ConnectionSettingsSection } from "../src/components/settings/AppearanceAndAppSections";
+import { RemoteFolderBrowserModal } from "../src/components/remote/RemoteFolderBrowserModal";
+import {
+  RemoteInAppToast,
+  isToastBlurLeaving,
+  shouldPauseToastAutoDismiss,
+} from "../src/components/remote/RemoteInAppToast";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_SRC_DIR = path.resolve(__dirname, "../src");
 
 test("getFormFieldAriaProps links aria-invalid and aria-describedby only when in error", () => {
   assert.deepEqual(getFormFieldAriaProps("err-1", true), {
@@ -138,4 +151,92 @@ test("ConnectionSettingsSection binds aria-invalid and aria-describedby on error
   );
   assert.doesNotMatch(cleared, /aria-invalid=/);
   assert.doesNotMatch(cleared, /aria-describedby=/);
+});
+
+test("RemoteInAppToast mounts a persistent polite live region when idle", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RemoteInAppToast, {
+      attention: [],
+      sessions: [],
+      discovered: new Map(),
+      runners: [],
+      selected: "",
+      onJumpSession: () => {},
+    }),
+  );
+  assert.equal(markup, '<div role="status" aria-live="polite"></div>');
+});
+
+test("RemoteInAppToast pauses auto-dismiss on hover or focus and preserves pause across internal focus moves", () => {
+  assert.equal(shouldPauseToastAutoDismiss(false, false), false);
+  assert.equal(shouldPauseToastAutoDismiss(true, false), true);
+  assert.equal(shouldPauseToastAutoDismiss(false, true), true);
+  assert.equal(shouldPauseToastAutoDismiss(true, true), true);
+
+  const actionButton = {} as Node;
+  const closeButton = {} as Node;
+  const outsideNode = {} as Node;
+  const toastContainer = {
+    contains: (target: Node | null) =>
+      target === actionButton || target === closeButton,
+  };
+
+  assert.equal(isToastBlurLeaving(toastContainer, closeButton), false);
+  assert.equal(isToastBlurLeaving(toastContainer, actionButton), false);
+  assert.equal(isToastBlurLeaving(toastContainer, outsideNode), true);
+  assert.equal(isToastBlurLeaving(toastContainer, null), true);
+
+  const source = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/remote/RemoteInAppToast.tsx"),
+    "utf8",
+  );
+  assert.match(source, /onFocus=\{\(\) => setFocused\(true\)\}/);
+  assert.match(source, /onBlur=\{\(event\) =>/);
+  assert.match(source, /setHovered\(false\);\s*setFocused\(false\);/);
+});
+
+test("GatewayStatusSheet exposes role=status and aria-live=polite on its status card", () => {
+  const markup = renderToStaticMarkup(
+    createElement(GatewayStatusSheet, {
+      config: { gatewayBase: "https://gateway.example.test", userId: "dev" },
+      onEditConnection: () => {},
+      onClose: () => {},
+    }),
+  );
+  assert.match(
+    markup,
+    /<div class="settings-sheet-status-card" role="status" aria-live="polite" data-tone="pending">/,
+  );
+});
+
+test("RemoteFolderBrowserModal exposes role=status and aria-live=polite on directory status blocks", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RemoteFolderBrowserModal, {
+      open: true,
+      runnerId: "runner-1",
+      runnerLabel: "Dev Workstation",
+      requestWithIdentity: async () => ({ ok: true }) as never,
+      onClose: () => {},
+      onAuthorized: () => {},
+    }),
+  );
+  assert.match(
+    markup,
+    /<div class="remote-fs-empty" role="status" aria-live="polite">/,
+  );
+
+  const source = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/remote/RemoteFolderBrowserModal.tsx"),
+    "utf8",
+  );
+  const emptyStatusBlocks =
+    source.match(
+      /<div className="remote-fs-empty" role="status" aria-live="polite">/g,
+    ) ?? [];
+  assert.equal(
+    emptyStatusBlocks.length,
+    2,
+    "Both loading and empty/no-match .remote-fs-empty blocks should carry polite live-region attributes",
+  );
+  assert.match(source, /<div className="remote-fs-error" role="alert">/);
 });

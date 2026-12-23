@@ -33,6 +33,22 @@ export interface RemoteInAppToastProps {
 
 const AUTO_DISMISS_MS = 6_000;
 
+export function shouldPauseToastAutoDismiss(
+  hovered: boolean,
+  focused: boolean,
+): boolean {
+  return hovered || focused;
+}
+
+export function isToastBlurLeaving(
+  currentTarget: { contains: (target: Node | null) => boolean },
+  relatedTarget: EventTarget | null,
+): boolean {
+  return !(
+    relatedTarget !== null && currentTarget.contains(relatedTarget as Node)
+  );
+}
+
 /**
  * Lightweight foreground in-app toast for background session transitions
  * (approval/input requested, reply finished, or turn error), aligned with
@@ -48,6 +64,7 @@ export function RemoteInAppToast({
 }: RemoteInAppToastProps) {
   const [toast, setToast] = useState<ToastPayload | null>(null);
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const seededRef = useRef(false);
   const prevStateRef = useRef<Map<string, string>>(new Map());
   const prevAttentionRef = useRef<Set<string>>(new Set());
@@ -157,63 +174,74 @@ export function RemoteInAppToast({
   }, [toast, selected]);
 
   useEffect(() => {
-    if (!toast || hovered) return;
+    if (!toast) {
+      setHovered(false);
+      setFocused(false);
+      return;
+    }
+    if (shouldPauseToastAutoDismiss(hovered, focused)) return;
     const timer = window.setTimeout(() => {
       setToast((cur) => (cur?.id === toast.id ? null : cur));
     }, AUTO_DISMISS_MS);
     return () => window.clearTimeout(timer);
-  }, [toast, hovered]);
-
-  if (!toast) return null;
+  }, [toast, hovered, focused]);
 
   return (
-    <div
-      className={`remote-inapp-toast is-${toast.kind}`}
-      role="status"
-      aria-live="polite"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-    >
-      <span className="remote-inapp-toast-dot" aria-hidden="true" />
-      <div className="remote-inapp-toast-body">
-        <div className="remote-inapp-toast-head">
-          <span className="remote-inapp-toast-label">{toast.label}</span>
-          <span className="remote-inapp-toast-meta">{toast.meta}</span>
-        </div>
-        <div className="remote-inapp-toast-title">{toast.title}</div>
-      </div>
-      <button
-        type="button"
-        className="remote-inapp-toast-action"
-        onClick={() => {
-          onJumpSession(toast.sessionKey, toast.runnerId);
-          setToast(null);
-        }}
-      >
-        查看
-      </button>
-      <button
-        type="button"
-        className="remote-inapp-toast-close"
-        aria-label="关闭提醒"
-        title="关闭提醒"
-        onClick={() => setToast(null)}
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+    <div role="status" aria-live="polite">
+      {toast && (
+        <div
+          className={`remote-inapp-toast is-${toast.kind}`}
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+          onFocus={() => setFocused(true)}
+          onBlur={(event) => {
+            if (isToastBlurLeaving(event.currentTarget, event.relatedTarget)) {
+              setFocused(false);
+            }
+          }}
         >
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
-      </button>
+          <span className="remote-inapp-toast-dot" aria-hidden="true" />
+          <div className="remote-inapp-toast-body">
+            <div className="remote-inapp-toast-head">
+              <span className="remote-inapp-toast-label">{toast.label}</span>
+              <span className="remote-inapp-toast-meta">{toast.meta}</span>
+            </div>
+            <div className="remote-inapp-toast-title">{toast.title}</div>
+          </div>
+          <button
+            type="button"
+            className="remote-inapp-toast-action"
+            onClick={() => {
+              onJumpSession(toast.sessionKey, toast.runnerId);
+              setToast(null);
+            }}
+          >
+            查看
+          </button>
+          <button
+            type="button"
+            className="remote-inapp-toast-close"
+            aria-label="关闭提醒"
+            title="关闭提醒"
+            onClick={() => setToast(null)}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

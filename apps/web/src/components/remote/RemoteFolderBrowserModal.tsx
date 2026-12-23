@@ -240,7 +240,7 @@ export function RemoteFolderBrowserModal({
 
   if (!open) return null;
 
-  return createPortal(
+  const modal = (
     <div
       className="remote-modal-backdrop remote-fs-backdrop"
       role="presentation"
@@ -405,9 +405,11 @@ export function RemoteFolderBrowserModal({
 
         <div className="remote-fs-list" role="listbox" aria-label="子目录列表">
           {loading && entries.length === 0 ? (
-            <div className="remote-fs-empty">正在读取主机目录…</div>
+            <div className="remote-fs-empty" role="status" aria-live="polite">
+              正在读取主机目录…
+            </div>
           ) : filteredEntries.length === 0 ? (
-            <div className="remote-fs-empty">
+            <div className="remote-fs-empty" role="status" aria-live="polite">
               {entries.length === 0
                 ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
                 : "没有匹配筛选条件的子文件夹。"}
@@ -489,7 +491,10 @@ export function RemoteFolderBrowserModal({
           </div>
         </footer>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modal, document.body)
+    : modal;
 }
