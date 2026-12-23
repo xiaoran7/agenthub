@@ -3,6 +3,11 @@ import type {
   RemotePendingQuestion,
 } from "./protocol.js";
 import { isRedactedPathOnly } from "./remote-client-core.js";
+import {
+  isNonEmptyHistorySnapshot,
+  isVerifiedEventPrefix,
+  verifiedSharedItemPrefixLength,
+} from "./remote-event-lineage.js";
 import type {
   ConversationActivityEntry,
   ConversationGroup,
@@ -95,13 +100,9 @@ export interface ResumableFold<T> {
   state: T;
   events: RemoteEvent[];
   key: string;
-}
-
-function eventsArePrefixOf(prefix: RemoteEvent[], all: RemoteEvent[]): boolean {
-  for (let index = 0; index < prefix.length; index++) {
-    if (prefix[index] !== all[index]) return false;
-  }
-  return true;
+  length?: number | undefined;
+  first?: RemoteEvent | undefined;
+  last?: RemoteEvent | undefined;
 }
 
 export function foldWithCache<T>(
@@ -112,11 +113,18 @@ export function foldWithCache<T>(
   step: (state: T, envelope: RemoteEvent) => void,
 ): T {
   const cached = cache.get(key);
-  const reusable =
+  const prevUnmutated =
     cached !== undefined &&
+    (cached.length === undefined ||
+      (cached.events.length === cached.length &&
+        (cached.length === 0 ||
+          (cached.events[0] === cached.first &&
+            cached.events[cached.length - 1] === cached.last))));
+  const reusable =
+    prevUnmutated &&
     cached.events.length <= events.length &&
     events.length - cached.events.length <= INCREMENTAL_EVENT_LIMIT &&
-    eventsArePrefixOf(cached.events, events);
+    isVerifiedEventPrefix(cached.events, events);
   const state = reusable ? cached.state : initial();
   const start = reusable ? cached.events.length : 0;
   if (cache.has(key)) {
@@ -125,17 +133,117 @@ export function foldWithCache<T>(
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) cache.delete(oldestKey);
   }
-  cache.set(key, { state, events, key });
+  cache.set(key, {
+    state,
+    events,
+    key,
+    length: events.length,
+    first: events.length > 0 ? events[0] : undefined,
+    last: events.length > 0 ? events[events.length - 1] : undefined,
+  });
   for (let index = start; index < events.length; index++) {
     step(state, events[index]!);
   }
   return state;
 }
 
+interface ParsedConversationItem {
+  readonly kind: ConversationItem["kind"];
+  readonly text: string;
+  readonly redactedText: boolean;
+  readonly thought: {
+    thinking: string;
+    answerText: string;
+    unclosed: boolean;
+  } | null;
+  readonly answerBlankOrRedacted: boolean;
+}
+
+const parsedItemCache = new WeakMap<ConversationItem, ParsedConversationItem>();
+
+function getParsedConversationItem(
+  item: ConversationItem,
+): ParsedConversationItem {
+  const cached = parsedItemCache.get(item);
+  if (
+    cached !== undefined &&
+    cached.text === item.text &&
+    cached.kind === item.kind
+  ) {
+    return cached;
+  }
+  const redactedText = isRedactedPathOnly(item.text);
+  const thought =
+    item.kind === "assistant" ? splitLeadingThinkingContent(item.text) : null;
+  const answerBlankOrRedacted = thought
+    ? !thought.answerText || isRedactedPathOnly(thought.answerText)
+    : false;
+  const parsed: ParsedConversationItem = {
+    kind: item.kind,
+    text: item.text,
+    redactedText,
+    thought,
+    answerBlankOrRedacted,
+  };
+  parsedItemCache.set(item, parsed);
+  return parsed;
+}
+
+interface GroupFlushCheckpoint {
+  readonly itemCount: number;
+  readonly groupCount: number;
+}
+
+interface GroupCacheEntry {
+  readonly items: ConversationItem[];
+  readonly groups: ConversationGroup[];
+  readonly beforeTail: GroupFlushCheckpoint;
+  readonly atEnd: GroupFlushCheckpoint;
+}
+
+const MAX_GROUP_CACHES = 4;
+const groupCaches: GroupCacheEntry[] = [];
+
+function recordGroupCache(entry: GroupCacheEntry): void {
+  groupCaches.unshift(entry);
+  if (groupCaches.length > MAX_GROUP_CACHES) {
+    groupCaches.length = MAX_GROUP_CACHES;
+  }
+}
+
 export function groupConversationItems(
   items: ConversationItem[],
 ): ConversationGroup[] {
-  const groups: ConversationGroup[] = [];
+  if (items.length === 0) return [];
+
+  let startIndex = 0;
+  let groups: ConversationGroup[] = [];
+  let beforeTail: GroupFlushCheckpoint = { itemCount: 0, groupCount: 0 };
+  let atEnd: GroupFlushCheckpoint = { itemCount: 0, groupCount: 0 };
+
+  for (let i = 0; i < groupCaches.length; i++) {
+    const cached = groupCaches[i]!;
+    const shared = verifiedSharedItemPrefixLength(cached.items, items);
+    if (shared === 0) continue;
+    const checkpoint =
+      cached.atEnd.itemCount <= shared
+        ? cached.atEnd
+        : cached.beforeTail.itemCount <= shared
+          ? cached.beforeTail
+          : null;
+    if (checkpoint !== null && checkpoint.itemCount > 0) {
+      startIndex = checkpoint.itemCount;
+      groups = cached.groups.slice(0, checkpoint.groupCount);
+      beforeTail = checkpoint;
+      atEnd = checkpoint;
+      if (i > 0) {
+        groupCaches.splice(i, 1);
+        groupCaches.unshift(cached);
+      }
+      break;
+    }
+  }
+
   let entries: ConversationActivityEntry[] = [];
   let activityTurnId: string | undefined;
   const flush = () => {
@@ -154,43 +262,58 @@ export function groupConversationItems(
     entries.push(entry);
     activityTurnId ??= turnId;
   };
-  for (const item of items) {
+  const lastIndex = items.length - 1;
+  for (let index = startIndex; index < items.length; index++) {
+    const item = items[index]!;
     if (item.kind === "tool") {
       append({ type: "tool", item }, item.turnId);
       continue;
     }
     const hasImages = Boolean(item.images && item.images.length > 0);
-    if (isRedactedPathOnly(item.text) && !hasImages) continue;
-    const thought =
-      item.kind === "assistant" ? splitLeadingThinkingContent(item.text) : null;
-    if (thought) {
+    const parsed = getParsedConversationItem(item);
+    if (parsed.redactedText && !hasImages) {
+      if (entries.length === 0) {
+        const cp = { itemCount: index + 1, groupCount: groups.length };
+        if (index < lastIndex) beforeTail = cp;
+        atEnd = cp;
+      }
+      continue;
+    }
+    if (parsed.thought) {
       append(
         {
           type: "thinking",
           id: item.id,
-          text: thought.thinking,
-          unclosed: thought.unclosed,
+          text: parsed.thought.thinking,
+          unclosed: parsed.thought.unclosed,
         },
         item.turnId,
       );
-      const answerIsBlankOrRedacted =
-        !thought.answerText || isRedactedPathOnly(thought.answerText);
-      if (answerIsBlankOrRedacted && !hasImages) {
+      if (parsed.answerBlankOrRedacted && !hasImages) {
         continue;
       }
       flush();
       groups.push({
         type: "single",
         item,
-        answerText: answerIsBlankOrRedacted ? "" : thought.answerText,
+        answerText: parsed.answerBlankOrRedacted
+          ? ""
+          : parsed.thought.answerText,
       });
+      const cp = { itemCount: index + 1, groupCount: groups.length };
+      if (index < lastIndex) beforeTail = cp;
+      atEnd = cp;
       continue;
     }
     flush();
     groups.push({ type: "single", item });
+    const cp = { itemCount: index + 1, groupCount: groups.length };
+    if (index < lastIndex) beforeTail = cp;
+    atEnd = cp;
   }
   flush();
-  return groups;
+  recordGroupCache({ items, groups, beforeTail, atEnd });
+  return groups.slice();
 }
 
 export function pendingApprovals(
@@ -338,12 +461,7 @@ const REPLACEABLE_PAYLOAD_TYPES = new Set(["ready", "host_lost", "models"]);
 export function trimSupersededEvents(events: RemoteEvent[]): RemoteEvent[] {
   let lastSnapshot = -1;
   for (let index = events.length - 1; index >= 0; index--) {
-    const native = events[index]!.payload.event;
-    if (
-      native?.kind === "history/snapshot" &&
-      Array.isArray(native.raw?.params?.items) &&
-      (native.raw.params.items as unknown[]).length > 0
-    ) {
+    if (isNonEmptyHistorySnapshot(events[index]!)) {
       lastSnapshot = index;
       break;
     }
