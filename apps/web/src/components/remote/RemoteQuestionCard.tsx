@@ -24,6 +24,7 @@ export function RemoteQuestionCard({
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState(false);
   const inputId = useId();
+  const promptId = useId();
   const isMulti = Boolean(q.multi_select);
 
   const submitCustomAnswer = async () => {
@@ -83,10 +84,16 @@ export function RemoteQuestionCard({
         </div>
       </div>
 
-      <div className="remote-question-prompt">{q.prompt}</div>
+      <div id={promptId} className="remote-question-prompt">
+        {q.prompt}
+      </div>
 
       {q.options && q.options.length > 0 && (
-        <div className="remote-question-options">
+        <div
+          className="remote-question-options"
+          role={isMulti ? "group" : undefined}
+          aria-labelledby={isMulti ? promptId : undefined}
+        >
           {q.options.map((opt, idx) => {
             const isOptionSelected = selectedOptions.includes(opt.label);
             return (
@@ -96,6 +103,7 @@ export function RemoteQuestionCard({
                 className={`remote-option-btn ${
                   isOptionSelected ? "selected" : ""
                 }`}
+                aria-pressed={isMulti ? isOptionSelected : undefined}
                 disabled={!connected || busy || isSubmitting}
                 onClick={() => {
                   if (isMulti) {

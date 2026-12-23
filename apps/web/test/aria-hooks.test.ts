@@ -13,6 +13,10 @@ import {
   nextSidebarWidthForKey,
 } from "../src/lib/sidebar-resizer";
 import {
+  nextListboxIndex,
+  resolveActiveListboxIndex,
+} from "../src/lib/useListboxNavigation";
+import {
   isImeComposingEvent,
   nextMenuFocusIndex,
 } from "../src/lib/useMenuKeyboard";
@@ -97,4 +101,101 @@ test("RunnerInsightsPanel places role=tablist directly on .ri-tabs-inner and Rem
   for (const tag of inputTags) {
     assert.match(tag, /(?:aria-label|aria-labelledby|id)=/);
   }
+});
+
+test("useListboxNavigation helpers handle wrapping, empty lists, and disabled items", () => {
+  // Basic wrapping
+  assert.equal(nextListboxIndex(-1, 4, "ArrowDown"), 0);
+  assert.equal(nextListboxIndex(0, 4, "ArrowDown"), 1);
+  assert.equal(nextListboxIndex(3, 4, "ArrowDown"), 0);
+
+  assert.equal(nextListboxIndex(-1, 4, "ArrowUp"), 3);
+  assert.equal(nextListboxIndex(0, 4, "ArrowUp"), 3);
+  assert.equal(nextListboxIndex(2, 4, "ArrowUp"), 1);
+
+  assert.equal(nextListboxIndex(2, 4, "Home"), 0);
+  assert.equal(nextListboxIndex(1, 4, "End"), 3);
+
+  // Empty lists and unhandled keys
+  assert.equal(nextListboxIndex(0, 0, "ArrowDown"), -1);
+  assert.equal(nextListboxIndex(0, 0, "Home"), -1);
+  assert.equal(nextListboxIndex(0, 0, "End"), -1);
+  assert.equal(nextListboxIndex(0, 4, "Escape"), -1);
+  assert.equal(nextListboxIndex(0, 4, "Tab"), -1);
+
+  // Skipping disabled items
+  const isDisabled = (i: number) => i === 0 || i === 2;
+  assert.equal(nextListboxIndex(1, 4, "ArrowDown", isDisabled), 3);
+  assert.equal(nextListboxIndex(3, 4, "ArrowDown", isDisabled), 1);
+  assert.equal(nextListboxIndex(3, 4, "ArrowUp", isDisabled), 1);
+  assert.equal(nextListboxIndex(1, 4, "ArrowUp", isDisabled), 3);
+  assert.equal(nextListboxIndex(3, 4, "Home", isDisabled), 1);
+  assert.equal(nextListboxIndex(1, 4, "End", isDisabled), 3);
+
+  // All items disabled
+  const allDisabled = () => true;
+  assert.equal(nextListboxIndex(0, 3, "ArrowDown", allDisabled), -1);
+  assert.equal(nextListboxIndex(0, 3, "ArrowUp", allDisabled), -1);
+  assert.equal(nextListboxIndex(0, 3, "Home", allDisabled), -1);
+  assert.equal(nextListboxIndex(0, 3, "End", allDisabled), -1);
+
+  // Resolving active index
+  assert.equal(resolveActiveListboxIndex(0, 0), -1);
+  assert.equal(resolveActiveListboxIndex(1, 4), 1);
+  assert.equal(resolveActiveListboxIndex(5, 4), 0);
+  assert.equal(resolveActiveListboxIndex(-1, 4), 0);
+  assert.equal(resolveActiveListboxIndex(0, 4, isDisabled), 1);
+  assert.equal(resolveActiveListboxIndex(2, 4, isDisabled), 1);
+  assert.equal(resolveActiveListboxIndex(3, 4, isDisabled), 3);
+  assert.equal(resolveActiveListboxIndex(0, 3, allDisabled), -1);
+});
+
+test("remote console widgets wire shared keyboard hooks and valid ARIA semantics", () => {
+  const subagentSrc = readSrc("components/remote/RemoteSubagentSwitcher.tsx");
+  assert.match(subagentSrc, /useMenuKeyboard\(/);
+  assert.doesNotMatch(
+    subagentSrc,
+    /document\.addEventListener\("keydown"/,
+    "RemoteSubagentSwitcher should delegate Escape handling to useMenuKeyboard",
+  );
+  assert.match(subagentSrc, /role="menuitemradio"/);
+  assert.match(subagentSrc, /aria-checked=\{!family\.isViewingSubagent\}/);
+  assert.match(subagentSrc, /aria-checked=\{isCurrent\}/);
+  assert.match(
+    subagentSrc,
+    /<span className="remote-subagent-live-dot" aria-hidden="true" \/>/,
+  );
+  assert.match(subagentSrc, /className="sr-only"/);
+
+  const composerSrc = readSrc("components/remote/RemoteComposer.tsx");
+  assert.match(composerSrc, /useMenuKeyboard\(/);
+  assert.match(composerSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
+  assert.match(
+    composerSrc,
+    /<div\s+className="remote-attach-menu-divider"\s+role="separator"\s*\/>/,
+  );
+
+  const composerHookSrc = readSrc("components/remote/useRemoteComposer.ts");
+  assert.doesNotMatch(
+    composerHookSrc,
+    /document\.addEventListener\("keydown"/,
+    "useRemoteComposer should not register a duplicate Escape listener",
+  );
+
+  const folderSrc = readSrc("components/remote/RemoteFolderBrowserModal.tsx");
+  assert.match(folderSrc, /useListboxNavigation\(/);
+  assert.match(folderSrc, /\{\.\.\.getOptionProps\(idx\)\}/);
+  assert.match(folderSrc, /className="remote-fs-empty" role="status"/);
+  assert.match(folderSrc, /className="remote-fs-more-note" role="status"/);
+
+  const questionSrc = readSrc("components/remote/RemoteQuestionCard.tsx");
+  assert.match(questionSrc, /role=\{isMulti \? "group" : undefined\}/);
+  assert.match(
+    questionSrc,
+    /aria-labelledby=\{isMulti \? promptId : undefined\}/,
+  );
+  assert.match(
+    questionSrc,
+    /aria-pressed=\{isMulti \? isOptionSelected : undefined\}/,
+  );
 });
