@@ -78,6 +78,7 @@ export interface RemoteMessageCardProps {
   answerText?: string | undefined;
   isStreamingThis: boolean;
   providerName?: string | undefined;
+  anchorKey?: string | undefined;
 }
 
 export const RemoteMessageCard = memo(function RemoteMessageCard({
@@ -85,6 +86,7 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
   answerText,
   isStreamingThis,
   providerName,
+  anchorKey,
 }: RemoteMessageCardProps) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -135,6 +137,7 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
   return (
     <article
       className={`remote-message ${item.kind} ${isSending ? "sending optimistic" : ""}`}
+      data-anchor-key={anchorKey}
     >
       {item.kind !== "user" && (
         <div className="remote-turn-tag">

@@ -41,6 +41,7 @@ import { useRemoteLaunch } from "./remote/useRemoteLaunch";
 import { useRemoteSessionItems } from "./remote/useRemoteSessionItems";
 import { useRemoteSidebarState } from "./remote/useRemoteSidebarState";
 import { useRemoteSync } from "./remote/useRemoteSync";
+import type { TimelineAnchorSnapshot } from "../lib/timeline-anchor";
 import "./remote.css";
 
 export function RemoteConsole({
@@ -107,6 +108,7 @@ export function RemoteConsole({
     ) => void
   >(() => {});
   const timelineRef = useRef<HTMLDivElement>(null);
+  const timelineAnchorsRef = useRef(new Map<string, TimelineAnchorSnapshot>());
 
   useEffect(() => {
     setPanelConfig(
@@ -624,6 +626,8 @@ export function RemoteConsole({
           <div key={selected} className="remote-session-view remote-view-enter">
             <RemoteTimeline
               timelineRef={timelineRef}
+              anchorCacheRef={timelineAnchorsRef}
+              snapshotEpoch={sync.snapshotEpoch}
               session={session}
               discovered={sync.discovered}
               allKnownPlugins={sync.allKnownPlugins}
