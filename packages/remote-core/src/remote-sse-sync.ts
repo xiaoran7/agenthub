@@ -36,6 +36,20 @@ function isRemoteBinding(value: unknown): value is RemoteBinding {
   );
 }
 
+function resolveFrameHubSessionId(
+  topLevel: unknown,
+  binding: unknown,
+): string | null {
+  if (typeof topLevel === "string" && topLevel.length > 0) return topLevel;
+  if (binding && typeof binding === "object") {
+    const bindingHub = (binding as { hub_session_id?: unknown }).hub_session_id;
+    if (typeof bindingHub === "string" && bindingHub.length > 0) {
+      return bindingHub;
+    }
+  }
+  return null;
+}
+
 function extractFrameCursor(
   rawCursor: unknown,
   frameId: string | undefined,
@@ -119,10 +133,16 @@ export function parseDirectSseBatch(
       }
 
       if (payload.type === "event") {
-        const hub = payload.event?.hub_session_id;
-        if (typeof hub === "string" && hub !== hubSessionId) continue;
+        const hub = resolveFrameHubSessionId(
+          payload.event?.hub_session_id,
+          payload.event?.binding,
+        );
+        if (hub !== hubSessionId) continue;
         relevant = true;
-        if (isRemoteBinding(payload.event?.binding)) {
+        if (
+          isRemoteBinding(payload.event?.binding) &&
+          payload.event.binding.hub_session_id === hubSessionId
+        ) {
           latestBinding = payload.event.binding;
         }
         // Oversized history/snapshot frames are signaled compactly on SSE; reconcile via gzipped HTTP.
@@ -147,11 +167,17 @@ export function parseDirectSseBatch(
       }
 
       if (payload.type === "receipt") {
-        const hub = payload.receipt?.hub_session_id;
-        if (typeof hub === "string" && hub !== hubSessionId) continue;
+        const hub = resolveFrameHubSessionId(
+          payload.receipt?.hub_session_id,
+          payload.receipt?.result?.binding,
+        );
+        if (hub !== hubSessionId) continue;
         relevant = true;
         needsDetailReconcile = true;
-        if (isRemoteBinding(payload.receipt?.result?.binding)) {
+        if (
+          isRemoteBinding(payload.receipt?.result?.binding) &&
+          payload.receipt.result.binding.hub_session_id === hubSessionId
+        ) {
           latestBinding = payload.receipt.result.binding;
         }
         const cursor = extractFrameCursor(parsed.cursor, frame.id);
