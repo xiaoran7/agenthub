@@ -382,3 +382,73 @@ test("cold SQLite reopen produces identical collapsed page and SSE frames with s
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("RemoteStoreHotCache.onFrameCommitted accurately classifies omitted isNonEmptyHistorySnapshot when hub is null", () => {
+  const cache = new RemoteStoreHotCache();
+  const largeA = "A".repeat(LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES + 512);
+  const largeB = "B".repeat(LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES + 512);
+  const largeC = "C".repeat(LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES + 512);
+
+  const snap1 = makeSnapshot("hub-1", "snap-1", largeA);
+  const raw1 = JSON.stringify(snap1);
+  cache.onFrameCommitted({
+    owner: "owner-a",
+    runner: "runner-1",
+    hub: "hub-1",
+    eventId: 1,
+    rawPayload: raw1,
+    payloadBytes: Buffer.byteLength(raw1),
+    isTranscriptResume: true,
+    isApprovalsResume: false,
+    isNonEmptyHistorySnapshot: true,
+    parsedPayload: snap1,
+  });
+
+  // Omitted isNonEmptyHistorySnapshot with hub === null and parsedPayload provided:
+  // must classify as snapshot with 0 JSON.parse calls.
+  const snap2 = makeSnapshot("hub-1", "snap-2", largeB);
+  const raw2 = JSON.stringify(snap2);
+  const { parses: parsedFallbackParses } = withJsonParseCounter(() => {
+    cache.onFrameCommitted({
+      owner: "owner-a",
+      runner: "runner-1",
+      hub: null,
+      eventId: 2,
+      rawPayload: raw2,
+      payloadBytes: Buffer.byteLength(raw2),
+      isTranscriptResume: false,
+      isApprovalsResume: false,
+      parsedPayload: snap2,
+    });
+  });
+  assert.equal(parsedFallbackParses, 0);
+
+  // Omitted isNonEmptyHistorySnapshot AND parsedPayload with hub === null:
+  // must fall back to isNonEmptyHistorySnapshotPayloadJson(rawPayload).
+  const snap3 = makeSnapshot("hub-1", "snap-3", largeC);
+  const raw3 = JSON.stringify(snap3);
+  cache.onFrameCommitted({
+    owner: "owner-a",
+    runner: "runner-1",
+    hub: null,
+    eventId: 3,
+    rawPayload: raw3,
+    payloadBytes: Buffer.byteLength(raw3),
+    isTranscriptResume: false,
+    isApprovalsResume: false,
+  });
+
+  const { result: page, parses: readParses } = withJsonParseCounter(() =>
+    cache.readRawEventJsonsPageFromRing("owner-a", 0, "runner-1", "hub-1", 10),
+  );
+  assert.equal(readParses, 0);
+  assert.ok(page);
+  const ids = page.items.map(
+    (item) =>
+      (JSON.parse(item) as { payload: { event?: { event_id?: string } } })
+        .payload.event?.event_id,
+  );
+  // Both snap-1 and snap-2 were superseded by snap-3, proving both hub===null
+  // entries were classified as non-empty history snapshots.
+  assert.deepEqual(ids, ["snap-3"]);
+});

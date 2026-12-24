@@ -9,6 +9,7 @@ import {
   formatSseRemoteFrame,
   formatSseRemoteFrameForPayload,
   isNonEmptyHistorySnapshotPayload,
+  isNonEmptyHistorySnapshotPayloadJson,
   isReadyPayloadJson,
   queryRemoteEventsRawPageInSqlite,
 } from "./remote-store-events-page.js";
@@ -345,7 +346,11 @@ export class RemoteStoreHotCache {
       this.setBounded(this.approvalsResume, runnerMinKey, eventId);
     }
     const isNonEmptyHistorySnapshot =
-      info.isNonEmptyHistorySnapshot ?? isTranscriptResume;
+      info.isNonEmptyHistorySnapshot ??
+      (info.parsedPayload !== undefined
+        ? isNonEmptyHistorySnapshotPayload(info.parsedPayload)
+        : isTranscriptResume ||
+          isNonEmptyHistorySnapshotPayloadJson(rawPayload));
     const rawEventJson = formatRawEventJson(eventId, runner, rawPayload);
     const sseFrame = formatSseRemoteFrameForPayload(
       eventId,
