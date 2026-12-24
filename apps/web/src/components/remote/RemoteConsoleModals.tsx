@@ -16,6 +16,7 @@ import {
 import { RemoteCommandPalette } from "./RemoteCommandPalette";
 import { RemoteFolderBrowserModal } from "./RemoteFolderBrowserModal";
 import { RemoteInAppToast } from "./RemoteInAppToast";
+import type { SettingsSectionKey } from "../settings-constants";
 import type { useRemoteLaunch } from "./useRemoteLaunch";
 
 const SettingsPage = lazy(() =>
@@ -68,7 +69,9 @@ export interface RemoteConsoleModalsProps {
   setInsightsRunnerId: (id: string | undefined) => void;
 
   settingsOpen: boolean;
-  setSettingsOpen: (open: boolean) => void;
+  settingsSection?: SettingsSectionKey | undefined;
+  onOpenSettings: (section?: SettingsSectionKey) => void;
+  onCloseSettings: () => void;
   account?: AccountView | null | undefined;
   panelConfig?: PanelConfig | undefined;
   setPanelConfig: (next: PanelConfig) => void;
@@ -107,7 +110,9 @@ export function RemoteConsoleModals({
   insightsRunnerId,
   setInsightsRunnerId,
   settingsOpen,
-  setSettingsOpen,
+  settingsSection,
+  onOpenSettings,
+  onCloseSettings,
   account,
   panelConfig,
   setPanelConfig,
@@ -145,7 +150,7 @@ export function RemoteConsoleModals({
             setInsightsRunnerId(activeRunnerId || "all");
             setInsightsOpen(true);
           } else if (actionId === "open_settings") {
-            setSettingsOpen(true);
+            onOpenSettings();
           } else if (actionId === "toggle_sidebar") {
             onToggleSidebar();
           }
@@ -195,17 +200,18 @@ export function RemoteConsoleModals({
           <SettingsPage
             account={account ?? undefined}
             config={panelConfig}
+            initialSection={settingsSection}
             notificationPresentedAt={notificationPresentedAt}
             onAccountUpdated={onAccountUpdated}
-            onClose={() => setSettingsOpen(false)}
+            onClose={onCloseSettings}
             onLoggedOut={() => {
-              setSettingsOpen(false);
+              onCloseSettings();
               onLoggedOut?.();
             }}
             onSave={(next) => {
               saveConfig(window.localStorage, next);
               setPanelConfig(next);
-              setSettingsOpen(false);
+              onCloseSettings();
               onRefresh();
             }}
             onWorkspaceChanged={onRefresh}

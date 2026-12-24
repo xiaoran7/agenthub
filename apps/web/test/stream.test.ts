@@ -182,9 +182,10 @@ test("openContentStream initializes after from : cursor <n>, resets on rollback/
   });
 
   const requestedUrls: string[] = [];
-  const batches: Array<
-    readonly { event: string; data: string; id?: string }[]
-  > = [];
+  const batches: Array<{
+    frames: readonly { event: string; data: string; id?: string }[];
+    replayableReconnect: boolean;
+  }> = [];
   let doneResolve: (() => void) | undefined;
   const allStepsDone = new Promise<void>((resolve) => {
     doneResolve = resolve;
@@ -241,8 +242,11 @@ test("openContentStream initializes after from : cursor <n>, resets on rollback/
   const handle = openContentStream({
     gatewayBase: "http://127.0.0.1:49998",
     event: "remote",
-    onChange: (frames) => {
-      batches.push(frames);
+    onChange: (frames, meta) => {
+      batches.push({
+        frames,
+        replayableReconnect: meta?.replayableReconnect === true,
+      });
     },
   });
 
@@ -256,12 +260,21 @@ test("openContentStream initializes after from : cursor <n>, resets on rollback/
     "http://127.0.0.1:49998/v3/remote/stream?after=90&epoch=original-store",
     "http://127.0.0.1:49998/v3/remote/stream",
   ]);
-  assert.equal(
-    batches.some((b) => b.length === 0),
-    true,
+  const emptyReplayableFlags = batches
+    .filter((b) => b.frames.length === 0)
+    .map((b) => b.replayableReconnect);
+  assert.deepEqual(
+    emptyReplayableFlags,
+    [
+      true, // call 2 reconnect with ?after=42
+      false, // call 2 rollback : cursor 7 < 42
+      false, // call 3 reconnect with after=0 (no ?after)
+      false, // call 4 HTTP 400 cursor_epoch_changed
+    ],
+    "only reconnects with a positive after cursor should be marked replayableReconnect",
   );
   assert.equal(
-    batches.some((b) => b.length === 1 && b[0]?.id === "90"),
+    batches.some((b) => b.frames.length === 1 && b.frames[0]?.id === "90"),
     true,
   );
 });

@@ -2,7 +2,7 @@ import { preloadUsageSummary } from "@xiaoran7/agenthub-remote-core/cache";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../lib/account";
-import { loadConfig, type PanelConfig } from "../lib/config";
+import type { PanelConfig } from "../lib/config";
 import {
   cleanBannerText,
   groupConversationItems,
@@ -42,6 +42,7 @@ import { useRemoteLaunch } from "./remote/useRemoteLaunch";
 import { useRemoteSessionItems } from "./remote/useRemoteSessionItems";
 import { useRemoteSidebarState } from "./remote/useRemoteSidebarState";
 import { useRemoteSync } from "./remote/useRemoteSync";
+import { useSettingsModal } from "./remote/useSettingsModal";
 import type { TimelineAnchorSnapshot } from "../lib/timeline-anchor";
 import "./remote.css";
 
@@ -74,14 +75,9 @@ export function RemoteConsole({
   const [runner, setRunner] = useState("");
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settings = useSettingsModal(config);
   const [insightsOpen, setInsightsOpen] = useState(false);
-  const [insightsRunnerId, setInsightsRunnerId] = useState<string | undefined>(
-    undefined,
-  );
-  const [panelConfig, setPanelConfig] = useState<PanelConfig | undefined>(
-    config,
-  );
+  const [insightsRunnerId, setInsightsRunnerId] = useState<string>();
   const [permissionMode, setPermissionMode] =
     useState<RemotePermissionMode>("default");
   const [permissionModeTouched, setPermissionModeTouched] = useState(false);
@@ -112,12 +108,6 @@ export function RemoteConsole({
   const timelineAnchorsRef = useRef(new Map<string, TimelineAnchorSnapshot>());
 
   useEffect(() => {
-    setPanelConfig(
-      config !== undefined ? config : loadConfig(window.localStorage),
-    );
-  }, [config]);
-
-  useEffect(() => {
     setDismissedFailure(null);
   }, [selected]);
 
@@ -135,11 +125,11 @@ export function RemoteConsole({
           path,
           body,
           timeoutMs,
-          account?.user.user_id ?? panelConfig?.userId,
+          account?.user.user_id ?? settings.panelConfig?.userId,
           signal,
           priority,
         ),
-    [request, account?.user.user_id, panelConfig?.userId],
+    [request, account?.user.user_id, settings.panelConfig?.userId],
   );
 
   const mobile = useMobileConsoleLayout();
@@ -148,9 +138,9 @@ export function RemoteConsole({
     selected,
     setSelected,
     onAuthenticationRequired,
-    panelConfig,
+    panelConfig: settings.panelConfig,
     account,
-    settingsOpen,
+    settingsOpen: settings.settingsOpen,
     launchRunner: runner,
   });
 
@@ -171,8 +161,8 @@ export function RemoteConsole({
     mobileDrawerOpen: mobile.mobileDrawerOpen,
     openMobileDrawer: mobile.openMobileDrawer,
     closeMobileDrawer: mobile.closeMobileDrawer,
-    settingsOpen,
-    setSettingsOpen,
+    settingsOpen: settings.settingsOpen,
+    setSettingsOpen: settings.setSettingsOpen,
     onOpenCommandPalette: () => setPaletteOpen((prev) => !prev),
   });
 
@@ -444,6 +434,7 @@ export function RemoteConsole({
         sidebarWidth={sidebar.sidebarWidth}
         mobileDrawerRef={sidebar.mobileDrawerRef}
         searchInputRef={sidebar.searchInputRef}
+        collapseSidebarBtnRef={sidebar.collapseSidebarBtnRef}
         deviceMenuRef={sidebar.deviceMenuRef}
         deviceMenuButtonRef={sidebar.deviceMenuButtonRef}
         agentMenuRef={sidebar.agentMenuRef}
@@ -530,9 +521,9 @@ export function RemoteConsole({
           setInsightsRunnerId(targetRunner || "all");
           setInsightsOpen(true);
         }}
-        onOpenSettings={() => {
+        onOpenSettings={(section) => {
           closeMobileDrawer();
-          setSettingsOpen(true);
+          settings.openSettings(section);
         }}
         onLogout={onLogout}
       />
@@ -551,6 +542,7 @@ export function RemoteConsole({
           mobileDrawerOpen={mobile.mobileDrawerOpen}
           sidebarCollapsed={sidebar.sidebarCollapsed}
           mobileMenuBtnRef={mobile.mobileMenuBtnRef}
+          expandSidebarBtnRef={sidebar.expandSidebarBtnRef}
           attention={sidebar.attention}
           workingCount={sidebar.workingSessions.length}
           isTurnExecuting={composer.isTurnExecuting}
@@ -607,6 +599,7 @@ export function RemoteConsole({
         {!selected ? (
           <RemoteWelcome
             loading={sync.loading}
+            hasPairedDevices={hasActiveRunner}
             isMobile={mobile.isMobile}
             runner={runner}
             launchState={launchState}
@@ -622,7 +615,7 @@ export function RemoteConsole({
               launchState.setModel("");
             }}
             onOpenFolderBrowser={() => setFolderBrowserOpen(true)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={settings.openSettings}
             onError={sync.setError}
           />
         ) : (
@@ -783,11 +776,13 @@ export function RemoteConsole({
         setInsightsOpen={setInsightsOpen}
         insightsRunnerId={insightsRunnerId}
         setInsightsRunnerId={setInsightsRunnerId}
-        settingsOpen={settingsOpen}
-        setSettingsOpen={setSettingsOpen}
+        settingsOpen={settings.settingsOpen}
+        settingsSection={settings.settingsSection}
+        onOpenSettings={settings.openSettings}
+        onCloseSettings={settings.closeSettings}
         account={account}
-        panelConfig={panelConfig}
-        setPanelConfig={setPanelConfig}
+        panelConfig={settings.panelConfig}
+        setPanelConfig={settings.setPanelConfig}
         notificationPresentedAt={sync.notificationPresentedAt}
         onAccountUpdated={onAccountUpdated}
         onLoggedOut={onLoggedOut}

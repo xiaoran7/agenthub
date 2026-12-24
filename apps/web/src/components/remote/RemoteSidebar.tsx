@@ -15,12 +15,15 @@ import type {
 import type { SidebarResizerProps } from "../../lib/sidebar-resizer";
 import { AttentionQueue } from "../AttentionQueue";
 import { SettingsIcon } from "../remote-console-constants";
+import type { SettingsSectionKey } from "../settings-constants";
 import { RemoteSessionTree } from "./RemoteSessionTree";
 import {
   RemoteSidebarSelectors,
   type AgentOptionItem,
   type DeviceOptionItem,
 } from "./RemoteSidebarSelectors";
+
+export const REMOTE_SIDEBAR_ID = "remote-sidebar";
 
 export interface RemoteSidebarProps {
   isMobile: boolean;
@@ -30,6 +33,7 @@ export interface RemoteSidebarProps {
   sidebarWidth: number;
   mobileDrawerRef: RefObject<HTMLElement | null>;
   searchInputRef: RefObject<HTMLInputElement | null>;
+  collapseSidebarBtnRef?: RefObject<HTMLButtonElement | null> | undefined;
   deviceMenuRef: RefObject<HTMLDivElement | null>;
   deviceMenuButtonRef: RefObject<HTMLButtonElement | null>;
   agentMenuRef: RefObject<HTMLDivElement | null>;
@@ -91,7 +95,7 @@ export interface RemoteSidebarProps {
   onCopySessionId: (id: string, e: React.MouseEvent) => void;
   account?: AccountView | null | undefined;
   onOpenInsights: (runnerId?: string) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: SettingsSectionKey) => void;
   onLogout?: (() => void) | undefined;
 }
 
@@ -103,6 +107,7 @@ export function RemoteSidebar({
   sidebarWidth,
   mobileDrawerRef,
   searchInputRef,
+  collapseSidebarBtnRef,
   deviceMenuRef,
   deviceMenuButtonRef,
   agentMenuRef,
@@ -171,6 +176,10 @@ export function RemoteSidebar({
           : () => onCloseMobileDrawer(true),
   });
 
+  const hasPairedDevices = deviceList.length > 0;
+  const handleOpenDevicePairing = () => onOpenSettings("devices");
+  const isSidebarHidden = isMobile ? !mobileDrawerOpen : sidebarCollapsed;
+
   return (
     <>
       {isMobile && (
@@ -182,6 +191,7 @@ export function RemoteSidebar({
         />
       )}
       <aside
+        id={REMOTE_SIDEBAR_ID}
         className={`remote-sidebar ${
           isMobile
             ? mobileDrawerOpen
@@ -196,8 +206,8 @@ export function RemoteSidebar({
         role={isMobile ? "dialog" : undefined}
         aria-modal={isMobile && mobileDrawerOpen ? "true" : undefined}
         aria-label={isMobile ? "会话导航抽屉" : "会话侧边栏"}
-        aria-hidden={isMobile && !mobileDrawerOpen ? true : undefined}
-        inert={isMobile && !mobileDrawerOpen ? true : undefined}
+        aria-hidden={isSidebarHidden ? true : undefined}
+        inert={isSidebarHidden ? true : undefined}
         onTouchStart={onSidebarTouchStart}
         onTouchMove={onSidebarTouchMove}
         onTouchEnd={onSidebarTouchEnd}
@@ -295,10 +305,13 @@ export function RemoteSidebar({
               </button>
             ) : (
               <button
+                ref={collapseSidebarBtnRef}
                 type="button"
                 className="remote-header-icon-btn"
                 title="收起侧边栏 (Ctrl+B)"
                 aria-label="收起侧边栏"
+                aria-controls={REMOTE_SIDEBAR_ID}
+                aria-expanded={!sidebarCollapsed}
                 onClick={onToggleSidebar}
               >
                 <svg
@@ -407,12 +420,16 @@ export function RemoteSidebar({
           totalSessionsForCurrentDevice={totalSessionsForCurrentDevice}
           currentAgentInfo={currentAgentInfo}
           providerFilter={providerFilter}
+          hasPairedDevices={hasPairedDevices}
+          onOpenDevicePairing={handleOpenDevicePairing}
           onSelectDevice={onSelectDevice}
           onSelectAgent={onSelectAgent}
         />
 
         <RemoteSessionTree
           activeRunnerId={activeRunnerId}
+          hasPairedDevices={hasPairedDevices}
+          onOpenDevicePairing={handleOpenDevicePairing}
           isActiveRunnerHelloPending={isActiveRunnerHelloPending}
           hasAvailableAgents={availableAgentsForCurrentDevice.length > 0}
           activeDeviceOnline={Boolean(activeDevice?.online)}
@@ -482,7 +499,7 @@ export function RemoteSidebar({
               <div className="remote-account-actions">
                 <button
                   className="remote-account-btn"
-                  onClick={onOpenSettings}
+                  onClick={() => onOpenSettings()}
                   type="button"
                   title="设置"
                 >
@@ -508,7 +525,7 @@ export function RemoteSidebar({
             >
               <button
                 className="remote-account-btn"
-                onClick={onOpenSettings}
+                onClick={() => onOpenSettings()}
                 type="button"
                 style={{ width: "100%", justifyContent: "center" }}
                 title="设置"

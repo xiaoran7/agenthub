@@ -1,3 +1,10 @@
+import {
+  AccountBootstrapErrorPanel,
+  authBootstrapError,
+  authBootstrapLoading,
+  authBootstrapReady,
+  type AuthBootstrapState,
+} from "./AccountBootstrapState";
 import { AgentHubLogoMark } from "./AgentHubLogoMark";
 import { FormFieldError, useFormFieldError } from "./FormFieldError";
 import { useEffect, useState, type FormEvent } from "react";
@@ -18,7 +25,9 @@ export function AccountGate({
   onAuthenticated: (account: AccountView) => void;
   notice?: string | undefined;
 }) {
-  const [needsSetup, setNeedsSetup] = useState<boolean | undefined>(undefined);
+  const [bootstrapState, setBootstrapState] =
+    useState<AuthBootstrapState>(authBootstrapLoading);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -37,23 +46,33 @@ export function AccountGate({
     }
   };
 
+  const retryBootstrap = () => {
+    setBootstrapState(authBootstrapLoading());
+    setBootstrapAttempt((attempt) => attempt + 1);
+  };
+
   useEffect(() => {
     let cancelled = false;
     void fetchAuthStatus()
       .then((res) => {
-        if (!cancelled) setNeedsSetup(res.needs_setup);
+        if (!cancelled) {
+          setBootstrapState(authBootstrapReady(res.needs_setup));
+        }
       })
-      .catch(() => {
-        if (!cancelled) setNeedsSetup(false);
+      .catch((cause) => {
+        if (!cancelled) {
+          setBootstrapState(authBootstrapError(cause));
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [bootstrapAttempt]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || bootstrapState.status !== "ready") return;
+    const { needsSetup } = bootstrapState;
     setError(undefined);
 
     if (needsSetup) {
@@ -97,7 +116,7 @@ export function AccountGate({
     }
   };
 
-  if (needsSetup === undefined) {
+  if (bootstrapState.status === "loading") {
     return (
       <main className="account-entry">
         <section className="account-panel">
@@ -122,6 +141,17 @@ export function AccountGate({
       </main>
     );
   }
+
+  if (bootstrapState.status === "error") {
+    return (
+      <AccountBootstrapErrorPanel
+        message={bootstrapState.message}
+        onRetry={retryBootstrap}
+      />
+    );
+  }
+
+  const { needsSetup } = bootstrapState;
 
   return (
     <main className="account-entry">

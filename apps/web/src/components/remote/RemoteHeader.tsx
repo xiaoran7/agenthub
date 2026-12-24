@@ -17,6 +17,7 @@ import {
   RemoteSubagentContextBanner,
   type ConsoleSubagentNav,
 } from "./RemoteSubagentSwitcher";
+import { REMOTE_SIDEBAR_ID } from "./RemoteSidebar";
 import type { SessionBreadcrumb } from "./useRemoteSidebarState";
 
 export interface RemoteHeaderProps {
@@ -24,6 +25,7 @@ export interface RemoteHeaderProps {
   mobileDrawerOpen: boolean;
   sidebarCollapsed: boolean;
   mobileMenuBtnRef: RefObject<HTMLButtonElement | null>;
+  expandSidebarBtnRef?: RefObject<HTMLButtonElement | null> | undefined;
   attention: AttentionEntry[];
   workingCount?: number | undefined;
   isTurnExecuting?: boolean | undefined;
@@ -66,6 +68,7 @@ export function RemoteHeader({
   mobileDrawerOpen,
   sidebarCollapsed,
   mobileMenuBtnRef,
+  expandSidebarBtnRef,
   attention,
   workingCount = 0,
   isTurnExecuting = false,
@@ -183,6 +186,7 @@ export function RemoteHeader({
                     ? `打开菜单，有 ${workingCount} 个会话正在工作`
                     : "打开菜单"
               }
+              aria-controls={REMOTE_SIDEBAR_ID}
               aria-expanded={mobileDrawerOpen}
               onClick={onOpenMobileDrawer}
             >
@@ -207,10 +211,13 @@ export function RemoteHeader({
           ) : (
             sidebarCollapsed && (
               <button
+                ref={expandSidebarBtnRef}
                 type="button"
                 className="remote-icon-btn expand-btn"
                 title="展开侧边栏 (Ctrl+B)"
                 aria-label="展开侧边栏"
+                aria-controls={REMOTE_SIDEBAR_ID}
+                aria-expanded={!sidebarCollapsed}
                 onClick={onToggleSidebar}
               >
                 <svg

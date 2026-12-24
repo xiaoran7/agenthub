@@ -1,0 +1,139 @@
+/* Accessibility extensions for Runner Insights controls, chart summaries, and data tables */
+.ri-card-head {
+  flex-wrap: wrap;
+}
+
+.ri-card-head-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ri-chart-summary {
+  margin: -4px 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--remote-muted);
+}
+
+.ri-chart-table-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-bg);
+  color: var(--remote-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.ri-chart-table-toggle:hover {
+  border-color: var(--cds-clay-ink);
+  color: var(--cds-clay-ink);
+}
+
+.ri-chart-table-toggle[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--cds-clay-ink) 12%, transparent);
+  border-color: color-mix(in srgb, var(--cds-clay-ink) 38%, transparent);
+  color: var(--cds-clay-ink);
+  font-weight: 600;
+}
+
+.ri-data-table-wrap {
+  margin-top: 12px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-bg);
+}
+
+.ri-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+
+.ri-data-table caption {
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--remote-muted);
+  background: var(--remote-surface);
+  border-bottom: 1px solid var(--remote-line);
+}
+
+.ri-data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 12px;
+  font-weight: 600;
+  color: var(--remote-muted);
+  background: var(--remote-surface);
+  border-bottom: 1px solid var(--remote-line);
+  white-space: nowrap;
+}
+
+.ri-data-table tbody th,
+.ri-data-table tbody td {
+  padding: 6px 12px;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--remote-line) 70%, transparent);
+  color: var(--remote-ink);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.ri-data-table tbody tr:last-child th,
+.ri-data-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.ri-data-table thead th:not(:first-child),
+.ri-data-table tbody td {
+  text-align: right;
+}
+
+.ri-seg-btn:focus-visible,
+.ri-action-btn:focus-visible,
+.ri-back-btn:focus-visible,
+.ri-tab-btn:focus-visible,
+.ri-runner-share-row:focus-visible,
+.ri-chart-table-toggle:focus-visible,
+.ri-data-table-wrap:focus-visible {
+  outline: var(--cds-focus-ring-width, 2px) solid
+    var(--cds-focus-ring-color, var(--cds-clay));
+  outline-offset: var(--cds-focus-ring-offset, 2px);
+}
+
+@media (forced-colors: active) {
+  .ri-seg-btn:focus-visible,
+  .ri-action-btn:focus-visible,
+  .ri-back-btn:focus-visible,
+  .ri-tab-btn:focus-visible,
+  .ri-runner-share-row:focus-visible,
+  .ri-chart-table-toggle:focus-visible,
+  .ri-data-table-wrap:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .ri-seg-btn[aria-pressed="true"],
+  .ri-chart-table-toggle[aria-expanded="true"] {
+    forced-color-adjust: auto;
+    border: 1px solid Highlight;
+  }
+}

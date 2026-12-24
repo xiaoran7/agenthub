@@ -7,24 +7,27 @@ import {
   type LaunchAgentType,
 } from "../remote-console-constants";
 import { Select } from "../Select";
+import type { SettingsSectionKey } from "../settings-constants";
 import { AgentBrandIcon } from "./AgentBrandIcon";
 import { RemoteLaunchComposer } from "./RemoteLaunchComposer";
 import type { useRemoteLaunch } from "./useRemoteLaunch";
 
 export interface RemoteWelcomeProps {
   loading: boolean;
+  hasPairedDevices?: boolean;
   isMobile: boolean;
   runner: string;
   launchState: ReturnType<typeof useRemoteLaunch>;
   canBrowseRemoteFs: boolean;
   onRunnerChange: (runnerId: string) => void;
   onOpenFolderBrowser: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: SettingsSectionKey) => void;
   onError: (msg: string) => void;
 }
 
 export function RemoteWelcome({
   loading,
+  hasPairedDevices = false,
   isMobile,
   runner,
   launchState,
@@ -57,6 +60,8 @@ export function RemoteWelcome({
   } = launchState;
 
   const hasOnlineHost = onlineDeviceOptions.length > 0;
+  const showFirstRunPairing = !loading && !hasPairedDevices;
+  const showAllPairedOffline = !loading && hasPairedDevices && !hasOnlineHost;
   const activeHostOption =
     onlineDeviceOptions.find((item) => item.value === runner) ??
     onlineDeviceOptions[0];
@@ -86,9 +91,11 @@ export function RemoteWelcome({
           <h2>
             {loading
               ? "正在连接设备…"
-              : nativeId
-                ? "接管电脑上的历史会话"
-                : "今天想交给哪位 Agent？"}
+              : showFirstRunPairing
+                ? "配对你的第一台电脑"
+                : nativeId
+                  ? "接管电脑上的历史会话"
+                  : "今天想交给哪位 Agent？"}
           </h2>
           <div className="remote-launch-host-bar">
             {onlineDeviceOptions.length === 1 && activeHostOption ? (
@@ -109,10 +116,15 @@ export function RemoteWelcome({
                   onChange={onRunnerChange}
                 />
               </div>
-            ) : !loading ? (
+            ) : showFirstRunPairing ? (
               <span className="remote-launch-stage-host-pill offline">
                 <span className="remote-status-dot" aria-hidden="true" />
-                <span>暂无在线电脑</span>
+                <span>尚未配对电脑</span>
+              </span>
+            ) : showAllPairedOffline ? (
+              <span className="remote-launch-stage-host-pill offline">
+                <span className="remote-status-dot" aria-hidden="true" />
+                <span>已配对电脑均离线</span>
               </span>
             ) : null}
             <p className="remote-launch-hero-sub">
@@ -120,161 +132,203 @@ export function RemoteWelcome({
                 ? "选好引擎与目录直接发问，电脑原生执行并实时同步。"
                 : loading
                   ? "正在同步在线设备与可用引擎…"
-                  : "请在电脑端启动 AgentHub Runner，或在设置中检查连接。"}
+                  : showFirstRunPairing
+                    ? "连接运行 AgentHub Runner 的电脑，即可在网页端远程启动并接管 Agent 会话。"
+                    : "请在已配对电脑上启动 AgentHub Runner 以恢复在线连接。"}
             </p>
           </div>
         </div>
 
-        {!nativeId && launchAgentOptions.length > 0 && (
-          <div
-            className="remote-launch-engine-strip"
-            role="radiogroup"
-            aria-label="选择执行 Agent"
+        {showFirstRunPairing ? (
+          <section
+            className="remote-welcome-pairing-card"
+            aria-label="首次配对电脑指引"
           >
-            {launchAgentOptions.map((opt) => {
-              const active = opt.value === agentType;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  disabled={busy}
-                  className={`remote-launch-engine-pill${active ? " active" : ""}`}
-                  onClick={() => {
-                    launchState.setAgentType(opt.value as LaunchAgentType);
-                    launchState.setModel("");
-                  }}
-                >
-                  <AgentBrandIcon agent={opt.value} size={18} eager />
-                  <span className="remote-launch-engine-pill-label">
-                    {opt.label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {nativeId && (
-          <div className="remote-launch-inline-banner info">
-            <span>
-              已选中历史会话：
-              <strong>{selectedResumeSession?.label ?? nativeId}</strong>
-            </span>
+            <div className="remote-welcome-pairing-copy">
+              <h3>两步完成设备配对</h3>
+              <p>
+                前往设备设置生成一次性绑定码，在电脑端启动 AgentHub Runner
+                并输入绑定码即可上线。
+              </p>
+            </div>
             <button
               type="button"
-              className="remote-launch-inline-banner-btn"
-              disabled={busy}
-              onClick={() => launchState.setNativeId("")}
+              className="remote-welcome-primary-cta"
+              onClick={() => onOpenSettings("devices")}
             >
-              改为新建会话
+              配对电脑
             </button>
-          </div>
-        )}
-
-        {hasOnlineHost && runner && launchWorkspaceOptions.length === 0 && (
-          <div className="remote-launch-inline-banner warn">
-            <span>
-              {canBrowseRemoteFs
-                ? "当前电脑尚未添加工作区目录，可直接浏览并授权文件夹。"
-                : "请在所选电脑的 AgentHub 面板中添加授权工作区目录。"}
-            </span>
-            {canBrowseRemoteFs && (
-              <button
-                type="button"
-                className="remote-launch-inline-banner-btn"
-                disabled={busy}
-                onClick={onOpenFolderBrowser}
-              >
-                浏览主机目录…
-              </button>
-            )}
-          </div>
-        )}
-
-        <RemoteLaunchComposer
-          busy={busy}
-          isMobile={isMobile}
-          canSubmit={canSubmit}
-          hasOnlineHost={hasOnlineHost}
-          runner={runner}
-          workspace={workspace}
-          nativeId={nativeId}
-          agentLabel={agentLabel}
-          model={model}
-          effort={effort}
-          launchPermissionMode={launchPermissionMode}
-          sandbox={sandbox}
-          initialPrompt={initialPrompt}
-          attachments={attachments}
-          focusEpoch={focusEpoch + starterFocusTick}
-          advancedOpen={showAdvancedPanel}
-          launchWorkspaceOptions={launchWorkspaceOptions}
-          launchModelOptions={launchModelOptions}
-          permissionModeOptions={PERMISSION_MODE_OPTIONS}
-          canBrowseRemoteFs={canBrowseRemoteFs}
-          onInitialPromptChange={launchState.setInitialPrompt}
-          onFilesSelected={(files) =>
-            void launchState.handleFilesSelected(files)
-          }
-          onRemoveAttachment={launchState.removeAttachment}
-          onWorkspaceChange={(next) => {
-            launchState.setWorkspace(next);
-            launchState.setNativeId("");
-          }}
-          onModelChange={launchState.setModel}
-          onEffortChange={launchState.setEffort}
-          onPermissionModeChange={(mode) => {
-            launchState.setLaunchPermissionMode(mode);
-            if (mode === "acceptEdits" || mode === "bypassPermissions") {
-              launchState.setSandbox("workspace-write");
-            } else if (mode === "plan") {
-              launchState.setSandbox("read-only");
-            }
-          }}
-          onToggleAdvanced={() => setAdvancedOpen((prev) => !prev)}
-          onOpenFolderBrowser={onOpenFolderBrowser}
-          onSubmit={() => void launchState.launch()}
-          onError={onError}
-        />
-
-        {showAdvancedPanel && (
-          <div
-            className="remote-launch-stage-advanced"
-            aria-label="高级启动选项"
-          >
-            <div className="remote-launch-stage-advanced-field">
-              <span className="remote-launch-stage-advanced-label">
-                恢复电脑端已有会话
-              </span>
-              <Select
-                label="会话"
-                value={nativeId}
-                disabled={busy || !hasOnlineHost}
-                options={launchSessionOptions}
-                onChange={launchState.setNativeId}
-              />
-            </div>
-            {showCodexSandbox && (
-              <div className="remote-launch-stage-advanced-field">
-                <span className="remote-launch-stage-advanced-label">
-                  文件沙箱范围（Codex）
+          </section>
+        ) : (
+          <>
+            {showAllPairedOffline && (
+              <div className="remote-launch-inline-banner warn">
+                <span>
+                  已配对的电脑当前均离线。请在电脑端启动 AgentHub
+                  Runner，或前往设备设置查看状态。
                 </span>
-                <Select
-                  label="文件沙箱（Codex）"
-                  value={sandbox}
-                  disabled={busy || !hasOnlineHost}
-                  options={SANDBOX_OPTIONS}
-                  onChange={(next) =>
-                    launchState.setSandbox(
-                      next as "read-only" | "workspace-write",
-                    )
-                  }
-                />
+                <button
+                  type="button"
+                  className="remote-launch-inline-banner-btn"
+                  onClick={() => onOpenSettings("devices")}
+                >
+                  查看设备状态
+                </button>
               </div>
             )}
-          </div>
+
+            {!nativeId && launchAgentOptions.length > 0 && (
+              <div
+                className="remote-launch-engine-strip"
+                role="radiogroup"
+                aria-label="选择执行 Agent"
+              >
+                {launchAgentOptions.map((opt) => {
+                  const active = opt.value === agentType;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={busy}
+                      className={`remote-launch-engine-pill${active ? " active" : ""}`}
+                      onClick={() => {
+                        launchState.setAgentType(opt.value as LaunchAgentType);
+                        launchState.setModel("");
+                      }}
+                    >
+                      <AgentBrandIcon agent={opt.value} size={18} eager />
+                      <span className="remote-launch-engine-pill-label">
+                        {opt.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {nativeId && (
+              <div className="remote-launch-inline-banner info">
+                <span>
+                  已选中历史会话：
+                  <strong>{selectedResumeSession?.label ?? nativeId}</strong>
+                </span>
+                <button
+                  type="button"
+                  className="remote-launch-inline-banner-btn"
+                  disabled={busy}
+                  onClick={() => launchState.setNativeId("")}
+                >
+                  改为新建会话
+                </button>
+              </div>
+            )}
+
+            {hasOnlineHost && runner && launchWorkspaceOptions.length === 0 && (
+              <div className="remote-launch-inline-banner warn">
+                <span>
+                  {canBrowseRemoteFs
+                    ? "当前电脑尚未添加工作区目录，可直接浏览并授权文件夹。"
+                    : "请在所选电脑的 AgentHub 面板中添加授权工作区目录。"}
+                </span>
+                {canBrowseRemoteFs && (
+                  <button
+                    type="button"
+                    className="remote-launch-inline-banner-btn"
+                    disabled={busy}
+                    onClick={onOpenFolderBrowser}
+                  >
+                    浏览主机目录…
+                  </button>
+                )}
+              </div>
+            )}
+
+            <RemoteLaunchComposer
+              busy={busy}
+              isMobile={isMobile}
+              canSubmit={canSubmit}
+              hasOnlineHost={hasOnlineHost}
+              runner={runner}
+              workspace={workspace}
+              nativeId={nativeId}
+              agentLabel={agentLabel}
+              model={model}
+              effort={effort}
+              launchPermissionMode={launchPermissionMode}
+              sandbox={sandbox}
+              initialPrompt={initialPrompt}
+              attachments={attachments}
+              focusEpoch={focusEpoch + starterFocusTick}
+              advancedOpen={showAdvancedPanel}
+              launchWorkspaceOptions={launchWorkspaceOptions}
+              launchModelOptions={launchModelOptions}
+              permissionModeOptions={PERMISSION_MODE_OPTIONS}
+              canBrowseRemoteFs={canBrowseRemoteFs}
+              onInitialPromptChange={launchState.setInitialPrompt}
+              onFilesSelected={(files) =>
+                void launchState.handleFilesSelected(files)
+              }
+              onRemoveAttachment={launchState.removeAttachment}
+              onWorkspaceChange={(next) => {
+                launchState.setWorkspace(next);
+                launchState.setNativeId("");
+              }}
+              onModelChange={launchState.setModel}
+              onEffortChange={launchState.setEffort}
+              onPermissionModeChange={(mode) => {
+                launchState.setLaunchPermissionMode(mode);
+                if (mode === "acceptEdits" || mode === "bypassPermissions") {
+                  launchState.setSandbox("workspace-write");
+                } else if (mode === "plan") {
+                  launchState.setSandbox("read-only");
+                }
+              }}
+              onToggleAdvanced={() => setAdvancedOpen((prev) => !prev)}
+              onOpenFolderBrowser={onOpenFolderBrowser}
+              onSubmit={() => void launchState.launch()}
+              onError={onError}
+            />
+
+            {showAdvancedPanel && (
+              <div
+                className="remote-launch-stage-advanced"
+                aria-label="高级启动选项"
+              >
+                <div className="remote-launch-stage-advanced-field">
+                  <span className="remote-launch-stage-advanced-label">
+                    恢复电脑端已有会话
+                  </span>
+                  <Select
+                    label="会话"
+                    value={nativeId}
+                    disabled={busy || !hasOnlineHost}
+                    options={launchSessionOptions}
+                    onChange={launchState.setNativeId}
+                  />
+                </div>
+                {showCodexSandbox && (
+                  <div className="remote-launch-stage-advanced-field">
+                    <span className="remote-launch-stage-advanced-label">
+                      文件沙箱范围（Codex）
+                    </span>
+                    <Select
+                      label="文件沙箱（Codex）"
+                      value={sandbox}
+                      disabled={busy || !hasOnlineHost}
+                      options={SANDBOX_OPTIONS}
+                      onChange={(next) =>
+                        launchState.setSandbox(
+                          next as "read-only" | "workspace-write",
+                        )
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </>
         )}
 
         <div className="remote-launch-stage-footer">
@@ -299,7 +353,7 @@ export function RemoteWelcome({
           <button
             type="button"
             className="remote-launch-settings-link"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings()}
           >
             外观与连接设置
           </button>
