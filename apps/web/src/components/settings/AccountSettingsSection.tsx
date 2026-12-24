@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -20,6 +21,7 @@ import { AvatarError, fileToAvatarDataUrl } from "../../lib/avatar";
 import { formatClock } from "../../lib/format";
 import { FormFieldError, useFormFieldError } from "../FormFieldError";
 import { ShieldIcon } from "../settings-constants";
+import { SectionErrorBanner } from "./SectionErrorBanner";
 
 export interface AccountSettingsSectionProps {
   account: AccountView;
@@ -35,6 +37,9 @@ export function AccountSettingsSection({
   onAuditMutated,
 }: AccountSettingsSectionProps) {
   const [webSessions, setWebSessions] = useState<WebSessionView[]>();
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string>();
+  const sessionsSeqRef = useRef(0);
   const [accountAction, setAccountAction] = useState<string>();
   const [accountMessage, setAccountMessage] = useState<string>();
   const [accountError, setAccountError] = useState<string>();
@@ -62,19 +67,31 @@ export function AccountSettingsSection({
     setAvatarPreview(account.user.avatar_data_url);
   }, [account.user.avatar_data_url]);
 
-  useEffect(() => {
-    let cancelled = false;
+  const loadWebSessions = useCallback((clearError = false) => {
+    const seq = ++sessionsSeqRef.current;
+    setSessionsLoading(true);
+    if (clearError) setSessionsError(undefined);
     void fetchWebSessions()
       .then((sessions) => {
-        if (!cancelled) setWebSessions(sessions);
+        if (sessionsSeqRef.current !== seq) return;
+        setWebSessions(sessions);
+        setSessionsError(undefined);
       })
       .catch((cause) => {
-        if (!cancelled) setAccountError(accountErrorMessage(cause));
+        if (sessionsSeqRef.current !== seq) return;
+        setSessionsError(accountErrorMessage(cause));
+      })
+      .finally(() => {
+        if (sessionsSeqRef.current === seq) setSessionsLoading(false);
       });
+  }, []);
+
+  useEffect(() => {
+    loadWebSessions(true);
     return () => {
-      cancelled = true;
+      sessionsSeqRef.current += 1;
     };
-  }, [account]);
+  }, [account, loadWebSessions]);
 
   async function pickAvatar(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -406,28 +423,43 @@ export function AccountSettingsSection({
         </button>
       </div>
       <div className="account-session-list">
-        {webSessions === undefined ? (
+        {webSessions === undefined && sessionsError !== undefined ? (
+          <SectionErrorBanner
+            message={sessionsError}
+            onRetry={() => loadWebSessions(false)}
+            retrying={sessionsLoading}
+          />
+        ) : webSessions === undefined && sessionsLoading ? (
           <p className="settings-hint">正在读取登录会话…</p>
         ) : (
-          webSessions.map((session) => (
-            <div className="account-session-row" key={session.session_id}>
-              <span>
-                <strong>{session.current ? "当前会话" : "网页登录"}</strong>
-                <small>
-                  最近活动 {formatClock(session.last_seen_at)} · 到期{" "}
-                  {formatClock(session.expires_at)}
-                </small>
-              </span>
-              <button
-                type="button"
-                className="secondary danger-button"
-                disabled={accountAction === session.session_id}
-                onClick={() => void revokeSession(session)}
-              >
-                {accountAction === session.session_id ? "撤销中…" : "撤销"}
-              </button>
-            </div>
-          ))
+          <>
+            {sessionsError !== undefined && (
+              <SectionErrorBanner
+                message={sessionsError}
+                onRetry={() => loadWebSessions(false)}
+                retrying={sessionsLoading}
+              />
+            )}
+            {(webSessions ?? []).map((session) => (
+              <div className="account-session-row" key={session.session_id}>
+                <span>
+                  <strong>{session.current ? "当前会话" : "网页登录"}</strong>
+                  <small>
+                    最近活动 {formatClock(session.last_seen_at)} · 到期{" "}
+                    {formatClock(session.expires_at)}
+                  </small>
+                </span>
+                <button
+                  type="button"
+                  className="secondary danger-button"
+                  disabled={accountAction === session.session_id}
+                  onClick={() => void revokeSession(session)}
+                >
+                  {accountAction === session.session_id ? "撤销中…" : "撤销"}
+                </button>
+              </div>
+            ))}
+          </>
         )}
       </div>
       {accountMessage !== undefined && (
