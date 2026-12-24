@@ -6,7 +6,7 @@
 - Windows Runner 新增 `desktop_stream`（`crates/runner/src/remote_network/desktop_stream/`）：整屏以 DXGI Desktop Duplication 截取、GPU 缩放并转 NV12，经 Media Foundation 编码 H.264（硬件编码器优先，微软软件编码器兜底；`mfplat.dll` 运行时加载，缺失时返回 `h264_encoder_unavailable`）；单窗口、RDP 与旋转屏走 GDI 逐像素比对，不再抽样判断画面是否变化。按确认延迟自适应码率与分辨率，拥塞时在编码前跳帧；鼠标键盘经画面连接直达，断线时自动释放仍按住的鼠标键。`windows` crate 改为 Windows 目标常驻依赖。
 - 优化 Windows 桌面推流在 GPU 无法转换时的 CPU 缩放（`desktop_stream/convert.rs`、`capture_win.rs`）：先整行累加再按列平均，并复用回读纹理，缩放结果不变，1600×1200 缩到 1280 宽的读取加转换由约 18 毫秒降到约 11 毫秒。
 - 修复微软软件 H.264 编码器在画面复杂、目标码率过低时输出反而数倍超出目标（`desktop_stream/encode_win.rs`）：发现持续超发时提高给编码器的码率并重建一次，画面变简单后逐步回到请求值；硬件编码器不受影响。
-- 改善 Windows 桌面推流的弱网流畅度（`desktop_stream/rate.rs`）：降低分辨率的等待由 4 秒缩短为 1 秒；放大后链路承受不住时，下次放大的等待逐次加倍，最长 32 秒；目标码率低于 400 kbps 时改用 480 宽。画面静止 3 秒后按起始码率重发一次，避免弱网过后小字一直模糊；CPU 过载降低的分辨率在负载回落后逐级恢复。
+- 改善 Windows 桌面推流的弱网流畅度（`desktop_stream/rate.rs`）：降低分辨率的等待由 4 秒缩短为 1 秒；放大后链路承受不住时，下次放大的等待逐次加倍，最长 32 秒；目标码率低于 400 kbps 时改用 480 宽。画面静止 3 秒后按起始码率重发一次，避免弱网过后小字一直模糊。
 
 ## [2.8.81] - 2026-12-23
 

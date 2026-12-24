@@ -89,7 +89,7 @@ fn fit(source: (u32, u32), max_width: u32) -> (u32, u32) {
     ((width & !1).max(2), (height & !1).max(2))
 }
 
-/// Lowers the picture size while this machine cannot encode at the target rate.
+/// Lowers the picture size when this machine cannot encode at the target rate.
 struct EncodeBudget {
     average_ms: f32,
     samples: u32,
@@ -105,16 +105,8 @@ impl EncodeBudget {
             self.average_ms * 0.95 + ms * 0.05
         };
         self.samples += 1;
-        if self.samples < 60 {
-            return;
-        }
-        let load = self.average_ms * fps as f32 / 1000.0;
-        if load > 0.9 && width > 960 {
+        if self.samples >= 60 && self.average_ms > 900.0 / fps as f32 && width > 960 {
             self.max_width = (width * 3 / 4).max(960);
-            self.samples = 0;
-        } else if load < 0.45 && width >= self.max_width {
-            // The next size up has 16/9 of the pixels, which still fits.
-            self.max_width = width * 4 / 3;
             self.samples = 0;
         }
     }
@@ -442,25 +434,6 @@ mod tests {
         assert_eq!(fit((2560, 1440), 1920), (1920, 1080));
         assert_eq!(fit((1366, 768), 1920), (1366, 768));
         assert_eq!(fit((1367, 767), 961), (960, 538));
-    }
-
-    #[test]
-    fn picture_size_recovers_once_this_machine_keeps_up_again() {
-        let mut budget = EncodeBudget {
-            average_ms: 0.0,
-            samples: 0,
-            max_width: u32::MAX,
-        };
-        let mut run = |ms: u64| {
-            for _ in 0..240 {
-                let width = budget.max_width.min(1920);
-                budget.record(Duration::from_millis(ms), 60, width);
-            }
-            budget.max_width.min(1920)
-        };
-        assert_eq!(run(20), 960);
-        assert_eq!(run(10), 960);
-        assert!(run(2) >= 1900);
     }
 
     #[test]

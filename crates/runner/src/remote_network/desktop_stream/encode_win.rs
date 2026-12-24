@@ -173,7 +173,10 @@ pub(super) fn ensure_available() -> Result<(), String> {
 /// content is too busy for it, because asking for more then yields fewer bytes.
 struct SoftwareRate {
     size: (u32, u32),
+    /// What the encoder last got.
     asked: u32,
+    /// Raised above the request while the content is too busy for it.
+    floor: u32,
     pictures: u32,
     bytes: usize,
     since_rebuild: u32,
@@ -184,6 +187,7 @@ impl SoftwareRate {
         Self {
             size: (0, 0),
             asked: 0,
+            floor: 0,
             pictures: 0,
             bytes: 0,
             since_rebuild: REBUILD_EVERY,
@@ -196,7 +200,7 @@ impl SoftwareRate {
         let mut rebuild = false;
         if self.size != (spec.width, spec.height) {
             self.size = (spec.width, spec.height);
-            (self.asked, self.pictures, self.bytes) = (0, 0, 0);
+            (self.floor, self.pictures, self.bytes) = (0, 0, 0);
         } else if self.pictures >= JUDGE_EVERY {
             let output = self.bytes as f64 * 8.0 * f64::from(spec.fps) / f64::from(self.pictures);
             let pixels = f64::from(spec.width * spec.height) * f64::from(spec.fps);
@@ -204,14 +208,14 @@ impl SoftwareRate {
             let asked = f64::from(self.asked);
             if output > asked * 1.3 {
                 if self.asked < busy && self.since_rebuild >= REBUILD_EVERY {
-                    (self.asked, self.since_rebuild, rebuild) = (busy, 0, true);
+                    (self.floor, self.since_rebuild, rebuild) = (busy, 0, true);
                 }
             } else if output < asked * 1.05 {
-                self.asked = (asked * 0.8) as u32;
+                self.floor = (f64::from(self.floor) * 0.8) as u32;
             }
             (self.pictures, self.bytes) = (0, 0);
         }
-        self.asked = self.asked.max(spec.bitrate);
+        self.asked = self.floor.max(spec.bitrate);
         (self.asked, rebuild)
     }
 
@@ -558,6 +562,25 @@ mod tests {
         assert_eq!(run(2_000_000), (921_600, 1));
         assert_eq!(run(1_150_000), (921_600, 0));
         assert_eq!(run(200_000), (250_000, 0));
+    }
+
+    #[test]
+    fn software_bitrate_follows_congestion_cuts() {
+        let mut spec = EncodeSpec {
+            width: 640,
+            height: 480,
+            fps: 60,
+            bitrate: 4_000_000,
+            keyframe: false,
+        };
+        let mut rate = SoftwareRate::new();
+        for bitrate in [4_000_000, 2_000_000, 1_000_000] {
+            spec.bitrate = bitrate;
+            for _ in 0..JUDGE_EVERY * 2 {
+                assert_eq!(rate.next(&spec), (bitrate, false));
+                rate.record(&[vec![0; bitrate as usize * 6 / 5 / 8 / 60]]);
+            }
+        }
     }
 
     /// Needs a real desktop: `cargo test desktop_capture_benchmark -- --ignored --nocapture`.
