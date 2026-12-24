@@ -102,20 +102,22 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
             </span>
           </span>
         </summary>
-        <div className="remote-activity-group-body">
-          {entries.map((entry) =>
-            entry.type === "tool" ? (
-              <RemoteToolCard key={entry.item.id} item={entry.item} />
-            ) : (
-              <ThinkingAccordion
-                key={entry.id}
-                thoughtText={readableRemoteText(entry.text)}
-                isThinking={entry.id === activeThinkingId}
-                embedded
-              />
-            ),
-          )}
-        </div>
+        {open && (
+          <div className="remote-activity-group-body">
+            {entries.map((entry) =>
+              entry.type === "tool" ? (
+                <RemoteToolCard key={entry.item.id} item={entry.item} />
+              ) : (
+                <ThinkingAccordion
+                  key={entry.id}
+                  thoughtText={readableRemoteText(entry.text)}
+                  isThinking={entry.id === activeThinkingId}
+                  embedded
+                />
+              ),
+            )}
+          </div>
+        )}
       </details>
 
       <RemoteTurnDiffRollup tools={tools} />

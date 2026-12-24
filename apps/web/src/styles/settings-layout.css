@@ -244,6 +244,16 @@
 .account-avatar-input-label {
   cursor: pointer;
 }
+#accountAvatarInput:focus-visible + .account-avatar-input-label {
+  outline: 2px solid var(--remote-terracotta, var(--primary));
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  #accountAvatarInput:focus-visible + .account-avatar-input-label {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 .settings-page-content .audit-section-heading {
   align-items: center;
   display: grid;

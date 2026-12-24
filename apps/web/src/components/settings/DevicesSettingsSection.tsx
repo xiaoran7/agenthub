@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createDeviceBinding,
   describeApiError,
@@ -13,6 +13,7 @@ import { deviceShortId } from "../../lib/format";
 import type { DeviceRecord } from "../../lib/types";
 import { Confirm } from "../Confirm";
 import { DevicesIcon } from "../settings-constants";
+import { SectionErrorBanner } from "./SectionErrorBanner";
 
 function deviceFriendlyName(device: DeviceRecord): string {
   if (device.display_name && device.display_name.trim().length > 0) {
@@ -28,6 +29,7 @@ export interface DevicesSettingsSectionProps {
   config: PanelConfig;
   identity: GatewayIdentity;
   devices: DeviceRecord[] | undefined;
+  initialError?: string | undefined;
   onDevicesChange: (devices: DeviceRecord[]) => void;
 }
 
@@ -35,11 +37,16 @@ export function DevicesSettingsSection({
   config,
   identity,
   devices,
+  initialError,
   onDevicesChange,
 }: DevicesSettingsSectionProps) {
   const [binding, setBinding] = useState<DeviceBinding | undefined>(undefined);
   const [bindingCopied, setBindingCopied] = useState(false);
   const [bindingBusy, setBindingBusy] = useState(false);
+  const [devicesLoading, setDevicesLoading] = useState(devices === undefined);
+  const [devicesLoadError, setDevicesLoadError] = useState<string | undefined>(
+    devices === undefined ? initialError : undefined,
+  );
   const [deviceActionError, setDeviceActionError] = useState<
     string | undefined
   >(undefined);
@@ -52,29 +59,67 @@ export function DevicesSettingsSection({
 
   const knownDeviceIdsRef = useRef<Set<string>>(new Set());
   const initializedKnownRef = useRef(false);
+  const devicesRef = useRef(devices);
+  const bindingRef = useRef(binding);
+  const pollInFlightRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  devicesRef.current = devices;
+  bindingRef.current = binding;
 
   useEffect(() => {
-    if (devices) {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+      pollInFlightRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      requestSeqRef.current += 1;
+      pollInFlightRef.current = false;
+    };
+  }, [config, identity]);
+
+  useEffect(() => {
+    if (devices !== undefined) {
       knownDeviceIdsRef.current = new Set(
         devices.filter((d) => !d.revoked).map((d) => d.device_id),
       );
       initializedKnownRef.current = true;
+      setDevicesLoadError(undefined);
+      setDevicesLoading(false);
+    } else if (initialError !== undefined) {
+      setDevicesLoadError(initialError);
     }
-  }, [devices]);
+  }, [devices, initialError]);
 
-  useEffect(() => {
-    let cancelled = false;
-    let inFlight = false;
-    const poll = async (isInitial: boolean) => {
-      if (cancelled || inFlight) return;
-      inFlight = true;
+  const loadDevices = useCallback(
+    async (mode: "initial" | "retry" | "background") => {
+      if (!mountedRef.current) return;
+      if (mode === "background" && pollInFlightRef.current) return;
+      const isForeground = mode !== "background";
+      const seq = isForeground
+        ? ++requestSeqRef.current
+        : requestSeqRef.current;
+      if (isForeground) {
+        setDevicesLoading(true);
+        if (mode === "initial" && devicesRef.current !== undefined) {
+          setDevicesLoadError(undefined);
+        }
+      }
+      pollInFlightRef.current = true;
       try {
         const next = await fetchDevices(config, identity);
-        if (cancelled) return;
+        if (!mountedRef.current || requestSeqRef.current !== seq) return;
         onDevicesChange(next);
+        setDevicesLoadError(undefined);
         if (
           initializedKnownRef.current &&
-          binding !== undefined &&
+          bindingRef.current !== undefined &&
           next.some(
             (d) => !d.revoked && !knownDeviceIdsRef.current.has(d.device_id),
           )
@@ -82,21 +127,37 @@ export function DevicesSettingsSection({
           setBinding(undefined);
         }
       } catch (cause) {
-        if (!cancelled && isInitial) {
-          setDeviceActionError(describeApiError(cause));
+        if (
+          mountedRef.current &&
+          requestSeqRef.current === seq &&
+          isForeground
+        ) {
+          setDevicesLoadError(describeApiError(cause));
         }
       } finally {
-        inFlight = false;
+        if (requestSeqRef.current === seq) {
+          pollInFlightRef.current = false;
+          if (mountedRef.current && isForeground) {
+            setDevicesLoading(false);
+          }
+        }
       }
-    };
-    void poll(true);
+    },
+    [config, identity, onDevicesChange],
+  );
+
+  useEffect(() => {
+    const mode = devicesRef.current === undefined ? "initial" : "background";
+    void loadDevices(mode);
     const intervalMs = binding !== undefined ? 2000 : 5000;
-    const interval = setInterval(() => void poll(false), intervalMs);
+    const interval = setInterval(
+      () => void loadDevices("background"),
+      intervalMs,
+    );
     return () => {
-      cancelled = true;
       clearInterval(interval);
     };
-  }, [binding, config, identity, onDevicesChange]);
+  }, [binding, loadDevices]);
 
   async function generateBindingCode() {
     setBindingBusy(true);
@@ -187,9 +248,18 @@ export function DevicesSettingsSection({
             </p>
           </div>
         )}
-        {devices === undefined && (
-          <p className="settings-hint">正在读取已绑定设备…</p>
+        {devices === undefined && devicesLoadError !== undefined && (
+          <SectionErrorBanner
+            message={devicesLoadError}
+            onRetry={() => void loadDevices("retry")}
+            retrying={devicesLoading}
+          />
         )}
+        {devices === undefined &&
+          devicesLoadError === undefined &&
+          devicesLoading && (
+            <p className="settings-hint">正在读取已绑定设备…</p>
+          )}
         {devices !== undefined && devices.length === 0 && (
           <p className="settings-hint">
             暂无已绑定设备。请点击上方按钮生成绑定码，并在客户端中完成配对。

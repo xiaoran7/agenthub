@@ -21,6 +21,8 @@ const SHOW_MORE_STEP = 40;
 
 export interface RemoteSessionTreeProps {
   activeRunnerId: string;
+  hasPairedDevices?: boolean;
+  onOpenDevicePairing?: (() => void) | undefined;
   isActiveRunnerHelloPending: boolean;
   hasAvailableAgents: boolean;
   activeDeviceOnline: boolean;
@@ -50,6 +52,8 @@ export interface RemoteSessionTreeProps {
 
 export function RemoteSessionTree({
   activeRunnerId,
+  hasPairedDevices = Boolean(activeRunnerId),
+  onOpenDevicePairing,
   isActiveRunnerHelloPending,
   hasAvailableAgents,
   activeDeviceOnline,
@@ -96,7 +100,35 @@ export function RemoteSessionTree({
     <div className="remote-session-tree">
       {!activeRunnerId ? (
         <div className="remote-tree-empty-card">
-          <p className="remote-tree-empty-text">请先在上方选择电脑</p>
+          <p className="remote-tree-empty-text">
+            {hasPairedDevices
+              ? "请先在上方选择电脑"
+              : "尚未配对电脑，配对后即可查看与恢复会话"}
+          </p>
+          {!hasPairedDevices && onOpenDevicePairing && (
+            <button
+              type="button"
+              className="remote-empty-new-btn"
+              onClick={onOpenDevicePairing}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                style={{ marginRight: 6 }}
+              >
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+              配对电脑
+            </button>
+          )}
         </div>
       ) : isActiveRunnerHelloPending ? (
         <div className="remote-tree-empty-card">
