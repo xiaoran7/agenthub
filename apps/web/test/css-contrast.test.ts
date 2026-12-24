@@ -4,6 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { extractTopLevelBlocks, stripCssComments } from "./css-parse-helpers";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_SRC = path.resolve(__dirname, "../src");
 
@@ -23,66 +25,6 @@ interface ContrastCheck {
   minRatio: number;
   bgTintToken?: string;
   bgTintAlpha?: number;
-}
-
-function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-interface TopLevelBlock {
-  prelude: string;
-  body: string;
-}
-
-function extractTopLevelBlocks(css: string): TopLevelBlock[] {
-  const blocks: TopLevelBlock[] = [];
-  let depth = 0;
-  let preludeStart = 0;
-  let bodyStart = 0;
-  let currentPrelude = "";
-  let inString: '"' | "'" | null = null;
-
-  for (let i = 0; i < css.length; i += 1) {
-    const ch = css[i]!;
-    if (inString) {
-      if (ch === "\\") {
-        i += 1;
-        continue;
-      }
-      if (ch === inString) {
-        inString = null;
-      }
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      inString = ch;
-      continue;
-    }
-
-    if (depth === 0) {
-      if (ch === ";") {
-        preludeStart = i + 1;
-      } else if (ch === "{") {
-        currentPrelude = css.slice(preludeStart, i).trim();
-        bodyStart = i + 1;
-        depth = 1;
-      }
-    } else if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        blocks.push({
-          prelude: currentPrelude,
-          body: css.slice(bodyStart, i),
-        });
-        preludeStart = i + 1;
-      }
-    }
-  }
-
-  return blocks;
 }
 
 function parseThemeTokensFromCssSources(
