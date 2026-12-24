@@ -18,8 +18,8 @@ import {
 import type { PanelConfig } from "../lib/config";
 import type { DeviceRecord } from "../lib/types";
 import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
-import { Confirm } from "./Confirm";
 import { PluginsIcon } from "./settings-constants";
+import { Confirm } from "./Confirm";
 
 export interface PendingPluginUninstall {
   runnerId: string;

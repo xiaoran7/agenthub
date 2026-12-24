@@ -197,7 +197,7 @@ export function AccountSettingsSection({
     }
   }
 
-  async function revokeSession(session: WebSessionView) {
+  async function executeRevokeSession(session: WebSessionView) {
     setAccountAction(session.session_id);
     setAccountError(undefined);
     setAccountMessage(undefined);
@@ -217,6 +217,11 @@ export function AccountSettingsSection({
     } finally {
       setAccountAction(undefined);
     }
+  }
+
+  function revokeSession(session: WebSessionView) {
+    if (accountAction !== undefined) return;
+    setPendingRevoke({ kind: "single", session });
   }
 
   async function revokeOthers() {
@@ -285,7 +290,7 @@ export function AccountSettingsSection({
       if (target.kind === "others") {
         await revokeOthers();
       } else {
-        await revokeSession(target.session);
+        await executeRevokeSession(target.session);
       }
     } finally {
       setPendingRevoke(undefined);
@@ -493,8 +498,8 @@ export function AccountSettingsSection({
               <button
                 type="button"
                 className="secondary danger-button"
-                disabled={accountAction !== undefined}
-                onClick={() => setPendingRevoke({ kind: "single", session })}
+                disabled={accountAction === session.session_id}
+                onClick={() => void revokeSession(session)}
               >
                 {accountAction === session.session_id ? "撤销中…" : "撤销"}
               </button>
