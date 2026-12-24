@@ -112,49 +112,48 @@ impl EncodeBudget {
     }
 }
 
-/// Buttons and keys the viewer pressed, released even when input may no longer
-/// act on the window it left.
+/// Buttons the viewer pressed, released even when the pointer may no longer act
+/// on the window it left.
 #[derive(Default)]
-struct HeldInputs(HashMap<String, Value>);
+struct HeldButtons(std::collections::HashSet<String>);
 
-impl HeldInputs {
+impl HeldButtons {
     fn apply(
         &mut self,
         input: &Value,
         dispatch: &mut impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<(), String> {
-        let text = |name: &str| input[name].as_str().unwrap_or_default();
-        let (id, pressed) = match (text("kind"), text("state")) {
-            // Only this type may let go outside the normal window checks.
-            ("release", _) => return Err("unsupported_input_kind".into()),
-            ("mousedown", _) => (format!("button {}", text("button")), true),
-            ("mouseup", _) => (format!("button {}", text("button")), false),
-            ("key", "down") => (format!("key {} {}", text("key"), text("code")), true),
-            ("key", "up") => (format!("key {} {}", text("key"), text("code")), false),
-            _ => return dispatch(input),
-        };
-        let result = dispatch(input);
-        if pressed {
-            if result.is_ok() {
-                self.0.insert(id, release(input));
-            }
-        } else if let Some(release) = self.0.remove(&id)
-            && result.is_err()
+        let kind = input["kind"].as_str().unwrap_or_default();
+        // Keys arrive only as whole presses, so a lost connection cannot leave
+        // one down. `release` is internal and skips the usual window checks.
+        if kind == "release"
+            || (kind == "key" && matches!(input["state"].as_str(), Some("down" | "up")))
         {
-            return dispatch(&release);
+            return Err("unsupported_input_kind".into());
+        }
+        let result = dispatch(input);
+        let button = input["button"].as_str().unwrap_or("left");
+        match kind {
+            "mousedown" if result.is_ok() => {
+                self.0.insert(button.to_owned());
+            }
+            "mouseup" if self.0.remove(button) && result.is_err() => {
+                return dispatch(&release(button));
+            }
+            _ => {}
         }
         result
     }
 
     fn release_all(self, dispatch: &mut impl FnMut(&Value) -> Result<(), String>) {
-        for release in self.0.into_values() {
-            let _ = dispatch(&release);
+        for button in self.0 {
+            let _ = dispatch(&release(&button));
         }
     }
 }
 
-fn release(pressed: &Value) -> Value {
-    json!({ "kind": "release", "pressed": pressed })
+fn release(button: &str) -> Value {
+    json!({ "kind": "release", "button": button })
 }
 
 struct MediaSocket {
@@ -232,7 +231,7 @@ pub(crate) fn run(
 ) -> Result<()> {
     let stopped = AtomicBool::new(false);
     let mut socket = MediaSocket::connect(url, ticket, &stopped)?;
-    let mut held = HeldInputs::default();
+    let mut held = HeldButtons::default();
     let result = stream(&mut socket, config, pipeline, &mut |input| {
         held.apply(input, &mut dispatch)
     });
@@ -266,8 +265,10 @@ fn stream(
     loop {
         while let Some(control) = socket.receive()? {
             let now = Instant::now();
-            if let Some(ack) = control["ack"].as_u64() {
-                rate.on_ack(ack as u32, control["travel_ms"].as_i64().unwrap_or(0), now);
+            if let (Some(ack), Some(travel_ms)) =
+                (control["ack"].as_u64(), control["travel_ms"].as_i64())
+            {
+                rate.on_ack(ack as u32, travel_ms, now);
             }
             if control["congested"] == true {
                 rate.on_congested(now);
@@ -491,15 +492,13 @@ mod tests {
             &mut gateway,
             json!({
                 "ack": last,
+                "travel_ms": 0,
                 "config": { "hwnd": 800 },
                 "inputs": [
-                    { "kind": "mousedown", "button": "left", "x": 0.1, "y": 0.1 },
+                    { "kind": "mousedown", "x": 0.1, "y": 0.1 },
                     { "kind": "mouseup", "button": "left", "x": 0.7, "y": 0.8 },
-                    { "kind": "release", "button": "middle" },
-                    { "kind": "mousedown", "button": "right", "x": 0.7, "y": 0.8 },
                     { "kind": "key", "key": "a", "state": "down", "ctrl": true },
-                    { "kind": "key", "key": "b", "state": "down" },
-                    { "kind": "key", "key": "b", "state": "up" },
+                    { "kind": "mousedown", "button": "right", "x": 0.7, "y": 0.8 },
                 ],
             }),
         );
@@ -521,19 +520,9 @@ mod tests {
         while gateway.read().is_ok() {}
         assert!(session.join().unwrap().is_err());
         let inputs = inputs.lock().unwrap();
-        let released: Vec<_> = inputs
-            .iter()
-            .filter(|input| input["kind"] == "release")
-            .map(|input| &input["pressed"])
-            .collect();
-        assert_eq!(released.len(), 3);
-        assert_eq!(released[0]["button"], "left");
-        assert!(released.iter().any(|input| input["button"] == "right"));
-        assert!(
-            released
-                .iter()
-                .any(|input| input["key"] == "a" && input["ctrl"] == true)
-        );
+        assert_eq!(inputs.len(), 5);
+        assert_eq!(inputs[2], release("left"));
+        assert_eq!(inputs[4], release("right"));
         assert!(seen.0.lock().unwrap()[0].keyframe);
     }
 }
