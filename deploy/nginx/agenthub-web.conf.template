@@ -297,6 +297,8 @@ server {
     # ---- 其余 /v3/remote 网关接口 ----
     location ^~ /v3/remote/ {
         proxy_pass ${GATEWAY_ORIGIN};
+        # 远程桌面画面流靠该响应头让外层反代同样关闭缓冲（nginx 默认会吞掉它）。
+        proxy_pass_header X-Accel-Buffering;
         proxy_read_timeout 60s;
         proxy_send_timeout 60s;
         add_header Cache-Control "no-store" always;

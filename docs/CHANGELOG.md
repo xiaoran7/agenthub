@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- 新增远程桌面推流通道（`services/api/src/remote-desktop-stream.ts`）：`GET /v3/remote/runners/:runner/desktop/stream` 以长响应持续下发带长度前缀的视频记录，`POST .../desktop/stream/:stream` 批量回传确认、画质配置与鼠标键盘输入；Runner 凭一次性票据另开 `/v3/remote/media` WebSocket 承载画面，不再与会话事件共用连接。观看端积压超过 512 KiB 时丢弃增量帧并请求关键帧，每 15 秒复核访问权限，设备吊销立即断流；未声明 `desktop_stream` 能力的 Runner 返回 `501`。
+
 ## [2.8.81] - 2026-12-23
 
 - 修复 `crates/runner` 两处并行单测共享全局缓存的竞态：`web_server::dashboard::build_cached_dashboard_payload_with_store_ready` 改为接收显式 `cache` 引用，使 `dashboard_cache_clears_ghost_sessions_once_store_is_ready_and_empty` 使用局部隔离缓存而不再被其他并行路由测试的 `invalidate_dashboard_summary_cache()` 清空；`claude_gateway::tests` 中共享 `UPSTREAM_MODELS_CACHE` 的两条单测改用模块级互斥锁串行执行，避免并发清缓存导致偶发命中失败。

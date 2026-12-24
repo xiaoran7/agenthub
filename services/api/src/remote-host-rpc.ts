@@ -164,7 +164,7 @@ export function dispatchHostRpcResultFrame(
   });
 }
 
-function sanitizeDesktopParams(
+export function sanitizeDesktopParams(
   action: string,
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -285,6 +285,17 @@ function sanitizeDesktopParams(
   return out;
 }
 
+export type InvokeRunnerRpc = (
+  owner: string,
+  runner: string,
+  action: string,
+  params: Record<string, unknown>,
+  timeoutMs?: number,
+) => Promise<
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; status: number; error: string; message: string }
+>;
+
 export interface RegisterRemoteHostRpcRoutesOptions<C extends HostRpcConn> {
   app: FastifyInstance;
   connections: Map<string, C>;
@@ -299,7 +310,7 @@ export interface RegisterRemoteHostRpcRoutesOptions<C extends HostRpcConn> {
 
 export function registerRemoteHostRpcRoutes<C extends HostRpcConn>(
   opts: RegisterRemoteHostRpcRoutesOptions<C>,
-): void {
+): InvokeRunnerRpc {
   const { app, connections, broker, resolveActor, requireDevice, transmit } =
     opts;
   const nowMs = (): number => (opts.now ? opts.now().getTime() : Date.now());
@@ -308,16 +319,13 @@ export function registerRemoteHostRpcRoutes<C extends HostRpcConn>(
     { at: number; system: Record<string, unknown>; pushed?: boolean }
   >();
 
-  const invokeRunnerRpc = async (
-    owner: string,
-    runner: string,
-    action: string,
-    params: Record<string, unknown>,
+  const invokeRunnerRpc: InvokeRunnerRpc = async (
+    owner,
+    runner,
+    action,
+    params,
     timeoutMs = HOST_RPC_TIMEOUT_MS,
-  ): Promise<
-    | { ok: true; data: Record<string, unknown> }
-    | { ok: false; status: number; error: string; message: string }
-  > => {
+  ) => {
     const conn = connections.get(runner);
     if (!conn || conn.owner !== owner || conn.socket.readyState !== 1) {
       return {
@@ -547,4 +555,5 @@ export function registerRemoteHostRpcRoutes<C extends HostRpcConn>(
       return reply.send({ ok: true, ...rpc.data });
     },
   );
+  return invokeRunnerRpc;
 }
