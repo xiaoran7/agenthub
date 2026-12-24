@@ -555,6 +555,10 @@
   outline: 2px solid var(--cds-clay, #d97757) !important;
   outline-offset: -2px !important;
 }
+.remote-popover-action-item {
+  color: var(--cds-clay-ink, var(--remote-terracotta)) !important;
+  font-weight: 500 !important;
+}
 .remote-agent-icon-slot {
   display: inline-flex;
   align-items: center;

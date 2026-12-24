@@ -30,6 +30,7 @@ import { DevicesSettingsSection } from "./settings/DevicesSettingsSection";
 interface SettingsPageProps {
   account: AccountView | undefined;
   config: PanelConfig;
+  initialSection?: SettingsSectionKey | undefined;
   onSave: (config: PanelConfig) => void;
   onAccountUpdated?: ((account: AccountView) => void) | undefined;
   onWorkspaceChanged?: (account: AccountView) => void;
@@ -64,15 +65,19 @@ function ChevronRightGlyph() {
 export function SettingsPage({
   account,
   config,
+  initialSection,
   onSave,
   onAccountUpdated,
   notificationPresentedAt,
   onLoggedOut,
   onClose,
 }: SettingsPageProps) {
-  const [activeSection, setActiveSection] =
-    useState<SettingsSectionKey>("appearance");
-  const [mobileView, setMobileView] = useState<"index" | "detail">("index");
+  const [activeSection, setActiveSection] = useState<SettingsSectionKey>(
+    initialSection ?? "appearance",
+  );
+  const [mobileView, setMobileView] = useState<"index" | "detail">(
+    initialSection ? "detail" : "index",
+  );
   const [showGatewaySheet, setShowGatewaySheet] = useState(false);
   const [showLogoutSheet, setShowLogoutSheet] = useState(false);
   const [gatewayBase, setGatewayBase] = useState(config.gatewayBase);
