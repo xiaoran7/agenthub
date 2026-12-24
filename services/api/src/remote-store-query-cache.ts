@@ -368,6 +368,7 @@ export class RemoteStoreQueryCache {
     if (info.runnerSeq !== undefined) {
       this.setWatermarkReceived(runner, info.runnerSeq);
     }
+    if (info.dropped) return;
     if (info.deviceName) {
       this.setRunnerDeviceName(owner, runner, info.deviceName);
     }

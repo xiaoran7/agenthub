@@ -9,6 +9,7 @@ import { RemoteTurnDiffRollup } from "./RemoteTurnDiffRollup";
 interface RemoteActivityGroupProps {
   entries: ConversationActivityEntry[];
   activeThinkingId?: string | undefined;
+  anchorKey?: string | undefined;
 }
 
 function sameActivityGroup(
@@ -16,6 +17,7 @@ function sameActivityGroup(
   next: RemoteActivityGroupProps,
 ): boolean {
   return (
+    prev.anchorKey === next.anchorKey &&
     prev.activeThinkingId === next.activeThinkingId &&
     prev.entries.length === next.entries.length &&
     prev.entries.every((entry, index) => {
@@ -36,6 +38,7 @@ function sameActivityGroup(
 export const RemoteActivityGroup = memo(function RemoteActivityGroup({
   entries,
   activeThinkingId,
+  anchorKey,
 }: RemoteActivityGroupProps) {
   // Always default collapsed — even while running — so multi-tool turns stay calm and scannable.
   const [open, setOpen] = useState(false);
@@ -57,7 +60,7 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
     isRunning && runningTool?.title ? runningTool.title : undefined;
 
   return (
-    <div className="remote-activity-cluster">
+    <div className="remote-activity-cluster" data-anchor-key={anchorKey}>
       <details
         className={`remote-activity-group remote-activity-quiet state-${status}`}
         open={open}

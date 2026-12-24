@@ -452,14 +452,25 @@ fn oversized_content_length_returns_413_without_oom() {
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     let huge = "A".repeat(MAX_HTTP_LINE_BYTES + 128);
-    write!(
-        long_hdr,
-        "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Huge: {huge}\r\n\r\n"
-    )
-    .unwrap();
-    long_hdr.flush().unwrap();
+    let long_req = format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Huge: {huge}\r\n\r\n");
+    if let Err(err) = long_hdr.write_all(long_req.as_bytes()) {
+        assert!(
+            matches!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ),
+            "unexpected write error: {err}"
+        );
+    }
+    let _ = long_hdr.flush();
     let mut resp2 = String::new();
-    long_hdr.read_to_string(&mut resp2).unwrap();
+    if let Err(err) = long_hdr.read_to_string(&mut resp2) {
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::ConnectionReset,
+            "unexpected read error: {err}"
+        );
+    }
     assert!(
         resp2.starts_with("HTTP/1.1 431"),
         "expected 431 Request Header Fields Too Large, got: {resp2}"
