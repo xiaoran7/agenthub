@@ -147,7 +147,7 @@ impl HeldButtons {
                 self.0.insert(button.to_owned());
             }
             "mouseup" if self.0.remove(button) && result.is_err() => {
-                return dispatch(&release(button));
+                let _ = dispatch(&release(button));
             }
             _ => {}
         }
@@ -547,12 +547,12 @@ mod tests {
                 ],
             }),
         );
-        let rejected = next_binary(&mut gateway);
-        let meta: Value = serde_json::from_slice(&rejected[13..]).unwrap();
-        assert_eq!(
-            meta,
-            json!({ "type": "input_error", "code": "unsupported_input_kind" })
-        );
+        // Releasing the button does not mean the drop reached its target.
+        for code in ["window_not_focused", "unsupported_input_kind"] {
+            let rejected = next_binary(&mut gateway);
+            let meta: Value = serde_json::from_slice(&rejected[13..]).unwrap();
+            assert_eq!(meta, json!({ "type": "input_error", "code": code }));
+        }
         for (id, code) in [(4, Value::Null), (5, json!("window_not_focused"))] {
             let result = next_binary(&mut gateway);
             let meta: Value = serde_json::from_slice(&result[13..]).unwrap();
