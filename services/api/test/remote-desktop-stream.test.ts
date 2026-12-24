@@ -70,14 +70,20 @@ test("stream control is bounded and rejects malformed input", () => {
       travel_ms: -12,
       keyframe: true,
       config: { fps: 999, max_width: 10, evil: 1 },
-      inputs: [{ kind: "MOVE", x: 5, y: -1, extra: true }],
+      inputs: [
+        { kind: "MOVE", x: 5, y: -1, extra: true },
+        { kind: "text", text: "hi", id: 3 },
+      ],
     }),
     {
       ack: 7,
       travel_ms: -12,
       keyframe: true,
       config: { fps: 60, max_width: 320 },
-      inputs: [{ kind: "move", x: 1, y: 0 }],
+      inputs: [
+        { kind: "move", x: 1, y: 0 },
+        { kind: "text", text: "hi", id: 3 },
+      ],
     },
   );
   for (const inputs of ["x", [null], new Array(65).fill({ kind: "move" })]) {
