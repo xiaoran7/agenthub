@@ -3,7 +3,7 @@ import {
   latestContextUsage,
   type DiscoveryCandidate,
   type RemoteEvent,
-} from "../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 export const RemoteContextCapacity = memo(function RemoteContextCapacity({
   events,

@@ -17,7 +17,7 @@ import {
 } from "../lib/api";
 import type { PanelConfig } from "../lib/config";
 import type { DeviceRecord } from "../lib/types";
-import { followContentStream } from "../lib/stream";
+import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { PluginsIcon } from "./settings-constants";
 
 interface PluginSettingsSectionProps {

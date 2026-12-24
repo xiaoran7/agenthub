@@ -5,7 +5,7 @@ import type {
   DiscoveryCandidate,
   RemoteRunner,
   RemoteSnapshot,
-} from "../../lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   isRunnerHelloBlocking,
   type RunnerHelloEntry,

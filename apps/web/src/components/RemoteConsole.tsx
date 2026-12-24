@@ -1,4 +1,4 @@
-import { preloadUsageSummary } from "../lib/remote-insights-client";
+import { preloadUsageSummary } from "@xiaoran7/agenthub-remote-core/cache";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../lib/account";
@@ -6,11 +6,11 @@ import { loadConfig, type PanelConfig } from "../lib/config";
 import {
   cleanBannerText,
   groupConversationItems,
-  remoteRequest,
+  latestPlanStepsForScope,
   type RemotePermissionMode,
   type RemoteRequest,
-} from "../lib/remote";
-import { latestPlanStepsForScope } from "../lib/remote-transcript-fold";
+} from "@xiaoran7/agenthub-remote-core/fold";
+import { remoteRequest } from "../lib/remote-client";
 import {
   completeDetachSession,
   computeEffectiveConversationItems,
@@ -97,7 +97,7 @@ export function RemoteConsole({
     (
       sKey: string,
       text: string,
-      attachments?: import("../lib/remote").RemoteAttachment[],
+      attachments?: import("@xiaoran7/agenthub-remote-core/fold").RemoteAttachment[],
     ) => void
   >(() => {});
   const seedOptimisticPromptRef = useRef<

@@ -3,8 +3,8 @@ import type {
   RemoteAttachment,
   RemoteRunner,
   RemoteSession,
-} from "../../lib/remote-types";
-import { checkAttachmentSize } from "../../lib/remote-session-state";
+} from "@xiaoran7/agenthub-remote-core/fold";
+import { checkAttachmentSize } from "@xiaoran7/agenthub-remote-core/transport";
 import {
   getDeviceLabel,
   getProviderInfo,

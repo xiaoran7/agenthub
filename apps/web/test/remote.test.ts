@@ -18,14 +18,14 @@ import {
   pruneOptimisticPrompts,
   readableRemoteText,
   remoteError,
-  remoteRequest,
   isTransientRemoteError,
   isTransientRemoteMessage,
   trimSupersededEvents,
   type OptimisticPrompt,
   type RemoteCommandRecord,
   type RemoteEvent,
-} from "../src/lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
+import { remoteRequest } from "../src/lib/remote-client";
 
 const event = (
   kind: string,
@@ -1203,9 +1203,9 @@ import {
   setBoundedSessionRecord,
   updateBoundedSessionState,
   type BoundedSessionState,
-} from "../src/lib/remote-session-state";
+} from "@xiaoran7/agenthub-remote-core/transport";
 import { parseQuestionData } from "../src/components/RemoteToolCard";
-import { splitThinkingContent } from "../src/lib/thinking-content";
+import { splitThinkingContent } from "@xiaoran7/agenthub-remote-core/fold";
 import {
   isSafeRasterDataUrl,
   safeMarkdownUrlTransform,

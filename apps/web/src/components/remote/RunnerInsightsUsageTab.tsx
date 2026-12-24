@@ -14,7 +14,7 @@ import {
   formatOutputSpeed,
   formatUsd,
   staleReasonLabel,
-} from "../../lib/remote-insights-client";
+} from "@xiaoran7/agenthub-remote-core/cache";
 import { useRovingTablist } from "../../lib/useRovingTablist";
 
 const USAGE_PERIOD_TABS: readonly UsagePeriod[] = USAGE_PERIOD_OPTIONS.map(

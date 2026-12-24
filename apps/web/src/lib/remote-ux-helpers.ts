@@ -4,7 +4,7 @@ import type {
   RemoteInitialPrompt,
   RemotePermissionMode,
 } from "@agent-pulse/contracts/remote";
-import type { ConversationItem } from "./remote-types";
+import type { ConversationItem } from "@xiaoran7/agenthub-remote-core/fold";
 import type {
   AttentionEntry,
   DeviceGroup,

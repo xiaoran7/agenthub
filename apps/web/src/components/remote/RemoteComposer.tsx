@@ -5,7 +5,7 @@ import type {
   RemoteEvent,
   RemotePermissionMode,
   RemoteSession,
-} from "../../lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { QueuedPromptBar, type QueuedPrompt } from "../QueuedPromptBar";
 import {

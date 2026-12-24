@@ -1,4 +1,4 @@
-import type { RemoteAttachment } from "../lib/remote";
+import type { RemoteAttachment } from "@xiaoran7/agenthub-remote-core/fold";
 
 export interface QueuedPrompt {
   text: string;

@@ -7,7 +7,7 @@ import type {
   RemoteRunner,
   RemoteSession,
   RemoteSnapshot,
-} from "../src/lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   buildSendPromptPayload,
   captureNavigationIntent,

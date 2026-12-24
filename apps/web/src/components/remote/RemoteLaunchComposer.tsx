@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   RemoteAttachment,
   RemotePermissionMode,
-} from "../../lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { EFFORT_OPTIONS } from "../remote-console-constants";
 import { Select, type SelectOption } from "../Select";
 import type { EffortLevel } from "./useRemoteComposer";
