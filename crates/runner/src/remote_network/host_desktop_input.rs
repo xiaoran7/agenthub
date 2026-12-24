@@ -207,10 +207,15 @@ fn prepare_inputs(params: &Value, hwnd: HWND) -> Result<Vec<INPUT>, String> {
     Ok(inputs)
 }
 
-/// Lets go of a button this process pressed. It never moves the pointer or
-/// targets a window, so callers must own the press.
-pub(in crate::remote_network) fn release_button(params: &Value) -> Result<(), String> {
-    send_inputs(&[mouse_input(0, 0, 0, button_flags(params)?.1)])
+/// Undoes a `mousedown` or key `down` this process injected. It never moves the
+/// pointer or targets a window, so callers must own the press.
+pub(in crate::remote_network) fn release_input(pressed: &Value) -> Result<(), String> {
+    if pressed["kind"] != "key" {
+        return send_inputs(&[mouse_input(0, 0, 0, button_flags(pressed)?.1)]);
+    }
+    let mut released = pressed.clone();
+    released["state"] = "up".into();
+    send_inputs(&keyboard_inputs(&released)?)
 }
 
 pub(super) fn dispatch_input(params: &Value) -> Result<(), String> {

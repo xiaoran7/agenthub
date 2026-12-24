@@ -112,44 +112,49 @@ impl EncodeBudget {
     }
 }
 
-/// Buttons the viewer pressed, released even when the pointer may no longer act
-/// on the window it left.
+/// Buttons and keys the viewer pressed, released even when input may no longer
+/// act on the window it left.
 #[derive(Default)]
-struct HeldButtons(std::collections::HashSet<String>);
+struct HeldInputs(HashMap<String, Value>);
 
-impl HeldButtons {
+impl HeldInputs {
     fn apply(
         &mut self,
         input: &Value,
         dispatch: &mut impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<(), String> {
-        // Only this type may release a button outside the normal window checks.
-        if input["kind"] == "release" {
-            return Err("unsupported_input_kind".into());
-        }
+        let text = |name: &str| input[name].as_str().unwrap_or_default();
+        let (id, pressed) = match (text("kind"), text("state")) {
+            // Only this type may let go outside the normal window checks.
+            ("release", _) => return Err("unsupported_input_kind".into()),
+            ("mousedown", _) => (format!("button {}", text("button")), true),
+            ("mouseup", _) => (format!("button {}", text("button")), false),
+            ("key", "down") => (format!("key {} {}", text("key"), text("code")), true),
+            ("key", "up") => (format!("key {} {}", text("key"), text("code")), false),
+            _ => return dispatch(input),
+        };
         let result = dispatch(input);
-        let button = input["button"].as_str().unwrap_or("left");
-        match input["kind"].as_str() {
-            Some("mousedown") if result.is_ok() => {
-                self.0.insert(button.to_owned());
+        if pressed {
+            if result.is_ok() {
+                self.0.insert(id, release(input));
             }
-            Some("mouseup") if self.0.remove(button) && result.is_err() => {
-                return dispatch(&release(button));
-            }
-            _ => {}
+        } else if let Some(release) = self.0.remove(&id)
+            && result.is_err()
+        {
+            return dispatch(&release);
         }
         result
     }
 
     fn release_all(self, dispatch: &mut impl FnMut(&Value) -> Result<(), String>) {
-        for button in self.0 {
-            let _ = dispatch(&release(&button));
+        for release in self.0.into_values() {
+            let _ = dispatch(&release);
         }
     }
 }
 
-fn release(button: &str) -> Value {
-    json!({ "kind": "release", "button": button })
+fn release(pressed: &Value) -> Value {
+    json!({ "kind": "release", "pressed": pressed })
 }
 
 struct MediaSocket {
@@ -227,7 +232,7 @@ pub(crate) fn run(
 ) -> Result<()> {
     let stopped = AtomicBool::new(false);
     let mut socket = MediaSocket::connect(url, ticket, &stopped)?;
-    let mut held = HeldButtons::default();
+    let mut held = HeldInputs::default();
     let result = stream(&mut socket, config, pipeline, &mut |input| {
         held.apply(input, &mut dispatch)
     });
@@ -492,6 +497,9 @@ mod tests {
                     { "kind": "mouseup", "button": "left", "x": 0.7, "y": 0.8 },
                     { "kind": "release", "button": "middle" },
                     { "kind": "mousedown", "button": "right", "x": 0.7, "y": 0.8 },
+                    { "kind": "key", "key": "a", "state": "down", "ctrl": true },
+                    { "kind": "key", "key": "b", "state": "down" },
+                    { "kind": "key", "key": "b", "state": "up" },
                 ],
             }),
         );
@@ -513,9 +521,19 @@ mod tests {
         while gateway.read().is_ok() {}
         assert!(session.join().unwrap().is_err());
         let inputs = inputs.lock().unwrap();
-        assert_eq!(inputs.len(), 5);
-        assert_eq!(inputs[2], release("left"));
-        assert_eq!(inputs[4], release("right"));
+        let released: Vec<_> = inputs
+            .iter()
+            .filter(|input| input["kind"] == "release")
+            .map(|input| &input["pressed"])
+            .collect();
+        assert_eq!(released.len(), 3);
+        assert_eq!(released[0]["button"], "left");
+        assert!(released.iter().any(|input| input["button"] == "right"));
+        assert!(
+            released
+                .iter()
+                .any(|input| input["key"] == "a" && input["ctrl"] == true)
+        );
         assert!(seen.0.lock().unwrap()[0].keyframe);
     }
 }

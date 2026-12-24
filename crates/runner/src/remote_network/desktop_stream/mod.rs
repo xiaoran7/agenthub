@@ -58,7 +58,7 @@ pub(crate) fn open(params: &Value) -> Result<Value, String> {
 #[cfg(windows)]
 fn dispatch_input(input: &Value) -> Result<(), String> {
     if input["kind"] == "release" {
-        return host_desktop_win::release_button(input);
+        return host_desktop_win::release_input(&input["pressed"]);
     }
     host_desktop_win::dispatch_desktop_action("input", input).map(|_| ())
 }
