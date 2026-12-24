@@ -1,7 +1,18 @@
-import { useCallback, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import type { AccountView } from "../lib/account";
-import { fetchDevices, type GatewayIdentity } from "../lib/api";
+import {
+  describeApiError,
+  fetchDevices,
+  type GatewayIdentity,
+} from "../lib/api";
 import type { PanelConfig } from "../lib/config";
 import { normalizeGatewayBase, normalizeUserId } from "../lib/config";
 import { useDialogFocus } from "../lib/dialog-focus";
@@ -84,6 +95,9 @@ export function SettingsPage({
   const [error, setError] = useState<string | undefined>(undefined);
   const connectionError = useFormFieldError(error);
   const [devices, setDevices] = useState<DeviceRecord[] | undefined>(undefined);
+  const [devicesError, setDevicesError] = useState<string | undefined>(
+    undefined,
+  );
   const [auditRevision, setAuditRevision] = useState(0);
 
   const sections = SETTINGS_SECTIONS.filter(
@@ -112,11 +126,33 @@ export function SettingsPage({
   }
 
   const devicesRequestRef = useRef<Promise<void> | null>(null);
+  const devicesSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      devicesSeqRef.current += 1;
+    };
+  }, [config, identity]);
+
+  const handleDevicesChange = useCallback((next: DeviceRecord[]) => {
+    setDevices(next);
+    setDevicesError(undefined);
+  }, []);
+
   const handleEnsureDevices = useCallback(() => {
     if (devicesRequestRef.current !== null) return;
+    const seq = ++devicesSeqRef.current;
+    setDevicesError(undefined);
     const req = fetchDevices(config, identity)
-      .then((next) => setDevices(next))
-      .catch(() => {})
+      .then((next) => {
+        if (devicesSeqRef.current !== seq) return;
+        setDevices(next);
+        setDevicesError(undefined);
+      })
+      .catch((cause) => {
+        if (devicesSeqRef.current !== seq) return;
+        setDevicesError(describeApiError(cause));
+      })
       .finally(() => {
         if (devicesRequestRef.current === req) {
           devicesRequestRef.current = null;
@@ -297,7 +333,8 @@ export function SettingsPage({
               config={config}
               identity={identity}
               devices={devices}
-              onDevicesChange={setDevices}
+              initialError={devicesError}
+              onDevicesChange={handleDevicesChange}
             />
           )}
 

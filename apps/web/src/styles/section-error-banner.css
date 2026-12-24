@@ -1,0 +1,31 @@
+/* Shared error banner with inline retry action for settings sections. */
+.section-error-banner {
+  align-items: center;
+  background: rgb(226 110 118 / 10%);
+  border: 1px solid rgb(226 110 118 / 40%);
+  border-radius: 7px;
+  color: var(--danger);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+
+.settings-page .section-error-banner {
+  background: rgb(255 170 164 / 10%);
+  border-color: rgb(255 170 164 / 40%);
+  color: var(--remote-red);
+}
+
+.section-error-banner-message {
+  flex: 1 1 200px;
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.section-error-banner-retry {
+  flex: 0 0 auto;
+}

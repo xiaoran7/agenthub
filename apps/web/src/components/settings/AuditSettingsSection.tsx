@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   accountErrorMessage,
   fetchAuditEvents,
@@ -11,6 +11,7 @@ import {
   auditDetail,
   AuditIcon,
 } from "../settings-constants";
+import { SectionErrorBanner } from "./SectionErrorBanner";
 
 export interface AuditSettingsSectionProps {
   revision: number;
@@ -20,36 +21,45 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
   const [auditScope, setAuditScope] = useState<AuditScope>("account");
   const [auditPage, setAuditPage] = useState<AuditPage>();
   const [auditError, setAuditError] = useState<string>();
-  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(true);
   const requestSeqRef = useRef(0);
 
+  const loadInitialAudit = useCallback(
+    (scope: AuditScope, clearError: boolean) => {
+      const seq = ++requestSeqRef.current;
+      setAuditLoading(true);
+      if (clearError) setAuditError(undefined);
+      void fetchAuditEvents(scope)
+        .then((page) => {
+          if (requestSeqRef.current !== seq) return;
+          setAuditPage(page);
+          setAuditError(undefined);
+        })
+        .catch((cause) => {
+          if (requestSeqRef.current === seq) {
+            setAuditError(accountErrorMessage(cause));
+          }
+        })
+        .finally(() => {
+          if (requestSeqRef.current === seq) setAuditLoading(false);
+        });
+    },
+    [],
+  );
+
   useEffect(() => {
-    const seq = ++requestSeqRef.current;
-    setAuditLoading(true);
-    setAuditError(undefined);
-    void fetchAuditEvents(auditScope)
-      .then((page) => {
-        if (requestSeqRef.current === seq) setAuditPage(page);
-      })
-      .catch((cause) => {
-        if (requestSeqRef.current === seq) {
-          setAuditError(accountErrorMessage(cause));
-        }
-      })
-      .finally(() => {
-        if (requestSeqRef.current === seq) setAuditLoading(false);
-      });
+    loadInitialAudit(auditScope, true);
     return () => {
       requestSeqRef.current += 1;
     };
-  }, [revision, auditScope]);
+  }, [revision, auditScope, loadInitialAudit]);
 
-  async function loadMoreAudit() {
+  async function loadMoreAudit(clearError = true) {
     const before = auditPage?.next_before;
     if (before === undefined || auditLoading) return;
     const seq = ++requestSeqRef.current;
     setAuditLoading(true);
-    setAuditError(undefined);
+    if (clearError) setAuditError(undefined);
     try {
       const next = await fetchAuditEvents(auditScope, before);
       if (requestSeqRef.current !== seq) return;
@@ -57,6 +67,7 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
         ...next,
         events: [...(current?.events ?? []), ...next.events],
       }));
+      setAuditError(undefined);
     } catch (cause) {
       if (requestSeqRef.current === seq) {
         setAuditError(accountErrorMessage(cause));
@@ -85,6 +96,7 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
               key={scope}
               onClick={() => {
                 setAuditPage(undefined);
+                setAuditError(undefined);
                 setAuditScope(scope);
               }}
               type="button"
@@ -94,7 +106,13 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
           ))}
         </div>
       </div>
-      {auditPage === undefined && auditLoading ? (
+      {auditPage === undefined && auditError !== undefined ? (
+        <SectionErrorBanner
+          message={auditError}
+          onRetry={() => loadInitialAudit(auditScope, false)}
+          retrying={auditLoading}
+        />
+      ) : auditPage === undefined && auditLoading ? (
         <p className="settings-hint">正在读取审计记录…</p>
       ) : auditPage?.events.length === 0 ? (
         <p className="audit-empty">当前范围还没有审计记录。</p>
@@ -125,16 +143,18 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
         <button
           className="secondary audit-load-more"
           disabled={auditLoading}
-          onClick={() => void loadMoreAudit()}
+          onClick={() => void loadMoreAudit(true)}
           type="button"
         >
           {auditLoading ? "读取中…" : "加载更多"}
         </button>
       )}
-      {auditError !== undefined && (
-        <p className="error-text" role="alert">
-          {auditError}
-        </p>
+      {auditPage !== undefined && auditError !== undefined && (
+        <SectionErrorBanner
+          message={auditError}
+          onRetry={() => void loadMoreAudit(false)}
+          retrying={auditLoading}
+        />
       )}
     </section>
   );
