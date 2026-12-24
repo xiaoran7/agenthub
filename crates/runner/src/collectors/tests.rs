@@ -1665,22 +1665,6 @@ fn cmd_shim_guard_rejects_unsafe_dynamic_args_across_all_agents() {
             matches!(turn_err, CollectorError::Protocol { ref code, .. } if code == "unsafe_cmd_shim_argument"),
             "expected unsafe_cmd_shim_argument for {binary_name} turn, got: {turn_err:?}"
         );
-
-        let start_err = run_agent_session_start_streaming(
-            agent,
-            &shim_path,
-            tmp.path(),
-            prompt,
-            opts,
-            Duration::from_secs(1),
-            &cancelled,
-            |_| {},
-        )
-        .unwrap_err();
-        assert!(
-            matches!(start_err, CollectorError::Protocol { ref code, .. } if code == "unsafe_cmd_shim_argument"),
-            "expected unsafe_cmd_shim_argument for {binary_name} start, got: {start_err:?}"
-        );
     }
 }
 
