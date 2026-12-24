@@ -237,6 +237,13 @@
   margin: 0;
   padding: 10px 12px;
 }
+.account-bootstrap-error {
+  display: grid;
+  gap: 16px;
+}
+.account-bootstrap-error .account-brand {
+  margin-bottom: 0;
+}
 .account-policy {
   color: var(--remote-muted);
   font-size: 11px;

@@ -34,6 +34,8 @@ export interface RemoteSidebarSelectorsProps {
   totalSessionsForCurrentDevice: number;
   currentAgentInfo: AgentOptionItem;
   providerFilter: ProviderKind | "all";
+  hasPairedDevices?: boolean;
+  onOpenDevicePairing?: (() => void) | undefined;
   onSelectDevice: (runnerId: string) => void;
   onSelectAgent: (agentType: ProviderKind | "all") => void;
 }
@@ -55,6 +57,8 @@ export function RemoteSidebarSelectors({
   totalSessionsForCurrentDevice,
   currentAgentInfo,
   providerFilter,
+  hasPairedDevices = true,
+  onOpenDevicePairing,
   onSelectDevice,
   onSelectAgent,
 }: RemoteSidebarSelectorsProps) {
@@ -119,7 +123,13 @@ export function RemoteSidebarSelectors({
             }}
             aria-expanded={deviceMenuOpen}
             aria-haspopup="menu"
-            title={`${activeDevice?.label ?? "未连接设备"} · 点击切换电脑`}
+            title={
+              activeDevice
+                ? `${activeDevice.label} · 点击切换电脑`
+                : hasPairedDevices
+                  ? "未连接设备 · 点击切换电脑"
+                  : "尚未配对电脑 · 点击配对"
+            }
           >
             <span className="remote-selector-btn-left">
               <span className="remote-selector-btn-icon" aria-hidden="true">
@@ -142,7 +152,9 @@ export function RemoteSidebarSelectors({
                 {activeDevice?.label ??
                   (activeRunnerId
                     ? `电脑 · ${activeRunnerId.slice(-6)}`
-                    : "选择电脑")}
+                    : hasPairedDevices
+                      ? "选择电脑"
+                      : "尚未配对电脑")}
               </span>
             </span>
             <span className="remote-selector-btn-right">
@@ -173,7 +185,40 @@ export function RemoteSidebarSelectors({
               <div className="remote-popover-header">选择电脑</div>
               <div className="remote-popover-list">
                 {deviceList.length === 0 ? (
-                  <div className="remote-popover-empty">暂无可用电脑</div>
+                  <>
+                    <div className="remote-popover-empty">
+                      {hasPairedDevices ? "暂无可用电脑" : "尚未配对电脑"}
+                    </div>
+                    {onOpenDevicePairing && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="remote-popover-item remote-popover-action-item"
+                        onClick={() => {
+                          setDeviceMenuOpen(false);
+                          onOpenDevicePairing();
+                        }}
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <line x1="12" y1="5" x2="12" y2="19" />
+                          <line x1="5" y1="12" x2="19" y2="12" />
+                        </svg>
+                        <span className="remote-popover-item-name">
+                          配对电脑
+                        </span>
+                      </button>
+                    )}
+                  </>
                 ) : (
                   deviceList.map((dev) => (
                     <button
