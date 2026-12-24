@@ -217,6 +217,11 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
     Querystring: Record<string, string>;
   }>("/v3/remote/runners/:runner/desktop/stream", async (request, reply) => {
     const { runner } = request.params;
+    // Opening a stream has side effects, unlike the reads the CSRF guard skips.
+    const site = request.headers["sec-fetch-site"];
+    if (site !== undefined && site !== "same-origin" && site !== "none") {
+      throw new RemoteStoreError("workspace_permission_denied");
+    }
     const owner = await requireOperator(request, runner);
     const conn = connections.get(runner);
     if (conn?.owner === owner && !conn.supportsDesktopStream) {
