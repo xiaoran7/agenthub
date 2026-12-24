@@ -43,6 +43,8 @@ struct Duplicator {
     size: (u32, u32),
     converter: Option<Converter>,
     gpu_convert: bool,
+    /// CPU-readable copy of `latest`, used when the GPU cannot convert.
+    readback: Option<ID3D11Texture2D>,
 }
 
 impl Duplicator {
@@ -86,6 +88,7 @@ impl Duplicator {
                 size: (0, 0),
                 converter: None,
                 gpu_convert: true,
+                readback: None,
             })
         }
     }
@@ -143,6 +146,7 @@ impl Duplicator {
                 None => {
                     self.size = size;
                     self.converter = None;
+                    self.readback = None;
                     self.texture(
                         size,
                         desc.Format,
@@ -209,12 +213,15 @@ impl Duplicator {
                 .latest
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("no_desktop_frame"))?;
-            let staging = self.texture(
-                self.size,
-                DXGI_FORMAT_B8G8R8A8_UNORM,
-                D3D11_USAGE_STAGING,
-                0,
-            )?;
+            let staging = match self.readback.take() {
+                Some(staging) => staging,
+                None => self.texture(
+                    self.size,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    D3D11_USAGE_STAGING,
+                    0,
+                )?,
+            };
             self.context.CopyResource(&staging, latest);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
@@ -224,6 +231,7 @@ impl Duplicator {
                 std::slice::from_raw_parts(map.pData.cast::<u8>(), stride * self.size.1 as usize);
             bgra_to_nv12(bgra, stride, self.size, target, out);
             self.context.Unmap(&staging, 0);
+            self.readback = Some(staging);
         }
         Ok(())
     }

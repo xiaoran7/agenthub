@@ -24,6 +24,7 @@ pub(super) fn bgra_to_nv12(
         {
             let first_row = band * rows_per_band;
             scope.spawn(move || {
+                let mut scaler = Scaler::new(bgra, stride, source, target);
                 let mut rows = [vec![[0u8; 3]; width], vec![[0u8; 3]; width]];
                 for (pair, (luma, chroma)) in luma
                     .chunks_mut(2 * width)
@@ -32,7 +33,7 @@ pub(super) fn bgra_to_nv12(
                 {
                     for (n, row) in rows.iter_mut().enumerate() {
                         let y = first_row + pair * 2 + n;
-                        scale_row(bgra, stride, source, target, y, row);
+                        scaler.row(y, row);
                         for (out, [b, g, r]) in luma[n * width..][..width].iter_mut().zip(&*row) {
                             let (b, g, r) = (i32::from(*b), i32::from(*g), i32::from(*r));
                             *out = (16 + ((47 * r + 157 * g + 16 * b + 128) >> 8)) as u8;
@@ -56,41 +57,77 @@ pub(super) fn bgra_to_nv12(
 }
 
 /// Box filter when shrinking, so thin strokes in text survive.
-fn scale_row(
-    bgra: &[u8],
+struct Scaler<'a> {
+    bgra: &'a [u8],
     stride: usize,
-    source: (u32, u32),
-    target: (u32, u32),
-    y: usize,
-    out: &mut [[u8; 3]],
-) {
-    let (sw, sh) = (source.0 as usize, source.1 as usize);
-    let (tw, th) = (target.0 as usize, target.1 as usize);
-    if sw == tw && sh == th {
-        for (pixel, out) in bgra[y * stride..].as_chunks::<4>().0.iter().zip(out) {
-            *out = [pixel[0], pixel[1], pixel[2]];
+    source: (usize, usize),
+    target: (usize, usize),
+    /// First source column and column count behind each target column.
+    columns: Vec<(usize, usize)>,
+    /// Source rows added up per column and channel.
+    sums: Vec<u16>,
+}
+
+impl<'a> Scaler<'a> {
+    fn new(bgra: &'a [u8], stride: usize, source: (u32, u32), target: (u32, u32)) -> Self {
+        let source = (source.0 as usize, source.1 as usize);
+        let target = (target.0 as usize, target.1 as usize);
+        Self {
+            bgra,
+            stride,
+            source,
+            target,
+            columns: (0..target.0)
+                .map(|x| {
+                    let columns = covered(x, source.0, target.0);
+                    (columns.start, columns.len())
+                })
+                .collect(),
+            sums: vec![0; source.0 * 4],
         }
-        return;
     }
-    let span = |i: usize, source: usize, target: usize| {
-        let start = i * source / target;
-        start..((i + 1) * source).div_ceil(target).clamp(start + 1, source)
-    };
-    let rows = span(y, sh, th);
-    for (x, out) in out.iter_mut().enumerate() {
-        let columns = span(x, sw, tw);
-        let count = (rows.len() * columns.len()) as u32;
-        let mut sum = [0u32; 3];
+
+    fn row(&mut self, y: usize, out: &mut [[u8; 3]]) {
+        if self.source == self.target {
+            let line = &self.bgra[y * self.stride..];
+            for (pixel, out) in line.as_chunks::<4>().0.iter().zip(out) {
+                *out = [pixel[0], pixel[1], pixel[2]];
+            }
+            return;
+        }
+        // Rows first: whole-line additions vectorise, per-pixel boxes do not.
+        let rows = covered(y, self.source.1, self.target.1);
+        self.sums.fill(0);
         for row in rows.clone() {
-            let line = &bgra[row * stride..];
-            for pixel in line[columns.start * 4..columns.end * 4].as_chunks::<4>().0 {
-                for (total, value) in sum.iter_mut().zip(pixel) {
-                    *total += u32::from(*value);
-                }
+            let line = &self.bgra[row * self.stride..][..self.sums.len()];
+            for (sum, value) in self.sums.iter_mut().zip(line) {
+                *sum += u16::from(*value);
             }
         }
-        *out = sum.map(|total| ((total + count / 2) / count) as u8);
+        // Rounded division by `rows * columns` as a multiplication.
+        let widest = self.columns.iter().map(|c| c.1).max().unwrap_or(1);
+        let scales: Vec<u32> = (0..=widest)
+            .map(|columns| (1u32 << 24).div_ceil((rows.len() * columns).max(1) as u32))
+            .collect();
+        let sums = self.sums.as_chunks::<4>().0;
+        for (&(start, count), out) in self.columns.iter().zip(out) {
+            let mut sum = [0u32; 3];
+            for pixel in &sums[start..start + count] {
+                sum[0] += u32::from(pixel[0]);
+                sum[1] += u32::from(pixel[1]);
+                sum[2] += u32::from(pixel[2]);
+            }
+            let average = |total: u32| {
+                ((u64::from(total) * u64::from(scales[count]) + (1 << 23)) >> 24) as u8
+            };
+            *out = [average(sum[0]), average(sum[1]), average(sum[2])];
+        }
     }
+}
+
+fn covered(i: usize, source: usize, target: usize) -> std::ops::Range<usize> {
+    let start = i * source / target;
+    start..((i + 1) * source).div_ceil(target).clamp(start + 1, source)
 }
 
 #[cfg(test)]
@@ -132,5 +169,16 @@ mod tests {
         bgra_to_nv12(&bgra, 1920 * 4, (1920, 8), (640, 2), &mut out);
         assert!(out[33] < 180, "line luma {}", out[33]);
         assert!(out[40] > 230);
+    }
+
+    #[test]
+    fn shrinking_averages_every_covered_pixel() {
+        // Each 2x2 block holds luma 0, 80, 160 and 240, averaging 120.
+        let bgra: Vec<u8> = (0..64)
+            .flat_map(|i| [(((i % 2) + (i / 8 % 2) * 2) * 80) as u8; 4])
+            .collect();
+        let mut out = Vec::new();
+        bgra_to_nv12(&bgra, 8 * 4, (8, 8), (4, 4), &mut out);
+        assert!(out[..16].iter().all(|y| *y == 119), "{:?}", &out[..16]);
     }
 }
