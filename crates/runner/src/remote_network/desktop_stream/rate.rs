@@ -88,7 +88,8 @@ pub(crate) struct RateController {
     /// Whether the last width change was an increase.
     grown: bool,
     grow_hold: Duration,
-    /// The width was raised for a still picture, not because the link carries it.
+    /// The picture was already sent again for reading; its width is not one the
+    /// link carries in motion.
     sharpened: bool,
 }
 
@@ -142,7 +143,11 @@ impl RateController {
         let elapsed = now.saturating_duration_since(self.load_from);
         if elapsed >= LOAD_WINDOW {
             let load = self.load_bytes as f64 * 8.0 / elapsed.as_secs_f64();
-            if load >= f64::from(self.bitrate) * 0.5 {
+            // Pictures held back by a congested link stay far below the bitrate
+            // until it has been cut far enough.
+            let congested = self.busy_at >= self.load_from;
+            let rate = if congested { MIN_BITRATE } else { self.bitrate };
+            if load >= f64::from(rate) * 0.5 {
                 self.busy_at = now;
                 self.sharpened = false;
             }
@@ -215,17 +220,18 @@ impl RateController {
 
     /// Little traffic never earns a higher rate through acks, so text would stay
     /// blurred after motion stops, even with only a cursor blinking. Returns
-    /// whether the picture was enlarged and should be sent again.
+    /// whether the picture should be sent again, larger if it had shrunk.
     pub(crate) fn sharpen_when_quiet(&mut self, requested: u32, now: Instant) -> bool {
         let since = |at: Instant| now.saturating_duration_since(at);
         let bitrate = self.bitrate.max(START_BITRATE);
-        let width = fitted_width(bitrate, requested);
+        let width = fitted_width(bitrate, requested).max(self.width);
+        let blurred = width > self.width || (self.bitrate < bitrate && !self.sharpened);
         // A still picture costs the link once, so the longer waits that failed
         // attempts during motion earned do not apply.
         let held = self
             .width_changed_at
             .is_none_or(|at| since(at) < RESIZE_HOLD);
-        if width <= self.width || held || since(self.busy_at) < IDLE_RECOVERY {
+        if !blurred || held || since(self.busy_at) < IDLE_RECOVERY {
             return false;
         }
         self.resume_bitrate = self.bitrate;
@@ -576,6 +582,48 @@ mod tests {
         assert_eq!(rate.bitrate(), 4_000_000);
         assert_eq!(rate.width(1920, later), 1920);
         assert!(!rate.sharpen_when_quiet(1920, later + MAX_RESIZE_HOLD));
+    }
+
+    #[test]
+    fn a_quiet_picture_sent_at_a_low_rate_is_refreshed_once_at_the_same_width() {
+        let start = Instant::now();
+        let mut rate = RateController::new(start);
+        assert_eq!(rate.width(1920, start), 1280);
+        rate.set_bitrate(300_000.0, start);
+        let quiet = start + RESIZE_HOLD;
+        assert!(rate.sharpen_when_quiet(1920, quiet));
+        assert_eq!(
+            (rate.bitrate(), rate.width(1920, quiet)),
+            (START_BITRATE, 1280)
+        );
+        for seq in 0..REFINE_FRAMES {
+            rate.on_sent(seq, 400, quiet);
+        }
+        assert_eq!(rate.bitrate(), 300_000);
+        assert!(!rate.sharpen_when_quiet(1920, quiet + MAX_RESIZE_HOLD));
+    }
+
+    #[test]
+    fn a_sharpened_picture_shrinks_soon_after_the_link_slows_down_during_motion() {
+        let start = Instant::now();
+        let mut rate = RateController::new(start);
+        rate.set_bitrate(300_000.0, start);
+        assert_eq!(rate.width(1920, start), 480);
+        rate.set_bitrate(4_000_000.0, start);
+        let mut now = start + RESIZE_HOLD;
+        assert!(rate.sharpen_when_quiet(1920, now));
+        for seq in 0..REFINE_FRAMES {
+            rate.on_sent(seq, 400, now);
+            rate.on_ack(seq, 20, now);
+        }
+        // Three pictures of 10 kB a second is all the slower link lets through.
+        for seq in 0..9 {
+            now += Duration::from_millis(333);
+            rate.on_sent(100 + seq, 10_000, now);
+            rate.on_ack(100 + seq, 500, now);
+            rate.width(1920, now);
+        }
+        assert!(rate.width(1920, now) < 1920, "{}", rate.bitrate());
     }
 
     #[test]
