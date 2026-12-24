@@ -98,15 +98,47 @@ fn fit(source: (u32, u32), max_width: u32) -> (u32, u32) {
     ((width & !1).max(2), (height & !1).max(2))
 }
 
+/// Longer than any wait between pictures in motion, shorter than the gap between
+/// two cursor blinks.
+const ENCODE_PAUSE: Duration = Duration::from_millis(200);
+
 /// Lowers the picture size when this machine cannot encode at the target rate.
 struct EncodeBudget {
     average_ms: f32,
     samples: u32,
     max_width: u32,
+    encoded_at: Instant,
 }
 
 impl EncodeBudget {
-    fn record(&mut self, took: Duration, fps: u32, width: u32) {
+    fn new(now: Instant) -> Self {
+        Self {
+            average_ms: 0.0,
+            samples: 0,
+            max_width: u32::MAX,
+            encoded_at: now,
+        }
+    }
+
+    /// Whether to send a quiet picture again. Few bytes alone do not mean spare
+    /// encoding time, so the limit is lifted only after a pause in encoding.
+    fn sharpen(&mut self, rate: &mut RateController, requested: u32, now: Instant) -> bool {
+        let rested = now.saturating_duration_since(self.encoded_at) >= ENCODE_PAUSE;
+        let max_width = if rested {
+            self.samples = 0;
+            u32::MAX
+        } else {
+            self.max_width
+        };
+        let sharpen = rate.sharpen_when_quiet(requested.min(max_width), now);
+        if sharpen {
+            self.max_width = max_width;
+        }
+        sharpen
+    }
+
+    fn record(&mut self, took: Duration, fps: u32, width: u32, now: Instant) {
+        self.encoded_at = now;
         let ms = took.as_secs_f32() * 1000.0;
         self.average_ms = if self.samples == 0 {
             ms
@@ -260,11 +292,7 @@ fn stream(
 ) -> Result<()> {
     let started = Instant::now();
     let mut rate = RateController::new(started);
-    let mut budget = EncodeBudget {
-        average_ms: 0.0,
-        samples: 0,
-        max_width: u32::MAX,
-    };
+    let mut budget = EncodeBudget::new(started);
     let mut parameter_sets = ParameterSets::default();
     let mut announced = None;
     let (mut seq, mut refine, mut keyframe) = (0u32, 0u32, true);
@@ -322,9 +350,7 @@ fn stream(
         if source.0 == 0 {
             continue;
         }
-        // A lone picture has time to spare, and motion judges the budget afresh.
-        if rate.sharpen_when_quiet(config.max_width, now) {
-            (budget.max_width, budget.samples) = (u32::MAX, 0);
+        if budget.sharpen(&mut rate, config.max_width, now) {
             refine = REFINE_FRAMES;
         } else if !(dirty || keyframe || refine > 0) {
             continue;
@@ -348,7 +374,7 @@ fn stream(
             bitrate: rate.bitrate(),
             keyframe,
         })?;
-        budget.record(begun.elapsed(), fps, width);
+        budget.record(begun.elapsed(), fps, width, Instant::now());
         let capture_us = begun.duration_since(started).as_micros() as u64;
         for mut unit in units {
             let is_key = parameter_sets.absorb(&mut unit);
@@ -468,6 +494,37 @@ mod tests {
             ..sixty
         };
         assert!(sixty.same_format(&slower));
+    }
+
+    #[test]
+    fn a_width_the_cpu_cannot_encode_returns_only_after_a_pause() {
+        let mut now = Instant::now();
+        let mut rate = RateController::new(now);
+        let mut budget = EncodeBudget::new(now);
+        // Encodes like `stream` for some seconds; `active` picks the ticks.
+        let mut play = |seconds: u32, active: fn(u32) -> bool| {
+            let mut widths = Vec::new();
+            for tick in 0..seconds * 60 {
+                now += Duration::from_micros(16_667);
+                if !budget.sharpen(&mut rate, 1920, now) && !active(tick) {
+                    continue;
+                }
+                let width = rate.width(budget.max_width.min(1920), now);
+                // Few bytes, but larger pictures take too long to encode.
+                let took = Duration::from_millis(if width > 960 { 20 } else { 10 });
+                budget.record(took, 60, width, now);
+                rate.on_sent(tick, 200, now);
+                rate.on_ack(tick, 20, now);
+                if widths.last() != Some(&width) {
+                    widths.push(width);
+                }
+            }
+            widths
+        };
+        assert_eq!(play(30, |_| true), [1280, 960]);
+        assert_eq!(play(30, |tick| tick % 30 < 12), [960, 1280]);
+        assert_eq!(play(30, |_| true), [1280, 960]);
+        assert_eq!(play(10, |_| false), [1280]);
     }
 
     #[test]
