@@ -475,6 +475,11 @@
 }
 
 .remote-subagent-banner-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid var(--remote-line-strong);

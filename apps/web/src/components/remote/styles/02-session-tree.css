@@ -442,6 +442,8 @@
 }
 .remote-main-breadcrumb-root,
 .remote-main-breadcrumb-crumb {
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   padding: 1px 6px !important;
   border: none !important;
   border-radius: 4px !important;
@@ -489,6 +491,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   padding: 2px 7px;
   border: none;
   border-radius: 6px;
@@ -520,6 +524,8 @@
 
 .remote-sidebar-subagent-row {
   width: 100%;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   display: flex;
   align-items: center;
   gap: 6px;
