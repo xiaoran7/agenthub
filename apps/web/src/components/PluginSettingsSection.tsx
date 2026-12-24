@@ -21,8 +21,52 @@ import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { Confirm } from "./Confirm";
 import { PluginsIcon } from "./settings-constants";
 
+export interface PendingPluginUninstall {
+  runnerId: string;
+  runnerLabel: string;
+  pluginId: string;
+  pluginName: string;
+}
+
+export function createPendingPluginUninstall(
+  runnerId: string,
+  plugin: Pick<AgentPlugin, "id" | "displayName" | "name">,
+  activeDevices: readonly DeviceRecord[],
+): PendingPluginUninstall | undefined {
+  if (!runnerId) return undefined;
+  const dev = activeDevices.find((d) => d.device_id === runnerId);
+  return {
+    runnerId,
+    runnerLabel: dev ? deviceLabel(dev) : `Runner · ${runnerId.slice(-6)}`,
+    pluginId: plugin.id,
+    pluginName: plugin.displayName || plugin.name,
+  };
+}
+
+export function isPendingPluginUninstallValid(
+  pending: PendingPluginUninstall,
+  state: {
+    selectedRunner: string;
+    runnerIds: readonly string[];
+    activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[];
+    installedPluginIds: readonly string[];
+  },
+): boolean {
+  if (!pending.runnerId || state.selectedRunner !== pending.runnerId) {
+    return false;
+  }
+  if (!state.runnerIds.includes(pending.runnerId)) {
+    return false;
+  }
+  const dev = state.activeDevices.find((d) => d.device_id === pending.runnerId);
+  if (dev && !dev.online) {
+    return false;
+  }
+  return state.installedPluginIds.includes(pending.pluginId);
+}
+
 export function getPluginUninstallConfirmCopy(
-  plugin: Pick<AgentPlugin, "displayName" | "name">,
+  target: Pick<PendingPluginUninstall, "pluginName" | "runnerLabel">,
   busy: boolean,
 ): {
   title: string;
@@ -30,10 +74,10 @@ export function getPluginUninstallConfirmCopy(
   confirmLabel: string;
   cancelLabel: string;
 } {
-  const label = plugin.displayName || plugin.name;
+  const runner = target.runnerLabel || "当前 Runner";
   return {
-    title: `卸载插件 "${label}"？`,
-    description: `将从当前 Runner 卸载 "${label}"，之后无法通过该插件发起或恢复会话；如需继续使用可从可用目录重新安装。`,
+    title: `卸载插件 "${target.pluginName}"？`,
+    description: `将从 ${runner} 卸载 "${target.pluginName}"，之后无法通过该插件发起或恢复会话；如需继续使用可从可用目录重新安装。`,
     confirmLabel: busy ? "卸载中…" : "确认卸载",
     cancelLabel: "取消",
   };
@@ -79,7 +123,7 @@ export function PluginSettingsSection({
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingUninstall, setPendingUninstall] = useState<
-    AgentPlugin | undefined
+    PendingPluginUninstall | undefined
   >(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [receipt, setReceipt] = useState<string | undefined>(undefined);
@@ -167,9 +211,12 @@ export function PluginSettingsSection({
     key: string,
     action: Parameters<typeof sendPluginAction>[3],
     okMessage: string,
+    targetRunner = selectedRunner,
+    onSettled?: () => void,
   ) => {
-    if (!selectedRunner) {
+    if (!targetRunner) {
       setError("请先选择一台在线的 Runner 设备。");
+      onSettled?.();
       return;
     }
     setBusyKey(key);
@@ -179,14 +226,14 @@ export function PluginSettingsSection({
       const res = await sendPluginAction(
         config,
         identity,
-        selectedRunner,
+        targetRunner,
         action,
       );
       setResponse((prev) => {
         const nextRunners = [...(prev?.runners ?? [])];
-        const idx = nextRunners.findIndex((r) => r.runner === selectedRunner);
+        const idx = nextRunners.findIndex((r) => r.runner === targetRunner);
         const snap = {
-          runner: selectedRunner,
+          runner: targetRunner,
           ...(res.registry_url ? { registry_url: res.registry_url } : {}),
           updated_at: new Date().toISOString(),
           plugins: res.plugins,
@@ -216,28 +263,62 @@ export function PluginSettingsSection({
       setError(describeApiError(err));
     } finally {
       setBusyKey(null);
+      onSettled?.();
     }
   };
 
   const isUninstallBusy =
     pendingUninstall !== undefined &&
-    busyKey === `uninstall:${pendingUninstall.id}`;
+    busyKey ===
+      `uninstall:${pendingUninstall.runnerId}:${pendingUninstall.pluginId}`;
+
+  const installedPluginIds = installedPlugins.map((p) => p.id);
+  const isPendingTargetValid =
+    pendingUninstall !== undefined &&
+    isPendingPluginUninstallValid(pendingUninstall, {
+      selectedRunner,
+      runnerIds,
+      activeDevices,
+      installedPluginIds,
+    });
+
+  useEffect(() => {
+    if (pendingUninstall === undefined || isUninstallBusy) return;
+    if (!isPendingTargetValid) {
+      setPendingUninstall(undefined);
+      setError(
+        `目标 Runner (${pendingUninstall.runnerLabel}) 状态已变化，已取消卸载确认，请重新确认。`,
+      );
+    }
+  }, [pendingUninstall, isUninstallBusy, isPendingTargetValid]);
 
   const confirmUninstall = async () => {
     if (pendingUninstall === undefined || isUninstallBusy) return;
     const target = pendingUninstall;
-    try {
-      await runAction(
-        `uninstall:${target.id}`,
-        {
-          action: "uninstall",
-          plugin_id: target.id,
-        },
-        `已从 Runner 卸载插件 ${target.displayName || target.name}。`,
-      );
-    } finally {
+    if (
+      !isPendingPluginUninstallValid(target, {
+        selectedRunner,
+        runnerIds,
+        activeDevices,
+        installedPluginIds,
+      })
+    ) {
       setPendingUninstall(undefined);
+      setError(
+        `目标 Runner (${target.runnerLabel}) 状态已变化，已取消卸载确认，请重新确认。`,
+      );
+      return;
     }
+    await runAction(
+      `uninstall:${target.runnerId}:${target.pluginId}`,
+      {
+        action: "uninstall",
+        plugin_id: target.pluginId,
+      },
+      `已从 ${target.runnerLabel} 卸载插件 ${target.pluginName}。`,
+      target.runnerId,
+      () => setPendingUninstall(undefined),
+    );
   };
 
   const uninstallConfirmCopy =
@@ -366,7 +447,8 @@ export function PluginSettingsSection({
       ) : (
         installedPlugins.map((plugin) => {
           const isToggling = busyKey === `toggle:${plugin.id}`;
-          const isUninstalling = busyKey === `uninstall:${plugin.id}`;
+          const isUninstalling =
+            busyKey === `uninstall:${selectedRunner}:${plugin.id}`;
           const caps = CAP_LABELS.filter(
             ([k]) => plugin.capabilities?.[k] !== false,
           ).map(([, label]) => label);
@@ -407,7 +489,15 @@ export function PluginSettingsSection({
                       type="button"
                       className="secondary danger-button"
                       disabled={busyKey !== null}
-                      onClick={() => setPendingUninstall(plugin)}
+                      onClick={() =>
+                        setPendingUninstall(
+                          createPendingPluginUninstall(
+                            selectedRunner,
+                            plugin,
+                            activeDevices,
+                          ),
+                        )
+                      }
                     >
                       {isUninstalling ? "卸载中…" : "卸载"}
                     </button>

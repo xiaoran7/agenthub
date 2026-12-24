@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { getPluginUninstallConfirmCopy } from "../src/components/PluginSettingsSection";
+import {
+  createPendingPluginUninstall,
+  getPluginUninstallConfirmCopy,
+  isPendingPluginUninstallValid,
+} from "../src/components/PluginSettingsSection";
 import { LogoutConfirmBottomSheet } from "../src/components/SettingsActionSheets";
 import { getSessionRevokeConfirmCopy } from "../src/components/settings/AccountSettingsSection";
 
@@ -65,23 +69,134 @@ test("getSessionRevokeConfirmCopy differentiates current session, other single s
   assert.equal(busyCopy.confirmLabel, "撤销中…");
 });
 
-test("getPluginUninstallConfirmCopy names the selected plugin in title and description and reflects busy state", () => {
+test("getPluginUninstallConfirmCopy names the selected plugin and runner in title/description and reflects busy state", () => {
   const idleCopy = getPluginUninstallConfirmCopy(
-    { name: "gemini-cli", displayName: "Gemini CLI" },
+    { pluginName: "Gemini CLI", runnerLabel: "Mac-A (nner-a)" },
     false,
   );
   assert.match(idleCopy.title, /Gemini CLI/);
   assert.match(idleCopy.description, /Gemini CLI/);
+  assert.match(idleCopy.description, /Mac-A \(nner-a\)/);
   assert.equal(idleCopy.confirmLabel, "确认卸载");
   assert.equal(idleCopy.cancelLabel, "取消");
 
-  const fallbackNameCopy = getPluginUninstallConfirmCopy(
-    { name: "codex-acp" },
+  const fallbackRunnerCopy = getPluginUninstallConfirmCopy(
+    { pluginName: "codex-acp", runnerLabel: "" },
     true,
   );
-  assert.match(fallbackNameCopy.title, /codex-acp/);
-  assert.match(fallbackNameCopy.description, /codex-acp/);
-  assert.equal(fallbackNameCopy.confirmLabel, "卸载中…");
+  assert.match(fallbackRunnerCopy.title, /codex-acp/);
+  assert.match(fallbackRunnerCopy.description, /codex-acp/);
+  assert.match(fallbackRunnerCopy.description, /当前 Runner/);
+  assert.equal(fallbackRunnerCopy.confirmLabel, "卸载中…");
+});
+
+test("plugin uninstall confirmation freezes clicked runner and invalidates when live online status switches preferred runner", () => {
+  const initialDevices = [
+    {
+      device_id: "runner-a",
+      display_name: "Mac-A",
+      created_at: "",
+      last_seen_at: "",
+      online: true,
+      revoked: false,
+    },
+    {
+      device_id: "runner-b",
+      display_name: "Mac-B",
+      created_at: "",
+      last_seen_at: "",
+      online: true,
+      revoked: false,
+    },
+  ];
+  const plugin = {
+    id: "gemini-cli",
+    name: "gemini-cli",
+    displayName: "Gemini CLI",
+  };
+
+  const pending = createPendingPluginUninstall(
+    "runner-a",
+    plugin,
+    initialDevices,
+  );
+  assert.deepEqual(pending, {
+    runnerId: "runner-a",
+    runnerLabel: "Mac-A (nner-a)",
+    pluginId: "gemini-cli",
+    pluginName: "Gemini CLI",
+  });
+
+  // Valid while runner-a remains online, selected, and still has the plugin installed.
+  assert.equal(
+    isPendingPluginUninstallValid(pending, {
+      selectedRunner: "runner-a",
+      runnerIds: ["runner-a", "runner-b"],
+      activeDevices: initialDevices,
+      installedPluginIds: ["gemini-cli"],
+    }),
+    true,
+  );
+
+  // Regression: runner-a goes offline while runner-b stays online; RunnerInsightsPanel
+  // switches preferredRunnerId/selectedRunner to runner-b (which also has gemini-cli).
+  const afterRunnerAOffline = [
+    { ...initialDevices[0]!, online: false },
+    initialDevices[1]!,
+  ];
+  assert.equal(
+    isPendingPluginUninstallValid(pending, {
+      selectedRunner: "runner-b",
+      runnerIds: ["runner-a", "runner-b"],
+      activeDevices: afterRunnerAOffline,
+      installedPluginIds: ["gemini-cli"],
+    }),
+    false,
+  );
+
+  // Also invalid when selectedRunner stays runner-a (explicitly selected) but runner-a goes offline.
+  assert.equal(
+    isPendingPluginUninstallValid(pending, {
+      selectedRunner: "runner-a",
+      runnerIds: ["runner-a", "runner-b"],
+      activeDevices: afterRunnerAOffline,
+      installedPluginIds: ["gemini-cli"],
+    }),
+    false,
+  );
+
+  // Also invalid when plugin was already removed from runner-a via SSE refresh.
+  assert.equal(
+    isPendingPluginUninstallValid(pending, {
+      selectedRunner: "runner-a",
+      runnerIds: ["runner-a", "runner-b"],
+      activeDevices: initialDevices,
+      installedPluginIds: [],
+    }),
+    false,
+  );
+
+  // Synced-only runner (not in activeDevices) falls back cleanly and remains valid while selected & installed.
+  const syncedPending = createPendingPluginUninstall(
+    "runner-sync-123456",
+    { id: "codex-acp", name: "codex-acp" },
+    [],
+  );
+  assert.deepEqual(syncedPending, {
+    runnerId: "runner-sync-123456",
+    runnerLabel: "Runner · 123456",
+    pluginId: "codex-acp",
+    pluginName: "codex-acp",
+  });
+  assert.equal(
+    isPendingPluginUninstallValid(syncedPending, {
+      selectedRunner: "runner-sync-123456",
+      runnerIds: ["runner-sync-123456"],
+      activeDevices: [],
+      installedPluginIds: ["codex-acp"],
+    }),
+    true,
+  );
 });
 
 test("LogoutConfirmBottomSheet renders account email and confirmation controls", () => {
@@ -120,6 +235,9 @@ test("destructive web console flows use shared dialogs without window.confirm an
   assert.match(pluginSectionSrc, /<Confirm\b/);
   assert.match(pluginSectionSrc, /busy=\{isUninstallBusy\}/);
   assert.match(pluginSectionSrc, /settings-plugin-danger-zone/);
+  assert.match(pluginSectionSrc, /createPendingPluginUninstall\(/);
+  assert.match(pluginSectionSrc, /isPendingPluginUninstallValid\(/);
+  assert.match(pluginSectionSrc, /target\.runnerId/);
   assert.doesNotMatch(pluginSectionSrc, /window\.confirm/);
 
   const remoteConsoleLines = fs
