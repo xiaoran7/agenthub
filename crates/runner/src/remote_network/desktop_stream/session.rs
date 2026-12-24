@@ -112,36 +112,40 @@ impl EncodeBudget {
     }
 }
 
-/// Releases buttons the viewer still holds when the connection drops.
+/// Buttons the viewer pressed, released even when the pointer may no longer act
+/// on the window it left.
 #[derive(Default)]
-struct HeldButtons(HashMap<String, Value>);
+struct HeldButtons(std::collections::HashSet<String>);
 
 impl HeldButtons {
-    fn track(&mut self, input: &Value) {
-        let button = input["button"].as_str().unwrap_or("left").to_owned();
+    fn apply(
+        &mut self,
+        input: &Value,
+        dispatch: &mut impl FnMut(&Value) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = dispatch(input);
+        let button = input["button"].as_str().unwrap_or("left");
         match input["kind"].as_str() {
-            Some("mousedown") => {
-                self.0.insert(button, input.clone());
+            Some("mousedown") if result.is_ok() => {
+                self.0.insert(button.to_owned());
             }
-            Some("mouseup") => {
-                self.0.remove(&button);
-            }
-            Some("move") => {
-                for held in self.0.values_mut() {
-                    held["x"] = input["x"].clone();
-                    held["y"] = input["y"].clone();
-                }
+            Some("mouseup") if self.0.remove(button) && result.is_err() => {
+                return dispatch(&release(button));
             }
             _ => {}
         }
+        result
     }
 
-    fn release(self, dispatch: &mut impl FnMut(&Value) -> Result<(), String>) {
-        for mut input in self.0.into_values() {
-            input["kind"] = "mouseup".into();
-            let _ = dispatch(&input);
+    fn release_all(self, dispatch: &mut impl FnMut(&Value) -> Result<(), String>) {
+        for button in self.0 {
+            let _ = dispatch(&release(&button));
         }
     }
+}
+
+fn release(button: &str) -> Value {
+    json!({ "kind": "release", "button": button })
 }
 
 struct MediaSocket {
@@ -221,14 +225,13 @@ pub(crate) fn run(
     let mut socket = MediaSocket::connect(url, ticket, &stopped)?;
     let mut held = HeldButtons::default();
     let result = stream(&mut socket, config, pipeline, &mut |input| {
-        held.track(input);
-        dispatch(input)
+        held.apply(input, &mut dispatch)
     });
     if let Err(error) = &result {
         // Tells the viewer why, e.g. `window_not_found`, before the socket closes.
         let _ = socket.queue_meta(&json!({ "type": "error", "code": error.to_string() }));
     }
-    held.release(&mut dispatch);
+    held.release_all(&mut dispatch);
     result
 }
 
@@ -435,6 +438,10 @@ mod tests {
                     pipeline,
                     |input| {
                         inputs.lock().unwrap().push(input.clone());
+                        // The window lost focus before the left button came up.
+                        if input["kind"] == "mouseup" {
+                            return Err("window_not_focused".into());
+                        }
                         Ok(())
                     },
                 )
@@ -478,7 +485,8 @@ mod tests {
                 "config": { "hwnd": 800 },
                 "inputs": [
                     { "kind": "mousedown", "button": "left", "x": 0.1, "y": 0.1 },
-                    { "kind": "move", "x": 0.7, "y": 0.8 },
+                    { "kind": "mouseup", "button": "left", "x": 0.7, "y": 0.8 },
+                    { "kind": "mousedown", "button": "right", "x": 0.7, "y": 0.8 },
                 ],
             }),
         );
@@ -494,11 +502,9 @@ mod tests {
         while gateway.read().is_ok() {}
         assert!(session.join().unwrap().is_err());
         let inputs = inputs.lock().unwrap();
-        assert_eq!(inputs.len(), 3);
-        assert_eq!(
-            inputs[2],
-            json!({ "kind": "mouseup", "button": "left", "x": 0.7, "y": 0.8 })
-        );
+        assert_eq!(inputs.len(), 5);
+        assert_eq!(inputs[2], release("left"));
+        assert_eq!(inputs[4], release("right"));
         assert!(seen.0.lock().unwrap()[0].keyframe);
     }
 }

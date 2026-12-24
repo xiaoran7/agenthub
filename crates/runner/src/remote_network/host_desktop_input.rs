@@ -166,17 +166,21 @@ fn keyboard_inputs(params: &Value) -> Result<Vec<INPUT>, String> {
     Ok(inputs)
 }
 
+fn button_flags(params: &Value) -> Result<(u32, u32), String> {
+    match params["button"].as_str().unwrap_or("left") {
+        "right" => Ok((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
+        "middle" => Ok((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)),
+        "left" => Ok((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)),
+        _ => Err("invalid_desktop_input".into()),
+    }
+}
+
 fn prepare_inputs(params: &Value, hwnd: HWND) -> Result<Vec<INPUT>, String> {
     let kind = params["kind"].as_str().unwrap_or_default();
     if matches!(kind, "key" | "text") {
         return keyboard_inputs(params);
     }
-    let (down, up) = match params["button"].as_str().unwrap_or("left") {
-        "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-        "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-        "left" => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-        _ => return Err("invalid_desktop_input".into()),
-    };
+    let (down, up) = button_flags(params)?;
     let mut inputs = vec![mouse_position(params, hwnd)?];
     match kind {
         "move" => {}
@@ -204,6 +208,10 @@ fn prepare_inputs(params: &Value, hwnd: HWND) -> Result<Vec<INPUT>, String> {
 }
 
 pub(super) fn dispatch_input(params: &Value) -> Result<(), String> {
+    // Letting go of a button never moves the pointer or targets a window.
+    if params["kind"] == "release" {
+        return send_inputs(&[mouse_input(0, 0, 0, button_flags(params)?.1)]);
+    }
     let hwnd = match params.get("hwnd") {
         None => null_mut(),
         Some(value) => value
@@ -217,6 +225,10 @@ pub(super) fn dispatch_input(params: &Value) -> Result<(), String> {
         return Err("window_not_focused".into());
     }
     check_window(foreground)?;
+    send_inputs(&inputs)
+}
+
+fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
     let sent = unsafe {
         SendInput(
             inputs.len() as u32,
