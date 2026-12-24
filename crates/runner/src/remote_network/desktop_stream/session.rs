@@ -322,8 +322,9 @@ fn stream(
         if source.0 == 0 {
             continue;
         }
-        let max_width = config.max_width.min(budget.max_width);
-        if rate.sharpen_when_quiet(max_width, now) {
+        // A lone picture has time to spare, and motion judges the budget afresh.
+        if rate.sharpen_when_quiet(config.max_width, now) {
+            (budget.max_width, budget.samples) = (u32::MAX, 0);
             refine = REFINE_FRAMES;
         } else if !(dirty || keyframe || refine > 0) {
             continue;
@@ -336,6 +337,7 @@ fn stream(
         dirty = false;
 
         let begun = Instant::now();
+        let max_width = config.max_width.min(budget.max_width);
         let fitted = rate.width(max_width, begun);
         let fps = rate.fps(config.fps, max_width);
         let (width, height) = fit(source, fitted);

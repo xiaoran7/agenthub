@@ -18,12 +18,17 @@ const MAX_BITRATE: u32 = 20_000_000;
 const BASELINE_WINDOW: Duration = Duration::from_secs(10);
 const QUEUE_HIGH_MS: i64 = 90;
 const QUEUE_LOW_MS: i64 = 35;
+/// A queue this long means the rate is several times what the link carries.
+const QUEUE_SEVERE_MS: i64 = 500;
 const INCREASE_EVERY: Duration = Duration::from_millis(250);
 /// Capture pauses once the oldest unacknowledged record is this late.
 const STALL_SLACK: Duration = Duration::from_millis(300);
 const STALL_BACKOFF: Duration = Duration::from_secs(1);
 /// Always allow roughly one keyframe in flight, however slow the path.
 const MIN_WINDOW_BYTES: u64 = 96 * 1024;
+/// Below this the pictures are small updates such as a blinking cursor, which
+/// measured up to 143 kbps, not motion.
+const LIGHT_LOAD: u32 = 200_000;
 const SHRINK_HOLD: Duration = Duration::from_secs(1);
 const RESIZE_HOLD: Duration = Duration::from_secs(4);
 const MAX_RESIZE_HOLD: Duration = Duration::from_secs(32);
@@ -69,6 +74,8 @@ impl Baseline {
 pub(crate) struct RateController {
     bitrate: u32,
     probing: bool,
+    /// Something arrived without queueing, so the round trip is a real one.
+    proven: bool,
     rtt: Baseline,
     /// On the viewer's clock, so only differences mean anything.
     travel: Baseline,
@@ -99,6 +106,7 @@ impl RateController {
         Self {
             bitrate: START_BITRATE,
             probing: true,
+            proven: false,
             rtt: Baseline::default(),
             travel: Baseline::default(),
             in_flight: VecDeque::new(),
@@ -147,8 +155,8 @@ impl RateController {
             // Pictures held back by a congested link stay far below the bitrate
             // until it has been cut far enough.
             let congested = self.busy_at > self.load_from;
-            let rate = if congested { MIN_BITRATE } else { self.bitrate };
-            if load >= f64::from(rate) * 0.5 {
+            let rate = if congested { 0 } else { self.bitrate / 2 };
+            if load >= f64::from(rate.max(LIGHT_LOAD)) {
                 self.busy_at = now;
                 self.sharpened = false;
             }
@@ -169,8 +177,16 @@ impl RateController {
         let Some(sent) = newest else { return };
         let rtt = now.saturating_duration_since(sent.at);
         self.rtt.observe(rtt.as_millis() as i64, now);
+        if self.travel.current.is_none() {
+            // Nothing to compare the first arrival with, so it proves nothing.
+            self.travel.observe(travel_ms, now);
+            (self.changed_at, self.sent_bytes) = (now, 0);
+            return;
+        }
         let queued = travel_ms - self.travel.observe(travel_ms, now);
-        if queued > QUEUE_HIGH_MS {
+        if queued > QUEUE_SEVERE_MS {
+            self.back_off(0.5, now);
+        } else if queued > QUEUE_HIGH_MS {
             self.back_off(0.8, now);
         } else if queued < QUEUE_LOW_MS {
             self.grow(now);
@@ -191,6 +207,7 @@ impl RateController {
         if elapsed < INCREASE_EVERY {
             return;
         }
+        self.proven = true;
         // An idle desktop says nothing about spare capacity.
         let sent_bps = self.sent_bytes as f64 * 8.0 / elapsed.as_secs_f64();
         if sent_bps >= f64::from(self.bitrate) * 0.5 {
@@ -261,8 +278,17 @@ impl RateController {
         if age > deadline + STALL_BACKOFF {
             self.back_off(0.6, now);
         }
-        let window = f64::from(self.bitrate) / 8.0 * deadline.as_secs_f64();
-        age <= deadline && self.in_flight_bytes < (window as u64).max(MIN_WINDOW_BYTES)
+        // Until proven, the measured round trip may be mostly queueing.
+        let window = if self.proven {
+            // Slack in bytes too: whatever is in flight when a fast link turns
+            // slow has to drain before anything newer is seen.
+            let bytes =
+                |time: Duration| (f64::from(self.bitrate) / 8.0 * time.as_secs_f64()) as u64;
+            bytes(self.base_rtt() * 2) + bytes(STALL_SLACK).min(MIN_WINDOW_BYTES)
+        } else {
+            0
+        };
+        age <= deadline && self.in_flight_bytes < window.max(MIN_WINDOW_BYTES)
     }
 
     /// Resolution goes down with the bitrate so motion stays smooth; it is held
@@ -382,6 +408,70 @@ mod tests {
             now += Duration::from_micros(16_667);
         }
         (rate, late_frames / 5, worst)
+    }
+
+    /// Plays constant motion while the link speed changes, and returns the
+    /// longest delay and the final width. The software encoder overspends.
+    fn motion(links: &[(f64, u64)]) -> (Duration, u32) {
+        let one_way = Duration::from_millis(40);
+        let mut now = Instant::now();
+        let mut rate = RateController::new(now);
+        let (mut link_free_at, mut next_ack) = (now, now);
+        let mut arrivals: VecDeque<(Instant, u32, i64)> = VecDeque::new();
+        let mut acks: VecDeque<(Instant, u32, i64)> = VecDeque::new();
+        let (mut seq, mut width, mut worst) = (0, 0, Duration::ZERO);
+        for (link_bps, seconds) in links {
+            for _ in 0..seconds * 60 {
+                if now >= next_ack {
+                    let mut newest = None;
+                    while arrivals.front().is_some_and(|(at, ..)| *at <= now) {
+                        newest = arrivals.pop_front();
+                    }
+                    if let Some((_, seq, travel)) = newest {
+                        acks.push_back((now + one_way, seq, travel));
+                        next_ack = now + one_way * 2;
+                    }
+                }
+                while acks.front().is_some_and(|(at, ..)| *at <= now) {
+                    let (_, seq, travel) = acks.pop_front().unwrap();
+                    rate.on_ack(seq, travel, now);
+                }
+                if rate.may_send(now) {
+                    let next = rate.width(1920, now);
+                    let (key, floor) = match next {
+                        480 => (9_000, 500_000),
+                        640 => (11_500, 1_260_000),
+                        960 => (16_000, 2_380_000),
+                        _ => (30_000, 3_650_000),
+                    };
+                    let bytes = if next == width {
+                        rate.bitrate().max(floor) as usize / 8 / 60
+                    } else {
+                        key
+                    };
+                    width = next;
+                    seq += 1;
+                    rate.on_sent(seq, bytes, now);
+                    link_free_at = link_free_at.max(now)
+                        + Duration::from_secs_f64(bytes as f64 * 8.0 / link_bps);
+                    let arrived = link_free_at + one_way;
+                    worst = worst.max(arrived - now);
+                    arrivals.push_back((arrived, seq, (arrived - now).as_millis() as i64));
+                }
+                now += Duration::from_micros(16_667);
+            }
+        }
+        (worst, width)
+    }
+
+    #[test]
+    fn a_very_slow_link_does_not_build_a_long_backlog() {
+        let cold = motion(&[(300_000.0, 15)]);
+        let slowed = motion(&[(20_000_000.0, 10), (300_000.0, 20)]);
+        println!("{cold:?} {slowed:?}");
+        assert!(cold.0 < Duration::from_secs(4), "{cold:?}");
+        assert!(slowed.0 < Duration::from_secs(17), "{slowed:?}");
+        assert_eq!((cold.1, slowed.1), (480, 480));
     }
 
     #[test]
@@ -518,10 +608,8 @@ mod tests {
                             key
                         } else if *scene == Desktop::Moving {
                             rate.bitrate().max(floor) as usize / 8 / 60
-                        } else if *scene == Desktop::Still {
-                            refinement
                         } else {
-                            400
+                            refinement
                         };
                         width = next;
                         seq += 1;
@@ -548,6 +636,7 @@ mod tests {
                     (Still, (20_500, 400)),
                     (Still, (100_000, 4_000)),
                     (Blinking, (20_500, 400)),
+                    (Blinking, (20_500, 745)),
                 ] {
                     let scenes = [Moving, quiet, Moving, quiet, Moving, quiet, quiet, quiet];
                     let results = play(link, one_way, sizes, &scenes);

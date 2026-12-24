@@ -24,8 +24,8 @@ const OUTPUT_WAIT: Duration = Duration::from_millis(50);
 const SOFTWARE_BUSY_BITS_PER_PIXEL: f64 = 0.05;
 /// Pictures over which the software encoder's output is judged.
 const JUDGE_EVERY: u32 = 15;
-/// Pictures between two rebuilds for overspending; each costs a keyframe.
-const REBUILD_EVERY: u32 = 240;
+/// Seconds between two rebuilds for overspending; each costs a keyframe.
+const REBUILD_EVERY: u32 = 4;
 /// Consecutive silent pictures after which an encoder counts as broken.
 const MAX_SILENT_PICTURES: u32 = 30;
 
@@ -181,8 +181,9 @@ struct SoftwareRate {
     pictures: u32,
     bytes: usize,
     since_rebuild: u32,
-    /// Whether the last rebuild cleared the debt; if not, another will not.
-    cleared: bool,
+    /// The least the encoder put out since the last rebuild, zero once it was
+    /// out of debt. Another rebuild helps only if the output has grown since.
+    least: f64,
 }
 
 impl SoftwareRate {
@@ -193,8 +194,8 @@ impl SoftwareRate {
             floor: 0,
             pictures: 0,
             bytes: 0,
-            since_rebuild: REBUILD_EVERY,
-            cleared: true,
+            since_rebuild: u32::MAX,
+            least: 0.0,
         }
     }
 
@@ -205,7 +206,7 @@ impl SoftwareRate {
         if self.counted.is_none_or(|old| !old.same_format(spec)) {
             self.counted = Some(*spec);
             (self.floor, self.pictures, self.bytes) = (0, 0, 0);
-            self.cleared = true;
+            self.least = 0.0;
         } else if self.pictures >= JUDGE_EVERY {
             let output = self.bytes as f64 * 8.0 * f64::from(spec.fps) / f64::from(self.pictures);
             let pixels = f64::from(spec.width * spec.height) * f64::from(spec.fps);
@@ -213,13 +214,14 @@ impl SoftwareRate {
             let asked = f64::from(self.asked);
             // Even a sufficient rate builds up debt when slightly overspent for long.
             let in_debt = output > asked * 1.6;
-            self.cleared |= !in_debt;
+            let grown = output > self.least * 1.3;
+            self.least = if in_debt { self.least.min(output) } else { 0.0 };
             if output > asked * 1.3 {
-                if (self.asked < busy || (in_debt && self.cleared))
-                    && self.since_rebuild >= REBUILD_EVERY
+                if (self.asked < busy || (in_debt && grown))
+                    && self.since_rebuild >= REBUILD_EVERY * spec.fps
                 {
                     (self.floor, self.since_rebuild, rebuild) = (busy, 0, true);
-                    self.cleared = false;
+                    self.least = f64::INFINITY;
                 }
             } else if output < asked * 1.05 {
                 self.floor = (f64::from(self.floor) * 0.8) as u32;
@@ -595,9 +597,34 @@ mod tests {
             }
             rebuilds
         };
-        assert_eq!(run(2_000_000, REBUILD_EVERY), 1);
-        assert_eq!(run(1_260_000, REBUILD_EVERY), 0);
-        assert_eq!(run(2_100_000, REBUILD_EVERY * 4), 1);
+        assert_eq!(run(2_000_000, REBUILD_EVERY * 60), 1);
+        assert_eq!(run(1_260_000, REBUILD_EVERY * 60), 0);
+        assert_eq!(run(2_100_000, REBUILD_EVERY * 60 * 4), 1);
+    }
+
+    #[test]
+    fn software_debt_that_grows_back_after_a_rebuild_is_cleared_again() {
+        let spec = EncodeSpec {
+            width: 480,
+            height: 360,
+            fps: 30,
+            bitrate: 300_000,
+            keyframe: false,
+        };
+        let mut rate = SoftwareRate::new();
+        let mut run = |bits_per_second: usize, pictures: u32| {
+            let mut rebuilds = 0;
+            for _ in 0..pictures {
+                rebuilds += u32::from(rate.next(&spec).1);
+                rate.record(&[vec![0; bits_per_second / 8 / 30]]);
+            }
+            rebuilds
+        };
+        // Measured: 1.63 times the request after the rebuild, then 2.7 times.
+        assert_eq!(run(700_000, JUDGE_EVERY + 1), 1);
+        assert_eq!(run(490_000, REBUILD_EVERY * 30), 0);
+        assert_eq!(run(800_000, JUDGE_EVERY * 2), 1);
+        assert_eq!(run(490_000, REBUILD_EVERY * 30 * 4), 0);
     }
 
     #[test]
