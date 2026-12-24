@@ -12,6 +12,7 @@ import {
 } from "../lib/remote";
 import { latestPlanStepsForScope } from "../lib/remote-transcript-fold";
 import {
+  completeDetachSession,
   computeEffectiveConversationItems,
   deriveConsoleSessionFlags,
   findLatestCommandFailure,
@@ -370,11 +371,13 @@ export function RemoteConsole({
   });
 
   const handleDetachSession = () => {
-    void dispatch.submit({ action: "detach_session" }).then((ok) => {
-      if (ok) {
-        selectUserSession("");
-        sync.refresh.current?.();
-      }
+    const targetKey = selected;
+    void completeDetachSession({
+      targetKey,
+      submitDetach: () => dispatch.submit({ action: "detach_session" }),
+      getCurrentSelected: () => selectedRef.current,
+      clearSelection: () => selectUserSession(""),
+      refresh: () => sync.refresh.current?.(),
     });
   };
 
