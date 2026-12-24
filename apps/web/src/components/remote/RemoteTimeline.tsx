@@ -1,5 +1,22 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { groupVisibleIntoTurns } from "../../lib/chat-viewport-stage";
+import {
+  alignContainerToAnchor,
+  captureFirstVisibleAnchor,
+  computeFrozenVisibleCount,
+  ensureAnchorVisibleCount,
+  getGroupAnchorKey,
+  type CapturedAnchor,
+  type TimelineAnchorSnapshot,
+} from "../../lib/timeline-anchor";
 import {
   cleanBannerText,
   remoteError,
@@ -29,6 +46,8 @@ import { useChatViewportStage } from "./useChatViewportStage";
 
 export interface RemoteTimelineProps {
   timelineRef: RefObject<HTMLDivElement | null>;
+  anchorCacheRef?: RefObject<Map<string, TimelineAnchorSnapshot>> | undefined;
+  snapshotEpoch?: number | undefined;
   session?: RemoteSession | undefined;
   discovered: Map<string, DiscoveryCandidate>;
   allKnownPlugins?: ReadonlyArray<PluginTreeHint> | undefined;
@@ -55,6 +74,8 @@ export interface RemoteTimelineProps {
 
 export function RemoteTimeline({
   timelineRef,
+  anchorCacheRef,
+  snapshotEpoch = 0,
   session,
   discovered,
   allKnownPlugins,
@@ -79,13 +100,106 @@ export function RemoteTimeline({
   onDismissFailure,
 }: RemoteTimelineProps) {
   const INITIAL_VISIBLE_GROUPS = 80;
-  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_GROUPS);
   const sessionKey = session
     ? `${session.runner_id}/${session.binding.hub_session_id}`
     : "";
+  const initialSavedAnchor = sessionKey
+    ? anchorCacheRef?.current.get(sessionKey)
+    : undefined;
+  const initialPinnedBottom = initialSavedAnchor
+    ? initialSavedAnchor.isPinnedBottom
+    : true;
+  const [visibleCount, setVisibleCount] = useState(() => {
+    const base = initialSavedAnchor?.visibleCount ?? INITIAL_VISIBLE_GROUPS;
+    return initialSavedAnchor && !initialSavedAnchor.isPinnedBottom
+      ? ensureAnchorVisibleCount(
+          itemGroups,
+          base,
+          initialSavedAnchor.anchorItemKey,
+        )
+      : base;
+  });
+  const [prevGroupCount, setPrevGroupCount] = useState(itemGroups.length);
+  const [prevSnapshotEpoch, setPrevSnapshotEpoch] = useState(snapshotEpoch);
+  const isPinnedBottomRef = useRef(initialPinnedBottom);
+  const visibleCountRef = useRef(visibleCount);
+  const pendingAnchorRef = useRef<CapturedAnchor | null>(
+    initialSavedAnchor &&
+      !initialSavedAnchor.isPinnedBottom &&
+      initialSavedAnchor.anchorItemKey
+      ? {
+          anchorItemKey: initialSavedAnchor.anchorItemKey,
+          offsetTop: initialSavedAnchor.offsetTop,
+        }
+      : null,
+  );
+  const lastSessionKeyRef = useRef(sessionKey);
+
+  if (itemGroups.length !== prevGroupCount) {
+    const prevCount = prevGroupCount;
+    setPrevGroupCount(itemGroups.length);
+    const nextVisible = computeFrozenVisibleCount(
+      prevCount,
+      itemGroups.length,
+      visibleCount,
+      isPinnedBottomRef.current,
+    );
+    if (nextVisible !== visibleCount) {
+      setVisibleCount(nextVisible);
+    }
+  }
+
+  if (snapshotEpoch !== prevSnapshotEpoch) {
+    setPrevSnapshotEpoch(snapshotEpoch);
+    if (!isPinnedBottomRef.current && sessionKey) {
+      const saved = anchorCacheRef?.current.get(sessionKey);
+      if (saved && !saved.isPinnedBottom && saved.anchorItemKey) {
+        const ensured = ensureAnchorVisibleCount(
+          itemGroups,
+          visibleCount,
+          saved.anchorItemKey,
+        );
+        if (ensured !== visibleCount) {
+          setVisibleCount(ensured);
+        }
+        pendingAnchorRef.current = {
+          anchorItemKey: saved.anchorItemKey,
+          offsetTop: saved.offsetTop,
+        };
+      }
+    }
+  }
+
+  if (pendingAnchorRef.current && itemGroups.length > 0) {
+    const ensured = ensureAnchorVisibleCount(
+      itemGroups,
+      visibleCount,
+      pendingAnchorRef.current.anchorItemKey,
+    );
+    if (ensured !== visibleCount) {
+      setVisibleCount(ensured);
+    }
+  }
+
   useEffect(() => {
-    setVisibleCount(INITIAL_VISIBLE_GROUPS);
+    if (lastSessionKeyRef.current === sessionKey) return;
+    lastSessionKeyRef.current = sessionKey;
+    const saved = sessionKey
+      ? anchorCacheRef?.current.get(sessionKey)
+      : undefined;
+    const base = saved?.visibleCount ?? INITIAL_VISIBLE_GROUPS;
+    setVisibleCount(
+      saved && !saved.isPinnedBottom
+        ? ensureAnchorVisibleCount(itemGroups, base, saved.anchorItemKey)
+        : base,
+    );
+    setPrevGroupCount(itemGroups.length);
+    pendingAnchorRef.current =
+      saved && !saved.isPinnedBottom && saved.anchorItemKey
+        ? { anchorItemKey: saved.anchorItemKey, offsetTop: saved.offsetTop }
+        : null;
   }, [sessionKey]);
+
   const hiddenGroupCount = Math.max(0, itemGroups.length - visibleCount);
   const visibleGroups =
     hiddenGroupCount > 0 ? itemGroups.slice(hiddenGroupCount) : itemGroups;
@@ -178,12 +292,103 @@ export function RemoteTimeline({
     contentVersion,
     latestUserTurnIndex,
     promptAnchorEpoch,
+    initialPinnedBottom,
   });
 
+  isPinnedBottomRef.current = viewportStage.scrollMode === "follow";
+  visibleCountRef.current = visibleCount;
+
+  const persistAnchor = useCallback(
+    (container: HTMLElement | null, isPinned: boolean) => {
+      if (!sessionKey || !anchorCacheRef) return;
+      if (isPinned) {
+        anchorCacheRef.current.set(sessionKey, {
+          anchorItemKey: "",
+          offsetTop: 0,
+          visibleCount: visibleCountRef.current,
+          isPinnedBottom: true,
+        });
+        return;
+      }
+      if (!container || container.clientHeight === 0) return;
+      const captured = captureFirstVisibleAnchor(container);
+      if (captured) {
+        anchorCacheRef.current.set(sessionKey, {
+          anchorItemKey: captured.anchorItemKey,
+          offsetTop: captured.offsetTop,
+          visibleCount: visibleCountRef.current,
+          isPinnedBottom: false,
+        });
+      }
+    },
+    [sessionKey, anchorCacheRef],
+  );
+
+  useLayoutEffect(() => {
+    const pending = pendingAnchorRef.current;
+    const container = timelineRef.current;
+    if (!pending || !container || turns.length === 0) return;
+    if (
+      alignContainerToAnchor(
+        container,
+        pending.anchorItemKey,
+        pending.offsetTop,
+      )
+    ) {
+      pendingAnchorRef.current = null;
+      viewportStage.syncScrollPosition();
+      persistAnchor(container, false);
+    }
+  }, [
+    visibleCount,
+    hiddenGroupCount,
+    itemGroups,
+    turns.length,
+    snapshotEpoch,
+    timelineRef,
+    viewportStage.syncScrollPosition,
+    persistAnchor,
+  ]);
+
+  useLayoutEffect(() => {
+    return () => {
+      persistAnchor(timelineRef.current, isPinnedBottomRef.current);
+    };
+  }, [persistAnchor, timelineRef]);
+
+  const handleTimelineScroll = useCallback(() => {
+    viewportStage.handleScroll();
+    const pinned = viewportStage.getScrollMode() === "follow";
+    isPinnedBottomRef.current = pinned;
+    persistAnchor(timelineRef.current, pinned);
+  }, [viewportStage, persistAnchor, timelineRef]);
+
+  const handleLoadOlder = useCallback(
+    (nextCount: number) => {
+      const container = timelineRef.current;
+      if (container) {
+        const captured = captureFirstVisibleAnchor(container);
+        if (captured) {
+          pendingAnchorRef.current = captured;
+        }
+      }
+      viewportStage.pauseFollow();
+      isPinnedBottomRef.current = false;
+      setVisibleCount(nextCount);
+    },
+    [timelineRef, viewportStage],
+  );
+
+  const handleScrollToBottom = useCallback(() => {
+    pendingAnchorRef.current = null;
+    isPinnedBottomRef.current = true;
+    viewportStage.scrollToBottom();
+    persistAnchor(timelineRef.current, true);
+  }, [viewportStage, persistAnchor, timelineRef]);
+
   const renderGroupNode = (group: ConversationGroup) => {
+    const anchorKey = getGroupAnchorKey(group);
     if (group.type === "activity_group") {
-      const first = group.entries[0]!;
-      const groupKey = `activity-${first.type === "tool" ? first.item.id : first.id}`;
       const last = group.entries.at(-1);
       const activeThinkingId =
         session?.binding.current_turn_id &&
@@ -193,10 +398,11 @@ export function RemoteTimeline({
           ? last.id
           : undefined;
       return (
-        <ErrorBoundary key={groupKey} scope="item" resetKey={groupKey}>
+        <ErrorBoundary key={anchorKey} scope="item" resetKey={anchorKey}>
           <RemoteActivityGroup
             entries={group.entries}
             activeThinkingId={activeThinkingId}
+            anchorKey={anchorKey}
           />
         </ErrorBoundary>
       );
@@ -204,8 +410,8 @@ export function RemoteTimeline({
     const item = group.item;
     if (item.kind === "tool") {
       return (
-        <ErrorBoundary key={item.id} scope="item" resetKey={item.id}>
-          <RemoteToolCard item={item} />
+        <ErrorBoundary key={anchorKey} scope="item" resetKey={anchorKey}>
+          <RemoteToolCard item={item} anchorKey={anchorKey} />
         </ErrorBoundary>
       );
     }
@@ -225,12 +431,13 @@ export function RemoteTimeline({
         : item;
 
     return (
-      <ErrorBoundary key={item.id} scope="item" resetKey={item.id}>
+      <ErrorBoundary key={anchorKey} scope="item" resetKey={anchorKey}>
         <RemoteMessageCard
           item={displayItem}
           answerText={group.answerText}
           isStreamingThis={isStreamingThis}
           providerName={providerName}
+          anchorKey={anchorKey}
         />
       </ErrorBoundary>
     );
@@ -312,7 +519,7 @@ export function RemoteTimeline({
       <div
         className="remote-timeline cds-scroll-fade-mask"
         ref={timelineRef}
-        onScroll={viewportStage.handleScroll}
+        onScroll={handleTimelineScroll}
         aria-label="会话内容"
       >
         {hiddenGroupCount > 0 && (
@@ -328,14 +535,14 @@ export function RemoteTimeline({
               <button
                 type="button"
                 onClick={() =>
-                  setVisibleCount((prev) => prev + INITIAL_VISIBLE_GROUPS)
+                  handleLoadOlder(visibleCount + INITIAL_VISIBLE_GROUPS)
                 }
               >
                 加载更早 {Math.min(INITIAL_VISIBLE_GROUPS, hiddenGroupCount)} 条
               </button>
               <button
                 type="button"
-                onClick={() => setVisibleCount(itemGroups.length)}
+                onClick={() => handleLoadOlder(itemGroups.length)}
               >
                 展开全部
               </button>
@@ -405,7 +612,7 @@ export function RemoteTimeline({
         <button
           type="button"
           className="remote-scroll-bottom-btn"
-          onClick={viewportStage.scrollToBottom}
+          onClick={handleScrollToBottom}
           aria-label="回到最新消息"
         >
           {isTurnExecuting && (

@@ -158,8 +158,10 @@ export function parseQuestionData(content?: string): QuestionItem[] | null {
 
 export const RemoteToolCard = memo(function RemoteToolCard({
   item,
+  anchorKey,
 }: {
   item: ConversationItem;
+  anchorKey?: string | undefined;
 }) {
   const status = item.status ?? "completed";
   const kind = toolKind(item);
@@ -199,6 +201,7 @@ export const RemoteToolCard = memo(function RemoteToolCard({
     <details
       className={`remote-tool mcp-tool-decision-card state-${status}`}
       data-tool={kind}
+      data-anchor-key={anchorKey}
     >
       <summary className="remote-tool-summary">
         <span className="remote-disclosure" aria-hidden="true">

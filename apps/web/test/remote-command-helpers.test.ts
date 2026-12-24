@@ -11,6 +11,7 @@ import type {
 import {
   buildSendPromptPayload,
   captureNavigationIntent,
+  completeDetachSession,
   deriveConsoleSessionFlags,
   isIndeterminateCommandError,
   mergeAuthorizedWorkspaceIntoSnapshot,
@@ -336,4 +337,80 @@ test("deriveConsoleSessionFlags lets idle universal_preview sessions take contro
   );
   assert.equal(busyFlags.isReadOnlyExternal, true);
   assert.equal(busyFlags.canTakeControl, false);
+});
+
+test("completeDetachSession preserves Session B focus when user switches before Session A detach resolves", async () => {
+  let selected = "r1/hub-A";
+  let clearCount = 0;
+  let refreshCount = 0;
+  let resolveDetach!: (ok: boolean) => void;
+
+  const detachPromise = completeDetachSession({
+    targetKey: selected,
+    submitDetach: () =>
+      new Promise<boolean>((resolve) => {
+        resolveDetach = resolve;
+      }),
+    getCurrentSelected: () => selected,
+    clearSelection: () => {
+      clearCount += 1;
+      selected = "";
+    },
+    refresh: () => {
+      refreshCount += 1;
+    },
+  });
+
+  // User switches to Session B while Session A's detach is still in flight.
+  selected = "r1/hub-B";
+  resolveDetach(true);
+
+  const ok = await detachPromise;
+  assert.equal(ok, true);
+  assert.equal(selected, "r1/hub-B");
+  assert.equal(clearCount, 0);
+  assert.equal(refreshCount, 1);
+});
+
+test("completeDetachSession clears selection when user stays on detached session and skips on failure", async () => {
+  let selected = "r1/hub-A";
+  let clearCount = 0;
+  let refreshCount = 0;
+
+  const ok = await completeDetachSession({
+    targetKey: selected,
+    submitDetach: async () => true,
+    getCurrentSelected: () => selected,
+    clearSelection: () => {
+      clearCount += 1;
+      selected = "";
+    },
+    refresh: () => {
+      refreshCount += 1;
+    },
+  });
+
+  assert.equal(ok, true);
+  assert.equal(selected, "");
+  assert.equal(clearCount, 1);
+  assert.equal(refreshCount, 1);
+
+  selected = "r1/hub-C";
+  const failed = await completeDetachSession({
+    targetKey: selected,
+    submitDetach: async () => false,
+    getCurrentSelected: () => selected,
+    clearSelection: () => {
+      clearCount += 1;
+      selected = "";
+    },
+    refresh: () => {
+      refreshCount += 1;
+    },
+  });
+
+  assert.equal(failed, false);
+  assert.equal(selected, "r1/hub-C");
+  assert.equal(clearCount, 1);
+  assert.equal(refreshCount, 1);
 });

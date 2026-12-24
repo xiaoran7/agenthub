@@ -29,9 +29,12 @@ export {
 };
 import {
   MAX_RECEIPTED_COMMANDS_PER_RUNNER,
+  findRemoteResumePoint,
+  findSupersededCommandInSqlite,
   pruneReceiptedRunnerCommands,
   safeJsonParse,
 } from "./remote-store-bounds.js";
+export { findRemoteResumePoint };
 import {
   clearPrunedResumePointersInSqlite,
   isResumeApprovalsPayload,
@@ -196,6 +199,7 @@ export function receiveRemoteFrame(
       let receiptValue: unknown;
       let readyDeviceName: string | undefined;
       let helloApprovalUpdate: RunnerHelloApprovalUpdate | undefined;
+      let dropFrame = false;
       if (payload.type === "event") {
         requireOnlyKeys(payload, ["type", "event"], "invalid_event");
         const event = payload.event as Record<string, unknown> | undefined;
@@ -236,19 +240,20 @@ export function receiveRemoteFrame(
             : null;
         if (binding && hub !== binding.hub_session_id)
           throw new RemoteStoreError("binding_conflict");
-        if (
-          binding &&
-          activeGeneration !== undefined &&
-          binding.host_generation !== activeGeneration
-        )
-          binding = undefined;
         const eventGen =
           typeof event.host_generation === "string"
             ? event.host_generation
             : undefined;
-        const genAllowed =
-          activeGeneration === undefined || eventGen === activeGeneration;
-        if (genAllowed) {
+        if (activeGeneration !== undefined && eventGen !== activeGeneration) {
+          binding = undefined;
+          dropFrame = true;
+        } else {
+          if (
+            binding &&
+            activeGeneration !== undefined &&
+            binding.host_generation !== activeGeneration
+          )
+            binding = undefined;
           if (
             event.kind === "approval_requested" &&
             event.approval &&
@@ -325,90 +330,102 @@ export function receiveRemoteFrame(
             "SELECT body,receipt FROM remote_commands WHERE runner=? AND cmd_id=?",
           )
           .get(runner, receipt.client_cmd_id);
-        if (!queued) throw new RemoteStoreError("unknown_command_receipt");
-        const rawBody = String(queued.body);
-        const command = safeJsonParse<RemoteCommand | null>(rawBody, null);
-        if (!command) throw new RemoteStoreError("unknown_command_receipt");
-        if (receipt.hub_session_id !== command.hub_session_id)
-          throw new RemoteStoreError("receipt_session_conflict");
-        hub = command.hub_session_id;
-        const reportedBinding = receipt.result?.binding;
-        if (reportedBinding && reportedBinding.hub_session_id !== hub)
-          throw new RemoteStoreError("binding_conflict");
-        if (payload.receipt_replay !== true && queued.receipt === null) {
-          if (
-            reportedBinding &&
-            (activeGeneration === undefined ||
-              reportedBinding.host_generation === activeGeneration)
-          )
-            binding = reportedBinding;
-          if (
-            receipt.status === "accepted" &&
-            receipt.result?.detached === true
-          )
-            detachHub = hub;
-          const cmdGen =
-            typeof command.host_generation === "string"
-              ? command.host_generation
-              : undefined;
-          const receiptGenOk =
-            activeGeneration === undefined ||
-            cmdGen === undefined ||
-            cmdGen === activeGeneration;
-          if (receiptGenOk) {
-            if (
-              receipt.status === "accepted" &&
-              receipt.result?.response_sent === true &&
-              typeof receipt.result?.approval_id === "string"
-            ) {
-              helloApprovalUpdate = {
-                kind: "remove_approval",
-                hostGeneration: cmdGen,
-                approvalId: receipt.result.approval_id,
-              };
-            } else if (
-              receipt.status === "rejected" &&
-              receipt.code === "approval_not_pending" &&
-              command.command.action === "resolve_approval"
-            ) {
-              helloApprovalUpdate = {
-                kind: "remove_approval",
-                hostGeneration: cmdGen,
-                approvalId: command.command.approval_id,
-              };
-            } else if (
-              command.command.action === "answer_question" &&
-              ((receipt.status === "accepted" &&
-                receipt.result?.response_sent === true) ||
-                (receipt.status === "rejected" &&
-                  receipt.code === "question_not_pending"))
-            ) {
-              helloApprovalUpdate = {
-                kind: "remove_question",
-                hostGeneration: cmdGen,
-                questionId: command.command.question_id,
-              };
-            }
-          }
-        }
-        const dehydrated = dehydrateRemoteCommandBody(rawBody);
-        ctx
-          .stmt(
-            "UPDATE remote_commands SET receipt=?, body=? WHERE runner=? AND cmd_id=? AND receipt IS NULL",
-          )
-          .run(
-            JSON.stringify(receipt),
-            dehydrated,
+        if (!queued) {
+          const superseded = findSupersededCommandInSqlite(
+            (sql) => ctx.stmt(sql),
             runner,
             receipt.client_cmd_id,
           );
-        receiptCommandId = receipt.client_cmd_id;
-        receiptValue = receipt;
-        pruneReceiptedRunnerCommands(
-          (sql) => ctx.stmt(sql),
-          runner,
-          ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
-        );
+          if (!superseded)
+            throw new RemoteStoreError("unknown_command_receipt");
+          if (receipt.hub_session_id !== superseded.hub)
+            throw new RemoteStoreError("receipt_session_conflict");
+          dropFrame = true;
+        } else {
+          const rawBody = String(queued.body);
+          const command = safeJsonParse<RemoteCommand | null>(rawBody, null);
+          if (!command) throw new RemoteStoreError("unknown_command_receipt");
+          if (receipt.hub_session_id !== command.hub_session_id)
+            throw new RemoteStoreError("receipt_session_conflict");
+          hub = command.hub_session_id;
+          const reportedBinding = receipt.result?.binding;
+          if (reportedBinding && reportedBinding.hub_session_id !== hub)
+            throw new RemoteStoreError("binding_conflict");
+          if (payload.receipt_replay !== true && queued.receipt === null) {
+            if (
+              reportedBinding &&
+              (activeGeneration === undefined ||
+                reportedBinding.host_generation === activeGeneration)
+            )
+              binding = reportedBinding;
+            if (
+              receipt.status === "accepted" &&
+              receipt.result?.detached === true
+            )
+              detachHub = hub;
+            const cmdGen =
+              typeof command.host_generation === "string"
+                ? command.host_generation
+                : undefined;
+            const receiptGenOk =
+              activeGeneration === undefined ||
+              cmdGen === undefined ||
+              cmdGen === activeGeneration;
+            if (receiptGenOk) {
+              if (
+                receipt.status === "accepted" &&
+                receipt.result?.response_sent === true &&
+                typeof receipt.result?.approval_id === "string"
+              ) {
+                helloApprovalUpdate = {
+                  kind: "remove_approval",
+                  hostGeneration: cmdGen,
+                  approvalId: receipt.result.approval_id,
+                };
+              } else if (
+                receipt.status === "rejected" &&
+                receipt.code === "approval_not_pending" &&
+                command.command.action === "resolve_approval"
+              ) {
+                helloApprovalUpdate = {
+                  kind: "remove_approval",
+                  hostGeneration: cmdGen,
+                  approvalId: command.command.approval_id,
+                };
+              } else if (
+                command.command.action === "answer_question" &&
+                ((receipt.status === "accepted" &&
+                  receipt.result?.response_sent === true) ||
+                  (receipt.status === "rejected" &&
+                    receipt.code === "question_not_pending"))
+              ) {
+                helloApprovalUpdate = {
+                  kind: "remove_question",
+                  hostGeneration: cmdGen,
+                  questionId: command.command.question_id,
+                };
+              }
+            }
+          }
+          const dehydrated = dehydrateRemoteCommandBody(rawBody);
+          ctx
+            .stmt(
+              "UPDATE remote_commands SET receipt=?, body=? WHERE runner=? AND cmd_id=? AND receipt IS NULL",
+            )
+            .run(
+              JSON.stringify(receipt),
+              dehydrated,
+              runner,
+              receipt.client_cmd_id,
+            );
+          receiptCommandId = receipt.client_cmd_id;
+          receiptValue = receipt;
+          pruneReceiptedRunnerCommands(
+            (sql) => ctx.stmt(sql),
+            runner,
+            ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
+          );
+        }
       } else if (payload.type === "ready") {
         let ready: RemoteReady;
         try {
@@ -502,6 +519,24 @@ export function receiveRemoteFrame(
         }
       } else {
         validateRemoteMetaFrame(payload);
+      }
+      if (dropFrame) {
+        ctx
+          .stmt("UPDATE remote_runners SET received=? WHERE runner=?")
+          .run(seq, runner);
+        commitNotification = {
+          owner,
+          runner,
+          hub: null,
+          eventId: 0,
+          rawPayload: "",
+          payloadBytes: 0,
+          isTranscriptResume: false,
+          isApprovalsResume: false,
+          runnerSeq: seq,
+          dropped: true,
+        };
+        return seq;
       }
       if (detachHub) ctx.deleteBinding(owner, runner, detachHub);
       else if (binding) ctx.saveBinding(owner, runner, binding);
@@ -612,7 +647,7 @@ export function receiveRemoteFrame(
     if (pluginsMutated) {
       ctx.notifyPlugins(owner, runner);
     }
-    ctx.notify(owner);
+    if (!commitNotification?.dropped) ctx.notify(owner);
     return receivedWatermark;
   } catch (error) {
     ctx.runnerEventSizes.delete(runner);
@@ -688,7 +723,16 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
        runner TEXT NOT NULL,
        approvals_cursor INTEGER,
        PRIMARY KEY(owner,runner)
-     );`,
+     );
+     CREATE TABLE IF NOT EXISTS remote_superseded_commands (
+       runner TEXT NOT NULL,
+       cmd_id TEXT NOT NULL,
+       hub TEXT NOT NULL,
+       host_generation TEXT,
+       superseded_at INTEGER NOT NULL,
+       PRIMARY KEY(runner,cmd_id)
+     );
+     CREATE INDEX IF NOT EXISTS remote_superseded_runner_at ON remote_superseded_commands(runner,superseded_at);`,
   );
   const eventColumns = db
     .prepare("PRAGMA table_info(remote_events)")
@@ -699,64 +743,6 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
   db.exec(
     "CREATE INDEX IF NOT EXISTS remote_event_runner_bytes ON remote_events(runner,id,payload_bytes);",
   );
-}
-
-export function findRemoteResumePoint(
-  stmt: (sql: string) => StatementSync,
-  owner: string,
-  runner: string,
-  hub: string,
-  lookback: number,
-): { transcript: number | null; approvals: number | null } {
-  let transcript: number | null = null;
-  const hubIter = stmt(
-    `SELECT id,payload FROM remote_events
-       WHERE owner=? AND runner=? AND hub=?
-       ORDER BY id DESC LIMIT ${lookback}`,
-  ).iterate(owner, runner, hub) as Iterable<{ id: number; payload: string }>;
-  for (const row of hubIter) {
-    if (!row.payload.includes("history/snapshot")) continue;
-    try {
-      const parsed = JSON.parse(row.payload) as {
-        type?: unknown;
-        event?: { kind?: unknown; raw?: { params?: { items?: unknown } } };
-      };
-      const items = parsed?.event?.raw?.params?.items;
-      if (
-        parsed?.type === "event" &&
-        parsed.event?.kind === "history/snapshot" &&
-        Array.isArray(items) &&
-        items.length > 0
-      ) {
-        transcript = Number(row.id);
-        break;
-      }
-    } catch {
-      // ignore unparseable row
-    }
-  }
-  let approvals: number | null = null;
-  const runnerIter = stmt(
-    `SELECT id,payload FROM remote_events
-       WHERE owner=? AND runner=? AND hub IS NULL
-       ORDER BY id DESC LIMIT ${lookback}`,
-  ).iterate(owner, runner) as Iterable<{ id: number; payload: string }>;
-  for (const row of runnerIter) {
-    if (!row.payload.includes("pending_approvals")) continue;
-    try {
-      const parsed = JSON.parse(row.payload) as {
-        type?: unknown;
-        pending_approvals?: unknown;
-      };
-      if (parsed?.type === "ready" && Array.isArray(parsed.pending_approvals)) {
-        approvals = Number(row.id);
-        break;
-      }
-    } catch {
-      // ignore unparseable row
-    }
-  }
-  return { transcript, approvals };
 }
 
 function loadExistingRunnerHello(
