@@ -1,12 +1,8 @@
 import {
   extractCommandAttachmentImages,
-  imageListFingerprint,
-  isRasterImageAttachment,
-  isRasterImageMime,
   matchesRecentCommandUserItem,
   parseWireMessageImages,
   stripRedundantDehydratedImageLabels,
-  userMessageDedupKey,
 } from "./message-images.js";
 import type {
   ConversationItem,
@@ -15,16 +11,6 @@ import type {
   RemoteCommandRecord,
   RemoteEvent,
 } from "./remote-types.js";
-
-export {
-  extractCommandAttachmentImages,
-  imageListFingerprint,
-  isRasterImageAttachment,
-  isRasterImageMime,
-  parseWireMessageImages,
-  stripRedundantDehydratedImageLabels,
-  userMessageDedupKey,
-};
 
 export function looksLikeBackgroundTaskOutput(raw?: string): boolean {
   if (!raw) return false;
@@ -66,6 +52,7 @@ export interface ConversationFold {
   scope: string;
   historyIndex: number;
   history: Array<Record<string, unknown>> | undefined;
+  historyItemCount: number;
   frozen: WeakSet<ConversationItem>;
   trailingPromptIds: string[];
   planSteps: PlanStepEntry[];
@@ -320,22 +307,35 @@ export function foldEventsInto(
       const turnId = turn?.id ?? evtTurnId;
       fold.currentTurnId = turnId ?? null;
       const command = prompts.get(turnId ?? "");
-      if (command?.command.command.action === "send_prompt") {
+      const action = command?.command.command;
+      const prompt =
+        action?.action === "send_prompt"
+          ? action
+          : action?.action === "connect"
+            ? action.initial_prompt
+            : undefined;
+      if (command && prompt) {
         const { images, nonImageLabels } = extractCommandAttachmentImages(
-          command.command.command.attachments,
+          prompt.attachments,
         );
         const attNames = nonImageLabels.join(" ");
-        const fullText = [attNames, command.command.command.text]
+        const fullText = [attNames, prompt.text]
           .filter((part) => part && part.trim().length > 0)
           .join("\n");
-        renderedPromptCmdIds.add(command.command.client_cmd_id);
-        if (turnId) fold.promptedTurnIds.add(turnId);
-        result.push({
-          id: command.command.client_cmd_id,
-          kind: "user",
-          text: fullText,
-          ...(images ? { images } : {}),
-        });
+        if (
+          (fullText || images) &&
+          !(turnId && items.has(`user:${turnId}`)) &&
+          !renderedPromptCmdIds.has(command.command.client_cmd_id)
+        ) {
+          renderedPromptCmdIds.add(command.command.client_cmd_id);
+          if (turnId) fold.promptedTurnIds.add(turnId);
+          result.push({
+            id: command.command.client_cmd_id,
+            kind: "user",
+            text: fullText,
+            ...(images ? { images } : {}),
+          });
+        }
       }
     } else if (native.kind === "turn/completed") {
       fold.currentTurnId = null;
