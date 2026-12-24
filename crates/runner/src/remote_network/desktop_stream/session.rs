@@ -334,7 +334,7 @@ fn stream(
             if is_key {
                 keyframe = false;
                 let codec = parameter_sets.codec();
-                let format = (codec, width, height, source);
+                let format = (codec, width, height, source, config.hwnd);
                 if announced.as_ref() != Some(&format) {
                     let meta = json!({
                         "type": "config",
@@ -343,6 +343,8 @@ fn stream(
                         "height": height,
                         "source_width": source.0,
                         "source_height": source.1,
+                        // Tells the viewer which window its input now lands on.
+                        "hwnd": config.hwnd,
                     });
                     socket.queue_meta(&meta)?;
                     announced = Some(format);
@@ -470,7 +472,7 @@ mod tests {
         assert_eq!(config[0], RECORD_META);
         let meta: Value = serde_json::from_slice(&config[13..]).unwrap();
         assert_eq!(meta["codec"], "avc1.4d402a");
-        assert_eq!(meta["width"], 1280);
+        assert_eq!((&meta["width"], &meta["hwnd"]), (&json!(1280), &json!(0)));
         let first = next_binary(&mut gateway);
         assert_eq!((first[0], seq(&first)), (RECORD_KEY, 1));
         let second = next_binary(&mut gateway);
@@ -514,6 +516,7 @@ mod tests {
             (&meta["width"], &meta["height"]),
             (&json!(800), &json!(600))
         );
+        assert_eq!(meta["hwnd"], 800);
         assert_eq!(next_binary(&mut gateway)[0], RECORD_KEY);
 
         gateway.close(None).unwrap();
