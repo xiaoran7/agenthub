@@ -86,7 +86,7 @@ fn protocol_reader_delivers_messages_without_blocking_the_request_thread() {
 "#,
     );
     let (sender, receiver) = mpsc::channel();
-    let reader = thread::spawn(move || read_protocol(input, sender));
+    let reader = thread::spawn(move || stdio_transport::read_json_lines(input, sender, false));
 
     let first = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
     let second = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
