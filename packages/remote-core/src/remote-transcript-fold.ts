@@ -1,4 +1,10 @@
 import { isInsideMarkdownFence } from "./markdown-blocks.js";
+import {
+  getVerifiedItemPrefixNode,
+  isNonEmptyHistorySnapshot,
+  isVerifiedEventPrefix,
+  recordItemPrefixNode,
+} from "./remote-event-lineage.js";
 import type {
   ConversationItem,
   MessageImage,
@@ -68,6 +74,9 @@ interface TranscriptCache {
   result: ConversationItem[];
   resultIndexByFoldIndex: number[];
   turnActive: boolean;
+  eventsLength: number;
+  firstEvent: RemoteEvent | undefined;
+  lastEvent: RemoteEvent | undefined;
 }
 
 const commandArrayKeyCache = new WeakMap<
@@ -137,7 +146,16 @@ export function conversationItems(
   const cached = transcriptCaches.get(scope);
   const previous = cached?.fold ?? null;
   const commandsKey = commandKey(commands);
+  // O(1) boundary sentinel (length/first/last) under the immutable-return
+  // contract for event arrays; catches push/pop and boundary replacements.
+  const prevEventsUnmutated =
+    cached !== undefined &&
+    cached.fold.events.length === cached.eventsLength &&
+    (cached.eventsLength === 0 ||
+      (cached.fold.events[0] === cached.firstEvent &&
+        cached.fold.events[cached.eventsLength - 1] === cached.lastEvent));
   const canContinue =
+    prevEventsUnmutated &&
     resumableFold(previous, events, scope, commandsKey) &&
     previous!.activeTurnId === activeTurnId;
   const prevFoldLen = previous?.items.length ?? 0;
@@ -208,12 +226,20 @@ export function conversationItems(
         result.push(stable);
         resultIndexByFoldIndex.push(result.length);
       }
+      recordItemPrefixNode(
+        result,
+        getVerifiedItemPrefixNode(cached.result) ?? null,
+        prevResCount,
+      );
       cacheTranscript(scope, {
         fold,
         items: itemMap,
         result,
         resultIndexByFoldIndex,
         turnActive,
+        eventsLength: events.length,
+        firstEvent: events.length > 0 ? events[0] : undefined,
+        lastEvent: events.length > 0 ? events[events.length - 1] : undefined,
       });
       return result;
     }
@@ -248,12 +274,16 @@ export function conversationItems(
     result.push(stable);
     resultIndexByFoldIndex[index + 1] = result.length;
   }
+  recordItemPrefixNode(result, null, 0);
   cacheTranscript(scope, {
     fold,
     items: nextCache,
     result,
     resultIndexByFoldIndex,
     turnActive,
+    eventsLength: events.length,
+    firstEvent: events.length > 0 ? events[0] : undefined,
+    lastEvent: events.length > 0 ? events[events.length - 1] : undefined,
   });
   return result;
 }
@@ -282,13 +312,6 @@ function commandKey(commands: RemoteCommandRecord[]): string {
   }
   commandArrayKeyCache.set(commands, { len: commands.length, key });
   return key;
-}
-
-function eventsArePrefixOf(prefix: RemoteEvent[], all: RemoteEvent[]): boolean {
-  for (let index = 0; index < prefix.length; index++) {
-    if (prefix[index] !== all[index]) return false;
-  }
-  return true;
 }
 
 function buildConversationItems(
@@ -334,12 +357,7 @@ function buildConversationItems(
 
 function lastHistoryIndexIn(events: RemoteEvent[], from = 0): number {
   for (let index = events.length - 1; index >= from; index--) {
-    const native = events[index]!.payload.event;
-    if (
-      native?.kind === "history/snapshot" &&
-      Array.isArray(native.raw?.params?.items) &&
-      (native.raw.params.items as unknown[]).length > 0
-    ) {
+    if (isNonEmptyHistorySnapshot(events[index]!)) {
       return index;
     }
   }
@@ -365,7 +383,7 @@ function resumableFold(
       : previous.history !== undefined &&
         previous.history ===
           events[previous.historyIndex]?.payload.event?.raw?.params?.items) &&
-    eventsArePrefixOf(previous.events, events)
+    isVerifiedEventPrefix(previous.events, events)
   );
 }
 

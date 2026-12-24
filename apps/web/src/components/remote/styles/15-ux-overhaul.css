@@ -2,7 +2,8 @@
 
 /* Utility: screen-reader only accessible label */
 .remote-console .sr-only,
-.remote-palette-dialog .sr-only {
+.remote-palette-dialog .sr-only,
+.remote-fs-modal .sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -581,6 +582,11 @@ dialog.remote-palette-dialog::backdrop {
   outline: none;
 }
 .remote-console .remote-palette-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--a11y-target-min);
+  min-height: var(--a11y-target-min);
   padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--cds-border, var(--remote-line));

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -9,7 +12,21 @@ import {
 } from "../src/components/FormFieldError";
 import { SkipLink, canFocusSkipTarget } from "../src/components/SkipLink";
 import { AuthBootstrapErrorScreen } from "../src/components/ConsoleEntryGuard";
+import { GatewayStatusSheet } from "../src/components/SettingsActionSheets";
 import { ConnectionSettingsSection } from "../src/components/settings/AppearanceAndAppSections";
+import {
+  RemoteFolderBrowserModal,
+  getFolderBrowserStatusMessage,
+} from "../src/components/remote/RemoteFolderBrowserModal";
+import {
+  RemoteInAppToast,
+  formatToastAnnouncement,
+  isToastBlurLeaving,
+  shouldPauseToastAutoDismiss,
+} from "../src/components/remote/RemoteInAppToast";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_SRC_DIR = path.resolve(__dirname, "../src");
 
 test("getFormFieldAriaProps links aria-invalid and aria-describedby only when in error", () => {
   assert.deepEqual(getFormFieldAriaProps("err-1", true), {
@@ -138,4 +155,109 @@ test("ConnectionSettingsSection binds aria-invalid and aria-describedby on error
   );
   assert.doesNotMatch(cleared, /aria-invalid=/);
   assert.doesNotMatch(cleared, /aria-describedby=/);
+});
+
+test("RemoteInAppToast mounts a persistent atomic polite live region separated from interactive buttons", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RemoteInAppToast, {
+      attention: [],
+      sessions: [],
+      discovered: new Map(),
+      runners: [],
+      selected: "",
+      onJumpSession: () => {},
+    }),
+  );
+  assert.equal(
+    markup,
+    '<div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>',
+  );
+
+  assert.equal(formatToastAnnouncement(null), "");
+  const summary = formatToastAnnouncement({
+    label: "等待授权",
+    meta: "MacBook · Claude",
+    title: "修复构建",
+  });
+  assert.equal(summary, "等待授权，MacBook · Claude，修复构建");
+  assert.doesNotMatch(summary, /查看|关闭提醒/);
+});
+
+test("RemoteInAppToast pauses auto-dismiss on hover or focus and preserves pause across internal focus moves", () => {
+  assert.equal(shouldPauseToastAutoDismiss(false, false), false);
+  assert.equal(shouldPauseToastAutoDismiss(true, false), true);
+  assert.equal(shouldPauseToastAutoDismiss(false, true), true);
+  assert.equal(shouldPauseToastAutoDismiss(true, true), true);
+
+  const actionButton = {} as Node;
+  const closeButton = {} as Node;
+  const outsideNode = {} as Node;
+  const toastContainer = {
+    contains: (target: Node | null) =>
+      target === actionButton || target === closeButton,
+  };
+
+  assert.equal(isToastBlurLeaving(toastContainer, closeButton), false);
+  assert.equal(isToastBlurLeaving(toastContainer, actionButton), false);
+  assert.equal(isToastBlurLeaving(toastContainer, outsideNode), true);
+  assert.equal(isToastBlurLeaving(toastContainer, null), true);
+
+  const source = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/remote/RemoteInAppToast.tsx"),
+    "utf8",
+  );
+  assert.match(source, /onFocus=\{\(\) => setFocused\(true\)\}/);
+  assert.match(source, /onBlur=\{\(event\) =>/);
+  assert.match(source, /setHovered\(false\);\s*setFocused\(false\);/);
+});
+
+test("GatewayStatusSheet exposes role=status, aria-live=polite, and aria-atomic=true on its status card", () => {
+  const markup = renderToStaticMarkup(
+    createElement(GatewayStatusSheet, {
+      config: { gatewayBase: "https://gateway.example.test", userId: "dev" },
+      onEditConnection: () => {},
+      onClose: () => {},
+    }),
+  );
+  assert.match(
+    markup,
+    /<div class="settings-sheet-status-card" role="status" aria-live="polite" aria-atomic="true" data-tone="pending">/,
+  );
+});
+
+test("RemoteFolderBrowserModal keeps a persistent polite live region outside listbox and omits role=listbox when empty", () => {
+  assert.equal(getFolderBrowserStatusMessage(true, 0, 0), "正在读取主机目录…");
+  assert.equal(
+    getFolderBrowserStatusMessage(false, 0, 0),
+    "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。",
+  );
+  assert.equal(
+    getFolderBrowserStatusMessage(false, 5, 0),
+    "没有匹配筛选条件的子文件夹。",
+  );
+  assert.equal(getFolderBrowserStatusMessage(false, 5, 3), "");
+
+  const markup = renderToStaticMarkup(
+    createElement(RemoteFolderBrowserModal, {
+      open: true,
+      runnerId: "runner-1",
+      runnerLabel: "Dev Workstation",
+      requestWithIdentity: async () => ({ ok: true }) as never,
+      onClose: () => {},
+      onAuthorized: () => {},
+    }),
+  );
+  assert.match(
+    markup,
+    /<div class="sr-only" role="status" aria-live="polite" aria-atomic="true">当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。<\/div>/,
+  );
+  assert.doesNotMatch(
+    markup,
+    /role="listbox"/,
+    "Empty directory state should not mount role=listbox",
+  );
+  assert.match(
+    markup,
+    /<div class="remote-fs-list"><div class="remote-fs-empty">/,
+  );
 });

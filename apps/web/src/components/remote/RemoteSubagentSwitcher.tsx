@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildSubagentIndex,
   resolveSessionFamily,
@@ -11,6 +11,7 @@ import type {
   RemoteSession,
 } from "../../lib/remote-types";
 import { sanitizeSessionTitle } from "../../lib/session-tree";
+import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { sessionKey } from "./remote-model-options";
 
 export type { SessionSubagentFamily, SubagentLink };
@@ -136,6 +137,16 @@ export function RemoteHeaderSubagentSwitcher({
 }: RemoteHeaderSubagentSwitcherProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const closeMenu = useCallback(() => setOpen(false), []);
+  const { onMenuKeyDown } = useMenuKeyboard({
+    open,
+    menuRef,
+    triggerRef,
+    onClose: closeMenu,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -144,14 +155,9 @@ export function RemoteHeaderSubagentSwitcher({
         setOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
 
@@ -160,6 +166,7 @@ export function RemoteHeaderSubagentSwitcher({
   return (
     <div className="remote-subagent-switcher" ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`remote-subagent-trigger${family.runningCount > 0 ? " has-running" : ""}${family.isViewingSubagent ? " is-child" : ""}`}
         aria-expanded={open}
@@ -172,20 +179,24 @@ export function RemoteHeaderSubagentSwitcher({
           子代理 {family.subagents.length}
         </span>
         {family.runningCount > 0 && (
-          <span
-            className="remote-subagent-live-dot"
-            aria-label={`${family.runningCount} 个子代理运行中`}
-          />
+          <>
+            <span className="remote-subagent-live-dot" aria-hidden="true" />
+            <span className="sr-only">
+              {family.runningCount} 个子代理运行中
+            </span>
+          </>
         )}
       </button>
 
       {open && (
         <div
+          ref={menuRef}
           className="remote-subagent-popover"
           role="menu"
           aria-label="当前会话子代理"
+          onKeyDown={onMenuKeyDown}
         >
-          <div className="remote-subagent-popover-head">
+          <div className="remote-subagent-popover-head" role="presentation">
             <span>本会话 · 子代理 ({family.subagents.length})</span>
             {family.runningCount > 0 && (
               <span className="remote-subagent-popover-running">
@@ -195,7 +206,8 @@ export function RemoteHeaderSubagentSwitcher({
           </div>
           <button
             type="button"
-            role="menuitem"
+            role="menuitemradio"
+            aria-checked={!family.isViewingSubagent}
             className={`remote-subagent-item is-parent${!family.isViewingSubagent ? " is-active" : ""}`}
             disabled={busy}
             onClick={() => {
@@ -213,7 +225,11 @@ export function RemoteHeaderSubagentSwitcher({
             )}
           </button>
 
-          <div className="remote-subagent-list">
+          <div
+            className="remote-subagent-list"
+            role="group"
+            aria-label="子代理列表"
+          >
             {family.subagents.map((link) => {
               const isCurrent =
                 family.isViewingSubagent &&
@@ -231,7 +247,8 @@ export function RemoteHeaderSubagentSwitcher({
               return (
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={isCurrent}
                   key={link.previewSessionId}
                   className={`remote-subagent-item${isCurrent ? " is-active" : ""}`}
                   style={{
