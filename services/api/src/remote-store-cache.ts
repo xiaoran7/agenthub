@@ -261,6 +261,7 @@ export interface FrameCommitNotification {
   deviceName?: string | undefined;
   receiptCommandId?: string | undefined;
   receiptValue?: unknown;
+  dropped?: boolean | undefined;
 }
 
 export class RemoteStoreHotCache {
@@ -296,6 +297,7 @@ export class RemoteStoreHotCache {
   }
 
   onFrameCommitted(info: FrameCommitNotification): void {
+    if (info.dropped) return;
     const {
       owner,
       runner,
