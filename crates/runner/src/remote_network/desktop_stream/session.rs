@@ -123,6 +123,10 @@ impl HeldButtons {
         input: &Value,
         dispatch: &mut impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Only this type may release a button outside the normal window checks.
+        if input["kind"] == "release" {
+            return Err("unsupported_input_kind".into());
+        }
         let result = dispatch(input);
         let button = input["button"].as_str().unwrap_or("left");
         match input["kind"].as_str() {
@@ -486,9 +490,16 @@ mod tests {
                 "inputs": [
                     { "kind": "mousedown", "button": "left", "x": 0.1, "y": 0.1 },
                     { "kind": "mouseup", "button": "left", "x": 0.7, "y": 0.8 },
+                    { "kind": "release", "button": "middle" },
                     { "kind": "mousedown", "button": "right", "x": 0.7, "y": 0.8 },
                 ],
             }),
+        );
+        let rejected = next_binary(&mut gateway);
+        let meta: Value = serde_json::from_slice(&rejected[13..]).unwrap();
+        assert_eq!(
+            meta,
+            json!({ "type": "input_error", "code": "unsupported_input_kind" })
         );
         let resized = next_binary(&mut gateway);
         let meta: Value = serde_json::from_slice(&resized[13..]).unwrap();

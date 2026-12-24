@@ -207,11 +207,13 @@ fn prepare_inputs(params: &Value, hwnd: HWND) -> Result<Vec<INPUT>, String> {
     Ok(inputs)
 }
 
+/// Lets go of a button this process pressed. It never moves the pointer or
+/// targets a window, so callers must own the press.
+pub(in crate::remote_network) fn release_button(params: &Value) -> Result<(), String> {
+    send_inputs(&[mouse_input(0, 0, 0, button_flags(params)?.1)])
+}
+
 pub(super) fn dispatch_input(params: &Value) -> Result<(), String> {
-    // Letting go of a button never moves the pointer or targets a window.
-    if params["kind"] == "release" {
-        return send_inputs(&[mouse_input(0, 0, 0, button_flags(params)?.1)]);
-    }
     let hwnd = match params.get("hwnd") {
         None => null_mut(),
         Some(value) => value
