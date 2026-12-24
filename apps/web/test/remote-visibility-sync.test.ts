@@ -70,6 +70,7 @@ interface EffectEntry {
 
 function mountHook<T>(render: () => T): {
   result: T;
+  getState: <S>(slotIndex: number) => S;
   unmount: () => void;
 } {
   const internals = (
@@ -141,12 +142,46 @@ function mountHook<T>(render: () => T): {
 
   return {
     result,
+    getState<S>(slotIndex: number) {
+      return stateSlots[slotIndex] as S;
+    },
     unmount() {
       for (const effect of effects) {
         effect.cleanup?.();
       }
     },
   };
+}
+
+function createSseResponse(
+  initialChunk: string,
+  init?: RequestInit,
+  replayEpoch = "epoch-1",
+): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(initialChunk));
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          try {
+            controller.error(new DOMException("Aborted", "AbortError"));
+          } catch {
+            // already closed
+          }
+        },
+        { once: true },
+      );
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream",
+      "x-agenthub-replay-epoch": replayEpoch,
+    },
+  });
 }
 
 function createMockRequest(delayMs: number) {
@@ -234,30 +269,9 @@ function stubGlobals(t: test.TestContext) {
 
 test("tab focus issues one /sessions request and skips session detail when SSE streams stay healthy", async (t) => {
   const { fakeDoc } = stubGlobals(t);
-  const encoder = new TextEncoder();
 
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode(": heartbeat\n\n"));
-        init?.signal?.addEventListener(
-          "abort",
-          () => {
-            try {
-              controller.error(new DOMException("Aborted", "AbortError"));
-            } catch {
-              // already closed
-            }
-          },
-          { once: true },
-        );
-      },
-    });
-    return new Response(stream, {
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-    });
-  }) as typeof fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+    createSseResponse("retry: 1000\n: cursor 1\n\n", init)) as typeof fetch;
 
   const { paths, requestWithIdentity } = createMockRequest(15);
   const mounted = mountHook(() =>
@@ -318,7 +332,6 @@ test("tab focus issues one /sessions request and skips session detail when SSE s
 
 test("tab focus issues one /sessions and one /sessions/:runner/:hub when reviveContentStreams revives a stream", async (t) => {
   const { fakeDoc } = stubGlobals(t);
-  const encoder = new TextEncoder();
   let streamAttempts = 0;
 
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -328,26 +341,7 @@ test("tab focus issues one /sessions and one /sessions/:runner/:hub when reviveC
     if (streamAttempts <= 3) {
       throw new Error("network down");
     }
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode(": heartbeat\n\n"));
-        init?.signal?.addEventListener(
-          "abort",
-          () => {
-            try {
-              controller.error(new DOMException("Aborted", "AbortError"));
-            } catch {
-              // already closed
-            }
-          },
-          { once: true },
-        );
-      },
-    });
-    return new Response(stream, {
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-    });
+    return createSseResponse("retry: 1000\n: cursor 1\n\n", init);
   }) as typeof fetch;
 
   const { paths, requestWithIdentity } = createMockRequest(15);
@@ -405,31 +399,11 @@ test("stale existing SSE stream (hasConnectedOnce) -> 21s silence -> tab focus i
     Date.now = originalNow;
   });
 
-  const encoder = new TextEncoder();
   let streamConnects = 0;
 
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     streamConnects += 1;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode(": heartbeat\n\n"));
-        init?.signal?.addEventListener(
-          "abort",
-          () => {
-            try {
-              controller.error(new DOMException("Aborted", "AbortError"));
-            } catch {
-              // already closed
-            }
-          },
-          { once: true },
-        );
-      },
-    });
-    return new Response(stream, {
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-    });
+    return createSseResponse("retry: 1000\n: cursor 1\n\n", init);
   }) as typeof fetch;
 
   // HTTP polls take 30ms so the immediate SSE reconnect emits onChange([]) while polls are inFlight.
@@ -496,7 +470,6 @@ test("stale existing SSE stream deduplicates compensating onChange([]) when wake
     Date.now = originalNow;
   });
 
-  const encoder = new TextEncoder();
   let streamConnects = 0;
 
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -505,26 +478,7 @@ test("stale existing SSE stream deduplicates compensating onChange([]) when wake
     if (streamConnects === 2) {
       await new Promise((r) => setTimeout(r, 35));
     }
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode(": heartbeat\n\n"));
-        init?.signal?.addEventListener(
-          "abort",
-          () => {
-            try {
-              controller.error(new DOMException("Aborted", "AbortError"));
-            } catch {
-              // already closed
-            }
-          },
-          { once: true },
-        );
-      },
-    });
-    return new Response(stream, {
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-    });
+    return createSseResponse("retry: 1000\n: cursor 1\n\n", init);
   }) as typeof fetch;
 
   const { paths, requestWithIdentity } = createMockRequest(5);
@@ -584,7 +538,6 @@ test("stale tab focus preserves immediate HTTP fallback when SSE reconnect fails
     Date.now = originalNow;
   });
 
-  const encoder = new TextEncoder();
   let streamConnects = 0;
   let failNextStream = false;
 
@@ -594,26 +547,7 @@ test("stale tab focus preserves immediate HTTP fallback when SSE reconnect fails
       failNextStream = false;
       throw new Error("sse temporarily unavailable");
     }
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode(": heartbeat\n\n"));
-        init?.signal?.addEventListener(
-          "abort",
-          () => {
-            try {
-              controller.error(new DOMException("Aborted", "AbortError"));
-            } catch {
-              // already closed
-            }
-          },
-          { once: true },
-        );
-      },
-    });
-    return new Response(stream, {
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-    });
+    return createSseResponse("retry: 1000\n: cursor 1\n\n", init);
   }) as typeof fetch;
 
   const { paths, requestWithIdentity: baseRequest } = createMockRequest(25);
@@ -703,6 +637,142 @@ test("stale tab focus preserves immediate HTTP fallback when SSE reconnect fails
       paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
       1,
       "succeeded wake detail poll should still deduplicate reconnect onChange([])",
+    );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("empty-history account (cursor=0) retains compensating /sessions reconcile when first event lands in HTTP/SSE reconnect gap", async (t) => {
+  const { fakeDoc } = stubGlobals(t);
+  const originalNow = Date.now;
+  let fakeNow = 40_000;
+  Date.now = () => fakeNow;
+  t.after(() => {
+    Date.now = originalNow;
+  });
+
+  // Server state following services/api/src/remote-stream-helpers.ts cursor contract:
+  // when ?after= is omitted, SSE starts at latestCursor without replaying prior events.
+  let serverCursor = 0;
+  let serverSessions: RemoteSnapshot["sessions"] = [];
+  const streamUrls: string[] = [];
+  const paths: string[] = [];
+  let wakeSessionsDone = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    streamUrls.push(url);
+    // Delay the second SSE handshake until after the wake HTTP /sessions returns cursor=0
+    // and the first session event (cursor=1) has landed on the server.
+    if (streamUrls.length === 2) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const parsed = new URL(url);
+    const afterParam = parsed.searchParams.get("after");
+    const startCursor =
+      afterParam === null
+        ? serverCursor
+        : Math.min(Number(afterParam), serverCursor);
+    return createSseResponse(`retry: 1000\n: cursor ${startCursor}\n\n`, init);
+  }) as typeof fetch;
+
+  const requestWithIdentity: RemoteRequest = async <T>(path: string) => {
+    paths.push(path);
+    await new Promise((r) => setTimeout(r, 10));
+    if (path === "/sessions") {
+      const response: RemoteSnapshot = {
+        cursor: serverCursor,
+        runners: [],
+        sessions: serverSessions,
+      };
+      // Simulate the first session event arriving right after the wake HTTP response
+      // and before the cursor=0 SSE reconnect establishes.
+      if (wakeSessionsDone && serverCursor === 0) {
+        serverCursor = 1;
+        serverSessions = [
+          {
+            runner_id: "runner-1",
+            provider: "codex",
+            online: true,
+            binding: {
+              hub_session_id: "hub-first",
+              provider_session_id: "prov-first",
+              workspace_path: "/tmp/ws-first",
+              host_generation: "gen-1",
+              control_connected: true,
+              execution_state: "idle",
+              current_turn_id: null,
+            },
+          },
+        ];
+      }
+      return response as unknown as T;
+    }
+    if (path === "/plugins") {
+      return { plugins: [], runners: [] } as unknown as T;
+    }
+    throw new Error(`Unexpected request path: ${path}`);
+  };
+
+  const mounted = mountHook(() =>
+    useRemoteSync({
+      requestWithIdentity,
+      selected: "",
+      setSelected: () => {},
+      panelConfig: {
+        gatewayBase: "http://127.0.0.1:49996",
+        userId: "user-empty",
+      },
+      settingsOpen: false,
+      launchRunner: "",
+    }),
+  );
+
+  try {
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(streamUrls.length, 1);
+    assert.equal(mounted.getState<RemoteSnapshot>(0).cursor, 0);
+
+    paths.length = 0;
+    wakeSessionsDone = true;
+    fakeNow += 21_000;
+
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatch("visibilitychange");
+
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    fakeDoc.dispatch("visibilitychange");
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(
+      streamUrls.length,
+      2,
+      "stale SSE stream should reconnect once",
+    );
+    assert.equal(
+      new URL(streamUrls[1]!).searchParams.has("after"),
+      false,
+      "after=0 reconnect must omit the after query parameter",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions").length,
+      2,
+      "non-replayable after=0 reconnect must retain compensating /sessions reconcile",
+    );
+    const finalSnapshot = mounted.getState<RemoteSnapshot>(0);
+    assert.equal(
+      finalSnapshot.cursor,
+      1,
+      "UI snapshot must converge to cursor=1 immediately without waiting for 30s fallback",
+    );
+    assert.equal(finalSnapshot.sessions.length, 1);
+    assert.equal(
+      finalSnapshot.sessions[0]?.binding.hub_session_id,
+      "hub-first",
     );
   } finally {
     mounted.unmount();

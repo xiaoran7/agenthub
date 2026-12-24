@@ -322,9 +322,12 @@ export function useRemoteSync({
     const unfollow = followContentStream({
       gatewayBase: panelConfig?.gatewayBase ?? "",
       event: "remote",
-      onChange: (frames) => {
+      onChange: (frames, meta) => {
         if (!frames || frames.length === 0) {
-          if (!wakeGuard.shouldSkipReconnectResync(inFlight)) {
+          if (
+            !meta?.replayableReconnect ||
+            !wakeGuard.shouldSkipReconnectResync(inFlight)
+          ) {
             void poll();
           }
           return;
@@ -685,9 +688,12 @@ export function useRemoteSync({
     const unfollow = followContentStream({
       gatewayBase: panelConfig?.gatewayBase ?? "",
       event: "remote",
-      onChange: (frames) => {
+      onChange: (frames, meta) => {
         if (!frames || frames.length === 0) {
-          if (!wakeGuard.shouldSkipReconnectResync(inFlight)) {
+          if (
+            !meta?.replayableReconnect ||
+            !wakeGuard.shouldSkipReconnectResync(inFlight)
+          ) {
             clearTimeout(timer);
             void poll();
           }

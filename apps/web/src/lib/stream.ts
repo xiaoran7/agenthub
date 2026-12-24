@@ -9,5 +9,6 @@ export {
   reviveContentStreams,
   streamBatchAffectsSnapshot,
   type ContentStreamHandle,
+  type StreamChangeMeta,
   type StreamFrame,
 } from "@xiaoran7/agenthub-remote-core/transport";
