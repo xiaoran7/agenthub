@@ -20,7 +20,8 @@ use windows::{
     core::Interface,
 };
 
-const RECOVER_EVERY: Duration = Duration::from_millis(250);
+const ROTATED_OUTPUT: &str = "rotated_output";
+const RECOVER_EVERY: Duration = Duration::from_millis(500);
 
 /// Rows of an NV12 picture as mapped from the GPU.
 struct Converter {
@@ -36,7 +37,6 @@ struct Converter {
 struct Duplicator {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    output: IDXGIOutput1,
     duplication: Option<IDXGIOutputDuplication>,
     retry_at: Instant,
     latest: Option<ID3D11Texture2D>,
@@ -80,7 +80,6 @@ impl Duplicator {
             Ok(Self {
                 context: context.ok_or_else(|| anyhow::anyhow!("d3d11_context_missing"))?,
                 device,
-                output,
                 duplication: Some(duplication),
                 retry_at: Instant::now(),
                 latest: None,
@@ -97,7 +96,13 @@ impl Duplicator {
             thread::sleep(timeout);
             if Instant::now() >= self.retry_at {
                 self.retry_at = Instant::now() + RECOVER_EVERY;
-                self.duplication = unsafe { self.output.DuplicateOutput(&self.device) }.ok();
+                // The display may have changed mode, so nothing old is reused.
+                match Self::new() {
+                    Ok(fresh) => *self = fresh,
+                    // Reconnecting picks the GDI path, which handles rotation.
+                    Err(error) if error.to_string() == ROTATED_OUTPUT => return Err(error),
+                    Err(_) => {}
+                }
             }
             return Ok(false);
         };
@@ -348,7 +353,7 @@ unsafe fn primary_output(factory: &IDXGIFactory1) -> Result<(IDXGIAdapter1, IDXG
                     if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
                         && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED
                     {
-                        bail!("rotated_output");
+                        bail!(ROTATED_OUTPUT);
                     }
                     return Ok((adapter, output.cast()?));
                 }
