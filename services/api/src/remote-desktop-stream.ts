@@ -243,14 +243,10 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
 
     const raw = reply.raw;
     const gate = new KeyframeGate();
-    let closed = false;
+    let closed: string | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
-    let mediaReady!: () => void;
-    let mediaFailed!: (code: string) => void;
-    const ready = new Promise<string | null>((resolve) => {
-      mediaReady = () => resolve(null);
-      mediaFailed = resolve;
-    });
+    let settled!: () => void;
+    const ready = new Promise<void>((resolve) => (settled = resolve));
     let keepalive: ReturnType<typeof setInterval> | undefined;
     let revalidate: ReturnType<typeof setInterval> | undefined;
     const stream: DesktopStream = {
@@ -259,16 +255,16 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
       owner,
       runner,
       ...(conn ? { generation: conn.generation } : {}),
-      onMedia: () => mediaReady(),
+      onMedia: () => settled(),
       close: (code) => {
-        if (closed) return;
-        closed = true;
+        if (closed !== null) return;
+        closed = code;
         clearTimeout(connectTimer);
         clearInterval(keepalive);
         clearInterval(revalidate);
         streams.delete(stream.id);
         stream.media?.close(1000, code);
-        mediaFailed(code);
+        settled();
         if (raw.headersSent && !raw.writableEnded) {
           raw.end(withLength(encodeMetaRecord({ type: "end", reason: code })));
         }
@@ -301,12 +297,14 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
         message: opened.message,
       });
     }
-    const failure = await ready;
-    if (failure !== null || !stream.media) {
+    await ready;
+    if (stream.media?.readyState !== 1) stream.close("runner_media_closed");
+    // The stream may have ended between its media arriving and this reply.
+    if (closed !== null || !stream.media) {
       if (raw.destroyed) return reply;
       return reply.status(504).send({
         ok: false,
-        error: failure ?? "media_connect_timeout",
+        error: closed ?? "media_connect_timeout",
         message: "The workstation did not open its media channel.",
       });
     }
@@ -329,7 +327,7 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
     write(encodeMetaRecord({ type: "stream", stream_id: stream.id }));
 
     media.on("message", (data, isBinary) => {
-      if (closed) return;
+      if (closed !== null) return;
       const payload = Buffer.isBuffer(data)
         ? data
         : Array.isArray(data)
@@ -352,10 +350,6 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
     });
     media.on("error", () => stream.close("runner_media_closed"));
     media.on("close", () => stream.close("runner_media_closed"));
-    if (media.readyState !== 1) {
-      stream.close("runner_media_closed");
-      return reply;
-    }
     media.send(JSON.stringify({ start: true }));
 
     keepalive = setInterval(() => {
