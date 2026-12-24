@@ -9,13 +9,15 @@ import type {
 } from "./remote-types.js";
 import {
   extractCommandAttachmentImages,
+  parseWireMessageImages,
+  userMessageDedupKey,
+} from "./message-images.js";
+import {
   extractEventTurnId,
   foldEventsInto,
   looksLikeBackgroundTaskOutput,
   markFoldDirty,
   mutableItem,
-  parseWireMessageImages,
-  userMessageDedupKey,
   type ConversationFold,
 } from "./remote-transcript-events.js";
 
@@ -313,6 +315,7 @@ function buildConversationItems(
             Record<string, unknown>
           >)
         : undefined,
+    historyItemCount: 0,
   };
   if (fold.history) foldHistoryInto(fold, fold.history, scope);
   foldEventsInto(fold, events, lastHistoryIndex + 1);
@@ -382,6 +385,7 @@ function continueFold(
     planSteps: previous.planSteps,
     historyIndex: previous.historyIndex,
     history: previous.history,
+    historyItemCount: previous.historyItemCount,
     dirtyFrom: previous.items.length,
   };
   for (const id of previous.trailingPromptIds) {
@@ -454,16 +458,24 @@ function foldHistoryInto(
 ): void {
   let pendingThoughts: string[] = [];
   let pendingThoughtId = "";
+  let pendingThoughtRawId: string | undefined;
+  const usedIds = new Set<string>();
 
   const flushThoughts = () => {
     if (pendingThoughts.length === 0) return;
-    fold.items.push({
+    const thoughtItem: ConversationItem = {
       id: pendingThoughtId,
       kind: "assistant",
       text: `<thinking>${pendingThoughts.join("\n\n")}</thinking>`,
-    });
+    };
+    fold.items.push(thoughtItem);
+    usedIds.add(thoughtItem.id);
+    if (pendingThoughtRawId && !fold.byId.has(pendingThoughtRawId)) {
+      fold.byId.set(pendingThoughtRawId, thoughtItem);
+    }
     pendingThoughts = [];
     pendingThoughtId = "";
+    pendingThoughtRawId = undefined;
   };
 
   for (const [index, entry] of history.entries()) {
@@ -475,15 +487,25 @@ function foldHistoryInto(
         : typeof entry.content === "string"
           ? entry.content
           : "";
-    const entryId =
+    const rawId =
       typeof entry.id === "string" && entry.id.length > 0
-        ? `${scope}${entry.id}`
+        ? entry.id
+        : undefined;
+    const canUseCanonicalId =
+      rawId !== undefined && !fold.byId.has(rawId) && !usedIds.has(rawId);
+    const entryId = canUseCanonicalId
+      ? rawId
+      : rawId !== undefined
+        ? `${scope}${rawId}-${index}`
         : `${scope}history-${index}`;
 
     if (kind === "thinking") {
       const trimmed = value.trim();
       if (trimmed) {
-        if (pendingThoughts.length === 0) pendingThoughtId = entryId;
+        if (pendingThoughts.length === 0) {
+          pendingThoughtId = entryId;
+          pendingThoughtRawId = canUseCanonicalId ? rawId : undefined;
+        }
         pendingThoughts.push(trimmed);
       }
       continue;
@@ -502,12 +524,16 @@ function foldHistoryInto(
       const mergedText = `<thinking>${pendingThoughts.join("\n\n")}</thinking>\n\n${value}`;
       pendingThoughts = [];
       pendingThoughtId = "";
-      fold.items.push({
+      pendingThoughtRawId = undefined;
+      const mergedItem: ConversationItem = {
         id: entryId,
         kind: "assistant",
         text: mergedText,
         ...(entryImages ? { images: entryImages } : {}),
-      });
+      };
+      fold.items.push(mergedItem);
+      usedIds.add(mergedItem.id);
+      if (canUseCanonicalId) fold.byId.set(rawId, mergedItem);
       continue;
     }
 
@@ -538,8 +564,11 @@ function foldHistoryInto(
       }
     }
     fold.items.push(item);
+    usedIds.add(item.id);
+    if (canUseCanonicalId) fold.byId.set(rawId, item);
   }
   flushThoughts();
+  fold.historyItemCount = fold.items.length;
 }
 
 function commandPromptPayload(
@@ -592,7 +621,8 @@ function appendUnansweredPrompts(
   }
   if (!hasAwaiting) return;
   const unclaimedLiveUsers = new Map<string, number>();
-  for (const item of fold.items) {
+  for (let i = fold.historyItemCount; i < fold.items.length; i++) {
+    const item = fold.items[i]!;
     if (
       item.kind === "user" &&
       fold.byId.has(item.id) &&

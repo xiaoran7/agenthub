@@ -26,6 +26,7 @@ export interface UseChatViewportStageParams {
   contentVersion: number;
   latestUserTurnIndex: number | null;
   promptAnchorEpoch: number;
+  initialPinnedBottom?: boolean | undefined;
 }
 
 export interface ChatViewportStageHandle {
@@ -33,6 +34,9 @@ export interface ChatViewportStageHandle {
   activeStageTurnIndex: number | null;
   showScrollToBottom: boolean;
   useInitialScrollTarget: boolean;
+  getScrollMode: () => ChatScrollMode;
+  pauseFollow: () => void;
+  syncScrollPosition: () => void;
   handleScroll: () => void;
   scrollToBottom: () => void;
 }
@@ -47,25 +51,37 @@ export function useChatViewportStage({
   contentVersion,
   latestUserTurnIndex,
   promptAnchorEpoch,
+  initialPinnedBottom = true,
 }: UseChatViewportStageParams): ChatViewportStageHandle {
-  const [scrollMode, setScrollMode] = useState<ChatScrollMode>("follow");
+  const [scrollMode, setScrollMode] = useState<ChatScrollMode>(() =>
+    initialPinnedBottom ? "follow" : "paused",
+  );
   const [activeStageTurnIndex, setActiveStageTurnIndex] = useState<
     number | null
   >(null);
-  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [useInitialScrollTarget, setUseInitialScrollTarget] = useState(true);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(
+    () => !initialPinnedBottom,
+  );
+  const [useInitialScrollTarget, setUseInitialScrollTarget] = useState(
+    () => initialPinnedBottom,
+  );
 
-  const scrollModeRef = useRef<ChatScrollMode>("follow");
+  const scrollModeRef = useRef<ChatScrollMode>(
+    initialPinnedBottom ? "follow" : "paused",
+  );
   scrollModeRef.current = scrollMode;
   const activeStageRef = useRef<number | null>(null);
   activeStageRef.current = activeStageTurnIndex;
 
   const prevScrollTopRef = useRef(0);
-  const awayFromBottomRef = useRef(false);
+  const awayFromBottomRef = useRef(!initialPinnedBottom);
   const anchoredScrollTopRef = useRef<number | null>(null);
   const programmaticTokenRef = useRef(0);
   const isProgrammaticRef = useRef(false);
-  const settledSessionRef = useRef<string>("");
+  const settledSessionRef = useRef<string>(
+    initialPinnedBottom ? "" : sessionKey,
+  );
+  const lastSessionKeyRef = useRef<string>(sessionKey);
   const lastHandledAnchorEpochRef = useRef<number>(promptAnchorEpoch);
   const preSendTurnRef = useRef<number>(-1);
   const prevLatestTurnRef = useRef<number | null>(latestUserTurnIndex);
@@ -121,24 +137,27 @@ export function useChatViewportStage({
 
   // Reset per-session scroll & stage state when switching conversations.
   useEffect(() => {
-    settledSessionRef.current = "";
-    userInteractedRef.current = false;
+    if (lastSessionKeyRef.current === sessionKey) return;
+    lastSessionKeyRef.current = sessionKey;
+    const pinned = initialPinnedBottom;
+    settledSessionRef.current = pinned ? "" : sessionKey;
+    userInteractedRef.current = !pinned;
     waitingForNewTurnRef.current = false;
     pendingAnchorScrollRef.current = false;
     preSendTurnRef.current = -1;
     prevLatestTurnRef.current = null;
     anchoredScrollTopRef.current = null;
-    awayFromBottomRef.current = false;
+    awayFromBottomRef.current = !pinned;
     prevScrollTopRef.current = 0;
     isProgrammaticRef.current = false;
     programmaticTokenRef.current += 1;
     lastHandledAnchorEpochRef.current = promptAnchorEpoch;
-    scrollModeRef.current = "follow";
+    scrollModeRef.current = pinned ? "follow" : "paused";
     activeStageRef.current = null;
-    setScrollMode("follow");
+    setScrollMode(pinned ? "follow" : "paused");
     setActiveStageTurnIndex(null);
-    setShowScrollToBottom(false);
-    setUseInitialScrollTarget(true);
+    setShowScrollToBottom(!pinned);
+    setUseInitialScrollTarget(pinned);
   }, [sessionKey]);
 
   // Trigger turn-stage anchoring when user submits a prompt.
@@ -387,11 +406,45 @@ export function useChatViewportStage({
     });
   }, [containerRef]);
 
+  const getScrollMode = useCallback(() => scrollModeRef.current, []);
+
+  const pauseFollow = useCallback(() => {
+    userInteractedRef.current = true;
+    if (isProgrammaticRef.current) {
+      programmaticTokenRef.current += 1;
+      isProgrammaticRef.current = false;
+    }
+    setUseInitialScrollTarget(false);
+    if (scrollModeRef.current !== "paused") {
+      scrollModeRef.current = "paused";
+      setScrollMode("paused");
+    }
+  }, []);
+
+  const syncScrollPosition = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    prevScrollTopRef.current = el.scrollTop;
+    const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const nextAway =
+      scrollModeRef.current === "follow"
+        ? false
+        : computeAwayFromBottomState({
+            distFromBottom: dist,
+            wasAway: awayFromBottomRef.current,
+          });
+    awayFromBottomRef.current = nextAway;
+    setShowScrollToBottom((prev) => (prev === nextAway ? prev : nextAway));
+  }, [containerRef]);
+
   return {
     scrollMode,
     activeStageTurnIndex,
     showScrollToBottom,
     useInitialScrollTarget,
+    getScrollMode,
+    pauseFollow,
+    syncScrollPosition,
     handleScroll,
     scrollToBottom,
   };
