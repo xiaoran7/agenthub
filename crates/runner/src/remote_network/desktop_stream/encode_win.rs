@@ -180,6 +180,8 @@ struct SoftwareRate {
     pictures: u32,
     bytes: usize,
     since_rebuild: u32,
+    /// Whether the last rebuild cleared the debt; if not, another will not.
+    cleared: bool,
 }
 
 impl SoftwareRate {
@@ -191,6 +193,7 @@ impl SoftwareRate {
             pictures: 0,
             bytes: 0,
             since_rebuild: REBUILD_EVERY,
+            cleared: true,
         }
     }
 
@@ -201,14 +204,21 @@ impl SoftwareRate {
         if self.size != (spec.width, spec.height) {
             self.size = (spec.width, spec.height);
             (self.floor, self.pictures, self.bytes) = (0, 0, 0);
+            self.cleared = true;
         } else if self.pictures >= JUDGE_EVERY {
             let output = self.bytes as f64 * 8.0 * f64::from(spec.fps) / f64::from(self.pictures);
             let pixels = f64::from(spec.width * spec.height) * f64::from(spec.fps);
             let busy = (pixels * SOFTWARE_BUSY_BITS_PER_PIXEL) as u32;
             let asked = f64::from(self.asked);
+            // Even a sufficient rate builds up debt when slightly overspent for long.
+            let in_debt = output > asked * 1.6;
+            self.cleared |= !in_debt;
             if output > asked * 1.3 {
-                if self.asked < busy && self.since_rebuild >= REBUILD_EVERY {
+                if (self.asked < busy || (in_debt && self.cleared))
+                    && self.since_rebuild >= REBUILD_EVERY
+                {
                     (self.floor, self.since_rebuild, rebuild) = (busy, 0, true);
+                    self.cleared = false;
                 }
             } else if output < asked * 1.05 {
                 self.floor = (f64::from(self.floor) * 0.8) as u32;
@@ -562,6 +572,29 @@ mod tests {
         assert_eq!(run(2_000_000), (921_600, 1));
         assert_eq!(run(1_150_000), (921_600, 0));
         assert_eq!(run(200_000), (250_000, 0));
+    }
+
+    #[test]
+    fn software_debt_built_up_later_is_cleared_unless_a_rebuild_did_not_help() {
+        let spec = EncodeSpec {
+            width: 640,
+            height: 480,
+            fps: 60,
+            bitrate: 250_000,
+            keyframe: false,
+        };
+        let mut rate = SoftwareRate::new();
+        let mut run = |bits_per_second: usize, pictures: u32| {
+            let mut rebuilds = 0;
+            for _ in 0..pictures {
+                rebuilds += u32::from(rate.next(&spec).1);
+                rate.record(&[vec![0; bits_per_second / 8 / 60]]);
+            }
+            rebuilds
+        };
+        assert_eq!(run(2_000_000, REBUILD_EVERY), 1);
+        assert_eq!(run(1_260_000, REBUILD_EVERY), 0);
+        assert_eq!(run(2_100_000, REBUILD_EVERY * 4), 1);
     }
 
     #[test]

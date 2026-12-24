@@ -1,12 +1,13 @@
-use super::{super::*, annexb::ParameterSets, rate::RateController};
+use super::{
+    super::*,
+    annexb::ParameterSets,
+    rate::{REFINE_FRAMES, RateController},
+};
 
 const RECORD_META: u8 = 0;
 const RECORD_KEY: u8 = 1;
 const RECORD_DELTA: u8 = 2;
 
-/// Unchanged pictures still sent after motion stops, letting the encoder spend
-/// its budget sharpening what the user is now reading.
-const REFINE_FRAMES: u32 = 12;
 const OFFLINE_GRACE: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CONTROL_POLL: Duration = Duration::from_millis(4);
@@ -310,11 +311,10 @@ fn stream(
             continue;
         }
         let max_width = config.max_width.min(budget.max_width);
-        if !(dirty || keyframe || refine > 0) {
-            if !rate.recover_while_idle(max_width, now) {
-                continue;
-            }
+        if rate.sharpen_when_quiet(max_width, now) {
             refine = REFINE_FRAMES;
+        } else if !(dirty || keyframe || refine > 0) {
+            continue;
         }
         refine = if dirty {
             REFINE_FRAMES

@@ -28,6 +28,10 @@ const RESIZE_HOLD: Duration = Duration::from_secs(4);
 const MAX_RESIZE_HOLD: Duration = Duration::from_secs(32);
 /// Stillness after which a picture blurred by a slow link is sent sharper.
 const IDLE_RECOVERY: Duration = Duration::from_secs(3);
+const LOAD_WINDOW: Duration = Duration::from_secs(1);
+/// Unchanged pictures still sent after motion stops, letting the encoder spend
+/// its budget sharpening what the user is now reading.
+pub(crate) const REFINE_FRAMES: u32 = 12;
 
 #[derive(Clone, Copy)]
 struct Sent {
@@ -71,11 +75,21 @@ pub(crate) struct RateController {
     in_flight_bytes: u64,
     sent_bytes: u64,
     changed_at: Instant,
+    load_from: Instant,
+    load_bytes: u64,
+    /// Pictures of a sharpened still left to send; they are not lasting load.
+    settling: u32,
+    /// The rate to return to after them, since they prove nothing about the link.
+    resume_bitrate: u32,
+    /// When the pictures last filled the link or queued on it.
+    busy_at: Instant,
     width: u32,
     width_changed_at: Option<Instant>,
     /// Whether the last width change was an increase.
     grown: bool,
     grow_hold: Duration,
+    /// The width was raised for a still picture, not because the link carries it.
+    sharpened: bool,
 }
 
 impl RateController {
@@ -89,10 +103,16 @@ impl RateController {
             in_flight_bytes: 0,
             sent_bytes: 0,
             changed_at: now,
+            load_from: now,
+            load_bytes: 0,
+            settling: 0,
+            resume_bitrate: START_BITRATE,
+            busy_at: now,
             width: 0,
             width_changed_at: None,
             grown: false,
             grow_hold: RESIZE_HOLD,
+            sharpened: false,
         }
     }
 
@@ -109,6 +129,25 @@ impl RateController {
         });
         self.in_flight_bytes += bytes;
         self.sent_bytes += bytes;
+        if self.settling > 0 {
+            self.settling -= 1;
+            (self.load_from, self.load_bytes) = (now, 0);
+            if self.settling == 0 && self.resume_bitrate < self.bitrate {
+                self.set_bitrate(f64::from(self.resume_bitrate), now);
+                self.probing = true;
+            }
+            return;
+        }
+        self.load_bytes += bytes;
+        let elapsed = now.saturating_duration_since(self.load_from);
+        if elapsed >= LOAD_WINDOW {
+            let load = self.load_bytes as f64 * 8.0 / elapsed.as_secs_f64();
+            if load >= f64::from(self.bitrate) * 0.5 {
+                self.busy_at = now;
+                self.sharpened = false;
+            }
+            (self.load_from, self.load_bytes) = (now, 0);
+        }
     }
 
     pub(crate) fn on_ack(&mut self, seq: u32, travel_ms: i64, now: Instant) {
@@ -158,6 +197,7 @@ impl RateController {
     }
 
     fn back_off(&mut self, factor: f64, now: Instant) {
+        self.busy_at = now;
         // One reduction per round trip: older acks describe the previous rate.
         let settle = self.base_rtt() + Duration::from_millis(100);
         if now.saturating_duration_since(self.changed_at) < settle {
@@ -173,21 +213,26 @@ impl RateController {
         self.sent_bytes = 0;
     }
 
-    /// Call while the desktop is still. A quiet link never earns a higher rate
-    /// through acks, so text would stay blurred; this returns to the starting
-    /// rate instead. Returns whether the picture should be sent again.
-    pub(crate) fn recover_while_idle(&mut self, requested: u32, now: Instant) -> bool {
+    /// Little traffic never earns a higher rate through acks, so text would stay
+    /// blurred after motion stops, even with only a cursor blinking. Returns
+    /// whether the picture was enlarged and should be sent again.
+    pub(crate) fn sharpen_when_quiet(&mut self, requested: u32, now: Instant) -> bool {
         let since = |at: Instant| now.saturating_duration_since(at);
+        let bitrate = self.bitrate.max(START_BITRATE);
+        let width = fitted_width(bitrate, requested);
+        // A still picture costs the link once, so the longer waits that failed
+        // attempts during motion earned do not apply.
         let held = self
             .width_changed_at
-            .is_some_and(|at| since(at) < self.grow_hold);
-        // The bitrate may have recovered while the width was still held back.
-        let blurred = self.bitrate < START_BITRATE || self.fitted_width(requested) > self.width;
-        if !blurred || held || !self.in_flight.is_empty() || since(self.changed_at) < IDLE_RECOVERY
-        {
+            .is_none_or(|at| since(at) < RESIZE_HOLD);
+        if width <= self.width || held || since(self.busy_at) < IDLE_RECOVERY {
             return false;
         }
-        self.set_bitrate(f64::from(self.bitrate.max(START_BITRATE)), now);
+        self.resume_bitrate = self.bitrate;
+        self.set_bitrate(f64::from(bitrate), now);
+        (self.width, self.width_changed_at) = (width, Some(now));
+        (self.grown, self.sharpened) = (false, true);
+        self.settling = REFINE_FRAMES;
         true
     }
 
@@ -213,22 +258,10 @@ impl RateController {
         age <= deadline && self.in_flight_bytes < (window as u64).max(MIN_WINDOW_BYTES)
     }
 
-    fn fitted_width(&self, requested: u32) -> u32 {
-        match self.bitrate {
-            0..400_000 => 480,
-            400_000..600_000 => 640,
-            600_000..1_200_000 => 960,
-            1_200_000..2_500_000 => 1280,
-            2_500_000..6_000_000 => 1920,
-            _ => 3840,
-        }
-        .min(requested)
-    }
-
     /// Resolution goes down with the bitrate so motion stays smooth; it is held
     /// between changes because every switch costs a keyframe.
     pub(crate) fn width(&mut self, requested: u32, now: Instant) -> u32 {
-        let fitted = self.fitted_width(requested);
+        let fitted = fitted_width(self.bitrate, requested);
         // Shrinking relieves a full link, so it does not wait as long.
         let shrinking = fitted < self.width;
         let hold = if shrinking {
@@ -238,7 +271,8 @@ impl RateController {
         };
         let held = self
             .width_changed_at
-            .is_some_and(|at| now.saturating_duration_since(at) < hold);
+            .is_some_and(|at| now.saturating_duration_since(at) < hold)
+            || (shrinking && self.sharpened);
         if self.width == 0 || self.width > requested || (fitted != self.width && !held) {
             // A larger picture the link could not carry is retried ever later.
             let kept = self
@@ -250,6 +284,7 @@ impl RateController {
                 self.grow_hold = RESIZE_HOLD;
             }
             self.grown = self.width != 0 && !shrinking;
+            self.sharpened = false;
             self.width = fitted;
             self.width_changed_at = Some(now);
         }
@@ -263,6 +298,18 @@ impl RateController {
             requested
         }
     }
+}
+
+fn fitted_width(bitrate: u32, requested: u32) -> u32 {
+    match bitrate {
+        0..400_000 => 480,
+        400_000..600_000 => 640,
+        600_000..1_200_000 => 960,
+        1_200_000..2_500_000 => 1280,
+        2_500_000..6_000_000 => 1920,
+        _ => 3840,
+    }
+    .min(requested)
 }
 
 #[cfg(test)]
@@ -394,24 +441,125 @@ mod tests {
         assert_eq!(rate.width(2560, later + RESIZE_HOLD), 1920);
     }
 
-    #[test]
-    fn a_still_picture_recovers_its_size_after_a_slow_spell() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Desktop {
+        Moving,
+        Still,
+        Blinking,
+    }
+
+    /// Plays 12-second scenes over a slow link with the software encoder's
+    /// measured output, and returns when each quiet scene was sharpened and the
+    /// width it ended with.
+    fn play(
+        link_bps: f64,
+        one_way: Duration,
+        (sharp_key, refinement): (usize, usize),
+        scenes: &[Desktop],
+    ) -> Vec<(Vec<f64>, u32)> {
         let start = Instant::now();
-        let mut rate = RateController::new(start);
-        rate.set_bitrate(300_000.0, start);
-        assert_eq!(rate.width(1920, start), 480);
-        rate.on_sent(1, 1000, start);
-        let later = start + RESIZE_HOLD;
-        assert!(
-            !rate.recover_while_idle(1920, later),
-            "a record is still in flight"
-        );
-        rate.on_ack(1, 20, later);
-        assert!(!rate.recover_while_idle(1920, later));
-        let still = later + IDLE_RECOVERY;
-        assert!(rate.recover_while_idle(1920, still));
-        assert_eq!(rate.width(1920, still), 1280);
-        assert!(!rate.recover_while_idle(1920, still + IDLE_RECOVERY));
+        let mut now = start;
+        let mut rate = RateController::new(now);
+        let mut link_free_at = now;
+        let mut arrivals: VecDeque<(Instant, u32, i64)> = VecDeque::new();
+        let mut acks: VecDeque<(Instant, u32, i64)> = VecDeque::new();
+        let (mut next_ack, mut seq, mut refine, mut width) = (now, 0u32, 0u32, 0u32);
+        let mut results = Vec::new();
+        for scene in scenes {
+            let began = now;
+            let mut sharpened = Vec::new();
+            for tick in 0..720 {
+                if now >= next_ack {
+                    let mut newest = None;
+                    while arrivals.front().is_some_and(|(at, ..)| *at <= now) {
+                        newest = arrivals.pop_front();
+                    }
+                    if let Some((_, seq, travel)) = newest {
+                        acks.push_back((now + one_way, seq, travel));
+                        next_ack = now + one_way * 2;
+                    }
+                }
+                while acks.front().is_some_and(|(at, ..)| *at <= now) {
+                    let (_, seq, travel) = acks.pop_front().unwrap();
+                    rate.on_ack(seq, travel, now);
+                }
+                let dirty = match scene {
+                    Desktop::Moving => true,
+                    Desktop::Still => false,
+                    Desktop::Blinking => tick % 30 == 0,
+                };
+                if dirty {
+                    refine = REFINE_FRAMES;
+                }
+                if rate.may_send(now) {
+                    if rate.sharpen_when_quiet(1920, now) {
+                        sharpened.push((now - began).as_secs_f64());
+                        refine = REFINE_FRAMES;
+                    }
+                    if refine > 0 {
+                        refine -= 1;
+                        let next = rate.width(1920, now);
+                        let (key, floor) = match next {
+                            480 => (9_000, 900_000),
+                            640 => (11_500, 1_260_000),
+                            960 => (16_000, 2_380_000),
+                            _ => (sharp_key, 3_650_000),
+                        };
+                        let bytes = if next != width {
+                            key
+                        } else if *scene == Desktop::Moving {
+                            rate.bitrate().max(floor) as usize / 8 / 60
+                        } else if *scene == Desktop::Still {
+                            refinement
+                        } else {
+                            400
+                        };
+                        width = next;
+                        seq += 1;
+                        rate.on_sent(seq, bytes, now);
+                        link_free_at = link_free_at.max(now)
+                            + Duration::from_secs_f64(bytes as f64 * 8.0 / link_bps);
+                        let arrived = link_free_at + one_way;
+                        arrivals.push_back((arrived, seq, (arrived - now).as_millis() as i64));
+                    }
+                }
+                now += Duration::from_micros(16_667);
+            }
+            results.push((sharpened, width));
+        }
+        results
+    }
+
+    #[test]
+    fn every_quiet_spell_on_a_slow_link_is_sharpened_exactly_once() {
+        use Desktop::*;
+        for link in [300_000.0, 1_000_000.0] {
+            for one_way in [40, 150].map(Duration::from_millis) {
+                for (quiet, sizes) in [
+                    (Still, (20_500, 400)),
+                    (Still, (100_000, 4_000)),
+                    (Blinking, (20_500, 400)),
+                ] {
+                    let scenes = [Moving, quiet, Moving, quiet, Moving, quiet, quiet, quiet];
+                    let results = play(link, one_way, sizes, &scenes);
+                    let label = format!("{link} {one_way:?} {sizes:?} {results:?}");
+                    for (index, (sharpened, width)) in results.iter().enumerate() {
+                        match (scenes[index], index) {
+                            // The start-up burst may still be draining into the second scene.
+                            (Moving, 0) => {}
+                            (Moving, _) => assert!(*width < 1280, "{index}: {label}"),
+                            (_, 6 | 7) => {
+                                assert_eq!((sharpened.len(), *width), (0, 1280), "{label}")
+                            }
+                            _ => {
+                                assert_eq!((sharpened.len(), *width), (1, 1280), "{label}");
+                                assert!(index == 1 || sharpened[0] < 9.0, "{label}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -420,19 +568,14 @@ mod tests {
         let mut rate = RateController::new(start);
         rate.set_bitrate(300_000.0, start);
         assert_eq!(rate.width(1920, start), 480);
-        let recovered = start + Duration::from_millis(500);
-        rate.set_bitrate(4_000_000.0, recovered);
-        assert_eq!(rate.width(1920, recovered), 480);
-        let still = recovered + IDLE_RECOVERY;
-        assert!(
-            !rate.recover_while_idle(1920, still),
-            "the hold still applies"
-        );
+        rate.set_bitrate(4_000_000.0, start + Duration::from_millis(500));
+        let still = start + IDLE_RECOVERY;
+        assert!(!rate.sharpen_when_quiet(1920, still), "the hold applies");
         let later = start + RESIZE_HOLD;
-        assert!(rate.recover_while_idle(1920, later));
+        assert!(rate.sharpen_when_quiet(1920, later));
         assert_eq!(rate.bitrate(), 4_000_000);
         assert_eq!(rate.width(1920, later), 1920);
-        assert!(!rate.recover_while_idle(1920, later + MAX_RESIZE_HOLD));
+        assert!(!rate.sharpen_when_quiet(1920, later + MAX_RESIZE_HOLD));
     }
 
     #[test]
