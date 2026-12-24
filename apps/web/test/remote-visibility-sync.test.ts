@@ -395,3 +395,316 @@ test("tab focus issues one /sessions and one /sessions/:runner/:hub when reviveC
     mounted.unmount();
   }
 });
+
+test("stale existing SSE stream (hasConnectedOnce) -> 21s silence -> tab focus issues one /sessions and one detail even when reconnect onChange([]) fires in-flight", async (t) => {
+  const { fakeDoc } = stubGlobals(t);
+  const originalNow = Date.now;
+  let fakeNow = 10_000;
+  Date.now = () => fakeNow;
+  t.after(() => {
+    Date.now = originalNow;
+  });
+
+  const encoder = new TextEncoder();
+  let streamConnects = 0;
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    streamConnects += 1;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // already closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  // HTTP polls take 30ms so the immediate SSE reconnect emits onChange([]) while polls are inFlight.
+  const { paths, requestWithIdentity } = createMockRequest(30);
+  const mounted = mountHook(() =>
+    useRemoteSync({
+      requestWithIdentity,
+      selected: "runner-1/hub-1",
+      setSelected: () => {},
+      panelConfig: {
+        gatewayBase: "http://127.0.0.1:49993",
+        userId: "user-1",
+      },
+      settingsOpen: false,
+      launchRunner: "",
+    }),
+  );
+
+  try {
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(streamConnects, 1, "initial SSE stream should be connected");
+
+    paths.length = 0;
+    // Advance clock past DEFAULT_FOREGROUND_STALE_MS (20s) without SSE traffic.
+    fakeNow += 21_000;
+
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatch("visibilitychange");
+
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    fakeDoc.dispatch("visibilitychange");
+
+    // Wait long enough for both the initial wake poll and any queued `again = true` poll.
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(
+      streamConnects,
+      2,
+      "stale SSE stream should reconnect once on tab focus",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions").length,
+      1,
+      "stale SSE reconnect should issue /sessions once instead of twice",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      1,
+      "stale SSE reconnect should issue /sessions/:runner/:hub once instead of twice",
+    );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("stale existing SSE stream deduplicates compensating onChange([]) when wake HTTP polls finish before SSE reconnects", async (t) => {
+  const { fakeDoc } = stubGlobals(t);
+  const originalNow = Date.now;
+  let fakeNow = 20_000;
+  Date.now = () => fakeNow;
+  t.after(() => {
+    Date.now = originalNow;
+  });
+
+  const encoder = new TextEncoder();
+  let streamConnects = 0;
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    streamConnects += 1;
+    // Delay the second SSE handshake so wake HTTP polls finish first.
+    if (streamConnects === 2) {
+      await new Promise((r) => setTimeout(r, 35));
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // already closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  const { paths, requestWithIdentity } = createMockRequest(5);
+  const mounted = mountHook(() =>
+    useRemoteSync({
+      requestWithIdentity,
+      selected: "runner-1/hub-1",
+      setSelected: () => {},
+      panelConfig: {
+        gatewayBase: "http://127.0.0.1:49994",
+        userId: "user-1",
+      },
+      settingsOpen: false,
+      launchRunner: "",
+    }),
+  );
+
+  try {
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(streamConnects, 1);
+
+    paths.length = 0;
+    fakeNow += 21_000;
+
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatch("visibilitychange");
+
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    fakeDoc.dispatch("visibilitychange");
+
+    await new Promise((r) => setTimeout(r, 100));
+
+    assert.equal(streamConnects, 2);
+    assert.equal(
+      paths.filter((p) => p === "/sessions").length,
+      1,
+      "delayed SSE reconnect should not trigger a second /sessions poll",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      1,
+      "delayed SSE reconnect should not trigger a second /sessions/:runner/:hub poll",
+    );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("stale tab focus preserves immediate HTTP fallback when SSE reconnect fails and retries if wake HTTP poll fails", async (t) => {
+  const { fakeDoc } = stubGlobals(t);
+  const originalNow = Date.now;
+  let fakeNow = 30_000;
+  Date.now = () => fakeNow;
+  t.after(() => {
+    Date.now = originalNow;
+  });
+
+  const encoder = new TextEncoder();
+  let streamConnects = 0;
+  let failNextStream = false;
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    streamConnects += 1;
+    if (failNextStream) {
+      failNextStream = false;
+      throw new Error("sse temporarily unavailable");
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // already closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  const { paths, requestWithIdentity: baseRequest } = createMockRequest(25);
+  let failNextSessionsOnce = false;
+  const requestWithIdentity: RemoteRequest = async <T>(
+    path: string,
+    body?: unknown,
+    timeoutMs?: number,
+    method?: string,
+    signal?: AbortSignal,
+  ) => {
+    if (path === "/sessions" && failNextSessionsOnce) {
+      failNextSessionsOnce = false;
+      paths.push(path);
+      await new Promise((r) => setTimeout(r, 25));
+      throw new Error("transient network error");
+    }
+    return baseRequest<T>(path, body, timeoutMs, method, signal);
+  };
+
+  const mounted = mountHook(() =>
+    useRemoteSync({
+      requestWithIdentity,
+      selected: "runner-1/hub-1",
+      setSelected: () => {},
+      panelConfig: {
+        gatewayBase: "http://127.0.0.1:49995",
+        userId: "user-1",
+      },
+      settingsOpen: false,
+      launchRunner: "",
+    }),
+  );
+
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(streamConnects, 1);
+
+    // 1. SSE reconnect fails on wake -> immediate HTTP fallback still fires once.
+    paths.length = 0;
+    failNextStream = true;
+    fakeNow += 21_000;
+
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatch("visibilitychange");
+
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    fakeDoc.dispatch("visibilitychange");
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(streamConnects, 2);
+    assert.equal(
+      paths.filter((p) => p === "/sessions").length,
+      1,
+      "immediate HTTP fallback should still fetch /sessions when SSE reconnect fails",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      1,
+      "immediate HTTP fallback should still fetch /sessions/:runner/:hub when SSE reconnect fails",
+    );
+
+    // 2. Wake HTTP /sessions fails while SSE reconnect succeeds -> retries /sessions once.
+    paths.length = 0;
+    failNextSessionsOnce = true;
+    fakeNow += 21_000;
+
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatch("visibilitychange");
+
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    fakeDoc.dispatch("visibilitychange");
+
+    await new Promise((r) => setTimeout(r, 100));
+
+    assert.equal(
+      paths.filter((p) => p === "/sessions").length,
+      2,
+      "failed wake /sessions poll should retry once SSE reconnect succeeds",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      1,
+      "succeeded wake detail poll should still deduplicate reconnect onChange([])",
+    );
+  } finally {
+    mounted.unmount();
+  }
+});
