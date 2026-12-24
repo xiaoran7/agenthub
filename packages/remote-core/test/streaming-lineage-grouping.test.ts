@@ -17,8 +17,12 @@ import {
   type ResumableFold,
 } from "../src/index.js";
 import {
+  MAX_LINEAGE_HOPS,
   getVerifiedAppendNode,
+  getVerifiedItemPrefixNode,
   isVerifiedEventPrefix,
+  type AppendLink,
+  type ItemPrefixLink,
 } from "../src/remote-event-lineage.js";
 
 function makeDeltaEvent(
@@ -222,7 +226,10 @@ test("StrictMode double-invoked merges with divergent grandchildren never falsel
   assert.deepEqual(resB, ["", "branch-B", "-leaf-B", "-tail-B"]);
 });
 
-test("in-place event array mutations invalidate lineage and do not corrupt merge or fold caches", () => {
+test("in-place boundary/length event array mutations invalidate O(1) lineage sentinels and do not corrupt merge or fold caches", () => {
+  // Lineage fast paths rely on the contract that arrays returned by
+  // mergeMonotonicEvents are treated as immutable by callers; length/first/last
+  // checks act as O(1) defensive sentinels against push/pop and boundary swaps.
   const e1 = makeApprovalEvent(1, "apr-1", "hub-mut");
   const e2 = makeApprovalEvent(2, "apr-2", "hub-mut");
   const m1 = mergeMonotonicEvents([], [e1], 0).nextEvents;
@@ -258,7 +265,11 @@ test("in-place event array mutations invalidate lineage and do not corrupt merge
   assert.equal(latestTurnFailure(m5, "hub-mut-2"), null);
 });
 
-test("groupConversationItems guards against in-place item mutations, caller mutations, and optimistic prompt copies", () => {
+test("groupConversationItems guards caller-owned array mutations, caller mutations of returned arrays, and optimistic prompt copies", () => {
+  // Caller-owned arrays (not produced by conversationItems) carry no
+  // ItemPrefixNode, so arbitrary in-place mutations always recompute cleanly.
+  // Lineage-tracked arrays returned by conversationItems rely on the
+  // immutable-return contract with O(1) length/first/last boundary sentinels.
   const u1: ConversationItem = { id: "u1", kind: "user", text: "hi" };
   const a1: ConversationItem = {
     id: "a1",
@@ -402,4 +413,113 @@ test("history/snapshot reset updates conversationItems, settledConversationItems
   assert.equal(groups.length, 3);
   assert.equal(groups[1]?.type, "activity_group");
   assert.equal(groups[2]?.type, "single");
+});
+
+test("streaming 500 deltas keeps AppendLink and ItemPrefixLink chains strictly bounded and free of pinned snapshots", () => {
+  const scope = "bounded-lineage-500-deltas/";
+  const chunk = "0123456789abcdefghij"; // 20 chars
+  let acc: RemoteEvent[] = mergeMonotonicEvents(
+    [],
+    [makeUserEvent(1, "u-1", "prompt")],
+    0,
+  ).nextEvents;
+  let items = conversationItems(acc, [], scope, "turn-1");
+  groupConversationItems(items);
+
+  for (let i = 1; i <= 500; i++) {
+    acc = mergeMonotonicEvents(
+      acc,
+      [makeDeltaEvent(i + 1, "a-1", chunk)],
+      i,
+    ).nextEvents;
+    items = conversationItems(acc, [], scope, "turn-1");
+    groupConversationItems(items);
+  }
+
+  assert.equal(items.length, 2);
+  assert.equal(items[1]?.text.length, 500 * chunk.length);
+
+  const appendNode = getVerifiedAppendNode(acc);
+  assert.ok(appendNode);
+  let appendHops = 0;
+  let appendLink: AppendLink | null = appendNode.link;
+  while (appendLink !== null) {
+    assert.deepEqual(
+      Object.keys(appendLink).sort(),
+      ["depth", "length", "parent"],
+      "AppendLink must not retain RemoteEvent references",
+    );
+    appendHops++;
+    appendLink = appendLink.parent;
+  }
+  assert.ok(
+    appendHops <= MAX_LINEAGE_HOPS + 1,
+    `AppendLink chain length ${appendHops} exceeded ${MAX_LINEAGE_HOPS + 1}`,
+  );
+
+  const itemNode = getVerifiedItemPrefixNode(items);
+  assert.ok(itemNode);
+  let itemHops = 0;
+  let itemLink: ItemPrefixLink | null = itemNode.link;
+  while (itemLink !== null) {
+    assert.deepEqual(
+      Object.keys(itemLink).sort(),
+      ["depth", "parent", "sharedPrefixLength"],
+      "ItemPrefixLink must not retain ConversationItem references",
+    );
+    itemHops++;
+    itemLink = itemLink.parent;
+  }
+  assert.ok(
+    itemHops <= MAX_LINEAGE_HOPS + 1,
+    `ItemPrefixLink chain length ${itemHops} exceeded ${MAX_LINEAGE_HOPS + 1}`,
+  );
+});
+
+test("groupConversationItems reuses exact same-reference lineage arrays without evicting other sessions from groupCaches", () => {
+  const scopes = ["sess-a/", "sess-b/", "sess-c/", "sess-d/"];
+  const accs: RemoteEvent[][] = scopes.map(
+    (_, idx) =>
+      mergeMonotonicEvents(
+        [],
+        [makeUserEvent(1, `u-${idx}`, `prompt-${idx}`)],
+        0,
+      ).nextEvents,
+  );
+
+  // Prime 4 concurrent sessions into the 4-slot groupCaches pool
+  const initialGroups = scopes.map((scope, idx) => {
+    accs[idx] = mergeMonotonicEvents(
+      accs[idx]!,
+      [makeDeltaEvent(2, `a-${idx}`, "hello")],
+      1,
+    ).nextEvents;
+    const items = conversationItems(accs[idx]!, [], scope, "t1");
+    return { items, groups: groupConversationItems(items) };
+  });
+
+  // Repeatedly re-render session A with the exact same items reference
+  const sessAItems = initialGroups[0]!.items;
+  const sessAGroupsFirst = initialGroups[0]!.groups;
+  for (let r = 0; r < 10; r++) {
+    const again = groupConversationItems(sessAItems);
+    assert.notEqual(again, sessAGroupsFirst); // Fresh outer array via .slice()
+    assert.equal(again.length, sessAGroupsFirst.length);
+    assert.equal(again[0], sessAGroupsFirst[0]); // Reused cached group
+    assert.equal(again[1], sessAGroupsFirst[1]);
+  }
+
+  // Session B, C, and D must NOT have been evicted by session A's re-renders:
+  // streaming a new delta on session B still reuses its completed user group.
+  for (let idx = 1; idx < scopes.length; idx++) {
+    accs[idx] = mergeMonotonicEvents(
+      accs[idx]!,
+      [makeDeltaEvent(3, `a-${idx}`, " world")],
+      2,
+    ).nextEvents;
+    const nextItems = conversationItems(accs[idx]!, [], scopes[idx]!, "t1");
+    const nextGroups = groupConversationItems(nextItems);
+    assert.equal(nextGroups.length, 2);
+    assert.equal(nextGroups[0], initialGroups[idx]!.groups[0]);
+  }
 });

@@ -1,14 +1,31 @@
 import type { ConversationItem, RemoteEvent } from "./remote-types.js";
 
-const MAX_LINEAGE_HOPS = 64;
+export const MAX_LINEAGE_HOPS = 64;
 
 /**
- * Immutable append-chain node attached via WeakMap to arrays returned by
- * `mergeMonotonicEvents`. Each call allocates a distinct node object so
+ * Lightweight immutable link in the append-chain lineage tree.
+ * Holds no references to `RemoteEvent` objects so ancestor links never pin
+ * historical events, and its `depth` is strictly bounded by `MAX_LINEAGE_HOPS`.
+ */
+export interface AppendLink {
+  readonly parent: AppendLink | null;
+  readonly depth: number;
+  readonly length: number;
+}
+
+/**
+ * Immutable append-chain metadata attached via WeakMap to arrays returned by
+ * `mergeMonotonicEvents`. Each call allocates a distinct `AppendLink` so
  * React StrictMode double-invocations always produce separate branches.
+ *
+ * Contract: the lineage fast path assumes arrays returned by
+ * `mergeMonotonicEvents` are treated as immutable by callers. The `length`,
+ * `first`, and `last` checks act only as O(1) defensive sentinels (catching
+ * `push`/`pop` and boundary replacements) and do not inspect interior elements
+ * of arrays with length >= 3.
  */
 export interface AppendNode {
-  readonly parent: AppendNode | null;
+  readonly link: AppendLink;
   readonly length: number;
   readonly first: RemoteEvent | undefined;
   readonly last: RemoteEvent | undefined;
@@ -33,8 +50,17 @@ export function recordAppendNode(
   maxCursor: number,
   trimmed: boolean,
 ): AppendNode {
+  const parentLink =
+    parent !== null && parent.link.depth < MAX_LINEAGE_HOPS
+      ? parent.link
+      : null;
+  const link: AppendLink = {
+    parent: parentLink,
+    depth: parentLink !== null ? parentLink.depth + 1 : 0,
+    length: events.length,
+  };
   const node: AppendNode = {
-    parent,
+    link,
     length: events.length,
     first: events.length > 0 ? events[0] : undefined,
     last: events.length > 0 ? events[events.length - 1] : undefined,
@@ -61,9 +87,10 @@ export function getVerifiedAppendNode(
 
 /**
  * Verifies whether `prefix` is a prefix of `all` using bounded append-chain
- * lineage traversal with boundary validation, falling back to full
- * element-by-element comparison whenever metadata is absent, branched, or
- * fails boundary checks.
+ * lineage traversal with O(1) boundary sentinel checks (relying on the
+ * immutable-return contract for arrays from `mergeMonotonicEvents`), falling
+ * back to full element-by-element comparison whenever metadata is absent,
+ * branched, depth-reset, or fails boundary checks.
  */
 export function isVerifiedEventPrefix(
   prefix: RemoteEvent[],
@@ -76,10 +103,10 @@ export function isVerifiedEventPrefix(
   const prefixNode = getVerifiedAppendNode(prefix);
   const allNode = getVerifiedAppendNode(all);
   if (prefixNode !== undefined && allNode !== undefined) {
-    let curr: AppendNode | null = allNode;
+    let curr: AppendLink | null = allNode.link;
     let hops = 0;
     while (curr !== null && hops <= MAX_LINEAGE_HOPS) {
-      if (curr === prefixNode) {
+      if (curr === prefixNode.link) {
         if (
           all[0] === prefixNode.first &&
           all[prefixNode.length - 1] === prefixNode.last
@@ -103,13 +130,31 @@ export function isVerifiedEventPrefix(
 }
 
 /**
- * Immutable prefix-lineage node attached via WeakMap to arrays returned by
- * `conversationItems`, enabling mutation-safe completed-group prefix reuse
- * in `groupConversationItems`.
+ * Lightweight immutable link in the conversation-item prefix-lineage tree.
+ * Holds no references to `ConversationItem` objects so ancestor links never
+ * pin superseded streaming snapshots in memory, and its `depth` is strictly
+ * bounded by `MAX_LINEAGE_HOPS`.
+ */
+export interface ItemPrefixLink {
+  readonly parent: ItemPrefixLink | null;
+  readonly depth: number;
+  readonly sharedPrefixLength: number;
+}
+
+/**
+ * Immutable prefix-lineage metadata attached via WeakMap to arrays returned by
+ * `conversationItems`, enabling completed-group prefix reuse in
+ * `groupConversationItems`.
+ *
+ * Contract: the prefix-reuse fast path assumes arrays and `ConversationItem`
+ * objects returned by `conversationItems` are treated as immutable by callers.
+ * The `length`, `first`, and `last` checks act only as O(1) defensive
+ * sentinels (catching `push`/`pop` and boundary replacements) and do not guard
+ * against arbitrary interior element replacement on arrays of length >= 3 or
+ * in-place `item.text` mutation on lineage-tracked prefix items.
  */
 export interface ItemPrefixNode {
-  readonly parent: ItemPrefixNode | null;
-  readonly sharedPrefixLength: number;
+  readonly link: ItemPrefixLink;
   readonly length: number;
   readonly first: ConversationItem | undefined;
   readonly last: ConversationItem | undefined;
@@ -122,9 +167,17 @@ export function recordItemPrefixNode(
   parent: ItemPrefixNode | null,
   sharedPrefixLength: number,
 ): ItemPrefixNode {
+  const parentLink =
+    parent !== null && parent.link.depth < MAX_LINEAGE_HOPS
+      ? parent.link
+      : null;
+  const link: ItemPrefixLink = {
+    parent: parentLink,
+    depth: parentLink !== null ? parentLink.depth + 1 : 0,
+    sharedPrefixLength: parentLink !== null ? sharedPrefixLength : 0,
+  };
   const node: ItemPrefixNode = {
-    parent,
-    sharedPrefixLength,
+    link,
     length: items.length,
     first: items.length > 0 ? items[0] : undefined,
     last: items.length > 0 ? items[items.length - 1] : undefined,
@@ -150,7 +203,7 @@ export function getVerifiedItemPrefixNode(
 /**
  * Returns the verified shared prefix length between two distinct
  * `ConversationItem[]` arrays linked by `conversationItems` lineage, or `0`
- * if lineage is absent, branched, or fails boundary verification.
+ * if lineage is absent, branched, depth-reset, or fails boundary verification.
  */
 export function verifiedSharedItemPrefixLength(
   prev: ConversationItem[],
@@ -161,11 +214,11 @@ export function verifiedSharedItemPrefixLength(
   const nextNode = getVerifiedItemPrefixNode(next);
   if (prevNode === undefined || nextNode === undefined) return 0;
 
-  let curr: ItemPrefixNode | null = nextNode;
+  let curr: ItemPrefixLink | null = nextNode.link;
   let minShared = Math.min(prevNode.length, nextNode.length);
   let hops = 0;
   while (curr !== null && hops <= MAX_LINEAGE_HOPS) {
-    if (curr === prevNode) {
+    if (curr === prevNode.link) {
       if (
         minShared > 0 &&
         next[0] === prevNode.first &&

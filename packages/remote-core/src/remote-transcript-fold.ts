@@ -146,6 +146,8 @@ export function conversationItems(
   const cached = transcriptCaches.get(scope);
   const previous = cached?.fold ?? null;
   const commandsKey = commandKey(commands);
+  // O(1) boundary sentinel (length/first/last) under the immutable-return
+  // contract for event arrays; catches push/pop and boundary replacements.
   const prevEventsUnmutated =
     cached !== undefined &&
     cached.fold.events.length === cached.eventsLength &&

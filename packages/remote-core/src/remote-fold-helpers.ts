@@ -4,6 +4,7 @@ import type {
 } from "./protocol.js";
 import { isRedactedPathOnly } from "./remote-client-core.js";
 import {
+  getVerifiedItemPrefixNode,
   isNonEmptyHistorySnapshot,
   isVerifiedEventPrefix,
   verifiedSharedItemPrefixLength,
@@ -113,6 +114,8 @@ export function foldWithCache<T>(
   step: (state: T, envelope: RemoteEvent) => void,
 ): T {
   const cached = cache.get(key);
+  // O(1) boundary sentinel (length/first/last) under the immutable-return
+  // contract for event arrays; catches push/pop and boundary replacements.
   const prevUnmutated =
     cached !== undefined &&
     (cached.length === undefined ||
@@ -203,44 +206,74 @@ interface GroupCacheEntry {
 
 const MAX_GROUP_CACHES = 4;
 const groupCaches: GroupCacheEntry[] = [];
+const groupByItemsCache = new WeakMap<ConversationItem[], GroupCacheEntry>();
 
-function recordGroupCache(entry: GroupCacheEntry): void {
+function recordGroupCache(entry: GroupCacheEntry, replaceIndex: number): void {
+  groupByItemsCache.set(entry.items, entry);
+  if (replaceIndex >= 0 && replaceIndex < groupCaches.length) {
+    groupCaches.splice(replaceIndex, 1);
+  } else {
+    const existingIndex = groupCaches.findIndex(
+      (cached) => cached.items === entry.items,
+    );
+    if (existingIndex >= 0) {
+      groupCaches.splice(existingIndex, 1);
+    }
+  }
   groupCaches.unshift(entry);
   if (groupCaches.length > MAX_GROUP_CACHES) {
     groupCaches.length = MAX_GROUP_CACHES;
   }
 }
 
+/**
+ * Groups `ConversationItem[]` into display groups.
+ *
+ * Contract: for lineage-tracked arrays returned by `conversationItems`, exact
+ * same-reference reuse (`WeakMap`) and completed-group prefix reuse assume
+ * callers treat returned arrays and `ConversationItem` objects as immutable
+ * (with O(1) length/first/last boundary sentinels). Caller-owned arrays
+ * without lineage always recompute while still benefiting from
+ * `parsedItemCache`.
+ */
 export function groupConversationItems(
   items: ConversationItem[],
 ): ConversationGroup[] {
   if (items.length === 0) return [];
 
+  const itemsNode = getVerifiedItemPrefixNode(items);
+  if (itemsNode !== undefined) {
+    const exact = groupByItemsCache.get(items);
+    if (exact !== undefined) {
+      return exact.groups.slice();
+    }
+  }
+
   let startIndex = 0;
   let groups: ConversationGroup[] = [];
   let beforeTail: GroupFlushCheckpoint = { itemCount: 0, groupCount: 0 };
   let atEnd: GroupFlushCheckpoint = { itemCount: 0, groupCount: 0 };
+  let matchedCacheIndex = -1;
 
-  for (let i = 0; i < groupCaches.length; i++) {
-    const cached = groupCaches[i]!;
-    const shared = verifiedSharedItemPrefixLength(cached.items, items);
-    if (shared === 0) continue;
-    const checkpoint =
-      cached.atEnd.itemCount <= shared
-        ? cached.atEnd
-        : cached.beforeTail.itemCount <= shared
-          ? cached.beforeTail
-          : null;
-    if (checkpoint !== null && checkpoint.itemCount > 0) {
-      startIndex = checkpoint.itemCount;
-      groups = cached.groups.slice(0, checkpoint.groupCount);
-      beforeTail = checkpoint;
-      atEnd = checkpoint;
-      if (i > 0) {
-        groupCaches.splice(i, 1);
-        groupCaches.unshift(cached);
+  if (itemsNode !== undefined) {
+    for (let i = 0; i < groupCaches.length; i++) {
+      const cached = groupCaches[i]!;
+      const shared = verifiedSharedItemPrefixLength(cached.items, items);
+      if (shared === 0) continue;
+      const checkpoint =
+        cached.atEnd.itemCount <= shared
+          ? cached.atEnd
+          : cached.beforeTail.itemCount <= shared
+            ? cached.beforeTail
+            : null;
+      if (checkpoint !== null && checkpoint.itemCount > 0) {
+        startIndex = checkpoint.itemCount;
+        groups = cached.groups.slice(0, checkpoint.groupCount);
+        beforeTail = checkpoint;
+        atEnd = checkpoint;
+        matchedCacheIndex = i;
+        break;
       }
-      break;
     }
   }
 
@@ -312,7 +345,9 @@ export function groupConversationItems(
     atEnd = cp;
   }
   flush();
-  recordGroupCache({ items, groups, beforeTail, atEnd });
+  if (itemsNode !== undefined) {
+    recordGroupCache({ items, groups, beforeTail, atEnd }, matchedCacheIndex);
+  }
   return groups.slice();
 }
 
