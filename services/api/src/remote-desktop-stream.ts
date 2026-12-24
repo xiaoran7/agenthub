@@ -149,7 +149,13 @@ export function sanitizeStreamControl(raw: unknown): Record<string, unknown> {
       if (typeof input !== "object" || input === null || Array.isArray(input)) {
         throw new RemoteStoreError("invalid_desktop_input");
       }
-      return sanitizeDesktopParams("input", input as Record<string, unknown>);
+      const params = input as Record<string, unknown>;
+      // The Runner answers an input that carries an id with its outcome.
+      const id = boundedInt(params.id, 0, 0xffffffff);
+      return {
+        ...sanitizeDesktopParams("input", params),
+        ...(id !== undefined ? { id } : {}),
+      };
     });
   }
   return out;
