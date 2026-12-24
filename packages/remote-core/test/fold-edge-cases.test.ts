@@ -208,3 +208,216 @@ test("conversationItems renders awaiting user prompt from atomic connect.initial
   assert.equal(items[0]?.kind, "user");
   assert.equal(items[0]?.text, "atomic first prompt");
 });
+
+test("turn/started synthesizes user prompt from connect.initial_prompt without duplicating pre-folded userMessage", () => {
+  const connectCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-A-init",
+      hub_session_id: "hub-A",
+      host_generation: "gen-1",
+      command: {
+        action: "connect",
+        mode: "create",
+        workspace_path: "ws-demo-" + "a".repeat(16),
+        initial_prompt: { text: "初始提示词" },
+      },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-A1" } } },
+  };
+  const turnStarted: RemoteEvent = {
+    cursor: 3,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turn: { id: "turn-A1" } } },
+      },
+    },
+  };
+  const agentDone: RemoteEvent = {
+    cursor: 4,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/completed",
+        raw: {
+          params: {
+            turnId: "turn-A1",
+            item: { id: "msg-A1", type: "agentMessage", text: "收到" },
+          },
+        },
+      },
+    },
+  };
+
+  const rendered = conversationItems(
+    [turnStarted, agentDone],
+    [connectCmd],
+    "replay-",
+    "turn-A1",
+  );
+  const users = rendered.filter((item) => item.kind === "user");
+  assert.equal(users.length, 1);
+  assert.equal(users[0]?.id, "cmd-A-init");
+  assert.equal(users[0]?.text, "初始提示词");
+
+  const preFoldedUser: RemoteEvent = {
+    cursor: 2,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/completed",
+        raw: {
+          params: {
+            turnId: "turn-A1",
+            item: {
+              id: "user:turn-A1",
+              type: "userMessage",
+              text: "初始提示词",
+            },
+          },
+        },
+      },
+    },
+  };
+  const deduped = conversationItems(
+    [preFoldedUser, turnStarted, agentDone],
+    [connectCmd],
+    "replay-dedup-",
+    "turn-A1",
+  );
+  assert.equal(deduped.filter((item) => item.kind === "user").length, 1);
+});
+
+test("history/snapshot indexes canonical IDs in fold.byId so overlapping deltas and tool completions update in place", () => {
+  const snapshot: RemoteEvent = {
+    cursor: 11,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "history/snapshot",
+        raw: {
+          params: {
+            items: [
+              {
+                id: "user-A1",
+                role: "user",
+                kind: "message",
+                text: "检查状态",
+              },
+              {
+                id: "msg-A1",
+                role: "assistant",
+                kind: "message",
+                text: "正在处理 ",
+              },
+              {
+                id: "tool-A1",
+                role: "assistant",
+                kind: "tool",
+                label: "命令执行",
+                text: "ls -la",
+                status: "running",
+              },
+              { role: "assistant", kind: "message", text: "无 ID 历史条目" },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const assistantDelta: RemoteEvent = {
+    cursor: 12,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/agentMessage/delta",
+        raw: {
+          params: {
+            turnId: "turn-A1",
+            itemId: "msg-A1",
+            delta: "已完成。",
+          },
+        },
+      },
+    },
+  };
+  const toolCompleted: RemoteEvent = {
+    cursor: 13,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/completed",
+        raw: {
+          params: {
+            turnId: "turn-A1",
+            item: {
+              id: "tool-A1",
+              type: "commandExecution",
+              command: "ls -la",
+              aggregatedOutput: "README.md\n",
+              status: "completed",
+            },
+          },
+        },
+      },
+    },
+  };
+  const assistantCompleted: RemoteEvent = {
+    cursor: 14,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/completed",
+        raw: {
+          params: {
+            turnId: "turn-A1",
+            item: {
+              id: "msg-A1",
+              type: "agentMessage",
+              text: "正在处理 已完成。",
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const scope = "replay-";
+  const mid = conversationItems(
+    [snapshot, assistantDelta],
+    [],
+    scope,
+    "turn-A1",
+  );
+  const midAssistant = mid.filter((item) => item.id === "msg-A1");
+  assert.equal(midAssistant.length, 1);
+  assert.equal(midAssistant[0]?.text, "正在处理 已完成。");
+
+  const final = conversationItems(
+    [snapshot, assistantDelta, toolCompleted, assistantCompleted],
+    [],
+    scope,
+    null,
+  );
+  const finalAssistant = final.filter((item) => item.id === "msg-A1");
+  assert.equal(finalAssistant.length, 1);
+  assert.equal(finalAssistant[0]?.text, "正在处理 已完成。");
+
+  const finalTools = final.filter((item) => item.kind === "tool");
+  assert.equal(finalTools.length, 1);
+  assert.equal(finalTools[0]?.id, "tool-A1");
+  assert.equal(finalTools[0]?.status, "completed");
+  assert.equal(finalTools[0]?.output, "README.md\n");
+
+  // Snapshot entries without upstream IDs still keep scoped synthetic IDs.
+  const synthetic = final.find((item) => item.text === "无 ID 历史条目");
+  assert.equal(synthetic?.id, "replay-history-3");
+});

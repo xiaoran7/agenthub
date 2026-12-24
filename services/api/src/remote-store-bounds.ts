@@ -14,6 +14,7 @@ import {
 export const MAX_HELLO_CACHE_ENTRIES = 256;
 export const MAX_HELLO_CACHE_BYTES = 64 * 1024 * 1024;
 export const MAX_RECEIPTED_COMMANDS_PER_RUNNER = 2_000;
+export const MAX_SUPERSEDED_COMMANDS_PER_RUNNER = 2_000;
 const BINDING_INSERT_COLUMNS = 5;
 const BINDING_INSERT_PARAMETER_LIMIT = 32_000;
 
@@ -124,6 +125,7 @@ export function resetRunnerOwnerInSqlite(
   stmt("DELETE FROM remote_sessions WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_privileged_sessions WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_commands WHERE runner=?").run(runner);
+  stmt("DELETE FROM remote_superseded_commands WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_runner_plugins WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_runner_insights WHERE runner=?").run(runner);
   stmt("DELETE FROM remote_resume_points WHERE runner=?").run(runner);
@@ -242,20 +244,81 @@ export function isPrivilegedSessionInSqlite(
   return Boolean(byPending);
 }
 
+export function findSupersededCommandInSqlite(
+  stmt: (sql: string) => StatementSync,
+  runner: string,
+  cmdId: string,
+): { hub: string } | undefined {
+  const row = stmt(
+    "SELECT hub FROM remote_superseded_commands WHERE runner=? AND cmd_id=?",
+  ).get(runner, cmdId) as { hub: string } | undefined;
+  return row ? { hub: String(row.hub) } : undefined;
+}
+
+function pruneSupersededRunnerCommands(
+  stmt: (sql: string) => StatementSync,
+  runner: string,
+  maxSuperseded: number = MAX_SUPERSEDED_COMMANDS_PER_RUNNER,
+): void {
+  const row = stmt(
+    "SELECT COUNT(*) AS cnt FROM remote_superseded_commands WHERE runner=?",
+  ).get(runner) as { cnt: number } | undefined;
+  const count = Number(row?.cnt ?? 0);
+  if (count <= maxSuperseded) return;
+  const excess = count - maxSuperseded;
+  stmt(
+    `DELETE FROM remote_superseded_commands
+     WHERE runner=?
+       AND cmd_id IN (
+         SELECT cmd_id FROM remote_superseded_commands
+         WHERE runner=?
+         ORDER BY superseded_at ASC, rowid ASC
+         LIMIT ?
+       )`,
+  ).run(runner, runner, excess);
+}
+
 export function supersedeStaleCommandsInSqlite(
   db: DatabaseSync,
   stmt: (sql: string) => StatementSync,
   runner: string,
   generation: string,
+  maxSuperseded: number = MAX_SUPERSEDED_COMMANDS_PER_RUNNER,
 ): { commandSeq: number; dropped: number } {
   const pending = stmt(
-    "SELECT seq,body FROM remote_commands WHERE runner=? AND receipt IS NULL ORDER BY seq",
-  ).all(runner) as Array<{ seq: number; body: string }>;
+    "SELECT seq,cmd_id,hub,body FROM remote_commands WHERE runner=? AND receipt IS NULL ORDER BY seq",
+  ).all(runner) as Array<{
+    seq: number;
+    cmd_id: string;
+    hub: string | null;
+    body: string;
+  }>;
   const staleSeqs: number[] = [];
+  const supersededAt = Date.now();
+  const upsertTombstone = stmt(
+    `INSERT INTO remote_superseded_commands(runner,cmd_id,hub,host_generation,superseded_at)
+     VALUES (?,?,?,?,?)
+     ON CONFLICT(runner,cmd_id) DO UPDATE SET
+       hub=excluded.hub,
+       host_generation=excluded.host_generation,
+       superseded_at=excluded.superseded_at`,
+  );
   for (const row of pending) {
     const parsed = safeJsonParse<RemoteCommand | null>(row.body, null);
     if (parsed?.host_generation !== generation) {
       staleSeqs.push(Number(row.seq));
+      const hub = String(row.hub ?? parsed?.hub_session_id ?? "");
+      if (hub.length > 0) {
+        upsertTombstone.run(
+          runner,
+          String(row.cmd_id),
+          hub,
+          typeof parsed?.host_generation === "string"
+            ? parsed.host_generation
+            : null,
+          supersededAt,
+        );
+      }
     }
   }
   for (let offset = 0; offset < staleSeqs.length; offset += 500) {
@@ -264,6 +327,9 @@ export function supersedeStaleCommandsInSqlite(
     db.prepare(
       `DELETE FROM remote_commands WHERE runner=? AND seq IN (${placeholders})`,
     ).run(runner, ...batch);
+  }
+  if (staleSeqs.length > 0) {
+    pruneSupersededRunnerCommands(stmt, runner, maxSuperseded);
   }
   const maxRow = stmt(
     "SELECT COALESCE(MAX(seq),0) AS seq FROM remote_commands WHERE runner=?",
@@ -593,6 +659,64 @@ export function loadRunnerHelloFromSqlite(
     full,
     thin: projectRunnerHello(full),
   };
+}
+
+export function findRemoteResumePoint(
+  stmt: (sql: string) => StatementSync,
+  owner: string,
+  runner: string,
+  hub: string,
+  lookback: number,
+): { transcript: number | null; approvals: number | null } {
+  let transcript: number | null = null;
+  const hubIter = stmt(
+    `SELECT id,payload FROM remote_events
+       WHERE owner=? AND runner=? AND hub=?
+       ORDER BY id DESC LIMIT ${lookback}`,
+  ).iterate(owner, runner, hub) as Iterable<{ id: number; payload: string }>;
+  for (const row of hubIter) {
+    if (!row.payload.includes("history/snapshot")) continue;
+    try {
+      const parsed = JSON.parse(row.payload) as {
+        type?: unknown;
+        event?: { kind?: unknown; raw?: { params?: { items?: unknown } } };
+      };
+      const items = parsed?.event?.raw?.params?.items;
+      if (
+        parsed?.type === "event" &&
+        parsed.event?.kind === "history/snapshot" &&
+        Array.isArray(items) &&
+        items.length > 0
+      ) {
+        transcript = Number(row.id);
+        break;
+      }
+    } catch {
+      // ignore unparseable row
+    }
+  }
+  let approvals: number | null = null;
+  const runnerIter = stmt(
+    `SELECT id,payload FROM remote_events
+       WHERE owner=? AND runner=? AND hub IS NULL
+       ORDER BY id DESC LIMIT ${lookback}`,
+  ).iterate(owner, runner) as Iterable<{ id: number; payload: string }>;
+  for (const row of runnerIter) {
+    if (!row.payload.includes("pending_approvals")) continue;
+    try {
+      const parsed = JSON.parse(row.payload) as {
+        type?: unknown;
+        pending_approvals?: unknown;
+      };
+      if (parsed?.type === "ready" && Array.isArray(parsed.pending_approvals)) {
+        approvals = Number(row.id);
+        break;
+      }
+    } catch {
+      // ignore unparseable row
+    }
+  }
+  return { transcript, approvals };
 }
 
 export function runSqliteImmediateTransaction<T>(
