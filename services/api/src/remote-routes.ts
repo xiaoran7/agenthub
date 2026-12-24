@@ -350,6 +350,11 @@ export function registerRemoteRoutes(
             connection = nextConnection;
             releaseUnauth(socket, clientIp);
             connections.set(nextConnection.runner, nextConnection);
+            desktopStreams.closeForRunner(
+              nextConnection.runner,
+              "runner_restarted",
+              nextConnection.generation,
+            );
             presence.markOnline(nextConnection.runner, nextConnection.owner);
             clearTimeout(timeout);
             app.log.info(

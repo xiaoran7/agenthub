@@ -42,6 +42,7 @@ interface DesktopStream {
   ticket: string;
   owner: string;
   runner: string;
+  generation?: string;
   media?: WebSocket;
   onMedia: () => void;
   close: (code: string) => void;
@@ -155,7 +156,10 @@ export function sanitizeStreamControl(raw: unknown): Record<string, unknown> {
 
 export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   opts: RegisterDesktopStreamOptions<C>,
-): { closeForRunner: (runner: string, code: string) => void } {
+): {
+  /** `generation` spares streams that belong to that Runner instance. */
+  closeForRunner: (runner: string, code: string, generation?: string) => void;
+} {
   const { app, connections, invokeRunnerRpc, resolveActor, requireDevice } =
     opts;
   const streams = new Map<string, DesktopStream>();
@@ -254,6 +258,7 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
       ticket: randomBytes(32).toString("hex"),
       owner,
       runner,
+      ...(conn ? { generation: conn.generation } : {}),
       onMedia: () => mediaReady(),
       close: (code) => {
         if (closed) return;
@@ -397,9 +402,14 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   });
 
   return {
-    closeForRunner: (runner, code) => {
+    closeForRunner: (runner, code, generation) => {
       for (const stream of [...streams.values()]) {
-        if (stream.runner === runner) stream.close(code);
+        if (
+          stream.runner === runner &&
+          (generation === undefined || stream.generation !== generation)
+        ) {
+          stream.close(code);
+        }
       }
     },
   };
