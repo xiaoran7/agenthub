@@ -48,6 +48,57 @@ const EMPTY_EVENTS: RemoteEvent[] = [];
 const EMPTY_COMMANDS: RemoteCommandRecord[] = [];
 const SNAPSHOT_FALLBACK_MS = 30_000;
 const DETAIL_FALLBACK_MS = 30_000;
+const WAKE_RECONCILE_DEDUP_MS = 5_000;
+
+interface WakeReviveState {
+  id: number;
+  at: number;
+}
+
+function createWakeReconnectGuard(wakeReviveRef: { current: WakeReviveState }) {
+  let activeWakeId = 0;
+  let lastSucceededWakeId = 0;
+  let consumedWakeId = 0;
+  let retryOnError = false;
+  return {
+    beginPoll() {
+      retryOnError = false;
+      activeWakeId = wakeReviveRef.current.id;
+    },
+    markPollSucceeded() {
+      if (activeWakeId > 0) {
+        lastSucceededWakeId = activeWakeId;
+      }
+    },
+    consumeRetryOnError(): boolean {
+      return retryOnError;
+    },
+    endPoll() {
+      activeWakeId = 0;
+      retryOnError = false;
+    },
+    shouldSkipReconnectResync(inFlight: boolean): boolean {
+      const wake = wakeReviveRef.current;
+      if (
+        wake.id === 0 ||
+        wake.id === consumedWakeId ||
+        Date.now() - wake.at > WAKE_RECONCILE_DEDUP_MS
+      ) {
+        return false;
+      }
+      if (inFlight && activeWakeId === wake.id) {
+        consumedWakeId = wake.id;
+        retryOnError = true;
+        return true;
+      }
+      if (lastSucceededWakeId === wake.id) {
+        consumedWakeId = wake.id;
+        return true;
+      }
+      return false;
+    },
+  };
+}
 
 export interface UseRemoteSyncParams {
   requestWithIdentity: RemoteRequest;
@@ -104,6 +155,7 @@ export function useRemoteSync({
 
   const refresh = useRef(() => {});
   const refreshSessionDetail = useRef(() => {});
+  const wakeReviveRef = useRef<WakeReviveState>({ id: 0, at: 0 });
 
   const events = selected
     ? (eventsBySession[selected] ?? EMPTY_EVENTS)
@@ -152,7 +204,9 @@ export function useRemoteSync({
       const now = Date.now();
       if (now - lastWakeAt < 500) return;
       lastWakeAt = now;
-      reviveContentStreams({ force: true });
+      if (reviveContentStreams({ force: true })) {
+        wakeReviveRef.current = { id: wakeReviveRef.current.id + 1, at: now };
+      }
       refresh.current();
       refreshSessionDetail.current();
     };
@@ -162,6 +216,9 @@ export function useRemoteSync({
       if (now - lastWakeAt < 500) return;
       lastWakeAt = now;
       const revived = reviveContentStreams({ force: false });
+      if (revived) {
+        wakeReviveRef.current = { id: wakeReviveRef.current.id + 1, at: now };
+      }
       refresh.current();
       if (revived) {
         refreshSessionDetail.current();
@@ -186,7 +243,6 @@ export function useRemoteSync({
     settingsOpen,
     launchRunner,
     refresh,
-    refreshSessionDetail,
     helloTtlMs: SNAPSHOT_FALLBACK_MS,
   });
   const invalidateRunnerHelloRef = useRef(aux.invalidateRunnerHello);
@@ -198,6 +254,7 @@ export function useRemoteSync({
     let timer: ReturnType<typeof setTimeout>;
     let inFlight = false;
     let again = false;
+    const wakeGuard = createWakeReconnectGuard(wakeReviveRef);
     const poll = async () => {
       if (stopped) return;
       if (inFlight) {
@@ -206,6 +263,7 @@ export function useRemoteSync({
       }
       inFlight = true;
       again = false;
+      wakeGuard.beginPoll();
       clearTimeout(timer);
       try {
         const value = await requestWithIdentity<RemoteSnapshot>(
@@ -216,6 +274,7 @@ export function useRemoteSync({
           abortController.signal,
         );
         if (!stopped) {
+          wakeGuard.markPollSucceeded();
           setSnapshot(value);
           setLoading(false);
           if (isTransientRemoteMessage(errorRef.current)) {
@@ -227,6 +286,9 @@ export function useRemoteSync({
           !stopped &&
           !(err instanceof Error && err.message === "request_aborted")
         ) {
+          if (wakeGuard.consumeRetryOnError()) {
+            again = true;
+          }
           if (
             typeof document !== "undefined" &&
             document.hidden &&
@@ -242,6 +304,7 @@ export function useRemoteSync({
         }
       } finally {
         inFlight = false;
+        wakeGuard.endPoll();
         if (!stopped) {
           if (again) {
             void poll();
@@ -259,7 +322,16 @@ export function useRemoteSync({
     const unfollow = followContentStream({
       gatewayBase: panelConfig?.gatewayBase ?? "",
       event: "remote",
-      onChange: (frames) => {
+      onChange: (frames, meta) => {
+        if (!frames || frames.length === 0) {
+          if (
+            !meta?.replayableReconnect ||
+            !wakeGuard.shouldSkipReconnectResync(inFlight)
+          ) {
+            void poll();
+          }
+          return;
+        }
         const bindingUpdates = extractSnapshotBindingUpdates(frames);
         if (bindingUpdates.length > 0) {
           setSnapshot((prev) => upsertSnapshotSessions(prev, bindingUpdates));
@@ -399,6 +471,7 @@ export function useRemoteSync({
     let stopped = false;
     let inFlight = false;
     let again = false;
+    const wakeGuard = createWakeReconnectGuard(wakeReviveRef);
     let seeded = prewarmed;
     let httpCursor = existingMeta?.cursor ?? 0;
     let sseCursor = Math.max(
@@ -433,6 +506,7 @@ export function useRemoteSync({
       }
       again = false;
       inFlight = true;
+      wakeGuard.beginPoll();
       let latestDetail: RemoteSessionDetail | null = null;
       try {
         const detail = await requestWithIdentity<RemoteSessionDetail>(
@@ -540,6 +614,7 @@ export function useRemoteSync({
             setEventsForSession(sKey, accumulated);
           }
         }
+        wakeGuard.markPollSucceeded();
         seeded = true;
         setSessionSeeded(true);
         setCommandsForSession(sKey, detail.commands);
@@ -566,19 +641,25 @@ export function useRemoteSync({
               epochResetRetries += 1;
               again = true;
             }
-          } else if (
-            typeof document !== "undefined" &&
-            document.hidden &&
-            isTransientRemoteError(err)
-          ) {
-            // Keep background poll silent when tab is suspended or hidden
           } else {
-            setError(remoteError(err));
+            if (wakeGuard.consumeRetryOnError()) {
+              again = true;
+            }
+            if (
+              typeof document !== "undefined" &&
+              document.hidden &&
+              isTransientRemoteError(err)
+            ) {
+              // Keep background poll silent when tab is suspended or hidden
+            } else {
+              setError(remoteError(err));
+            }
           }
           setSessionLoading(false);
         }
       } finally {
         inFlight = false;
+        wakeGuard.endPoll();
         if (!stopped) {
           if (again) {
             void poll();
@@ -607,10 +688,15 @@ export function useRemoteSync({
     const unfollow = followContentStream({
       gatewayBase: panelConfig?.gatewayBase ?? "",
       event: "remote",
-      onChange: (frames) => {
+      onChange: (frames, meta) => {
         if (!frames || frames.length === 0) {
-          clearTimeout(timer);
-          void poll();
+          if (
+            !meta?.replayableReconnect ||
+            !wakeGuard.shouldSkipReconnectResync(inFlight)
+          ) {
+            clearTimeout(timer);
+            void poll();
+          }
           return;
         }
         const parsed = parseDirectSseBatch(frames, runnerId, hub);
