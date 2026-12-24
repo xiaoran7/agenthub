@@ -549,28 +549,27 @@ fn dashboard_cache_clears_ghost_sessions_once_store_is_ready_and_empty() {
         },
     });
     let identity = crate::device_name::default_identity_path();
-    invalidate_dashboard_summary_cache();
+    let cache = RwLock::new(None);
 
     let (bytes1, _) =
-        build_cached_dashboard_payload_with_store_ready(&handler, 44299, &identity, true);
+        build_cached_dashboard_payload_with_store_ready(&handler, 44299, &identity, true, &cache);
     let v1: serde_json::Value = serde_json::from_slice(&bytes1).unwrap();
     assert_eq!(v1["stats"]["total_sessions"], 1);
 
     // Delete last session; while store is still loading, previous cached session is kept.
     has_session.store(false, Ordering::Relaxed);
     let (bytes_loading, _) =
-        build_cached_dashboard_payload_with_store_ready(&handler, 44298, &identity, false);
+        build_cached_dashboard_payload_with_store_ready(&handler, 44298, &identity, false, &cache);
     let v_loading: serde_json::Value = serde_json::from_slice(&bytes_loading).unwrap();
     assert_eq!(v_loading["stats"]["total_sessions"], 1);
     assert_eq!(v_loading["sessions_loading"], true);
 
     // Once store is ready and returns 0 sessions, cache must clear and serve empty list.
     let (bytes2, _) =
-        build_cached_dashboard_payload_with_store_ready(&handler, 44297, &identity, true);
+        build_cached_dashboard_payload_with_store_ready(&handler, 44297, &identity, true, &cache);
     let v2: serde_json::Value = serde_json::from_slice(&bytes2).unwrap();
     assert_eq!(v2["stats"]["total_sessions"], 0);
     assert!(v2["sessions"].as_array().unwrap().is_empty());
-    invalidate_dashboard_summary_cache();
 }
 
 #[test]
