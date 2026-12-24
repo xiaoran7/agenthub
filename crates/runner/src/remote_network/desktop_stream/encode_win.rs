@@ -19,6 +19,13 @@ use windows::{
 const AV_LOW_LATENCY_MODE: GUID = GUID::from_u128(0x9c27891a_ed7a_40e1_88e8_b22727a024ee);
 /// How long one picture may take before its output is left for the next call.
 const OUTPUT_WAIT: Duration = Duration::from_millis(50);
+/// Asked for less than this on busy content, the software encoder overspends,
+/// falls into debt and then emits up to several times the request for good.
+const SOFTWARE_BUSY_BITS_PER_PIXEL: f64 = 0.05;
+/// Pictures over which the software encoder's output is judged.
+const JUDGE_EVERY: u32 = 15;
+/// Pictures between two rebuilds for overspending; each costs a keyframe.
+const REBUILD_EVERY: u32 = 240;
 /// Consecutive silent pictures after which an encoder counts as broken.
 const MAX_SILENT_PICTURES: u32 = 30;
 
@@ -160,6 +167,59 @@ pub(super) fn ensure_available() -> Result<(), String> {
         .filter(|mf| !mf.encoders().is_empty())
         .map(|_| ())
         .ok_or_else(|| "h264_encoder_unavailable".to_owned())
+}
+
+/// Bitrate for the software encoder. It exceeds the request only while the
+/// content is too busy for it, because asking for more then yields fewer bytes.
+struct SoftwareRate {
+    size: (u32, u32),
+    asked: u32,
+    pictures: u32,
+    bytes: usize,
+    since_rebuild: u32,
+}
+
+impl SoftwareRate {
+    fn new() -> Self {
+        Self {
+            size: (0, 0),
+            asked: 0,
+            pictures: 0,
+            bytes: 0,
+            since_rebuild: REBUILD_EVERY,
+        }
+    }
+
+    /// The bitrate to use, and whether the encoder must be rebuilt to forget
+    /// its debt.
+    fn next(&mut self, spec: &EncodeSpec) -> (u32, bool) {
+        let mut rebuild = false;
+        if self.size != (spec.width, spec.height) {
+            self.size = (spec.width, spec.height);
+            (self.asked, self.pictures, self.bytes) = (0, 0, 0);
+        } else if self.pictures >= JUDGE_EVERY {
+            let output = self.bytes as f64 * 8.0 * f64::from(spec.fps) / f64::from(self.pictures);
+            let pixels = f64::from(spec.width * spec.height) * f64::from(spec.fps);
+            let busy = (pixels * SOFTWARE_BUSY_BITS_PER_PIXEL) as u32;
+            let asked = f64::from(self.asked);
+            if output > asked * 1.3 {
+                if self.asked < busy && self.since_rebuild >= REBUILD_EVERY {
+                    (self.asked, self.since_rebuild, rebuild) = (busy, 0, true);
+                }
+            } else if output < asked * 1.05 {
+                self.asked = (asked * 0.8) as u32;
+            }
+            (self.pictures, self.bytes) = (0, 0);
+        }
+        self.asked = self.asked.max(spec.bitrate);
+        (self.asked, rebuild)
+    }
+
+    fn record(&mut self, units: &[Vec<u8>]) {
+        self.pictures += 1;
+        self.since_rebuild = self.since_rebuild.saturating_add(1);
+        self.bytes += units.iter().map(Vec::len).sum::<usize>();
+    }
 }
 
 struct Encoder {
@@ -382,6 +442,7 @@ pub(super) struct WindowsPipeline {
     capture: DesktopCapture,
     encoder: Option<Encoder>,
     candidates: Vec<(IMFActivate, bool)>,
+    software: SoftwareRate,
     nv12: Vec<u8>,
     mf: &'static MediaFoundation,
     // Dropped last: every COM object above belongs to it.
@@ -397,6 +458,7 @@ impl WindowsPipeline {
             capture: DesktopCapture::new(hwnd),
             encoder: None,
             candidates: mf.encoders(),
+            software: SoftwareRate::new(),
             nv12: Vec::new(),
             mf,
             _com: com,
@@ -405,6 +467,15 @@ impl WindowsPipeline {
 
     /// Falls through to the next encoder when one refuses or stops responding.
     fn try_encode(&mut self, spec: &EncodeSpec) -> Result<Vec<Vec<u8>>> {
+        let mut spec = *spec;
+        if let Some((_, false)) = self.candidates.first() {
+            let (bitrate, rebuild) = self.software.next(&spec);
+            spec.bitrate = bitrate;
+            if rebuild {
+                self.encoder = None;
+            }
+        }
+        let spec = &spec;
         loop {
             if self.encoder.as_ref().is_none_or(|e| !e.fits(spec)) {
                 self.encoder = None;
@@ -421,7 +492,10 @@ impl WindowsPipeline {
             }
             let encoder = self.encoder.as_mut().expect("encoder was just built");
             match encoder.encode(self.mf, spec, &self.nv12) {
-                Ok(units) => return Ok(units),
+                Ok(units) => {
+                    self.software.record(&units);
+                    return Ok(units);
+                }
                 Err(error) => self.reject_encoder(&error),
             }
         }
@@ -462,6 +536,29 @@ impl Pipeline for WindowsPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_bitrate_exceeds_the_request_only_on_busy_content() {
+        let spec = EncodeSpec {
+            width: 640,
+            height: 480,
+            fps: 60,
+            bitrate: 250_000,
+            keyframe: false,
+        };
+        let mut rate = SoftwareRate::new();
+        let mut run = |bits_per_second: usize| {
+            let mut rebuilds = 0;
+            for _ in 0..JUDGE_EVERY * 12 {
+                rebuilds += u32::from(rate.next(&spec).1);
+                rate.record(&[vec![0; bits_per_second / 8 / 60]]);
+            }
+            (rate.next(&spec).0, rebuilds)
+        };
+        assert_eq!(run(2_000_000), (921_600, 1));
+        assert_eq!(run(1_150_000), (921_600, 0));
+        assert_eq!(run(200_000), (250_000, 0));
+    }
 
     /// Needs a real desktop: `cargo test desktop_capture_benchmark -- --ignored --nocapture`.
     /// `OSMAT_STREAM_DUMP` writes the bitstream for playback.
