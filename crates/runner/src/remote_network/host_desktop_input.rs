@@ -7,7 +7,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetWindowThreadProcessId, WindowFromPoint,
 };
 
-pub(super) fn check_window(hwnd: HWND) -> Result<(), String> {
+pub(in crate::remote_network) fn check_window(hwnd: HWND) -> Result<(), String> {
     unsafe {
         if IsWindow(hwnd) == 0 {
             return Err("window_not_found".into());

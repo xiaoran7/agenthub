@@ -1,0 +1,496 @@
+use super::{super::*, annexb::ParameterSets, rate::RateController};
+
+const RECORD_META: u8 = 0;
+const RECORD_KEY: u8 = 1;
+const RECORD_DELTA: u8 = 2;
+
+/// Unchanged pictures still sent after motion stops, letting the encoder spend
+/// its budget sharpening what the user is now reading.
+const REFINE_FRAMES: u32 = 12;
+const OFFLINE_GRACE: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const CONTROL_POLL: Duration = Duration::from_millis(4);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StreamConfig {
+    pub(crate) hwnd: usize,
+    pub(crate) max_width: u32,
+    pub(crate) fps: u32,
+}
+
+impl StreamConfig {
+    pub(crate) fn from_params(params: &Value) -> Self {
+        let mut config = Self {
+            hwnd: 0,
+            max_width: 1920,
+            fps: 60,
+        };
+        config.update(params);
+        config
+    }
+
+    fn update(&mut self, params: &Value) {
+        let number = |name: &str| params.get(name).and_then(Value::as_u64);
+        if let Some(hwnd) = number("hwnd") {
+            self.hwnd = hwnd as usize;
+        }
+        if let Some(width) = number("max_width") {
+            self.max_width = width.clamp(320, 3840) as u32;
+        }
+        if let Some(fps) = number("fps") {
+            self.fps = fps.clamp(5, 60) as u32;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EncodeSpec {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) fps: u32,
+    pub(crate) bitrate: u32,
+    pub(crate) keyframe: bool,
+}
+
+/// Platform capture plus encoder.
+pub(crate) trait Pipeline {
+    fn set_window(&mut self, hwnd: usize) -> Result<()>;
+    /// Current source size, `(0, 0)` until the first picture.
+    fn size(&self) -> (u32, u32);
+    /// Waits up to `timeout` for the desktop to change.
+    fn poll(&mut self, timeout: Duration) -> Result<bool>;
+    /// Encodes the latest picture into zero or more Annex B access units.
+    fn encode(&mut self, spec: &EncodeSpec) -> Result<Vec<Vec<u8>>>;
+}
+
+pub(crate) fn media_url(remote_ws: &str) -> Option<String> {
+    let mut url = url::Url::parse(remote_ws).ok()?;
+    url.set_path(
+        &url.path()
+            .strip_suffix("/ws")
+            .map(|p| format!("{p}/media"))?,
+    );
+    Some(url.into())
+}
+
+fn record(kind: u8, seq: u32, capture_us: u64, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(13 + data.len());
+    out.push(kind);
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.extend_from_slice(&capture_us.to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// Fits the source into `max_width`; H.264 4:2:0 needs even dimensions.
+fn fit(source: (u32, u32), max_width: u32) -> (u32, u32) {
+    let width = source.0.min(max_width);
+    let height = (u64::from(source.1) * u64::from(width) / u64::from(source.0.max(1))) as u32;
+    ((width & !1).max(2), (height & !1).max(2))
+}
+
+/// Lowers the picture size when this machine cannot encode at the target rate.
+struct EncodeBudget {
+    average_ms: f32,
+    samples: u32,
+    max_width: u32,
+}
+
+impl EncodeBudget {
+    fn record(&mut self, took: Duration, fps: u32, width: u32) {
+        let ms = took.as_secs_f32() * 1000.0;
+        self.average_ms = if self.samples == 0 {
+            ms
+        } else {
+            self.average_ms * 0.95 + ms * 0.05
+        };
+        self.samples += 1;
+        if self.samples >= 60 && self.average_ms > 900.0 / fps as f32 && width > 960 {
+            self.max_width = (width * 3 / 4).max(960);
+            self.samples = 0;
+        }
+    }
+}
+
+/// Releases buttons the viewer still holds when the connection drops.
+#[derive(Default)]
+struct HeldButtons(HashMap<String, Value>);
+
+impl HeldButtons {
+    fn track(&mut self, input: &Value) {
+        let button = input["button"].as_str().unwrap_or("left").to_owned();
+        match input["kind"].as_str() {
+            Some("mousedown") => {
+                self.0.insert(button, input.clone());
+            }
+            Some("mouseup") => {
+                self.0.remove(&button);
+            }
+            Some("move") => {
+                for held in self.0.values_mut() {
+                    held["x"] = input["x"].clone();
+                    held["y"] = input["y"].clone();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn release(self, dispatch: &mut impl FnMut(&Value)) {
+        for mut input in self.0.into_values() {
+            input["kind"] = "mouseup".into();
+            dispatch(&input);
+        }
+    }
+}
+
+struct MediaSocket {
+    socket: Socket,
+    unflushed: bool,
+}
+
+fn would_block(error: &tungstenite::Error) -> bool {
+    matches!(error, tungstenite::Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+impl MediaSocket {
+    fn connect(url: &str, ticket: &str, stopped: &AtomicBool) -> Result<Self> {
+        let mut socket = connect_with_timeout(url, CONNECT_TIMEOUT, stopped)?;
+        socket.send(Message::Text(ticket.to_owned().into()))?;
+        let start = receive_with_deadline(&mut socket, Instant::now() + CONNECT_TIMEOUT, stopped)?;
+        if start["start"] != true {
+            bail!("media_start_expected");
+        }
+        set_nonblocking(&mut socket, true)?;
+        Ok(Self {
+            socket,
+            unflushed: false,
+        })
+    }
+
+    fn queue(&mut self, payload: Vec<u8>) -> Result<()> {
+        self.unflushed = true;
+        match self.socket.write(Message::Binary(payload.into())) {
+            Err(error) if !would_block(&error) => Err(error.into()),
+            _ => self.flush(),
+        }
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        match self.socket.flush() {
+            Ok(()) => self.unflushed = false,
+            Err(error) if would_block(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
+    /// `Ok(None)` when nothing is waiting.
+    fn receive(&mut self) -> Result<Option<Value>> {
+        loop {
+            match self.socket.read() {
+                Ok(Message::Text(text)) => return Ok(serde_json::from_str(text.as_str()).ok()),
+                Ok(Message::Close(_)) => bail!("media_closed"),
+                // Pong replies are queued by tungstenite and need a flush.
+                Ok(_) => self.unflushed = true,
+                Err(error) if would_block(&error) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn wait(&self, timeout: Duration) {
+        if let Some(tcp) = underlying_tcp(&self.socket) {
+            NetWakeReceiver::disabled().wait_readable_or_wake(tcp, timeout);
+        }
+    }
+}
+
+pub(crate) fn run(
+    url: &str,
+    ticket: &str,
+    config: StreamConfig,
+    pipeline: impl Pipeline,
+    mut dispatch: impl FnMut(&Value),
+) -> Result<()> {
+    let stopped = AtomicBool::new(false);
+    let socket = MediaSocket::connect(url, ticket, &stopped)?;
+    let mut held = HeldButtons::default();
+    let result = stream(socket, config, pipeline, &mut |input| {
+        held.track(input);
+        dispatch(input);
+    });
+    held.release(&mut dispatch);
+    result
+}
+
+fn stream(
+    mut socket: MediaSocket,
+    mut config: StreamConfig,
+    mut pipeline: impl Pipeline,
+    dispatch: &mut impl FnMut(&Value),
+) -> Result<()> {
+    let started = Instant::now();
+    let mut rate = RateController::new(started);
+    let mut budget = EncodeBudget {
+        average_ms: 0.0,
+        samples: 0,
+        max_width: u32::MAX,
+    };
+    let mut parameter_sets = ParameterSets::default();
+    let mut announced = None;
+    let (mut seq, mut refine, mut keyframe) = (0u32, 0u32, true);
+    let mut dirty = false;
+    let mut due = started;
+    let mut last_online = started;
+    loop {
+        while let Some(control) = socket.receive()? {
+            let now = Instant::now();
+            if let Some(ack) = control["ack"].as_u64() {
+                rate.on_ack(ack as u32, now);
+            }
+            if control["congested"] == true {
+                rate.on_congested(now);
+            }
+            keyframe |= control["keyframe"] == true;
+            if let Some(changes) = control.get("config") {
+                let previous = config;
+                config.update(changes);
+                if config.hwnd != previous.hwnd {
+                    pipeline.set_window(config.hwnd)?;
+                    keyframe = true;
+                }
+            }
+            for input in control["inputs"].as_array().into_iter().flatten() {
+                dispatch(input);
+            }
+        }
+        let now = Instant::now();
+        // The control channel is what proves this device is still authorised.
+        if latest_remote_diagnostics().active_endpoint.is_some() {
+            last_online = now;
+        } else if now.duration_since(last_online) > OFFLINE_GRACE {
+            bail!("runner_offline");
+        }
+        if socket.unflushed {
+            socket.flush()?;
+        }
+        if socket.unflushed || now < due || !rate.may_send(now) {
+            let until_due = due.saturating_duration_since(now);
+            socket.wait(until_due.clamp(Duration::from_millis(1), CONTROL_POLL));
+            continue;
+        }
+
+        dirty |= pipeline.poll(CONTROL_POLL)?;
+        let source = pipeline.size();
+        if source.0 == 0 || !(dirty || keyframe || refine > 0) {
+            continue;
+        }
+        refine = if dirty {
+            REFINE_FRAMES
+        } else {
+            refine.saturating_sub(1)
+        };
+        dirty = false;
+
+        let begun = Instant::now();
+        let fps = rate.fps(config.fps);
+        let max_width = rate.width(config.max_width.min(budget.max_width), begun);
+        let (width, height) = fit(source, max_width);
+        let units = pipeline.encode(&EncodeSpec {
+            width,
+            height,
+            fps,
+            bitrate: rate.bitrate(),
+            keyframe,
+        })?;
+        budget.record(begun.elapsed(), fps, width);
+        let capture_us = begun.duration_since(started).as_micros() as u64;
+        for mut unit in units {
+            let is_key = parameter_sets.absorb(&mut unit);
+            if is_key {
+                keyframe = false;
+                let codec = parameter_sets.codec();
+                let format = (codec, width, height, source);
+                if announced.as_ref() != Some(&format) {
+                    let meta = json!({
+                        "type": "config",
+                        "codec": format.0,
+                        "width": width,
+                        "height": height,
+                        "source_width": source.0,
+                        "source_height": source.1,
+                    });
+                    socket.queue(record(
+                        RECORD_META,
+                        seq,
+                        capture_us,
+                        meta.to_string().as_bytes(),
+                    ))?;
+                    announced = Some(format);
+                }
+            }
+            seq += 1;
+            let kind = if is_key { RECORD_KEY } else { RECORD_DELTA };
+            let payload = record(kind, seq, capture_us, &unit);
+            rate.on_sent(seq, payload.len(), Instant::now());
+            socket.queue(payload)?;
+        }
+        // Display refresh already paces capture; the slack avoids skipping
+        // every other vblank when a frame lands slightly early.
+        due = begun + Duration::from_secs_f64(1.0 / f64::from(fps)).mul_f32(0.85);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[derive(Clone, Default)]
+    struct Script(Arc<Mutex<Vec<EncodeSpec>>>);
+
+    /// Changes on every poll and emits one tiny access unit per picture.
+    struct FakePipeline {
+        seen: Script,
+        size: (u32, u32),
+    }
+
+    impl Pipeline for FakePipeline {
+        fn set_window(&mut self, hwnd: usize) -> Result<()> {
+            self.size = (hwnd as u32, 600);
+            Ok(())
+        }
+        fn size(&self) -> (u32, u32) {
+            self.size
+        }
+        fn poll(&mut self, _timeout: Duration) -> Result<bool> {
+            Ok(true)
+        }
+        fn encode(&mut self, spec: &EncodeSpec) -> Result<Vec<Vec<u8>>> {
+            self.seen.0.lock().unwrap().push(*spec);
+            Ok(vec![if spec.keyframe {
+                [
+                    &[0, 0, 1, 0x67, 0x4d, 0x40, 0x2a][..],
+                    &[0, 0, 1, 0x68, 1],
+                    &[0, 0, 1, 0x65, 1],
+                ]
+                .concat()
+            } else {
+                vec![0, 0, 1, 0x41, 1]
+            }])
+        }
+    }
+
+    fn next_binary(socket: &mut WebSocket<TcpStream>) -> Vec<u8> {
+        loop {
+            if let Message::Binary(data) = socket.read().unwrap() {
+                return data.to_vec();
+            }
+        }
+    }
+
+    fn seq(record: &[u8]) -> u32 {
+        u32::from_be_bytes(record[1..5].try_into().unwrap())
+    }
+
+    #[test]
+    fn media_url_only_replaces_the_socket_path() {
+        assert_eq!(
+            media_url("wss://hub.example.com/v3/remote/ws").as_deref(),
+            Some("wss://hub.example.com/v3/remote/media")
+        );
+        assert_eq!(media_url("wss://hub.example.com/other"), None);
+    }
+
+    #[test]
+    fn fitted_sizes_are_even_and_never_upscaled() {
+        assert_eq!(fit((2560, 1440), 1920), (1920, 1080));
+        assert_eq!(fit((1366, 768), 1920), (1366, 768));
+        assert_eq!(fit((1367, 767), 961), (960, 538));
+    }
+
+    #[test]
+    fn a_session_streams_reacts_to_control_and_releases_held_buttons() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/v3/remote/media", listener.local_addr().unwrap());
+        let seen = Script::default();
+        let inputs = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let session = {
+            let (seen, inputs) = (seen.clone(), inputs.clone());
+            thread::spawn(move || {
+                let pipeline = FakePipeline {
+                    seen,
+                    size: (1920, 1080),
+                };
+                run(
+                    &url,
+                    "ticket",
+                    StreamConfig::from_params(&json!({})),
+                    pipeline,
+                    |input| inputs.lock().unwrap().push(input.clone()),
+                )
+            })
+        };
+        let mut gateway = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        assert_eq!(gateway.read().unwrap(), Message::Text("ticket".into()));
+        let tell = |gateway: &mut WebSocket<TcpStream>, value: Value| {
+            gateway
+                .send(Message::Text(value.to_string().into()))
+                .unwrap();
+        };
+        tell(&mut gateway, json!({ "start": true }));
+
+        let config = next_binary(&mut gateway);
+        assert_eq!(config[0], RECORD_META);
+        let meta: Value = serde_json::from_slice(&config[13..]).unwrap();
+        assert_eq!(meta["codec"], "avc1.4d402a");
+        assert_eq!(meta["width"], 1920);
+        let first = next_binary(&mut gateway);
+        assert_eq!((first[0], seq(&first)), (RECORD_KEY, 1));
+        let second = next_binary(&mut gateway);
+        assert_eq!((second[0], seq(&second)), (RECORD_DELTA, 2));
+
+        // Without acks the sender pauses instead of building a backlog.
+        gateway
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(600)))
+            .unwrap();
+        let mut last = 2;
+        let paused = Instant::now();
+        while let Ok(message) = gateway.read() {
+            last = seq(&message.into_data());
+            assert!(paused.elapsed() < Duration::from_secs(3), "never paused");
+        }
+
+        tell(
+            &mut gateway,
+            json!({
+                "ack": last,
+                "config": { "hwnd": 800 },
+                "inputs": [
+                    { "kind": "mousedown", "button": "left", "x": 0.1, "y": 0.1 },
+                    { "kind": "move", "x": 0.7, "y": 0.8 },
+                ],
+            }),
+        );
+        let resized = next_binary(&mut gateway);
+        let meta: Value = serde_json::from_slice(&resized[13..]).unwrap();
+        assert_eq!(
+            (&meta["width"], &meta["height"]),
+            (&json!(800), &json!(600))
+        );
+        assert_eq!(next_binary(&mut gateway)[0], RECORD_KEY);
+
+        gateway.close(None).unwrap();
+        while gateway.read().is_ok() {}
+        assert!(session.join().unwrap().is_err());
+        let inputs = inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 3);
+        assert_eq!(
+            inputs[2],
+            json!({ "kind": "mouseup", "button": "left", "x": 0.7, "y": 0.8 })
+        );
+        assert!(seen.0.lock().unwrap()[0].keyframe);
+    }
+}

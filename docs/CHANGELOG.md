@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 新增远程桌面推流通道（`services/api/src/remote-desktop-stream.ts`）：`GET /v3/remote/runners/:runner/desktop/stream` 以长响应持续下发带长度前缀的视频记录，`POST .../desktop/stream/:stream` 批量回传确认、画质配置与鼠标键盘输入；Runner 凭一次性票据另开 `/v3/remote/media` WebSocket 承载画面，不再与会话事件共用连接。观看端积压超过 512 KiB 时丢弃增量帧并请求关键帧，每 15 秒复核访问权限，设备吊销立即断流；未声明 `desktop_stream` 能力的 Runner 返回 `501`。
+- Windows Runner 新增 `desktop_stream`（`crates/runner/src/remote_network/desktop_stream/`）：整屏以 DXGI Desktop Duplication 截取、GPU 缩放并转 NV12，经 Media Foundation 编码 H.264（硬件编码器优先，微软软件编码器兜底；`mfplat.dll` 运行时加载，缺失时返回 `h264_encoder_unavailable`）；单窗口、RDP 与旋转屏走 GDI 逐像素比对，不再抽样判断画面是否变化。按确认延迟自适应码率与分辨率，拥塞时在编码前跳帧；鼠标键盘经画面连接直达，断线时自动释放仍按住的鼠标键。`windows` crate 改为 Windows 目标常驻依赖。
 
 ## [2.8.81] - 2026-12-23
 

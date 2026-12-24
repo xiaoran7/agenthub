@@ -1,6 +1,6 @@
 #![cfg(windows)]
 //! Pure `windows-sys` Host System Telemetry & Runner-Tunneled Remote Desktop Control.
-//! Zero `windows` crate / WebView2 / tray dependencies so `--no-default-features` headless
+//! Zero WebView2 / tray dependencies so `--no-default-features` headless
 //! builds compile cleanly with full hardware telemetry, screen/window capture, and SendInput control.
 
 use base64::Engine as _;
@@ -648,6 +648,7 @@ fn capture_frame_jpeg(
 
 #[path = "host_desktop_input.rs"]
 mod input;
+pub(super) use input::check_window;
 
 fn mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: u32) -> INPUT {
     INPUT {
