@@ -67,12 +67,14 @@ test("stream control is bounded and rejects malformed input", () => {
   assert.deepEqual(
     sanitizeStreamControl({
       ack: 7,
+      travel_ms: -12,
       keyframe: true,
       config: { fps: 999, max_width: 10, evil: 1 },
       inputs: [{ kind: "MOVE", x: 5, y: -1, extra: true }],
     }),
     {
       ack: 7,
+      travel_ms: -12,
       keyframe: true,
       config: { fps: 60, max_width: 320 },
       inputs: [{ kind: "move", x: 1, y: 0 }],
@@ -258,6 +260,30 @@ test("desktop stream relays media, forwards control and enforces access", async 
     );
     await second.records.return(undefined);
     await mediaClosed;
+
+    // The media channel can come and go before the open result arrives.
+    const delayed = fetch(base, { headers });
+    const rpc = await host.nextFrame("host_rpc");
+    const early = new WebSocket(mediaUrl);
+    early.on("open", () => {
+      early.send(String((rpc.params as Record<string, unknown>).ticket));
+      early.close();
+    });
+    await new Promise((resolve) => early.on("close", resolve));
+    host.ws.send(
+      JSON.stringify({
+        type: "host_rpc_result",
+        request_id: rpc.request_id,
+        ok: true,
+        data: {},
+      }),
+    );
+    const ended = await delayed;
+    assert.equal(ended.status, 504);
+    assert.equal(
+      ((await ended.json()) as { error: string }).error,
+      "runner_media_closed",
+    );
 
     const third = await open();
     const capabilities = ["host_rpc", "desktop_stream"];
