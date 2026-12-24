@@ -129,10 +129,8 @@ export function sanitizeStreamControl(raw: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const ack = boundedInt(body.ack, 0, 0xffffffff);
   if (ack !== undefined) out.ack = ack;
-  const received = boundedInt(body.received_bytes, 0, 1 << 30);
-  if (received !== undefined) out.received_bytes = received;
-  const interval = boundedInt(body.interval_ms, 1, 60_000);
-  if (interval !== undefined) out.interval_ms = interval;
+  const travel = boundedInt(body.travel_ms, -3_600_000, 3_600_000);
+  if (travel !== undefined) out.travel_ms = travel;
   if (body.keyframe === true) out.keyframe = true;
   if (typeof body.config === "object" && body.config !== null) {
     out.config = streamConfig(body.config as Record<string, unknown>);

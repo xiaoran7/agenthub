@@ -67,12 +67,14 @@ test("stream control is bounded and rejects malformed input", () => {
   assert.deepEqual(
     sanitizeStreamControl({
       ack: 7,
+      travel_ms: -12,
       keyframe: true,
       config: { fps: 999, max_width: 10, evil: 1 },
       inputs: [{ kind: "MOVE", x: 5, y: -1, extra: true }],
     }),
     {
       ack: 7,
+      travel_ms: -12,
       keyframe: true,
       config: { fps: 60, max_width: 320 },
       inputs: [{ kind: "move", x: 1, y: 0 }],
