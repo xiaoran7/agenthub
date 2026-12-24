@@ -31,10 +31,14 @@ export interface PendingPluginUninstall {
 export function createPendingPluginUninstall(
   runnerId: string,
   plugin: Pick<AgentPlugin, "id" | "displayName" | "name">,
-  activeDevices: readonly DeviceRecord[],
+  activeDevices: readonly Pick<
+    DeviceRecord,
+    "device_id" | "display_name" | "online"
+  >[],
 ): PendingPluginUninstall | undefined {
   if (!runnerId) return undefined;
   const dev = activeDevices.find((d) => d.device_id === runnerId);
+  if (dev && !dev.online) return undefined;
   return {
     runnerId,
     runnerLabel: dev ? deviceLabel(dev) : `Runner · ${runnerId.slice(-6)}`,
@@ -102,7 +106,9 @@ const CAP_LABELS: ReadonlyArray<
   ["approvals", "审批交互"],
 ];
 
-function deviceLabel(d: DeviceRecord): string {
+function deviceLabel(
+  d: Pick<DeviceRecord, "device_id" | "display_name">,
+): string {
   const name = d.display_name?.trim();
   const tail = d.device_id.slice(-6);
   return name ? `${name} (${tail})` : `Runner · ${tail}`;
@@ -267,6 +273,12 @@ export function PluginSettingsSection({
     }
   };
 
+  const selectedDevice = activeDevices.find(
+    (d) => d.device_id === selectedRunner,
+  );
+  const isSelectedRunnerOffline =
+    selectedDevice !== undefined && !selectedDevice.online;
+
   const isUninstallBusy =
     pendingUninstall !== undefined &&
     busyKey ===
@@ -291,6 +303,24 @@ export function PluginSettingsSection({
       );
     }
   }, [pendingUninstall, isUninstallBusy, isPendingTargetValid]);
+
+  const requestUninstall = (plugin: AgentPlugin) => {
+    const target = createPendingPluginUninstall(
+      selectedRunner,
+      plugin,
+      activeDevices,
+    );
+    if (!target) {
+      setError(
+        isSelectedRunnerOffline
+          ? "目标 Runner 当前离线，请上线后再卸载。"
+          : "请先选择一台在线的 Runner 设备。",
+      );
+      return;
+    }
+    setError(undefined);
+    setPendingUninstall(target);
+  };
 
   const confirmUninstall = async () => {
     if (pendingUninstall === undefined || isUninstallBusy) return;
@@ -417,6 +447,11 @@ export function PluginSettingsSection({
         </form>
       )}
 
+      {isSelectedRunnerOffline && (
+        <p className="settings-hint" role="status">
+          目标 Runner 当前离线，请上线后再卸载。
+        </p>
+      )}
       {error && (
         <p className="error-text" role="alert">
           {error}
@@ -488,16 +523,13 @@ export function PluginSettingsSection({
                     <button
                       type="button"
                       className="secondary danger-button"
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        setPendingUninstall(
-                          createPendingPluginUninstall(
-                            selectedRunner,
-                            plugin,
-                            activeDevices,
-                          ),
-                        )
+                      disabled={busyKey !== null || isSelectedRunnerOffline}
+                      title={
+                        isSelectedRunnerOffline
+                          ? "目标 Runner 当前离线，请上线后再卸载"
+                          : undefined
                       }
+                      onClick={() => requestUninstall(plugin)}
                     >
                       {isUninstalling ? "卸载中…" : "卸载"}
                     </button>

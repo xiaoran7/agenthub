@@ -176,6 +176,14 @@ test("plugin uninstall confirmation freezes clicked runner and invalidates when 
     false,
   );
 
+  // Offline runner must not produce a pending uninstall snapshot (avoids confirm flash + misleading loop).
+  const offlinePending = createPendingPluginUninstall(
+    "runner-a",
+    plugin,
+    afterRunnerAOffline,
+  );
+  assert.equal(offlinePending, undefined);
+
   // Synced-only runner (not in activeDevices) falls back cleanly and remains valid while selected & installed.
   const syncedPending = createPendingPluginUninstall(
     "runner-sync-123456",
@@ -237,6 +245,8 @@ test("destructive web console flows use shared dialogs without window.confirm an
   assert.match(pluginSectionSrc, /settings-plugin-danger-zone/);
   assert.match(pluginSectionSrc, /createPendingPluginUninstall\(/);
   assert.match(pluginSectionSrc, /isPendingPluginUninstallValid\(/);
+  assert.match(pluginSectionSrc, /isSelectedRunnerOffline/);
+  assert.match(pluginSectionSrc, /目标 Runner 当前离线，请上线后再卸载/);
   assert.match(pluginSectionSrc, /target\.runnerId/);
   assert.doesNotMatch(pluginSectionSrc, /window\.confirm/);
 
