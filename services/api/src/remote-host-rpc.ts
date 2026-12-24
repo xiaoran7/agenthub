@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 
+import { PendingRpcBroker } from "./pending-rpc-broker.js";
 import type { RemoteActorRole } from "./remote-cross-device-routes.js";
 import { RemoteStoreError } from "./remote-store.js";
 import type { RegisteredDevice } from "./store.js";
@@ -46,17 +47,16 @@ export interface HostRpcResultPayload {
   error?: string;
 }
 
-interface PendingHostRpcRequest {
-  owner: string;
-  runner: string;
-  generation: string;
-  resolve: (value: HostRpcResultPayload) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
 export class PendingHostRpcBroker {
-  private readonly pending = new Map<string, PendingHostRpcRequest>();
+  private readonly broker = new PendingRpcBroker<
+    HostRpcResultPayload,
+    { owner: string; generation: string }
+  >({
+    maxTotal: MAX_PENDING_HOST_RPC,
+    busyCode: "runner_backpressure",
+    timeoutCode: "host_rpc_timeout",
+    rejectSync: false,
+  });
 
   register(
     requestId: string,
@@ -65,23 +65,9 @@ export class PendingHostRpcBroker {
     generation: string,
     timeoutMs = HOST_RPC_TIMEOUT_MS,
   ): Promise<HostRpcResultPayload> {
-    if (this.pending.size >= MAX_PENDING_HOST_RPC) {
-      return Promise.reject(new RemoteStoreError("runner_backpressure"));
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        reject(new RemoteStoreError("host_rpc_timeout"));
-      }, timeoutMs);
-      timer.unref?.();
-      this.pending.set(requestId, {
-        owner,
-        runner,
-        generation,
-        resolve,
-        reject,
-        timer,
-      });
+    return this.broker.register(requestId, runner, timeoutMs, {
+      owner,
+      generation,
     });
   }
 
@@ -91,43 +77,24 @@ export class PendingHostRpcBroker {
     generation: string,
     payload: HostRpcResultPayload,
   ): boolean {
-    const entry = this.pending.get(payload.request_id);
-    if (!entry) return false;
-    if (
-      entry.owner !== owner ||
-      entry.runner !== runner ||
-      entry.generation !== generation
-    ) {
-      return false;
-    }
-    this.pending.delete(payload.request_id);
-    clearTimeout(entry.timer);
-    entry.resolve(payload);
-    return true;
+    return this.broker.resolveMatching(
+      payload.request_id,
+      (r, meta) =>
+        r === runner && meta.owner === owner && meta.generation === generation,
+      payload,
+    );
   }
 
   cancel(requestId: string): void {
-    const entry = this.pending.get(requestId);
-    if (!entry) return;
-    this.pending.delete(requestId);
-    clearTimeout(entry.timer);
+    this.broker.cancel(requestId);
   }
 
   rejectForRunner(runner: string, code: string): void {
-    for (const [id, entry] of this.pending) {
-      if (entry.runner !== runner) continue;
-      this.pending.delete(id);
-      clearTimeout(entry.timer);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectForRunner(runner, code);
   }
 
   rejectAll(code: string): void {
-    for (const [id, entry] of this.pending) {
-      this.pending.delete(id);
-      clearTimeout(entry.timer);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectAll(code);
   }
 }
 
