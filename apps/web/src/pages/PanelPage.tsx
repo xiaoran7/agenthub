@@ -5,10 +5,10 @@ import {
   ConsoleErrorBoundary,
   loadRemoteConsoleModule,
 } from "../components/ConsoleEntryGuard";
+import { LogoutConfirmBottomSheet } from "../components/SettingsActionSheets";
 import {
   accountErrorMessage,
   currentAccount,
-  logoutAccount,
   type AccountView,
 } from "../lib/account";
 import { loadConfig, type PanelConfig } from "../lib/config";
@@ -54,6 +54,7 @@ export default function PanelPage() {
     undefined,
   );
   const [authNotice, setAuthNotice] = useState<string | undefined>(undefined);
+  const [showLogoutSheet, setShowLogoutSheet] = useState(false);
 
   const probeAccount = useCallback(() => {
     setBootstrapError(undefined);
@@ -71,10 +72,18 @@ export default function PanelPage() {
   }, [probeAccount]);
 
   const handleRequireLogin = useCallback(() => {
+    setShowLogoutSheet(false);
     clearUsageSummaryCache();
     setAuthNotice(
       "登录状态未生效或已过期，请检查浏览器 Cookie 设置后重新登录。",
     );
+    setAccount(null);
+  }, []);
+
+  const handleLoggedOut = useCallback(() => {
+    setShowLogoutSheet(false);
+    clearUsageSummaryCache();
+    setAuthNotice(undefined);
     setAccount(null);
   }, []);
 
@@ -108,27 +117,26 @@ export default function PanelPage() {
   }
 
   return (
-    <ConsoleErrorBoundary onRetryLogin={handleRequireLogin}>
-      <Suspense fallback={<LoadingScreen />}>
-        <RemoteConsole
-          account={account}
-          config={config}
-          onAccountUpdated={setAccount}
-          onAuthenticationRequired={handleRequireLogin}
-          onLoggedOut={() => {
-            clearUsageSummaryCache();
-            setAuthNotice(undefined);
-            setAccount(null);
-          }}
-          onLogout={() => {
-            clearUsageSummaryCache();
-            void logoutAccount().finally(() => {
-              setAuthNotice(undefined);
-              setAccount(null);
-            });
-          }}
+    <>
+      <ConsoleErrorBoundary onRetryLogin={handleRequireLogin}>
+        <Suspense fallback={<LoadingScreen />}>
+          <RemoteConsole
+            account={account}
+            config={config}
+            onAccountUpdated={setAccount}
+            onAuthenticationRequired={handleRequireLogin}
+            onLoggedOut={handleLoggedOut}
+            onLogout={() => setShowLogoutSheet(true)}
+          />
+        </Suspense>
+      </ConsoleErrorBoundary>
+      {showLogoutSheet && (
+        <LogoutConfirmBottomSheet
+          email={account.user.email}
+          onLoggedOut={handleLoggedOut}
+          onClose={() => setShowLogoutSheet(false)}
         />
-      </Suspense>
-    </ConsoleErrorBoundary>
+      )}
+    </>
   );
 }
