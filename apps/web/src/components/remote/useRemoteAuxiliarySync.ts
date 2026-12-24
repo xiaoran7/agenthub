@@ -43,7 +43,6 @@ export interface UseRemoteAuxiliarySyncParams {
   settingsOpen: boolean;
   launchRunner: string;
   refresh: MutableRefObject<() => void>;
-  refreshSessionDetail: MutableRefObject<() => void>;
   helloTtlMs: number;
 }
 
@@ -58,7 +57,6 @@ export function useRemoteAuxiliarySync({
   settingsOpen,
   launchRunner,
   refresh,
-  refreshSessionDetail,
   helloTtlMs,
 }: UseRemoteAuxiliarySyncParams) {
   const pendingPushSessionRef = useRef<SessionRef | null>(null);
@@ -121,20 +119,6 @@ export function useRemoteAuxiliarySync({
       }));
     helloSyncRef.current?.sync(targets);
   }, [snapshot.runners, requestWithIdentity]);
-
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        refresh.current();
-        refreshSessionDetail.current();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [refresh, refreshSessionDetail]);
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;

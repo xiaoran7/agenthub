@@ -186,7 +186,6 @@ export function useRemoteSync({
     settingsOpen,
     launchRunner,
     refresh,
-    refreshSessionDetail,
     helloTtlMs: SNAPSHOT_FALLBACK_MS,
   });
   const invalidateRunnerHelloRef = useRef(aux.invalidateRunnerHello);

@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+
+import { useRemoteSync } from "../src/components/remote/useRemoteSync";
+import type {
+  RemoteRequest,
+  RemoteSessionDetail,
+  RemoteSnapshot,
+} from "../src/lib/remote";
+
+type Listener = () => void;
+
+interface FakeDocument {
+  hidden: boolean;
+  visibilityState: "visible" | "hidden";
+  listeners: Map<string, Set<Listener>>;
+  addEventListener: (type: string, fn: Listener) => void;
+  removeEventListener: (type: string, fn: Listener) => void;
+  dispatch: (type: string) => void;
+}
+
+function createFakeDocument(): FakeDocument {
+  const listeners = new Map<string, Set<Listener>>();
+  return {
+    hidden: false,
+    visibilityState: "visible",
+    listeners,
+    addEventListener(type: string, fn: Listener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type: string) {
+      for (const fn of Array.from(listeners.get(type) ?? [])) {
+        fn();
+      }
+    },
+  };
+}
+
+function createFakeWindow() {
+  const listeners = new Map<string, Set<Listener>>();
+  return {
+    listeners,
+    addEventListener(type: string, fn: Listener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+}
+
+interface EffectEntry {
+  create: () => void | (() => void);
+  cleanup?: (() => void) | undefined;
+}
+
+function mountHook<T>(render: () => T): {
+  result: T;
+  unmount: () => void;
+} {
+  const internals = (
+    React as unknown as {
+      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: {
+        H: unknown;
+      };
+    }
+  ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  if (!internals) {
+    throw new Error("React client internals unavailable");
+  }
+
+  const stateSlots: unknown[] = [];
+  const effects: EffectEntry[] = [];
+  let cursor = 0;
+
+  const dispatcher = {
+    useState<S>(initial: S | (() => S)) {
+      const idx = cursor++;
+      const value =
+        typeof initial === "function" ? (initial as () => S)() : initial;
+      stateSlots[idx] = value;
+      const setState = (next: S | ((prev: S) => S)) => {
+        stateSlots[idx] =
+          typeof next === "function"
+            ? (next as (prev: S) => S)(stateSlots[idx] as S)
+            : next;
+      };
+      return [value, setState] as const;
+    },
+    useRef<S>(initial: S) {
+      const idx = cursor++;
+      const ref = { current: initial };
+      stateSlots[idx] = ref;
+      return ref;
+    },
+    useMemo<S>(factory: () => S) {
+      const idx = cursor++;
+      const value = factory();
+      stateSlots[idx] = value;
+      return value;
+    },
+    useEffect(create: () => void | (() => void)) {
+      cursor++;
+      effects.push({ create });
+    },
+    useCallback<F>(fn: F) {
+      cursor++;
+      return fn;
+    },
+  };
+
+  const prevDispatcher = internals.H;
+  internals.H = dispatcher;
+  let result: T;
+  try {
+    result = render();
+  } finally {
+    internals.H = prevDispatcher;
+  }
+
+  for (const effect of effects) {
+    const cleanup = effect.create();
+    if (typeof cleanup === "function") {
+      effect.cleanup = cleanup;
+    }
+  }
+
+  return {
+    result,
+    unmount() {
+      for (const effect of effects) {
+        effect.cleanup?.();
+      }
+    },
+  };
+}
+
+function createMockRequest(delayMs: number) {
+  const paths: string[] = [];
+  const snapshot: RemoteSnapshot = {
+    cursor: 1,
+    runners: [],
+    sessions: [],
+  };
+  const detail: RemoteSessionDetail = {
+    cursor: 1,
+    provider: "codex",
+    binding: {
+      hub_session_id: "hub-1",
+      provider_session_id: "prov-1",
+      workspace_path: "/tmp/ws-1",
+      host_generation: "gen-1",
+      control_connected: true,
+      execution_state: "idle",
+      current_turn_id: null,
+    },
+    commands: [],
+  };
+
+  const requestWithIdentity: RemoteRequest = async <T>(path: string) => {
+    paths.push(path);
+    await new Promise((r) => setTimeout(r, delayMs));
+    if (path === "/sessions") {
+      return snapshot as unknown as T;
+    }
+    if (path === "/sessions/runner-1/hub-1") {
+      return detail as unknown as T;
+    }
+    if (path.startsWith("/events?")) {
+      return {
+        cursor: 1,
+        events: [],
+        has_more: false,
+      } as unknown as T;
+    }
+    if (path === "/plugins") {
+      return { plugins: [], runners: [] } as unknown as T;
+    }
+    throw new Error(`Unexpected request path: ${path}`);
+  };
+
+  return { paths, requestWithIdentity };
+}
+
+function stubGlobals(t: test.TestContext) {
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+  const originalFetch = globalThis.fetch;
+
+  const fakeDoc = createFakeDocument();
+  const fakeWin = createFakeWindow();
+
+  Object.defineProperty(globalThis, "document", {
+    value: fakeDoc,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "window", {
+    value: fakeWin,
+    configurable: true,
+    writable: true,
+  });
+
+  t.after(() => {
+    Object.defineProperty(globalThis, "document", {
+      value: originalDocument,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "window", {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+    globalThis.fetch = originalFetch;
+  });
+
+  return { fakeDoc, fakeWin };
+}
+
+test("tab focus issues one /sessions request and skips session detail when SSE streams stay healthy", async (t) => {
+  const { fakeDoc } = stubGlobals(t);
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // already closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  const { paths, requestWithIdentity } = createMockRequest(15);
+  const mounted = mountHook(() =>
+    useRemoteSync({
+      requestWithIdentity,
+      selected: "runner-1/hub-1",
+      setSelected: () => {},
+      panelConfig: {
+        gatewayBase: "http://127.0.0.1:49991",
+        userId: "user-1",
+      },
+      settingsOpen: false,
+      launchRunner: "",
+    }),
+  );
+
+  try {
+    // Wait for initial mount polls and SSE stream heartbeat to settle.
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(
+      fakeDoc.listeners.get("visibilitychange")?.size ?? 0,
+      1,
+      "only useRemoteSync should register a document visibilitychange listener",
+    );
+
+    paths.length = 0;
+
+    // Simulate hiding and returning to the tab while live SSE streams remain healthy.
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatch("visibilitychange");
+
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    fakeDoc.dispatch("visibilitychange");
+
+    // Rapid duplicate visibilitychange within the 500 ms debounce window must be ignored.
+    fakeDoc.dispatch("visibilitychange");
+
+    // Wait long enough for any queued sequential poll (again = true) to fire if present.
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(
+      paths.filter((p) => p === "/sessions").length,
+      1,
+      "one tab focus should issue /sessions once instead of twice",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      0,
+      "healthy SSE streams should skip /sessions/:runner/:hub on tab focus",
+    );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("tab focus issues one /sessions and one /sessions/:runner/:hub when reviveContentStreams revives a stream", async (t) => {
+  const { fakeDoc } = stubGlobals(t);
+  const encoder = new TextEncoder();
+  let streamAttempts = 0;
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    streamAttempts += 1;
+    // Fail initial stream opens so handles park in reconnect backoff,
+    // causing reviveContentStreams({ force: false }) to return true on tab focus.
+    if (streamAttempts <= 3) {
+      throw new Error("network down");
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // already closed
+            }
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+  const { paths, requestWithIdentity } = createMockRequest(15);
+  const mounted = mountHook(() =>
+    useRemoteSync({
+      requestWithIdentity,
+      selected: "runner-1/hub-1",
+      setSelected: () => {},
+      panelConfig: {
+        gatewayBase: "http://127.0.0.1:49992",
+        userId: "user-1",
+      },
+      settingsOpen: false,
+      launchRunner: "",
+    }),
+  );
+
+  try {
+    // Wait for initial mount polls and failed SSE attempts to park in backoff.
+    await new Promise((r) => setTimeout(r, 80));
+
+    paths.length = 0;
+
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatch("visibilitychange");
+
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    fakeDoc.dispatch("visibilitychange");
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(
+      paths.filter((p) => p === "/sessions").length,
+      1,
+      "one tab focus should issue /sessions once",
+    );
+    assert.equal(
+      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      1,
+      "revived SSE stream should issue /sessions/:runner/:hub once",
+    );
+  } finally {
+    mounted.unmount();
+  }
+});
