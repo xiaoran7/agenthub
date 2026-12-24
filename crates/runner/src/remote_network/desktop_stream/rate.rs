@@ -149,7 +149,10 @@ impl RateController {
         self.sent_bytes = 0;
     }
 
+    /// The gateway dropped records, so their acks will never arrive.
     pub(crate) fn on_congested(&mut self, now: Instant) {
+        self.in_flight.clear();
+        self.in_flight_bytes = 0;
         self.back_off(0.6, now);
     }
 
@@ -162,7 +165,7 @@ impl RateController {
         let age = now.saturating_duration_since(oldest.at);
         let base = self.base_rtt();
         if age > base + STALL_BACKOFF {
-            self.on_congested(now);
+            self.back_off(0.6, now);
         }
         let window = f64::from(self.bitrate) / 8.0 * (base + STALL_SLACK).as_secs_f64();
         age <= base + STALL_SLACK && self.in_flight_bytes < (window as u64).max(MIN_WINDOW_BYTES)
@@ -202,6 +205,17 @@ impl RateController {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn records_dropped_by_the_gateway_do_not_block_the_next_keyframe() {
+        let start = Instant::now();
+        let mut rate = RateController::new(start);
+        rate.on_sent(1, 50_000, start);
+        let later = start + Duration::from_secs(5);
+        assert!(!rate.may_send(later));
+        rate.on_congested(later);
+        assert!(rate.may_send(later));
+    }
 
     /// Drives the controller over a simulated bottleneck link.
     fn run(link_bps: f64, one_way: Duration, seconds: u64) -> (RateController, u32, Duration) {
