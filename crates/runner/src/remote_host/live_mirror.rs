@@ -253,6 +253,19 @@ impl LiveTranscriptMirror {
             // O(1) stat fast-path does NOT consume the disk-parse budget so >4 idle
             // sessions in HashMap order can never starve an actively writing session.
             if crate::conversation::transcript_fingerprints_unchanged(&entry.file_fingerprints) {
+                if !binding.control_connected
+                    && let Some((primary_path, _, _)) = entry.file_fingerprints.first()
+                    && let Some(evt) = maybe_emit_mirror_status_event(
+                        generation,
+                        hub_id,
+                        binding,
+                        &provider,
+                        primary_path,
+                        &mut entry.last_running,
+                    )
+                {
+                    emitted.push(evt);
+                }
                 let in_active_window = entry.active_until.is_some_and(|until| now < until);
                 entry.next_check_at = if in_active_window {
                     now + MIRROR_ACTIVE_INTERVAL
