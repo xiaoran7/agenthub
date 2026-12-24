@@ -336,3 +336,235 @@ test("terminal state cleanup handles turn/completed binding:null, host_lost, off
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("replayed stale detach_session receipt after reconnect does not unbind the new binding", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-detach-replay-reconnect-"));
+  const store = new RemoteContentStore(join(dir, "remote.db"));
+  try {
+    const owner = "owner-reconn";
+    const runner = "runner-reconn";
+    const gen1 = "gen-reconn-1";
+    const gen2 = "gen-reconn-2";
+    const ws = "ws-reconn-0123456789abcdef";
+    const hub = "hub-reconn-1";
+    store.register(owner, runner);
+
+    const bindingGen1 = {
+      hub_session_id: hub,
+      provider_session_id: "codex-reconn-1",
+      workspace_path: ws,
+      host_generation: gen1,
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-new",
+    };
+
+    // 1. Bind, detach, reconnect in the same generation, then replay the already-receipted detach.
+    store.receive(
+      owner,
+      runner,
+      1,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen1,
+        workspaces: [ws],
+        sessions: [bindingGen1],
+      },
+      gen1,
+    );
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-detach-old",
+      hub_session_id: hub,
+      host_generation: gen1,
+      command: { action: "detach_session" },
+    });
+    store.receive(
+      owner,
+      runner,
+      2,
+      {
+        type: "receipt",
+        receipt: {
+          client_cmd_id: "cmd-detach-old",
+          hub_session_id: hub,
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      gen1,
+    );
+    assert.equal(store.session(owner, runner, hub), undefined);
+
+    store.receive(
+      owner,
+      runner,
+      3,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen1,
+        workspaces: [ws],
+        sessions: [bindingGen1],
+      },
+      gen1,
+    );
+    store.receive(
+      owner,
+      runner,
+      4,
+      {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-detach-old",
+          hub_session_id: hub,
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      gen1,
+    );
+    assert.equal(store.session(owner, runner, hub)?.control_connected, true);
+    assert.equal(
+      store.session(owner, runner, hub)?.current_turn_id,
+      "turn-new",
+    );
+
+    // 2. Same-generation reconnect via a newer connect command before an unreceipted detach replay arrives.
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-detach-unreceipted",
+      hub_session_id: hub,
+      host_generation: gen1,
+      command: { action: "detach_session" },
+    });
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-reconnect-newer",
+      hub_session_id: hub,
+      host_generation: gen1,
+      command: {
+        action: "connect",
+        mode: "resume",
+        workspace_path: ws,
+        provider_session_id: "codex-reconn-1",
+      },
+    });
+    store.receive(
+      owner,
+      runner,
+      5,
+      {
+        type: "receipt",
+        receipt: {
+          client_cmd_id: "cmd-reconnect-newer",
+          hub_session_id: hub,
+          status: "accepted",
+          code: null,
+          result: { binding: bindingGen1 },
+        },
+      },
+      gen1,
+    );
+    store.receive(
+      owner,
+      runner,
+      6,
+      {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-detach-unreceipted",
+          hub_session_id: hub,
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      gen1,
+    );
+    assert.equal(store.session(owner, runner, hub)?.control_connected, true);
+
+    // 3. Cross-generation reconnect (gen-1 -> gen-2): both superseded and un-superseded gen-1 detach replays keep gen-2 binding intact.
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-detach-gen1-superseded",
+      hub_session_id: hub,
+      host_generation: gen1,
+      command: { action: "detach_session" },
+    });
+    assert.equal(store.supersedeStaleCommands(runner, gen2).dropped, 1);
+
+    const bindingGen2 = {
+      ...bindingGen1,
+      host_generation: gen2,
+      execution_state: "idle",
+      current_turn_id: null,
+    };
+    store.receive(
+      owner,
+      runner,
+      7,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen2,
+        workspaces: [ws],
+        sessions: [bindingGen2],
+      },
+      gen2,
+    );
+    assert.equal(
+      store.receive(
+        owner,
+        runner,
+        8,
+        {
+          type: "receipt",
+          receipt_replay: true,
+          receipt: {
+            client_cmd_id: "cmd-detach-gen1-superseded",
+            hub_session_id: hub,
+            status: "accepted",
+            code: null,
+            result: { detached: true },
+          },
+        },
+        gen2,
+      ),
+      8,
+    );
+    assert.equal(store.session(owner, runner, hub)?.host_generation, gen2);
+    assert.equal(store.session(owner, runner, hub)?.control_connected, true);
+
+    // Even if an un-superseded gen-1 detach receipt arrives under active gen-2, it must not unbind gen-2.
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-detach-gen1-cross",
+      hub_session_id: hub,
+      host_generation: gen1,
+      command: { action: "detach_session" },
+    });
+    store.receive(
+      owner,
+      runner,
+      9,
+      {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-detach-gen1-cross",
+          hub_session_id: hub,
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      gen2,
+    );
+    assert.equal(store.session(owner, runner, hub)?.host_generation, gen2);
+    assert.equal(store.session(owner, runner, hub)?.control_connected, true);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -85,6 +85,30 @@ export function shouldApplyAsyncSessionSwitch(
   );
 }
 
+export interface CompleteDetachSessionOptions {
+  targetKey: string;
+  submitDetach: () => Promise<boolean>;
+  getCurrentSelected: () => string;
+  clearSelection: () => void;
+  refresh: () => void;
+}
+
+export async function completeDetachSession({
+  targetKey,
+  submitDetach,
+  getCurrentSelected,
+  clearSelection,
+  refresh,
+}: CompleteDetachSessionOptions): Promise<boolean> {
+  const ok = await submitDetach();
+  if (!ok) return false;
+  if (getCurrentSelected() === targetKey) {
+    clearSelection();
+  }
+  refresh();
+  return true;
+}
+
 export function isIndeterminateCommandError(error: unknown): boolean {
   if (!(error instanceof Error)) return true;
   if (error.name === "RemoteRequestRejected") return false;
