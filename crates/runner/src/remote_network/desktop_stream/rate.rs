@@ -176,19 +176,18 @@ impl RateController {
     /// Call while the desktop is still. A quiet link never earns a higher rate
     /// through acks, so text would stay blurred; this returns to the starting
     /// rate instead. Returns whether the picture should be sent again.
-    pub(crate) fn recover_while_idle(&mut self, now: Instant) -> bool {
+    pub(crate) fn recover_while_idle(&mut self, requested: u32, now: Instant) -> bool {
         let since = |at: Instant| now.saturating_duration_since(at);
         let held = self
             .width_changed_at
             .is_some_and(|at| since(at) < self.grow_hold);
-        if self.bitrate >= START_BITRATE
-            || held
-            || !self.in_flight.is_empty()
-            || since(self.changed_at) < IDLE_RECOVERY
+        // The bitrate may have recovered while the width was still held back.
+        let blurred = self.bitrate < START_BITRATE || self.fitted_width(requested) > self.width;
+        if !blurred || held || !self.in_flight.is_empty() || since(self.changed_at) < IDLE_RECOVERY
         {
             return false;
         }
-        self.set_bitrate(f64::from(START_BITRATE), now);
+        self.set_bitrate(f64::from(self.bitrate.max(START_BITRATE)), now);
         true
     }
 
@@ -214,10 +213,8 @@ impl RateController {
         age <= deadline && self.in_flight_bytes < (window as u64).max(MIN_WINDOW_BYTES)
     }
 
-    /// Resolution goes down with the bitrate so motion stays smooth; it is held
-    /// between changes because every switch costs a keyframe.
-    pub(crate) fn width(&mut self, requested: u32, now: Instant) -> u32 {
-        let fitted = match self.bitrate {
+    fn fitted_width(&self, requested: u32) -> u32 {
+        match self.bitrate {
             0..400_000 => 480,
             400_000..600_000 => 640,
             600_000..1_200_000 => 960,
@@ -225,7 +222,13 @@ impl RateController {
             2_500_000..6_000_000 => 1920,
             _ => 3840,
         }
-        .min(requested);
+        .min(requested)
+    }
+
+    /// Resolution goes down with the bitrate so motion stays smooth; it is held
+    /// between changes because every switch costs a keyframe.
+    pub(crate) fn width(&mut self, requested: u32, now: Instant) -> u32 {
+        let fitted = self.fitted_width(requested);
         // Shrinking relieves a full link, so it does not wait as long.
         let shrinking = fitted < self.width;
         let hold = if shrinking {
@@ -400,15 +403,36 @@ mod tests {
         rate.on_sent(1, 1000, start);
         let later = start + RESIZE_HOLD;
         assert!(
-            !rate.recover_while_idle(later),
+            !rate.recover_while_idle(1920, later),
             "a record is still in flight"
         );
         rate.on_ack(1, 20, later);
-        assert!(!rate.recover_while_idle(later));
+        assert!(!rate.recover_while_idle(1920, later));
         let still = later + IDLE_RECOVERY;
-        assert!(rate.recover_while_idle(still));
+        assert!(rate.recover_while_idle(1920, still));
         assert_eq!(rate.width(1920, still), 1280);
-        assert!(!rate.recover_while_idle(still + IDLE_RECOVERY));
+        assert!(!rate.recover_while_idle(1920, still + IDLE_RECOVERY));
+    }
+
+    #[test]
+    fn a_still_picture_grows_when_the_bitrate_recovered_before_the_hold_ended() {
+        let start = Instant::now();
+        let mut rate = RateController::new(start);
+        rate.set_bitrate(300_000.0, start);
+        assert_eq!(rate.width(1920, start), 480);
+        let recovered = start + Duration::from_millis(500);
+        rate.set_bitrate(4_000_000.0, recovered);
+        assert_eq!(rate.width(1920, recovered), 480);
+        let still = recovered + IDLE_RECOVERY;
+        assert!(
+            !rate.recover_while_idle(1920, still),
+            "the hold still applies"
+        );
+        let later = start + RESIZE_HOLD;
+        assert!(rate.recover_while_idle(1920, later));
+        assert_eq!(rate.bitrate(), 4_000_000);
+        assert_eq!(rate.width(1920, later), 1920);
+        assert!(!rate.recover_while_idle(1920, later + MAX_RESIZE_HOLD));
     }
 
     #[test]

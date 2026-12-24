@@ -309,8 +309,9 @@ fn stream(
         if source.0 == 0 {
             continue;
         }
+        let max_width = config.max_width.min(budget.max_width);
         if !(dirty || keyframe || refine > 0) {
-            if !rate.recover_while_idle(now) {
+            if !rate.recover_while_idle(max_width, now) {
                 continue;
             }
             refine = REFINE_FRAMES;
@@ -324,7 +325,7 @@ fn stream(
 
         let begun = Instant::now();
         let fps = rate.fps(config.fps);
-        let max_width = rate.width(config.max_width.min(budget.max_width), begun);
+        let max_width = rate.width(max_width, begun);
         let (width, height) = fit(source, max_width);
         let units = pipeline.encode(&EncodeSpec {
             width,
