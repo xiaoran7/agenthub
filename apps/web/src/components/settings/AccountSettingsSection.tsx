@@ -18,8 +18,8 @@ import {
 } from "../../lib/account";
 import { AvatarError, fileToAvatarDataUrl } from "../../lib/avatar";
 import { formatClock } from "../../lib/format";
-import { FormFieldError, useFormFieldError } from "../FormFieldError";
 import { Confirm } from "../Confirm";
+import { FormFieldError, useFormFieldError } from "../FormFieldError";
 import { ShieldIcon } from "../settings-constants";
 
 export type PendingSessionRevoke =
@@ -75,11 +75,11 @@ export function AccountSettingsSection({
 }: AccountSettingsSectionProps) {
   const [webSessions, setWebSessions] = useState<WebSessionView[]>();
   const [accountAction, setAccountAction] = useState<string>();
+  const [accountMessage, setAccountMessage] = useState<string>();
+  const [accountError, setAccountError] = useState<string>();
   const [pendingRevoke, setPendingRevoke] = useState<
     PendingSessionRevoke | undefined
   >(undefined);
-  const [accountMessage, setAccountMessage] = useState<string>();
-  const [accountError, setAccountError] = useState<string>();
   const [passwordErrorMessage, setPasswordErrorMessage] = useState<string>();
   const [passwordErrorTarget, setPasswordErrorTarget] = useState<
     "none" | "mismatch" | "all"
@@ -298,222 +298,220 @@ export function AccountSettingsSection({
       : undefined;
 
   return (
-    <>
-      <section className="settings-section" aria-labelledby="account-settings">
-        <div className="settings-section-heading">
-          <span className="settings-section-icon" aria-hidden="true">
-            <ShieldIcon size={18} />
-          </span>
-          <div>
-            <h3 id="account-settings">账户安全</h3>
-            <p>检查邮箱状态并管理所有网页登录会话。</p>
-          </div>
+    <section className="settings-section" aria-labelledby="account-settings">
+      <div className="settings-section-heading">
+        <span className="settings-section-icon" aria-hidden="true">
+          <ShieldIcon size={18} />
+        </span>
+        <div>
+          <h3 id="account-settings">账户安全</h3>
+          <p>检查邮箱状态并管理所有网页登录会话。</p>
         </div>
-        <div className="account-avatar-row">
-          <span className="settings-subheading">头像</span>
-          <div className="account-avatar-controls">
-            <span className="account-avatar-preview" aria-hidden="true">
-              {avatarPreview && avatarPreview.trim().length > 0 ? (
-                <img
-                  src={avatarPreview}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    e.currentTarget.style.display = "none";
-                  }}
-                />
-              ) : (
-                (
-                  account.user.display_name?.[0] ||
-                  account.user.email?.[0] ||
-                  "U"
-                ).toUpperCase()
-              )}
-            </span>
-            <input
-              ref={avatarInputRef}
-              type="file"
-              id="accountAvatarInput"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              className="sr-only"
-              disabled={accountAction === "avatar"}
-              onChange={(event) => void pickAvatar(event)}
-            />
-            <label
-              className="secondary account-avatar-input-label"
-              htmlFor="accountAvatarInput"
-              aria-disabled={accountAction === "avatar"}
-            >
-              {accountAction === "avatar" ? "上传中…" : "上传图片"}
-            </label>
-            {avatarPreview !== undefined && (
-              <button
-                type="button"
-                className="secondary danger-button"
-                disabled={accountAction === "avatar"}
-                onClick={() => void clearAvatar()}
-              >
-                移除
-              </button>
+      </div>
+      <div className="account-avatar-row">
+        <span className="settings-subheading">头像</span>
+        <div className="account-avatar-controls">
+          <span className="account-avatar-preview" aria-hidden="true">
+            {avatarPreview && avatarPreview.trim().length > 0 ? (
+              <img
+                src={avatarPreview}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
+            ) : (
+              (
+                account.user.display_name?.[0] ||
+                account.user.email?.[0] ||
+                "U"
+              ).toUpperCase()
             )}
-          </div>
-          <p className="settings-hint">
-            支持 PNG、JPEG、WebP 或 GIF，会自动缩放为方形头像。
-          </p>
-        </div>
-        <div className="account-security-status">
-          <span
-            className="account-verification-dot"
-            data-verified={account.user.email_verified_at !== undefined}
-          />
-          <span>
-            <strong>{account.user.email}</strong>
-            <small>
-              {account.user.email_verified_at === undefined
-                ? "邮箱尚未验证"
-                : `已验证 · ${formatClock(account.user.email_verified_at)}`}
-            </small>
           </span>
-          {account.user.email_verified_at === undefined && (
+          <input
+            ref={avatarInputRef}
+            type="file"
+            id="accountAvatarInput"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            className="sr-only"
+            disabled={accountAction === "avatar"}
+            onChange={(event) => void pickAvatar(event)}
+          />
+          <label
+            className="secondary account-avatar-input-label"
+            htmlFor="accountAvatarInput"
+            aria-disabled={accountAction === "avatar"}
+          >
+            {accountAction === "avatar" ? "上传中…" : "上传图片"}
+          </label>
+          {avatarPreview !== undefined && (
             <button
               type="button"
-              className="secondary"
-              disabled={accountAction === "verification"}
-              onClick={() => void resendVerification()}
+              className="secondary danger-button"
+              disabled={accountAction === "avatar"}
+              onClick={() => void clearAvatar()}
             >
-              {accountAction === "verification" ? "发送中…" : "发送验证邮件"}
+              移除
             </button>
           )}
         </div>
-        <form
-          className="account-password-form"
-          onSubmit={(event: FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-            if (
-              accountAction !== undefined ||
-              currentPassword.length < 10 ||
-              newPassword.length < 10 ||
-              confirmPassword.length < 10
-            ) {
-              return;
-            }
-            void submitPasswordChange();
-          }}
-        >
-          <span className="settings-subheading">更改密码</span>
-          <div className="account-password-fields">
-            <label>
-              当前密码
-              <input
-                autoComplete="current-password"
-                minLength={10}
-                onChange={(event) => {
-                  clearPasswordError();
-                  setCurrentPassword(event.target.value);
-                }}
-                type="password"
-                value={currentPassword}
-                {...passwordError.inputProps(passwordErrorTarget === "all")}
-              />
-            </label>
-            <label>
-              新密码
-              <input
-                autoComplete="new-password"
-                minLength={10}
-                onChange={(event) => {
-                  clearPasswordError();
-                  setNewPassword(event.target.value);
-                }}
-                type="password"
-                value={newPassword}
-                {...passwordError.inputProps(passwordErrorTarget !== "none")}
-              />
-            </label>
-            <label>
-              确认新密码
-              <input
-                autoComplete="new-password"
-                minLength={10}
-                onChange={(event) => {
-                  clearPasswordError();
-                  setConfirmPassword(event.target.value);
-                }}
-                type="password"
-                value={confirmPassword}
-                {...passwordError.inputProps(passwordErrorTarget !== "none")}
-              />
-            </label>
-          </div>
-          <FormFieldError
-            id={passwordError.id}
-            className="error-text"
-            message={passwordErrorMessage}
-          />
-          <button
-            type="submit"
-            className="secondary"
-            disabled={
-              accountAction !== undefined ||
-              currentPassword.length < 10 ||
-              newPassword.length < 10 ||
-              confirmPassword.length < 10
-            }
-          >
-            {accountAction === "password" ? "更新中…" : "更新密码"}
-          </button>
-        </form>
-        <div className="settings-toggle account-session-heading">
-          <span>登录会话</span>
+        <p className="settings-hint">
+          支持 PNG、JPEG、WebP 或 GIF，会自动缩放为方形头像。
+        </p>
+      </div>
+      <div className="account-security-status">
+        <span
+          className="account-verification-dot"
+          data-verified={account.user.email_verified_at !== undefined}
+        />
+        <span>
+          <strong>{account.user.email}</strong>
+          <small>
+            {account.user.email_verified_at === undefined
+              ? "邮箱尚未验证"
+              : `已验证 · ${formatClock(account.user.email_verified_at)}`}
+          </small>
+        </span>
+        {account.user.email_verified_at === undefined && (
           <button
             type="button"
-            className="secondary danger-button"
-            disabled={accountAction !== undefined || otherSessionsCount === 0}
-            onClick={() => {
-              if (otherSessionsCount > 0) {
-                setPendingRevoke({ kind: "others", count: otherSessionsCount });
-              }
-            }}
+            className="secondary"
+            disabled={accountAction === "verification"}
+            onClick={() => void resendVerification()}
           >
-            {accountAction === "others" ? "撤销中…" : "撤销其他会话"}
+            {accountAction === "verification" ? "发送中…" : "发送验证邮件"}
           </button>
-        </div>
-        <div className="account-session-list">
-          {webSessions === undefined ? (
-            <p className="settings-hint">正在读取登录会话…</p>
-          ) : (
-            webSessions.map((session) => (
-              <div className="account-session-row" key={session.session_id}>
-                <span>
-                  <strong>{session.current ? "当前会话" : "网页登录"}</strong>
-                  <small>
-                    最近活动 {formatClock(session.last_seen_at)} · 到期{" "}
-                    {formatClock(session.expires_at)}
-                  </small>
-                </span>
-                <button
-                  type="button"
-                  className="secondary danger-button"
-                  disabled={accountAction !== undefined}
-                  onClick={() => setPendingRevoke({ kind: "single", session })}
-                >
-                  {accountAction === session.session_id ? "撤销中…" : "撤销"}
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-        {accountMessage !== undefined && (
-          <p className="settings-receipt" role="status">
-            {accountMessage}
-          </p>
         )}
-        {accountError !== undefined && accountError.trim().length > 0 && (
-          <p className="error-text" role="alert">
-            {accountError}
-          </p>
+      </div>
+      <form
+        className="account-password-form"
+        onSubmit={(event: FormEvent<HTMLFormElement>) => {
+          event.preventDefault();
+          if (
+            accountAction !== undefined ||
+            currentPassword.length < 10 ||
+            newPassword.length < 10 ||
+            confirmPassword.length < 10
+          ) {
+            return;
+          }
+          void submitPasswordChange();
+        }}
+      >
+        <span className="settings-subheading">更改密码</span>
+        <div className="account-password-fields">
+          <label>
+            当前密码
+            <input
+              autoComplete="current-password"
+              minLength={10}
+              onChange={(event) => {
+                clearPasswordError();
+                setCurrentPassword(event.target.value);
+              }}
+              type="password"
+              value={currentPassword}
+              {...passwordError.inputProps(passwordErrorTarget === "all")}
+            />
+          </label>
+          <label>
+            新密码
+            <input
+              autoComplete="new-password"
+              minLength={10}
+              onChange={(event) => {
+                clearPasswordError();
+                setNewPassword(event.target.value);
+              }}
+              type="password"
+              value={newPassword}
+              {...passwordError.inputProps(passwordErrorTarget !== "none")}
+            />
+          </label>
+          <label>
+            确认新密码
+            <input
+              autoComplete="new-password"
+              minLength={10}
+              onChange={(event) => {
+                clearPasswordError();
+                setConfirmPassword(event.target.value);
+              }}
+              type="password"
+              value={confirmPassword}
+              {...passwordError.inputProps(passwordErrorTarget !== "none")}
+            />
+          </label>
+        </div>
+        <FormFieldError
+          id={passwordError.id}
+          className="error-text"
+          message={passwordErrorMessage}
+        />
+        <button
+          type="submit"
+          className="secondary"
+          disabled={
+            accountAction !== undefined ||
+            currentPassword.length < 10 ||
+            newPassword.length < 10 ||
+            confirmPassword.length < 10
+          }
+        >
+          {accountAction === "password" ? "更新中…" : "更新密码"}
+        </button>
+      </form>
+      <div className="settings-toggle account-session-heading">
+        <span>登录会话</span>
+        <button
+          type="button"
+          className="secondary danger-button"
+          disabled={accountAction !== undefined || otherSessionsCount === 0}
+          onClick={() => {
+            if (otherSessionsCount > 0) {
+              setPendingRevoke({ kind: "others", count: otherSessionsCount });
+            }
+          }}
+        >
+          {accountAction === "others" ? "撤销中…" : "撤销其他会话"}
+        </button>
+      </div>
+      <div className="account-session-list">
+        {webSessions === undefined ? (
+          <p className="settings-hint">正在读取登录会话…</p>
+        ) : (
+          webSessions.map((session) => (
+            <div className="account-session-row" key={session.session_id}>
+              <span>
+                <strong>{session.current ? "当前会话" : "网页登录"}</strong>
+                <small>
+                  最近活动 {formatClock(session.last_seen_at)} · 到期{" "}
+                  {formatClock(session.expires_at)}
+                </small>
+              </span>
+              <button
+                type="button"
+                className="secondary danger-button"
+                disabled={accountAction !== undefined}
+                onClick={() => setPendingRevoke({ kind: "single", session })}
+              >
+                {accountAction === session.session_id ? "撤销中…" : "撤销"}
+              </button>
+            </div>
+          ))
         )}
-      </section>
+      </div>
+      {accountMessage !== undefined && (
+        <p className="settings-receipt" role="status">
+          {accountMessage}
+        </p>
+      )}
+      {accountError !== undefined && accountError.trim().length > 0 && (
+        <p className="error-text" role="alert">
+          {accountError}
+        </p>
+      )}
       <Confirm
         open={pendingRevoke !== undefined}
         title={revokeConfirmCopy?.title ?? "撤销登录会话？"}
@@ -529,6 +527,6 @@ export function AccountSettingsSection({
           if (!isRevokeBusy) setPendingRevoke(undefined);
         }}
       />
-    </>
+    </section>
   );
 }
