@@ -26,6 +26,8 @@ const MIN_WINDOW_BYTES: u64 = 96 * 1024;
 const SHRINK_HOLD: Duration = Duration::from_secs(1);
 const RESIZE_HOLD: Duration = Duration::from_secs(4);
 const MAX_RESIZE_HOLD: Duration = Duration::from_secs(32);
+/// Stillness after which a picture blurred by a slow link is sent sharper.
+const IDLE_RECOVERY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy)]
 struct Sent {
@@ -169,6 +171,25 @@ impl RateController {
         self.bitrate = (target as u32).clamp(MIN_BITRATE, MAX_BITRATE);
         self.changed_at = now;
         self.sent_bytes = 0;
+    }
+
+    /// Call while the desktop is still. A quiet link never earns a higher rate
+    /// through acks, so text would stay blurred; this returns to the starting
+    /// rate instead. Returns whether the picture should be sent again.
+    pub(crate) fn recover_while_idle(&mut self, now: Instant) -> bool {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let held = self
+            .width_changed_at
+            .is_some_and(|at| since(at) < self.grow_hold);
+        if self.bitrate >= START_BITRATE
+            || held
+            || !self.in_flight.is_empty()
+            || since(self.changed_at) < IDLE_RECOVERY
+        {
+            return false;
+        }
+        self.set_bitrate(f64::from(START_BITRATE), now);
+        true
     }
 
     /// The gateway dropped records, so their acks will never arrive.
@@ -368,6 +389,26 @@ mod tests {
         rate.set_bitrate(4_000_000.0, later);
         assert_eq!(rate.width(2560, later + SHRINK_HOLD), 480);
         assert_eq!(rate.width(2560, later + RESIZE_HOLD), 1920);
+    }
+
+    #[test]
+    fn a_still_picture_recovers_its_size_after_a_slow_spell() {
+        let start = Instant::now();
+        let mut rate = RateController::new(start);
+        rate.set_bitrate(300_000.0, start);
+        assert_eq!(rate.width(1920, start), 480);
+        rate.on_sent(1, 1000, start);
+        let later = start + RESIZE_HOLD;
+        assert!(
+            !rate.recover_while_idle(later),
+            "a record is still in flight"
+        );
+        rate.on_ack(1, 20, later);
+        assert!(!rate.recover_while_idle(later));
+        let still = later + IDLE_RECOVERY;
+        assert!(rate.recover_while_idle(still));
+        assert_eq!(rate.width(1920, still), 1280);
+        assert!(!rate.recover_while_idle(still + IDLE_RECOVERY));
     }
 
     #[test]
