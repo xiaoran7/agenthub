@@ -189,16 +189,21 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
         const provider = providersByRunner
           .get(session.runner_id)
           ?.get(session.binding.provider_session_id);
+        const online = isOnline(session.runner_id);
         return {
           ...session,
           ...(role !== "member" ? { composer: composer ?? null } : {}),
           ...(provider ? { provider } : {}),
-          online: isOnline(session.runner_id),
+          online,
           binding: {
             ...session.binding,
             control_connected:
+              online &&
               session.binding.control_connected &&
               ownedConn?.generation === session.binding.host_generation,
+            ...(online
+              ? {}
+              : { execution_state: "unknown", current_turn_id: null }),
           },
         };
       }),

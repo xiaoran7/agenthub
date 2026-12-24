@@ -105,6 +105,7 @@ export function parseDirectSseBatch(
         runner_id?: unknown;
         payload?: {
           type?: unknown;
+          hub_session_id?: unknown;
           event?: {
             hub_session_id?: unknown;
             kind?: unknown;
@@ -160,7 +161,10 @@ export function parseDirectSseBatch(
           runner_id: parsed.runner_id,
           payload: payload as RemoteEvent["payload"],
         });
-        if (payload.event?.kind === "turn/completed") {
+        if (
+          payload.event?.kind === "turn/completed" ||
+          payload.event?.kind === "session_detached"
+        ) {
           needsDetailReconcile = true;
         }
         continue;
@@ -188,6 +192,20 @@ export function parseDirectSseBatch(
             payload: payload as RemoteEvent["payload"],
           });
         }
+        continue;
+      }
+
+      if (payload.type === "session_detached") {
+        const hub = payload.hub_session_id;
+        if (
+          typeof hub !== "string" ||
+          hub.length === 0 ||
+          hub !== hubSessionId
+        ) {
+          continue;
+        }
+        relevant = true;
+        needsDetailReconcile = true;
         continue;
       }
 
