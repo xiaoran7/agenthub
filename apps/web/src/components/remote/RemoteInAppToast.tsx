@@ -33,6 +33,13 @@ export interface RemoteInAppToastProps {
 
 const AUTO_DISMISS_MS = 6_000;
 
+export function formatToastAnnouncement(
+  toast: Pick<ToastPayload, "label" | "meta" | "title"> | null,
+): string {
+  if (!toast) return "";
+  return [toast.label, toast.meta, toast.title].filter(Boolean).join("，");
+}
+
 export function shouldPauseToastAutoDismiss(
   hovered: boolean,
   focused: boolean,
@@ -187,7 +194,15 @@ export function RemoteInAppToast({
   }, [toast, hovered, focused]);
 
   return (
-    <div role="status" aria-live="polite">
+    <>
+      <div
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {formatToastAnnouncement(toast)}
+      </div>
       {toast && (
         <div
           className={`remote-inapp-toast is-${toast.kind}`}
@@ -242,6 +257,6 @@ export function RemoteInAppToast({
           </button>
         </div>
       )}
-    </div>
+    </>
   );
 }

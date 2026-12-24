@@ -299,6 +299,20 @@ export function receiveRemoteFrame(
             hub !== null &&
             (binding === undefined || binding.current_turn_id === null)
           ) {
+            if (binding === undefined) {
+              const existing = ctx.runnerBindings(owner, runner).get(hub);
+              if (
+                existing &&
+                (existing.execution_state !== "idle" ||
+                  existing.current_turn_id !== null)
+              ) {
+                binding = {
+                  ...existing,
+                  execution_state: "idle",
+                  current_turn_id: null,
+                };
+              }
+            }
             helloApprovalUpdate = {
               kind: "clear_hub",
               hostGeneration: eventGen,
@@ -327,7 +341,7 @@ export function receiveRemoteFrame(
         const receipt = parseRemoteReceipt(payload.receipt);
         const queued = ctx
           .stmt(
-            "SELECT body,receipt FROM remote_commands WHERE runner=? AND cmd_id=?",
+            "SELECT seq,body,receipt FROM remote_commands WHERE runner=? AND cmd_id=?",
           )
           .get(runner, receipt.client_cmd_id);
         if (!queued) {
@@ -351,59 +365,75 @@ export function receiveRemoteFrame(
           const reportedBinding = receipt.result?.binding;
           if (reportedBinding && reportedBinding.hub_session_id !== hub)
             throw new RemoteStoreError("binding_conflict");
-          if (payload.receipt_replay !== true && queued.receipt === null) {
+          const cmdGen =
+            typeof command.host_generation === "string"
+              ? command.host_generation
+              : undefined;
+          const receiptGenOk =
+            activeGeneration === undefined ||
+            cmdGen === undefined ||
+            cmdGen === activeGeneration;
+          if (queued.receipt === null) {
             if (
+              payload.receipt_replay !== true &&
               reportedBinding &&
               (activeGeneration === undefined ||
                 reportedBinding.host_generation === activeGeneration)
             )
               binding = reportedBinding;
-            if (
-              receipt.status === "accepted" &&
-              receipt.result?.detached === true
-            )
-              detachHub = hub;
-            const cmdGen =
-              typeof command.host_generation === "string"
-                ? command.host_generation
-                : undefined;
-            const receiptGenOk =
-              activeGeneration === undefined ||
-              cmdGen === undefined ||
-              cmdGen === activeGeneration;
             if (receiptGenOk) {
               if (
                 receipt.status === "accepted" &&
-                receipt.result?.response_sent === true &&
-                typeof receipt.result?.approval_id === "string"
+                receipt.result?.detached === true
               ) {
-                helloApprovalUpdate = {
-                  kind: "remove_approval",
-                  hostGeneration: cmdGen,
-                  approvalId: receipt.result.approval_id,
-                };
-              } else if (
-                receipt.status === "rejected" &&
-                receipt.code === "approval_not_pending" &&
-                command.command.action === "resolve_approval"
-              ) {
-                helloApprovalUpdate = {
-                  kind: "remove_approval",
-                  hostGeneration: cmdGen,
-                  approvalId: command.command.approval_id,
-                };
-              } else if (
-                command.command.action === "answer_question" &&
-                ((receipt.status === "accepted" &&
-                  receipt.result?.response_sent === true) ||
-                  (receipt.status === "rejected" &&
-                    receipt.code === "question_not_pending"))
-              ) {
-                helloApprovalUpdate = {
-                  kind: "remove_question",
-                  hostGeneration: cmdGen,
-                  questionId: command.command.question_id,
-                };
+                const existing = ctx.runnerBindings(owner, runner).get(hub);
+                const sameGen =
+                  !existing ||
+                  cmdGen === undefined ||
+                  existing.host_generation === cmdGen;
+                const newerHubCmd =
+                  payload.receipt_replay === true &&
+                  ctx
+                    .stmt(
+                      "SELECT 1 FROM remote_commands WHERE runner=? AND hub=? AND seq>? LIMIT 1",
+                    )
+                    .get(runner, hub, Number(queued.seq)) !== undefined;
+                if (sameGen && !newerHubCmd) detachHub = hub;
+              }
+              if (payload.receipt_replay !== true) {
+                if (
+                  receipt.status === "accepted" &&
+                  receipt.result?.response_sent === true &&
+                  typeof receipt.result?.approval_id === "string"
+                ) {
+                  helloApprovalUpdate = {
+                    kind: "remove_approval",
+                    hostGeneration: cmdGen,
+                    approvalId: receipt.result.approval_id,
+                  };
+                } else if (
+                  receipt.status === "rejected" &&
+                  receipt.code === "approval_not_pending" &&
+                  command.command.action === "resolve_approval"
+                ) {
+                  helloApprovalUpdate = {
+                    kind: "remove_approval",
+                    hostGeneration: cmdGen,
+                    approvalId: command.command.approval_id,
+                  };
+                } else if (
+                  command.command.action === "answer_question" &&
+                  ((receipt.status === "accepted" &&
+                    receipt.result?.response_sent === true) ||
+                    (receipt.status === "rejected" &&
+                      receipt.code === "question_not_pending"))
+                ) {
+                  helloApprovalUpdate = {
+                    kind: "remove_question",
+                    hostGeneration: cmdGen,
+                    questionId: command.command.question_id,
+                  };
+                }
               }
             }
           }
@@ -553,6 +583,7 @@ export function receiveRemoteFrame(
             ...binding,
             control_connected: false,
             execution_state: "unknown",
+            current_turn_id: null,
           })),
         );
         helloApprovalUpdate = {

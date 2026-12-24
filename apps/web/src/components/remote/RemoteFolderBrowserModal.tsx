@@ -67,6 +67,22 @@ function isFilesystemRootPath(rawPath: string): boolean {
   return norm === "/" || /^[A-Za-z]:\/?$/.test(norm);
 }
 
+export function getFolderBrowserStatusMessage(
+  loading: boolean,
+  entryCount: number,
+  filteredCount: number,
+): string {
+  if (loading && entryCount === 0) {
+    return "正在读取主机目录…";
+  }
+  if (filteredCount === 0) {
+    return entryCount === 0
+      ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
+      : "没有匹配筛选条件的子文件夹。";
+  }
+  return "";
+}
+
 export function RemoteFolderBrowserModal({
   open,
   runnerId,
@@ -240,6 +256,12 @@ export function RemoteFolderBrowserModal({
 
   if (!open) return null;
 
+  const directoryStatusMessage = getFolderBrowserStatusMessage(
+    loading,
+    entries.length,
+    filteredEntries.length,
+  );
+
   const modal = (
     <div
       className="remote-modal-backdrop remote-fs-backdrop"
@@ -403,19 +425,26 @@ export function RemoteFolderBrowserModal({
           </div>
         )}
 
-        <div className="remote-fs-list" role="listbox" aria-label="子目录列表">
-          {loading && entries.length === 0 ? (
-            <div className="remote-fs-empty" role="status" aria-live="polite">
-              正在读取主机目录…
-            </div>
-          ) : filteredEntries.length === 0 ? (
-            <div className="remote-fs-empty" role="status" aria-live="polite">
-              {entries.length === 0
-                ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
-                : "没有匹配筛选条件的子文件夹。"}
-            </div>
-          ) : (
-            filteredEntries.map((entry) => (
+        <div
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {directoryStatusMessage}
+        </div>
+
+        {directoryStatusMessage ? (
+          <div className="remote-fs-list">
+            <div className="remote-fs-empty">{directoryStatusMessage}</div>
+          </div>
+        ) : (
+          <div
+            className="remote-fs-list"
+            role="listbox"
+            aria-label="子目录列表"
+          >
+            {filteredEntries.map((entry) => (
               <button
                 key={entry.path}
                 type="button"
@@ -453,14 +482,14 @@ export function RemoteFolderBrowserModal({
                   <polyline points="9 18 15 12 9 6" />
                 </svg>
               </button>
-            ))
-          )}
-          {hasMore && (
-            <div className="remote-fs-more-note">
-              仅展示前部分目录项，可输入完整路径直接进入深层目录。
-            </div>
-          )}
-        </div>
+            ))}
+          </div>
+        )}
+        {hasMore && (
+          <div className="remote-fs-more-note">
+            仅展示前部分目录项，可输入完整路径直接进入深层目录。
+          </div>
+        )}
 
         <footer className="remote-fs-footer">
           <div className="remote-fs-current" title={displayPath || currentPath}>
