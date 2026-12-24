@@ -281,19 +281,9 @@ export function useRemoteComposer({
         setAttachQuickPromptsOpen(false);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setAttachMenuOpen(false);
-        setAttachQuickPromptsOpen(false);
-      }
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, [attachMenuOpen]);
 

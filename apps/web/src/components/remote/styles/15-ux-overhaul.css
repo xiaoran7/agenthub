@@ -2,7 +2,8 @@
 
 /* Utility: screen-reader only accessible label */
 .remote-console .sr-only,
-.remote-palette-dialog .sr-only {
+.remote-palette-dialog .sr-only,
+.remote-fs-modal .sr-only {
   position: absolute;
   width: 1px;
   height: 1px;

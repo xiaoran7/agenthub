@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { useDialogFocus } from "../../lib/dialog-focus";
 import { remoteError, type RemoteRequest } from "../../lib/remote";
 import { validateNewFolderName } from "../../lib/remote-command-helpers";
+import { useListboxNavigation } from "../../lib/useListboxNavigation";
 
 export interface RemoteFsEntry {
   name: string;
@@ -182,6 +183,24 @@ export function RemoteFolderBrowserModal({
     if (!q) return entries;
     return entries.filter((entry) => entry.name.toLowerCase().includes(q));
   }, [entries, filterText]);
+
+  const { getOptionProps } = useListboxNavigation({
+    count: filteredEntries.length,
+    disabled: busy,
+    resetKey: filteredEntries,
+    selectedIndex: null,
+  });
+
+  const listStatusAnnouncement =
+    loading && entries.length === 0
+      ? "正在读取主机目录…"
+      : filteredEntries.length === 0
+        ? entries.length === 0
+          ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
+          : "没有匹配筛选条件的子文件夹。"
+        : hasMore
+          ? "仅展示前部分目录项，可输入完整路径直接进入深层目录。"
+          : "";
 
   const handleCreateFolder = async () => {
     if (!currentPath || creatingDir) return;
@@ -403,22 +422,40 @@ export function RemoteFolderBrowserModal({
           </div>
         )}
 
-        <div className="remote-fs-list" role="listbox" aria-label="子目录列表">
-          {loading && entries.length === 0 ? (
+        <div
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {listStatusAnnouncement}
+        </div>
+
+        {loading && entries.length === 0 ? (
+          <div className="remote-fs-list">
             <div className="remote-fs-empty">正在读取主机目录…</div>
-          ) : filteredEntries.length === 0 ? (
+          </div>
+        ) : filteredEntries.length === 0 ? (
+          <div className="remote-fs-list">
             <div className="remote-fs-empty">
               {entries.length === 0
                 ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
                 : "没有匹配筛选条件的子文件夹。"}
             </div>
-          ) : (
-            filteredEntries.map((entry) => (
+          </div>
+        ) : (
+          <div
+            className="remote-fs-list"
+            role="listbox"
+            aria-label="子目录列表"
+          >
+            {filteredEntries.map((entry, idx) => (
               <button
                 key={entry.path}
                 type="button"
                 className="remote-fs-item"
                 disabled={busy}
+                {...getOptionProps(idx)}
                 onClick={() => void loadDirectory(entry.path)}
               >
                 <svg
@@ -451,14 +488,14 @@ export function RemoteFolderBrowserModal({
                   <polyline points="9 18 15 12 9 6" />
                 </svg>
               </button>
-            ))
-          )}
-          {hasMore && (
-            <div className="remote-fs-more-note">
-              仅展示前部分目录项，可输入完整路径直接进入深层目录。
-            </div>
-          )}
-        </div>
+            ))}
+          </div>
+        )}
+        {hasMore && (
+          <div className="remote-fs-more-note">
+            仅展示前部分目录项，可输入完整路径直接进入深层目录。
+          </div>
+        )}
 
         <footer className="remote-fs-footer">
           <div className="remote-fs-current" title={displayPath || currentPath}>
