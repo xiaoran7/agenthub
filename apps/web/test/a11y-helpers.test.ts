@@ -24,6 +24,13 @@ import {
   isToastBlurLeaving,
   shouldPauseToastAutoDismiss,
 } from "../src/components/remote/RemoteInAppToast";
+import { RemoteHeader } from "../src/components/remote/RemoteHeader";
+import {
+  REMOTE_SIDEBAR_ID,
+  RemoteSidebar,
+  type RemoteSidebarProps,
+} from "../src/components/remote/RemoteSidebar";
+import { resolveSidebarToggleFocusTarget } from "../src/components/remote/useRemoteSidebarState";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_SRC_DIR = path.resolve(__dirname, "../src");
@@ -260,4 +267,206 @@ test("RemoteFolderBrowserModal keeps a persistent polite live region outside lis
     markup,
     /<div class="remote-fs-list"><div class="remote-fs-empty">/,
   );
+});
+
+function createSidebarProps(
+  overrides: Partial<RemoteSidebarProps> = {},
+): RemoteSidebarProps {
+  const nullRef = { current: null };
+  return {
+    isMobile: false,
+    mobileDrawerOpen: false,
+    drawerAnimated: false,
+    sidebarCollapsed: false,
+    sidebarWidth: 280,
+    mobileDrawerRef: nullRef,
+    searchInputRef: nullRef,
+    collapseSidebarBtnRef: nullRef,
+    deviceMenuRef: nullRef,
+    deviceMenuButtonRef: nullRef,
+    agentMenuRef: nullRef,
+    agentMenuButtonRef: nullRef,
+    onSidebarTouchStart: () => {},
+    onSidebarTouchMove: () => {},
+    onSidebarTouchEnd: () => {},
+    onCloseMobileDrawer: () => {},
+    onToggleSidebar: () => {},
+    resizerProps: {
+      role: "separator",
+      tabIndex: 0,
+      "aria-orientation": "vertical",
+      "aria-label": "调整侧边栏宽度",
+      "aria-valuemin": 180,
+      "aria-valuemax": 520,
+      "aria-valuenow": 280,
+      "aria-valuetext": "280 像素",
+      title: "拖拽调整宽度，双击重置",
+      onMouseDown: () => {},
+      onKeyDown: () => {},
+      onDoubleClick: () => {},
+    },
+    searchOpen: false,
+    setSearchOpen: () => {},
+    sessionSearchQuery: "",
+    setSessionSearchQuery: () => {},
+    attention: [],
+    workingSessions: [],
+    pendingApprovalsBySessionKey: new Map(),
+    submittingApproval: null,
+    onOpenAttention: () => {},
+    onOpenWorking: () => {},
+    onResolveAttentionApproval: () => {},
+    deviceList: [],
+    activeRunnerId: "",
+    deviceMenuOpen: false,
+    setDeviceMenuOpen: () => {},
+    agentMenuOpen: false,
+    setAgentMenuOpen: () => {},
+    isActiveRunnerHelloPending: false,
+    availableAgentsForCurrentDevice: [],
+    totalSessionsForCurrentDevice: 0,
+    currentAgentInfo: { type: "all", name: "全部", count: 0 },
+    providerFilter: "all",
+    onSelectDevice: () => {},
+    onSelectAgent: () => {},
+    flatSessionsForDevice: [],
+    visibleSessionCount: 30,
+    sessions: [],
+    runners: [],
+    selected: "",
+    busy: false,
+    resumingCandidateKey: null,
+    copiedSessionId: null,
+    pendingApprovalCounts: new Map(),
+    supportsCodexControl: () => false,
+    onShowMore: () => {},
+    onOpenLaunchModal: () => {},
+    onSelectActiveSession: () => {},
+    onResumeCandidate: () => {},
+    onCopySessionId: () => {},
+    onOpenInsights: () => {},
+    onOpenSettings: () => {},
+    ...overrides,
+  };
+}
+
+test("RemoteSidebar unifies aria-hidden, inert, and disclosure attributes across desktop and mobile states", () => {
+  const desktopExpanded = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ sidebarCollapsed: false }),
+    ),
+  );
+  assert.match(
+    desktopExpanded,
+    new RegExp(`<aside id="${REMOTE_SIDEBAR_ID}" class="remote-sidebar "`),
+  );
+  assert.doesNotMatch(desktopExpanded, /<aside[^>]*aria-hidden=/);
+  assert.doesNotMatch(desktopExpanded, /<aside[^>]*\binert\b/);
+  assert.match(
+    desktopExpanded,
+    new RegExp(
+      `aria-label="收起侧边栏" aria-controls="${REMOTE_SIDEBAR_ID}" aria-expanded="true"`,
+    ),
+  );
+
+  const desktopCollapsed = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ sidebarCollapsed: true }),
+    ),
+  );
+  assert.match(
+    desktopCollapsed,
+    new RegExp(
+      `<aside id="${REMOTE_SIDEBAR_ID}" class="remote-sidebar collapsed"[^>]*aria-hidden="true"[^>]*inert=""`,
+    ),
+  );
+  assert.match(
+    desktopCollapsed,
+    new RegExp(
+      `aria-label="收起侧边栏" aria-controls="${REMOTE_SIDEBAR_ID}" aria-expanded="false"`,
+    ),
+  );
+
+  const mobileClosed = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ isMobile: true, mobileDrawerOpen: false }),
+    ),
+  );
+  assert.match(
+    mobileClosed,
+    new RegExp(
+      `<aside id="${REMOTE_SIDEBAR_ID}"[^>]*aria-hidden="true"[^>]*inert=""`,
+    ),
+  );
+
+  const mobileOpen = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ isMobile: true, mobileDrawerOpen: true }),
+    ),
+  );
+  assert.doesNotMatch(mobileOpen, /<aside[^>]*aria-hidden=/);
+  assert.doesNotMatch(mobileOpen, /<aside[^>]*\binert\b/);
+});
+
+test("RemoteHeader exposes aria-controls and aria-expanded on the desktop expand button", () => {
+  const baseProps = {
+    isMobile: false,
+    mobileDrawerOpen: false,
+    sidebarCollapsed: true,
+    mobileMenuBtnRef: { current: null },
+    expandSidebarBtnRef: { current: null },
+    attention: [],
+    selected: "",
+    discovered: new Map(),
+    releasingControl: false,
+    sessionLoading: false,
+    itemsCount: 0,
+    connected: false,
+    codexSession: false,
+    canTakeControl: false,
+    isReadOnlyExternal: false,
+    canReleaseControl: false,
+    canDetachSession: false,
+    busy: false,
+    copiedSessionId: null,
+    onOpenMobileDrawer: () => {},
+    onToggleSidebar: () => {},
+    onSelectSession: () => {},
+    onSelectRunnerAndProvider: () => {},
+    onCloseMobileDrawer: () => {},
+    onCopySessionId: () => {},
+    onNewSession: () => {},
+    onOpenAttentionSingle: () => {},
+    onOpenCommandPalette: () => {},
+    onReconnect: () => {},
+    onReleaseControl: () => {},
+    onDetachSession: () => {},
+  };
+
+  const collapsedHeader = renderToStaticMarkup(
+    createElement(RemoteHeader, baseProps),
+  );
+  assert.match(
+    collapsedHeader,
+    new RegExp(
+      `aria-label="展开侧边栏" aria-controls="${REMOTE_SIDEBAR_ID}" aria-expanded="false"`,
+    ),
+  );
+
+  const expandedHeader = renderToStaticMarkup(
+    createElement(RemoteHeader, { ...baseProps, sidebarCollapsed: false }),
+  );
+  assert.doesNotMatch(expandedHeader, /aria-label="展开侧边栏"/);
+});
+
+test("resolveSidebarToggleFocusTarget hands off focus only on desktop user toggles", () => {
+  assert.equal(resolveSidebarToggleFocusTarget(true, false, true), "expand");
+  assert.equal(resolveSidebarToggleFocusTarget(false, false, true), "collapse");
+  assert.equal(resolveSidebarToggleFocusTarget(false, false, false), null);
+  assert.equal(resolveSidebarToggleFocusTarget(true, true, true), null);
+  assert.equal(resolveSidebarToggleFocusTarget(false, true, true), null);
 });

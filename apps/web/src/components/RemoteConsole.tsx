@@ -77,9 +77,7 @@ export function RemoteConsole({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const settings = useSettingsModal(config);
   const [insightsOpen, setInsightsOpen] = useState(false);
-  const [insightsRunnerId, setInsightsRunnerId] = useState<string | undefined>(
-    undefined,
-  );
+  const [insightsRunnerId, setInsightsRunnerId] = useState<string>();
   const [permissionMode, setPermissionMode] =
     useState<RemotePermissionMode>("default");
   const [permissionModeTouched, setPermissionModeTouched] = useState(false);
@@ -436,6 +434,7 @@ export function RemoteConsole({
         sidebarWidth={sidebar.sidebarWidth}
         mobileDrawerRef={sidebar.mobileDrawerRef}
         searchInputRef={sidebar.searchInputRef}
+        collapseSidebarBtnRef={sidebar.collapseSidebarBtnRef}
         deviceMenuRef={sidebar.deviceMenuRef}
         deviceMenuButtonRef={sidebar.deviceMenuButtonRef}
         agentMenuRef={sidebar.agentMenuRef}
@@ -543,6 +542,7 @@ export function RemoteConsole({
           mobileDrawerOpen={mobile.mobileDrawerOpen}
           sidebarCollapsed={sidebar.sidebarCollapsed}
           mobileMenuBtnRef={mobile.mobileMenuBtnRef}
+          expandSidebarBtnRef={sidebar.expandSidebarBtnRef}
           attention={sidebar.attention}
           workingCount={sidebar.workingSessions.length}
           isTurnExecuting={composer.isTurnExecuting}
