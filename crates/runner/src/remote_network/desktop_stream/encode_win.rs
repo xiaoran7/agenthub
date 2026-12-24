@@ -163,6 +163,7 @@ pub(super) fn ensure_available() -> Result<(), String> {
 }
 
 struct Encoder {
+    activate: IMFActivate,
     transform: IMFTransform,
     codec: ICodecAPI,
     /// Present for asynchronous (hardware) transforms.
@@ -209,6 +210,7 @@ impl Encoder {
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             Ok(Self {
+                activate: activate.clone(),
                 events: if is_async {
                     Some(transform.cast()?)
                 } else {
@@ -362,9 +364,8 @@ impl Drop for Encoder {
             let _ = self
                 .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
-                let _ = shutdown.Shutdown();
-            }
+            // Also makes the next `ActivateObject` build a fresh transform.
+            let _ = self.activate.ShutdownObject();
         }
     }
 }
