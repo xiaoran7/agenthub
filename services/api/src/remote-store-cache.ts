@@ -8,6 +8,7 @@ import {
   formatRawEventJson,
   formatSseRemoteFrame,
   formatSseRemoteFrameForPayload,
+  isNonEmptyHistorySnapshotPayload,
   isNonEmptyHistorySnapshotPayloadJson,
   isReadyPayloadJson,
   queryRemoteEventsRawPageInSqlite,
@@ -39,6 +40,7 @@ interface RingEventEntry {
   rawEventJson: string;
   sseFrame: string;
   bytes: number;
+  isNonEmptyHistorySnapshot: boolean;
 }
 
 const MAX_RING_EVENTS_PER_OWNER = 1024;
@@ -49,15 +51,7 @@ const MAX_RESUME_CACHE_ENTRIES = 4096;
 export function isResumeTranscriptPayload(
   payload: Record<string, unknown>,
 ): boolean {
-  if (payload.type !== "event") return false;
-  const event = payload.event as
-    { kind?: unknown; raw?: { params?: { items?: unknown } } } | undefined;
-  const items = event?.raw?.params?.items;
-  return (
-    event?.kind === "history/snapshot" &&
-    Array.isArray(items) &&
-    items.length > 0
-  );
+  return isNonEmptyHistorySnapshotPayload(payload);
 }
 
 export function isResumeApprovalsPayload(
@@ -201,7 +195,7 @@ class OwnerEventRing {
       let lastSnap = -1;
       let snapCount = 0;
       for (let i = matched.length - 1; i >= 0; i--) {
-        if (isNonEmptyHistorySnapshotPayloadJson(matched[i]!.rawPayload)) {
+        if (matched[i]!.isNonEmptyHistorySnapshot) {
           if (lastSnap < 0) lastSnap = i;
           snapCount += 1;
         }
@@ -212,7 +206,7 @@ class OwnerEventRing {
             !(
               i < lastSnap &&
               entry.rawPayload.length >= LARGE_SNAPSHOT_COLLAPSE_MIN_BYTES &&
-              isNonEmptyHistorySnapshotPayloadJson(entry.rawPayload)
+              entry.isNonEmptyHistorySnapshot
             ),
         );
       }
@@ -256,6 +250,8 @@ export interface FrameCommitNotification {
   payloadBytes: number;
   isTranscriptResume: boolean;
   isApprovalsResume: boolean;
+  isNonEmptyHistorySnapshot?: boolean | undefined;
+  parsedPayload?: Record<string, unknown> | undefined;
   prunedThrough?: number | undefined;
   runnerSeq?: number | undefined;
   deviceName?: string | undefined;
@@ -349,12 +345,19 @@ export class RemoteStoreHotCache {
     if (isApprovalsResume) {
       this.setBounded(this.approvalsResume, runnerMinKey, eventId);
     }
+    const isNonEmptyHistorySnapshot =
+      info.isNonEmptyHistorySnapshot ??
+      (info.parsedPayload !== undefined
+        ? isNonEmptyHistorySnapshotPayload(info.parsedPayload)
+        : isTranscriptResume ||
+          isNonEmptyHistorySnapshotPayloadJson(rawPayload));
     const rawEventJson = formatRawEventJson(eventId, runner, rawPayload);
     const sseFrame = formatSseRemoteFrameForPayload(
       eventId,
       runner,
       rawPayload,
       rawEventJson,
+      info.parsedPayload,
     );
     const entryBytes =
       payloadBytes + sseFrame.length + rawEventJson.length + 128;
@@ -366,6 +369,7 @@ export class RemoteStoreHotCache {
       rawEventJson,
       sseFrame,
       bytes: entryBytes,
+      isNonEmptyHistorySnapshot,
     });
   }
 
