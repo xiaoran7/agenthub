@@ -5,8 +5,8 @@
 - 新增远程桌面推流通道（`services/api/src/remote-desktop-stream.ts`）：`GET /v3/remote/runners/:runner/desktop/stream` 以长响应持续下发带长度前缀的视频记录，`POST .../desktop/stream/:stream` 批量回传确认、画质配置与鼠标键盘输入，带 `id` 的输入由 Runner 回报执行结果；Runner 凭一次性票据另开 `/v3/remote/media` WebSocket 承载画面，不再与会话事件共用连接。观看端积压超过 512 KiB 时丢弃增量帧并请求关键帧，每 15 秒复核访问权限，设备吊销立即断流；未声明 `desktop_stream` 能力的 Runner 返回 `501`。
 - Windows Runner 新增 `desktop_stream`（`crates/runner/src/remote_network/desktop_stream/`）：整屏以 DXGI Desktop Duplication 截取、GPU 缩放并转 NV12，经 Media Foundation 编码 H.264（硬件编码器优先，微软软件编码器兜底；`mfplat.dll` 运行时加载，缺失时返回 `h264_encoder_unavailable`）；单窗口、RDP 与旋转屏走 GDI 逐像素比对，不再抽样判断画面是否变化。按确认延迟自适应码率与分辨率，拥塞时在编码前跳帧；鼠标键盘经画面连接直达，断线时自动释放仍按住的鼠标键。`windows` crate 改为 Windows 目标常驻依赖。
 - 优化 Windows 桌面推流在 GPU 无法转换时的 CPU 缩放（`desktop_stream/convert.rs`、`capture_win.rs`）：先整行累加再按列平均，并复用回读纹理，缩放结果不变，1600×1200 缩到 1280 宽的读取加转换由约 18 毫秒降到约 11 毫秒。
-- 修复微软软件 H.264 编码器在画面复杂、目标码率过低时输出反而数倍超出目标（`desktop_stream/encode_win.rs`）：发现持续超发时提高给编码器的码率并重建一次，画面变简单后逐步回到请求值；长时间低码率后再次累积超发时也会重建，重建无效则不再重复；硬件编码器不受影响。
-- 改善 Windows 桌面推流的弱网流畅度（`desktop_stream/rate.rs`）：降低分辨率的等待由 4 秒缩短为 1 秒；放大后链路承受不住时，下次放大的等待逐次加倍，最长 32 秒；目标码率低于 400 kbps 时改用 480 宽。画面安静 3 秒后（只有光标闪烁也算）放大重发一次，避免弱网过后小字一直模糊；每次安静只重发一次，等待时间不随运动时的放大失败而延长，重发后恢复原码率，再次运动时不会压垮慢链路。
+- 修复微软软件 H.264 编码器在画面复杂、目标码率过低时输出反而数倍超出目标（`desktop_stream/encode_win.rs`）：发现持续超发时提高给编码器的码率并重建一次，画面变简单后逐步回到请求值；长时间低码率后再次累积超发时也会重建，重建无效则不再重复；硬件编码器不受影响。帧率改变时同样重建编码器，不再沿用旧帧率的媒体类型与时间戳。
+- 改善 Windows 桌面推流的弱网流畅度（`desktop_stream/rate.rs`）：降低分辨率的等待由 4 秒缩短为 1 秒；放大后链路承受不住时，下次放大的等待逐次加倍，最长 32 秒；目标码率低于 400 kbps 时改用 480 宽，并同时降到 30 帧/秒。画面安静 3 秒后（只有光标闪烁也算）放大重发一次，避免弱网过后小字一直模糊；每次安静只重发一次，等待时间不随运动时的放大失败而延长，重发后恢复原码率，再次运动时不会压垮慢链路。
 ||||||| f527cbf
 - 新增远程桌面推流通道（`services/api/src/remote-desktop-stream.ts`）：`GET /v3/remote/runners/:runner/desktop/stream` 以长响应持续下发带长度前缀的视频记录，`POST .../desktop/stream/:stream` 批量回传确认、画质配置与鼠标键盘输入；Runner 凭一次性票据另开 `/v3/remote/media` WebSocket 承载画面，不再与会话事件共用连接。观看端积压超过 512 KiB 时丢弃增量帧并请求关键帧，每 15 秒复核访问权限，设备吊销立即断流；未声明 `desktop_stream` 能力的 Runner 返回 `501`。
 

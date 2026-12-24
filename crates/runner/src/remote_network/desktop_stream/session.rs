@@ -53,6 +53,14 @@ pub(crate) struct EncodeSpec {
     pub(crate) keyframe: bool,
 }
 
+impl EncodeSpec {
+    /// Size and frame rate are fixed once an encoder is built; the rest is not.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn same_format(&self, other: &Self) -> bool {
+        (self.width, self.height, self.fps) == (other.width, other.height, other.fps)
+    }
+}
+
 /// Platform capture plus encoder.
 pub(crate) trait Pipeline {
     fn set_window(&mut self, hwnd: usize) -> Result<()>;
@@ -284,7 +292,11 @@ fn stream(
                 }
             }
             for input in control["inputs"].as_array().into_iter().flatten() {
-                if let Err(code) = dispatch(input) {
+                let code = dispatch(input).err();
+                if let Some(id) = input["id"].as_u64() {
+                    socket
+                        .queue_meta(&json!({ "type": "input_result", "id": id, "code": code }))?;
+                } else if let Some(code) = code {
                     socket.queue_meta(&json!({ "type": "input_error", "code": code }))?;
                 }
             }
@@ -324,9 +336,9 @@ fn stream(
         dirty = false;
 
         let begun = Instant::now();
-        let fps = rate.fps(config.fps);
-        let max_width = rate.width(max_width, begun);
-        let (width, height) = fit(source, max_width);
+        let fitted = rate.width(max_width, begun);
+        let fps = rate.fps(config.fps, max_width);
+        let (width, height) = fit(source, fitted);
         let units = pipeline.encode(&EncodeSpec {
             width,
             height,
@@ -438,6 +450,25 @@ mod tests {
     }
 
     #[test]
+    fn an_encoder_is_replaced_when_only_the_frame_rate_changes() {
+        let sixty = EncodeSpec {
+            width: 480,
+            height: 270,
+            fps: 60,
+            bitrate: 400_000,
+            keyframe: false,
+        };
+        let thirty = EncodeSpec { fps: 30, ..sixty };
+        assert!(!sixty.same_format(&thirty) && !thirty.same_format(&sixty));
+        let slower = EncodeSpec {
+            bitrate: 300_000,
+            keyframe: true,
+            ..sixty
+        };
+        assert!(sixty.same_format(&slower));
+    }
+
+    #[test]
     fn a_session_streams_reacts_to_control_and_releases_held_buttons() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v3/remote/media", listener.local_addr().unwrap());
@@ -459,6 +490,9 @@ mod tests {
                         inputs.lock().unwrap().push(input.clone());
                         // The window lost focus before the left button came up.
                         if input["kind"] == "mouseup" {
+                            return Err("window_not_focused".into());
+                        }
+                        if input["text"] == "refused" {
                             return Err("window_not_focused".into());
                         }
                         Ok(())
@@ -508,6 +542,8 @@ mod tests {
                     { "kind": "mouseup", "button": "left", "x": 0.7, "y": 0.8 },
                     { "kind": "key", "key": "a", "state": "down", "ctrl": true },
                     { "kind": "mousedown", "button": "right", "x": 0.7, "y": 0.8 },
+                    { "kind": "text", "text": "ok", "id": 4 },
+                    { "kind": "text", "text": "refused", "id": 5 },
                 ],
             }),
         );
@@ -517,6 +553,14 @@ mod tests {
             meta,
             json!({ "type": "input_error", "code": "unsupported_input_kind" })
         );
+        for (id, code) in [(4, Value::Null), (5, json!("window_not_focused"))] {
+            let result = next_binary(&mut gateway);
+            let meta: Value = serde_json::from_slice(&result[13..]).unwrap();
+            assert_eq!(
+                meta,
+                json!({ "type": "input_result", "id": id, "code": code })
+            );
+        }
         let resized = next_binary(&mut gateway);
         let meta: Value = serde_json::from_slice(&resized[13..]).unwrap();
         assert_eq!(
@@ -530,9 +574,9 @@ mod tests {
         while gateway.read().is_ok() {}
         assert!(session.join().unwrap().is_err());
         let inputs = inputs.lock().unwrap();
-        assert_eq!(inputs.len(), 5);
+        assert_eq!(inputs.len(), 7);
         assert_eq!(inputs[2], release("left"));
-        assert_eq!(inputs[4], release("right"));
+        assert_eq!(inputs[6], release("right"));
         assert!(seen.0.lock().unwrap()[0].keyframe);
     }
 }

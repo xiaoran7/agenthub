@@ -172,7 +172,8 @@ pub(super) fn ensure_available() -> Result<(), String> {
 /// Bitrate for the software encoder. It exceeds the request only while the
 /// content is too busy for it, because asking for more then yields fewer bytes.
 struct SoftwareRate {
-    size: (u32, u32),
+    /// What the counts below were taken for.
+    counted: Option<EncodeSpec>,
     /// What the encoder last got.
     asked: u32,
     /// Raised above the request while the content is too busy for it.
@@ -187,7 +188,7 @@ struct SoftwareRate {
 impl SoftwareRate {
     fn new() -> Self {
         Self {
-            size: (0, 0),
+            counted: None,
             asked: 0,
             floor: 0,
             pictures: 0,
@@ -201,8 +202,8 @@ impl SoftwareRate {
     /// its debt.
     fn next(&mut self, spec: &EncodeSpec) -> (u32, bool) {
         let mut rebuild = false;
-        if self.size != (spec.width, spec.height) {
-            self.size = (spec.width, spec.height);
+        if self.counted.is_none_or(|old| !old.same_format(spec)) {
+            self.counted = Some(*spec);
             (self.floor, self.pictures, self.bytes) = (0, 0, 0);
             self.cleared = true;
         } else if self.pictures >= JUDGE_EVERY {
@@ -300,8 +301,10 @@ impl Encoder {
         }
     }
 
+    /// Changing the frame rate in place would leave the media type and the sample
+    /// times on the old one.
     fn fits(&self, spec: &EncodeSpec) -> bool {
-        (self.spec.width, self.spec.height) == (spec.width, spec.height)
+        self.spec.same_format(spec)
     }
 
     fn encode(

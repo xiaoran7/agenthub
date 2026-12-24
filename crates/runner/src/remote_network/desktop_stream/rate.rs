@@ -12,6 +12,7 @@ use std::{
 };
 
 const MIN_BITRATE: u32 = 250_000;
+const MIN_WIDTH: u32 = 480;
 const START_BITRATE: u32 = 2_000_000;
 const MAX_BITRATE: u32 = 20_000_000;
 const BASELINE_WINDOW: Duration = Duration::from_secs(10);
@@ -297,8 +298,10 @@ impl RateController {
         self.width
     }
 
-    pub(crate) fn fps(&self, requested: u32) -> u32 {
-        if self.bitrate < 400_000 {
+    /// Follows the width rather than the bitrate: a new frame rate costs a new
+    /// encoder and keyframe, which a new width needs anyway.
+    pub(crate) fn fps(&self, requested: u32, max_width: u32) -> u32 {
+        if self.width <= MIN_WIDTH && max_width > MIN_WIDTH {
             requested.min(30)
         } else {
             requested
@@ -308,7 +311,7 @@ impl RateController {
 
 fn fitted_width(bitrate: u32, requested: u32) -> u32 {
     match bitrate {
-        0..400_000 => 480,
+        0..400_000 => MIN_WIDTH,
         400_000..600_000 => 640,
         600_000..1_200_000 => 960,
         1_200_000..2_500_000 => 1280,
@@ -601,6 +604,27 @@ mod tests {
         }
         assert_eq!(rate.bitrate(), 300_000);
         assert!(!rate.sharpen_when_quiet(1920, quiet + MAX_RESIZE_HOLD));
+    }
+
+    #[test]
+    fn the_frame_rate_changes_only_together_with_the_width() {
+        let start = Instant::now();
+        let mut rate = RateController::new(start);
+        let mut last = (rate.width(1920, start), rate.fps(60, 1920));
+        assert_eq!(last, (1280, 60));
+        let mut seen = vec![last.1];
+        for step in 1..=60 {
+            // Hovers around the point where the smallest width takes over.
+            let bitrate = if step % 2 == 0 { 390_000.0 } else { 410_000.0 };
+            let now = start + Duration::from_millis(250) * step;
+            rate.set_bitrate(bitrate, now);
+            let next = (rate.width(1920, now), rate.fps(60, 1920));
+            assert!(next.1 == last.1 || next.0 != last.0);
+            seen.push(next.1);
+            last = next;
+        }
+        assert!(seen.contains(&30));
+        assert_eq!((rate.width(480, start), rate.fps(60, 480)), (480, 60));
     }
 
     #[test]
