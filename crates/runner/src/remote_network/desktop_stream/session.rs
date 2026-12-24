@@ -136,10 +136,10 @@ impl HeldButtons {
         }
     }
 
-    fn release(self, dispatch: &mut impl FnMut(&Value)) {
+    fn release(self, dispatch: &mut impl FnMut(&Value) -> Result<(), String>) {
         for mut input in self.0.into_values() {
             input["kind"] = "mouseup".into();
-            dispatch(&input);
+            let _ = dispatch(&input);
         }
     }
 }
@@ -174,6 +174,10 @@ impl MediaSocket {
             Err(error) if !would_block(&error) => Err(error.into()),
             _ => self.flush(),
         }
+    }
+
+    fn queue_meta(&mut self, meta: &Value) -> Result<()> {
+        self.queue(record(RECORD_META, 0, 0, meta.to_string().as_bytes()))
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -211,24 +215,28 @@ pub(crate) fn run(
     ticket: &str,
     config: StreamConfig,
     pipeline: impl Pipeline,
-    mut dispatch: impl FnMut(&Value),
+    mut dispatch: impl FnMut(&Value) -> Result<(), String>,
 ) -> Result<()> {
     let stopped = AtomicBool::new(false);
-    let socket = MediaSocket::connect(url, ticket, &stopped)?;
+    let mut socket = MediaSocket::connect(url, ticket, &stopped)?;
     let mut held = HeldButtons::default();
-    let result = stream(socket, config, pipeline, &mut |input| {
+    let result = stream(&mut socket, config, pipeline, &mut |input| {
         held.track(input);
-        dispatch(input);
+        dispatch(input)
     });
+    if let Err(error) = &result {
+        // Tells the viewer why, e.g. `window_not_found`, before the socket closes.
+        let _ = socket.queue_meta(&json!({ "type": "error", "code": error.to_string() }));
+    }
     held.release(&mut dispatch);
     result
 }
 
 fn stream(
-    mut socket: MediaSocket,
+    socket: &mut MediaSocket,
     mut config: StreamConfig,
     mut pipeline: impl Pipeline,
-    dispatch: &mut impl FnMut(&Value),
+    dispatch: &mut impl FnMut(&Value) -> Result<(), String>,
 ) -> Result<()> {
     let started = Instant::now();
     let mut rate = RateController::new(started);
@@ -262,7 +270,9 @@ fn stream(
                 }
             }
             for input in control["inputs"].as_array().into_iter().flatten() {
-                dispatch(input);
+                if let Err(code) = dispatch(input) {
+                    socket.queue_meta(&json!({ "type": "input_error", "code": code }))?;
+                }
             }
         }
         let now = Instant::now();
@@ -321,12 +331,7 @@ fn stream(
                         "source_width": source.0,
                         "source_height": source.1,
                     });
-                    socket.queue(record(
-                        RECORD_META,
-                        seq,
-                        capture_us,
-                        meta.to_string().as_bytes(),
-                    ))?;
+                    socket.queue_meta(&meta)?;
                     announced = Some(format);
                 }
             }
@@ -428,7 +433,10 @@ mod tests {
                     "ticket",
                     StreamConfig::from_params(&json!({})),
                     pipeline,
-                    |input| inputs.lock().unwrap().push(input.clone()),
+                    |input| {
+                        inputs.lock().unwrap().push(input.clone());
+                        Ok(())
+                    },
                 )
             })
         };

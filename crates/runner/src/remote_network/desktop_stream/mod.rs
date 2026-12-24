@@ -56,10 +56,8 @@ pub(crate) fn open(params: &Value) -> Result<Value, String> {
 }
 
 #[cfg(windows)]
-fn dispatch_input(input: &Value) {
-    if let Err(error) = host_desktop_win::dispatch_desktop_action("input", input) {
-        eprintln!("{{\"code\":\"desktop_stream_input_rejected\",\"reason\":\"{error}\"}}");
-    }
+fn dispatch_input(input: &Value) -> Result<(), String> {
+    host_desktop_win::dispatch_desktop_action("input", input).map(|_| ())
 }
 
 #[cfg(not(windows))]
