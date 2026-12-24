@@ -128,9 +128,12 @@ export function sanitizeStreamControl(raw: unknown): Record<string, unknown> {
       : {};
   const out: Record<string, unknown> = {};
   const ack = boundedInt(body.ack, 0, 0xffffffff);
-  if (ack !== undefined) out.ack = ack;
   const travel = boundedInt(body.travel_ms, -3_600_000, 3_600_000);
-  if (travel !== undefined) out.travel_ms = travel;
+  // The Runner paces itself on both; half an ack would stall the picture.
+  if ((ack === undefined) !== (travel === undefined)) {
+    throw new RemoteStoreError("invalid_desktop_ack");
+  }
+  if (ack !== undefined) Object.assign(out, { ack, travel_ms: travel });
   if (body.keyframe === true) out.keyframe = true;
   if (typeof body.config === "object" && body.config !== null) {
     out.config = streamConfig(body.config as Record<string, unknown>);

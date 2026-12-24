@@ -83,6 +83,9 @@ test("stream control is bounded and rejects malformed input", () => {
   for (const inputs of ["x", [null], new Array(65).fill({ kind: "move" })]) {
     assert.throws(() => sanitizeStreamControl({ inputs }));
   }
+  for (const half of [{ ack: 7 }, { travel_ms: 3 }]) {
+    assert.throws(() => sanitizeStreamControl(half), /invalid_desktop_ack/);
+  }
 });
 
 test("desktop stream relays media, forwards control and enforces access", async () => {
@@ -234,12 +237,14 @@ test("desktop stream relays media, forwards control and enforces access", async 
       headers,
       body: JSON.stringify({
         ack: 2,
+        travel_ms: 4,
         inputs: [{ kind: "move", x: 0.5, y: 0.5 }],
       }),
     });
     assert.equal(posted.status, 200);
     assert.deepEqual(await stream.nextControl(), {
       ack: 2,
+      travel_ms: 4,
       inputs: [{ kind: "move", x: 0.5, y: 0.5 }],
     });
 
