@@ -123,6 +123,9 @@ export function GatewayStatusSheet({
 
         <div
           className="settings-sheet-status-card"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
           data-tone={probe.checking ? "pending" : probe.ok ? "ok" : "error"}
         >
           <span className="settings-sheet-dot" aria-hidden="true" />

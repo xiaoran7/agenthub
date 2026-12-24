@@ -68,6 +68,22 @@ function isFilesystemRootPath(rawPath: string): boolean {
   return norm === "/" || /^[A-Za-z]:\/?$/.test(norm);
 }
 
+export function getFolderBrowserStatusMessage(
+  loading: boolean,
+  entryCount: number,
+  filteredCount: number,
+): string {
+  if (loading && entryCount === 0) {
+    return "正在读取主机目录…";
+  }
+  if (filteredCount === 0) {
+    return entryCount === 0
+      ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
+      : "没有匹配筛选条件的子文件夹。";
+  }
+  return "";
+}
+
 export function RemoteFolderBrowserModal({
   open,
   runnerId,
@@ -191,17 +207,6 @@ export function RemoteFolderBrowserModal({
     selectedIndex: null,
   });
 
-  const listStatusAnnouncement =
-    loading && entries.length === 0
-      ? "正在读取主机目录…"
-      : filteredEntries.length === 0
-        ? entries.length === 0
-          ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
-          : "没有匹配筛选条件的子文件夹。"
-        : hasMore
-          ? "仅展示前部分目录项，可输入完整路径直接进入深层目录。"
-          : "";
-
   const handleCreateFolder = async () => {
     if (!currentPath || creatingDir) return;
     const validationError = validateNewFolderName(newDirName);
@@ -259,7 +264,16 @@ export function RemoteFolderBrowserModal({
 
   if (!open) return null;
 
-  return createPortal(
+  const directoryStatusMessage = getFolderBrowserStatusMessage(
+    loading,
+    entries.length,
+    filteredEntries.length,
+  );
+  const listStatusAnnouncement =
+    directoryStatusMessage ||
+    (hasMore ? "仅展示前部分目录项，可输入完整路径直接进入深层目录。" : "");
+
+  const modal = (
     <div
       className="remote-modal-backdrop remote-fs-backdrop"
       role="presentation"
@@ -431,17 +445,9 @@ export function RemoteFolderBrowserModal({
           {listStatusAnnouncement}
         </div>
 
-        {loading && entries.length === 0 ? (
+        {directoryStatusMessage ? (
           <div className="remote-fs-list">
-            <div className="remote-fs-empty">正在读取主机目录…</div>
-          </div>
-        ) : filteredEntries.length === 0 ? (
-          <div className="remote-fs-list">
-            <div className="remote-fs-empty">
-              {entries.length === 0
-                ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
-                : "没有匹配筛选条件的子文件夹。"}
-            </div>
+            <div className="remote-fs-empty">{directoryStatusMessage}</div>
           </div>
         ) : (
           <div
@@ -526,7 +532,10 @@ export function RemoteFolderBrowserModal({
           </div>
         </footer>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modal, document.body)
+    : modal;
 }
