@@ -15,6 +15,7 @@ import {
 import {
   nextListboxIndex,
   resolveActiveListboxIndex,
+  resolveListboxOptionSelected,
 } from "../src/lib/useListboxNavigation";
 import {
   isImeComposingEvent,
@@ -148,6 +149,14 @@ test("useListboxNavigation helpers handle wrapping, empty lists, and disabled it
   assert.equal(resolveActiveListboxIndex(2, 4, isDisabled), 1);
   assert.equal(resolveActiveListboxIndex(3, 4, isDisabled), 3);
   assert.equal(resolveActiveListboxIndex(0, 3, allDisabled), -1);
+
+  // Decoupling aria-selected from roving focus
+  assert.equal(resolveListboxOptionSelected(1, 1, undefined), true);
+  assert.equal(resolveListboxOptionSelected(0, 1, undefined), false);
+  assert.equal(resolveListboxOptionSelected(1, 1, null), false);
+  assert.equal(resolveListboxOptionSelected(0, 0, -1), false);
+  assert.equal(resolveListboxOptionSelected(2, 0, 2), true);
+  assert.equal(resolveListboxOptionSelected(0, 0, 2), false);
 });
 
 test("remote console widgets wire shared keyboard hooks and valid ARIA semantics", () => {
@@ -166,6 +175,11 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
     /<span className="remote-subagent-live-dot" aria-hidden="true" \/>/,
   );
   assert.match(subagentSrc, /className="sr-only"/);
+  assert.match(
+    subagentSrc,
+    /<div className="remote-subagent-popover-head" role="presentation">/,
+  );
+  assert.match(subagentSrc, /className="remote-subagent-list"\s+role="group"/);
 
   const composerSrc = readSrc("components/remote/RemoteComposer.tsx");
   assert.match(composerSrc, /useMenuKeyboard\(/);
@@ -182,11 +196,37 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
     "useRemoteComposer should not register a duplicate Escape listener",
   );
 
+  const listboxHookSrc = readSrc("lib/useListboxNavigation.ts");
+  assert.doesNotMatch(
+    listboxHookSrc,
+    /useEffect\(\(\)\s*=>\s*\{\s*setActiveIndex\(0\);\s*\},\s*\[resetKey\]\)/,
+    "useListboxNavigation should reset active index synchronously during render rather than in useEffect",
+  );
+
   const folderSrc = readSrc("components/remote/RemoteFolderBrowserModal.tsx");
   assert.match(folderSrc, /useListboxNavigation\(/);
+  assert.match(folderSrc, /selectedIndex:\s*null/);
   assert.match(folderSrc, /\{\.\.\.getOptionProps\(idx\)\}/);
-  assert.match(folderSrc, /className="remote-fs-empty" role="status"/);
-  assert.match(folderSrc, /className="remote-fs-more-note" role="status"/);
+  assert.match(
+    folderSrc,
+    /className="sr-only"\s+role="status"\s+aria-live="polite"\s+aria-atomic="true"/,
+  );
+  assert.doesNotMatch(folderSrc, /className="remote-fs-empty" role="status"/);
+  assert.doesNotMatch(
+    folderSrc,
+    /className="remote-fs-more-note" role="status"/,
+  );
+
+  const folderCss = readSrc("components/remote/styles/13-folder-browser.css");
+  assert.doesNotMatch(
+    folderCss,
+    /\.remote-fs-empty,\s*\.remote-fs-more-note/,
+    ".remote-fs-more-note should be decoupled from .remote-fs-empty padding",
+  );
+  assert.match(folderCss, /\.remote-fs-more-note\s*\{[^}]*padding:\s*4px 8px;/);
+
+  const overhaulCss = readSrc("components/remote/styles/15-ux-overhaul.css");
+  assert.match(overhaulCss, /\.remote-fs-modal \.sr-only/);
 
   const questionSrc = readSrc("components/remote/RemoteQuestionCard.tsx");
   assert.match(questionSrc, /role=\{isMulti \? "group" : undefined\}/);

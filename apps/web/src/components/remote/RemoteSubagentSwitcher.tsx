@@ -196,7 +196,7 @@ export function RemoteHeaderSubagentSwitcher({
           aria-label="当前会话子代理"
           onKeyDown={onMenuKeyDown}
         >
-          <div className="remote-subagent-popover-head">
+          <div className="remote-subagent-popover-head" role="presentation">
             <span>本会话 · 子代理 ({family.subagents.length})</span>
             {family.runningCount > 0 && (
               <span className="remote-subagent-popover-running">
@@ -225,7 +225,11 @@ export function RemoteHeaderSubagentSwitcher({
             )}
           </button>
 
-          <div className="remote-subagent-list">
+          <div
+            className="remote-subagent-list"
+            role="group"
+            aria-label="子代理列表"
+          >
             {family.subagents.map((link) => {
               const isCurrent =
                 family.isViewingSubagent &&

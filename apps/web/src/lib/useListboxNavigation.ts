@@ -81,11 +81,33 @@ export function nextListboxIndex(
   }
 }
 
+export function resolveListboxOptionSelected(
+  index: number,
+  effectiveActiveIndex: number,
+  selectedIndex?: number | null,
+): boolean {
+  if (selectedIndex === undefined) {
+    return index === effectiveActiveIndex;
+  }
+  if (selectedIndex === null || selectedIndex < 0) {
+    return false;
+  }
+  return index === selectedIndex;
+}
+
 export interface UseListboxNavigationOptions {
   count: number;
   disabled?: boolean;
   isItemDisabled?: (index: number) => boolean;
   resetKey?: unknown;
+  /**
+   * Optional explicit selected option index.
+   * - `undefined` (default): `aria-selected` follows roving focus (`effectiveActiveIndex`).
+   * - `null` or `< 0`: no option is marked selected (`aria-selected={false}`),
+   *   useful for drill-down/navigation listboxes where focus does not select an item.
+   * - `>= 0`: only that index has `aria-selected={true}`.
+   */
+  selectedIndex?: number | null;
 }
 
 export interface ListboxOptionProps {
@@ -102,8 +124,12 @@ export function useListboxNavigation({
   disabled = false,
   isItemDisabled,
   resetKey,
+  selectedIndex,
 }: UseListboxNavigationOptions) {
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeState, setActiveState] = useState<{
+    index: number;
+    resetKey: unknown;
+  }>({ index: 0, resetKey });
   const optionRefs = useRef<Array<HTMLElement | null>>([]);
 
   const checkDisabled = useCallback(
@@ -111,9 +137,24 @@ export function useListboxNavigation({
     [disabled, isItemDisabled],
   );
 
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [resetKey]);
+  // Same-render reset when `resetKey` changes so the first frame after
+  // directory/filter changes never exposes a stale active index.
+  const resetKeyChanged = !Object.is(activeState.resetKey, resetKey);
+  if (resetKeyChanged) {
+    setActiveState({ index: 0, resetKey });
+  }
+  const activeIndex = resetKeyChanged ? 0 : activeState.index;
+
+  const setActiveIndex = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      setActiveState((prev) => {
+        const current = Object.is(prev.resetKey, resetKey) ? prev.index : 0;
+        const resolved = typeof next === "function" ? next(current) : next;
+        return { index: resolved, resetKey };
+      });
+    },
+    [resetKey],
+  );
 
   useEffect(() => {
     optionRefs.current.length = count;
@@ -139,16 +180,21 @@ export function useListboxNavigation({
       setActiveIndex(targetIndex);
       optionRefs.current[targetIndex]?.focus();
     },
-    [count, checkDisabled],
+    [count, checkDisabled, setActiveIndex],
   );
 
   const getOptionProps = useCallback(
     (index: number): ListboxOptionProps => {
-      const isSelected = index === effectiveActiveIndex;
+      const isFocusedTarget = index === effectiveActiveIndex;
+      const isSelected = resolveListboxOptionSelected(
+        index,
+        effectiveActiveIndex,
+        selectedIndex,
+      );
       return {
         role: "option",
         "aria-selected": isSelected,
-        tabIndex: isSelected ? 0 : -1,
+        tabIndex: isFocusedTarget ? 0 : -1,
         ref: (el: HTMLElement | null) => {
           optionRefs.current[index] = el;
         },
@@ -161,7 +207,13 @@ export function useListboxNavigation({
           handleOptionKeyDown(index, event),
       };
     },
-    [effectiveActiveIndex, checkDisabled, handleOptionKeyDown],
+    [
+      effectiveActiveIndex,
+      selectedIndex,
+      checkDisabled,
+      setActiveIndex,
+      handleOptionKeyDown,
+    ],
   );
 
   return {

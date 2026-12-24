@@ -188,7 +188,19 @@ export function RemoteFolderBrowserModal({
     count: filteredEntries.length,
     disabled: busy,
     resetKey: filteredEntries,
+    selectedIndex: null,
   });
+
+  const listStatusAnnouncement =
+    loading && entries.length === 0
+      ? "正在读取主机目录…"
+      : filteredEntries.length === 0
+        ? entries.length === 0
+          ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
+          : "没有匹配筛选条件的子文件夹。"
+        : hasMore
+          ? "仅展示前部分目录项，可输入完整路径直接进入深层目录。"
+          : "";
 
   const handleCreateFolder = async () => {
     if (!currentPath || creatingDir) return;
@@ -410,15 +422,22 @@ export function RemoteFolderBrowserModal({
           </div>
         )}
 
+        <div
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {listStatusAnnouncement}
+        </div>
+
         {loading && entries.length === 0 ? (
           <div className="remote-fs-list">
-            <div className="remote-fs-empty" role="status">
-              正在读取主机目录…
-            </div>
+            <div className="remote-fs-empty">正在读取主机目录…</div>
           </div>
         ) : filteredEntries.length === 0 ? (
           <div className="remote-fs-list">
-            <div className="remote-fs-empty" role="status">
+            <div className="remote-fs-empty">
               {entries.length === 0
                 ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
                 : "没有匹配筛选条件的子文件夹。"}
@@ -473,7 +492,7 @@ export function RemoteFolderBrowserModal({
           </div>
         )}
         {hasMore && (
-          <div className="remote-fs-more-note" role="status">
+          <div className="remote-fs-more-note">
             仅展示前部分目录项，可输入完整路径直接进入深层目录。
           </div>
         )}
