@@ -159,7 +159,7 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   const { app, connections, invokeRunnerRpc, resolveActor, requireDevice } =
     opts;
   const streams = new Map<string, DesktopStream>();
-  let pendingMedia = 0;
+  const pendingMedia = new Set<WebSocket>();
   const revalidateMs = opts.revalidateMs ?? 15_000;
 
   const requireOperator = async (request: FastifyRequest, runner: string) => {
@@ -172,16 +172,15 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   };
 
   app.get("/v3/remote/media", { websocket: true }, (socket: WebSocket) => {
-    if (pendingMedia >= MAX_PENDING_MEDIA) {
-      socket.close(1013, "too_many_connections");
-      return;
+    // A Runner sends its ticket right away, so the longest silent socket yields.
+    if (pendingMedia.size >= MAX_PENDING_MEDIA) {
+      const [oldest] = pendingMedia;
+      pendingMedia.delete(oldest!);
+      oldest!.terminate();
     }
-    pendingMedia += 1;
-    let claimed = false;
+    pendingMedia.add(socket);
     const settle = (): void => {
-      if (claimed) return;
-      claimed = true;
-      pendingMedia -= 1;
+      pendingMedia.delete(socket);
       clearTimeout(timer);
     };
     const timer = setTimeout(() => {
