@@ -23,7 +23,9 @@ const STALL_SLACK: Duration = Duration::from_millis(300);
 const STALL_BACKOFF: Duration = Duration::from_secs(1);
 /// Always allow roughly one keyframe in flight, however slow the path.
 const MIN_WINDOW_BYTES: u64 = 96 * 1024;
+const SHRINK_HOLD: Duration = Duration::from_secs(1);
 const RESIZE_HOLD: Duration = Duration::from_secs(4);
+const MAX_RESIZE_HOLD: Duration = Duration::from_secs(32);
 
 #[derive(Clone, Copy)]
 struct Sent {
@@ -69,6 +71,9 @@ pub(crate) struct RateController {
     changed_at: Instant,
     width: u32,
     width_changed_at: Option<Instant>,
+    /// Whether the last width change was an increase.
+    grown: bool,
+    grow_hold: Duration,
 }
 
 impl RateController {
@@ -84,6 +89,8 @@ impl RateController {
             changed_at: now,
             width: 0,
             width_changed_at: None,
+            grown: false,
+            grow_hold: RESIZE_HOLD,
         }
     }
 
@@ -190,17 +197,35 @@ impl RateController {
     /// between changes because every switch costs a keyframe.
     pub(crate) fn width(&mut self, requested: u32, now: Instant) -> u32 {
         let fitted = match self.bitrate {
-            0..600_000 => 640,
+            0..400_000 => 480,
+            400_000..600_000 => 640,
             600_000..1_200_000 => 960,
             1_200_000..2_500_000 => 1280,
             2_500_000..6_000_000 => 1920,
             _ => 3840,
         }
         .min(requested);
+        // Shrinking relieves a full link, so it does not wait as long.
+        let shrinking = fitted < self.width;
+        let hold = if shrinking {
+            SHRINK_HOLD
+        } else {
+            self.grow_hold
+        };
         let held = self
             .width_changed_at
-            .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_HOLD);
+            .is_some_and(|at| now.saturating_duration_since(at) < hold);
         if self.width == 0 || self.width > requested || (fitted != self.width && !held) {
+            // A larger picture the link could not carry is retried ever later.
+            let kept = self
+                .width_changed_at
+                .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
+            if shrinking && self.grown && kept < RESIZE_HOLD * 2 {
+                self.grow_hold = (self.grow_hold * 2).min(MAX_RESIZE_HOLD);
+            } else if self.grown {
+                self.grow_hold = RESIZE_HOLD;
+            }
+            self.grown = self.width != 0 && !shrinking;
             self.width = fitted;
             self.width_changed_at = Some(now);
         }
@@ -337,8 +362,37 @@ mod tests {
         assert_eq!(rate.width(2560, now), 1920);
         rate.set_bitrate(500_000.0, now);
         assert_eq!(rate.width(2560, now), 1920);
-        let later = now + RESIZE_HOLD;
+        let later = now + SHRINK_HOLD;
         assert_eq!(rate.width(2560, later), 640);
         assert_eq!(rate.width(480, later), 480);
+        rate.set_bitrate(4_000_000.0, later);
+        assert_eq!(rate.width(2560, later + SHRINK_HOLD), 480);
+        assert_eq!(rate.width(2560, later + RESIZE_HOLD), 1920);
+    }
+
+    #[test]
+    fn a_very_slow_link_gets_the_smallest_picture() {
+        let now = Instant::now();
+        let mut rate = RateController::new(now);
+        rate.set_bitrate(300_000.0, now);
+        assert_eq!(rate.width(1920, now), 480);
+    }
+
+    #[test]
+    fn a_width_the_link_cannot_carry_is_retried_later_each_time() {
+        let mut now = Instant::now();
+        let mut rate = RateController::new(now);
+        rate.set_bitrate(500_000.0, now);
+        assert_eq!(rate.width(1920, now), 640);
+        for hold in [4, 8, 16, 32, 32] {
+            rate.set_bitrate(1_000_000.0, now);
+            let early = now + Duration::from_secs(hold) - Duration::from_millis(1);
+            assert_eq!(rate.width(1920, early), 640);
+            now += Duration::from_secs(hold);
+            assert_eq!(rate.width(1920, now), 960);
+            rate.set_bitrate(500_000.0, now);
+            now += SHRINK_HOLD;
+            assert_eq!(rate.width(1920, now), 640);
+        }
     }
 }
