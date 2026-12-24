@@ -145,7 +145,7 @@ impl RateController {
             let load = self.load_bytes as f64 * 8.0 / elapsed.as_secs_f64();
             // Pictures held back by a congested link stay far below the bitrate
             // until it has been cut far enough.
-            let congested = self.busy_at >= self.load_from;
+            let congested = self.busy_at > self.load_from;
             let rate = if congested { MIN_BITRATE } else { self.bitrate };
             if load >= f64::from(rate) * 0.5 {
                 self.busy_at = now;
@@ -601,6 +601,23 @@ mod tests {
         }
         assert_eq!(rate.bitrate(), 300_000);
         assert!(!rate.sharpen_when_quiet(1920, quiet + MAX_RESIZE_HOLD));
+    }
+
+    #[test]
+    fn light_updates_after_congestion_do_not_keep_the_picture_blurred() {
+        let start = Instant::now();
+        let mut rate = RateController::new(start);
+        rate.set_bitrate(500_000.0, start);
+        assert_eq!(rate.width(1920, start), 640);
+        rate.back_off(0.8, start + Duration::from_millis(50));
+        // 200 kbps: well below half of the bitrate, above half of the lowest one.
+        let sharpened = (1..=80).any(|seq| {
+            let now = start + Duration::from_millis(100) * seq;
+            rate.on_sent(seq, 2_500, now);
+            rate.on_ack(seq, 20, now);
+            rate.sharpen_when_quiet(1920, now)
+        });
+        assert!(sharpened);
     }
 
     #[test]
