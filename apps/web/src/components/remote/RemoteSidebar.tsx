@@ -19,6 +19,8 @@ import {
   type DeviceOptionItem,
 } from "./RemoteSidebarSelectors";
 
+export const REMOTE_SIDEBAR_ID = "remote-sidebar";
+
 export interface RemoteSidebarProps {
   isMobile: boolean;
   mobileDrawerOpen: boolean;
@@ -27,6 +29,7 @@ export interface RemoteSidebarProps {
   sidebarWidth: number;
   mobileDrawerRef: RefObject<HTMLElement | null>;
   searchInputRef: RefObject<HTMLInputElement | null>;
+  collapseSidebarBtnRef?: RefObject<HTMLButtonElement | null> | undefined;
   deviceMenuRef: RefObject<HTMLDivElement | null>;
   deviceMenuButtonRef: RefObject<HTMLButtonElement | null>;
   agentMenuRef: RefObject<HTMLDivElement | null>;
@@ -100,6 +103,7 @@ export function RemoteSidebar({
   sidebarWidth,
   mobileDrawerRef,
   searchInputRef,
+  collapseSidebarBtnRef,
   deviceMenuRef,
   deviceMenuButtonRef,
   agentMenuRef,
@@ -168,6 +172,8 @@ export function RemoteSidebar({
           : () => onCloseMobileDrawer(true),
   });
 
+  const isSidebarHidden = isMobile ? !mobileDrawerOpen : sidebarCollapsed;
+
   return (
     <>
       {isMobile && (
@@ -179,6 +185,7 @@ export function RemoteSidebar({
         />
       )}
       <aside
+        id={REMOTE_SIDEBAR_ID}
         className={`remote-sidebar ${
           isMobile
             ? mobileDrawerOpen
@@ -193,8 +200,8 @@ export function RemoteSidebar({
         role={isMobile ? "dialog" : undefined}
         aria-modal={isMobile && mobileDrawerOpen ? "true" : undefined}
         aria-label={isMobile ? "会话导航抽屉" : "会话侧边栏"}
-        aria-hidden={isMobile && !mobileDrawerOpen ? true : undefined}
-        inert={isMobile && !mobileDrawerOpen ? true : undefined}
+        aria-hidden={isSidebarHidden ? true : undefined}
+        inert={isSidebarHidden ? true : undefined}
         onTouchStart={onSidebarTouchStart}
         onTouchMove={onSidebarTouchMove}
         onTouchEnd={onSidebarTouchEnd}
@@ -292,10 +299,13 @@ export function RemoteSidebar({
               </button>
             ) : (
               <button
+                ref={collapseSidebarBtnRef}
                 type="button"
                 className="remote-header-icon-btn"
                 title="收起侧边栏 (Ctrl+B)"
                 aria-label="收起侧边栏"
+                aria-controls={REMOTE_SIDEBAR_ID}
+                aria-expanded={!sidebarCollapsed}
                 onClick={onToggleSidebar}
               >
                 <svg

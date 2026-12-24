@@ -137,6 +137,7 @@
   padding: 0 !important;
   border-right: none !important;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   overflow: hidden;
 }
@@ -168,7 +169,11 @@
   background: transparent !important;
   color: var(--remote-muted, #71717a) !important;
   cursor: pointer !important;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  transition:
+    background-color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
+    color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.15s cubic-bezier(0.16, 1, 0.3, 1) !important;
   padding: 0 !important;
   margin: 0 !important;
   user-select: none !important;
