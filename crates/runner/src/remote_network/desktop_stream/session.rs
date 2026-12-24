@@ -262,7 +262,7 @@ fn stream(
         while let Some(control) = socket.receive()? {
             let now = Instant::now();
             if let Some(ack) = control["ack"].as_u64() {
-                rate.on_ack(ack as u32, now);
+                rate.on_ack(ack as u32, control["travel_ms"].as_i64().unwrap_or(0), now);
             }
             if control["congested"] == true {
                 rate.on_congested(now);
@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(config[0], RECORD_META);
         let meta: Value = serde_json::from_slice(&config[13..]).unwrap();
         assert_eq!(meta["codec"], "avc1.4d402a");
-        assert_eq!(meta["width"], 1920);
+        assert_eq!(meta["width"], 1280);
         let first = next_binary(&mut gateway);
         assert_eq!((first[0], seq(&first)), (RECORD_KEY, 1));
         let second = next_binary(&mut gateway);

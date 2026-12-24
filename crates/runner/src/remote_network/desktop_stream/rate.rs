@@ -1,8 +1,10 @@
 //! Delay-based congestion control for the desktop video stream.
 //!
-//! The viewer acknowledges the newest record it has received. Rising ack delay
-//! over the path's baseline means a queue is building somewhere on the route,
-//! so the encoder slows down before the picture starts to lag.
+//! The viewer acknowledges the newest record it has received together with how
+//! long that record travelled. Travel time rising over the path's baseline means
+//! a queue is building somewhere on the route, so the encoder slows down before
+//! the picture starts to lag. Ack arrival itself is too irregular to judge that:
+//! acks are HTTP posts that wait for each other.
 
 use std::{
     collections::VecDeque,
@@ -10,14 +12,14 @@ use std::{
 };
 
 const MIN_BITRATE: u32 = 250_000;
-const START_BITRATE: u32 = 4_000_000;
+const START_BITRATE: u32 = 2_000_000;
 const MAX_BITRATE: u32 = 20_000_000;
-const BASE_RTT_WINDOW: Duration = Duration::from_secs(10);
-const QUEUE_HIGH: Duration = Duration::from_millis(90);
-const QUEUE_LOW: Duration = Duration::from_millis(35);
+const BASELINE_WINDOW: Duration = Duration::from_secs(10);
+const QUEUE_HIGH_MS: i64 = 90;
+const QUEUE_LOW_MS: i64 = 35;
 const INCREASE_EVERY: Duration = Duration::from_millis(250);
 /// Capture pauses once the oldest unacknowledged record is this late.
-const STALL_SLACK: Duration = Duration::from_millis(250);
+const STALL_SLACK: Duration = Duration::from_millis(300);
 const STALL_BACKOFF: Duration = Duration::from_secs(1);
 /// Always allow roughly one keyframe in flight, however slow the path.
 const MIN_WINDOW_BYTES: u64 = 96 * 1024;
@@ -30,11 +32,37 @@ struct Sent {
     bytes: u64,
 }
 
+/// Recent minimum. Two staggered windows keep it honest when the route changes.
+#[derive(Default)]
+struct Baseline {
+    current: Option<(i64, Instant)>,
+    next: Option<(i64, Instant)>,
+}
+
+impl Baseline {
+    fn observe(&mut self, value: i64, now: Instant) -> i64 {
+        let keep_min = |slot: Option<(i64, Instant)>| match slot {
+            Some((best, since)) => (best.min(value), since),
+            None => (value, now),
+        };
+        let (current, next) = (keep_min(self.current), keep_min(self.next));
+        if now.saturating_duration_since(current.1) >= BASELINE_WINDOW {
+            self.current = Some((next.0, now));
+            self.next = None;
+        } else {
+            self.current = Some(current);
+            self.next = Some(next);
+        }
+        self.current.map_or(value, |(best, _)| best)
+    }
+}
+
 pub(crate) struct RateController {
     bitrate: u32,
     probing: bool,
-    base_rtt: Option<(Duration, Instant)>,
-    next_base_rtt: Option<(Duration, Instant)>,
+    rtt: Baseline,
+    /// On the viewer's clock, so only differences mean anything.
+    travel: Baseline,
     in_flight: VecDeque<Sent>,
     in_flight_bytes: u64,
     sent_bytes: u64,
@@ -48,8 +76,8 @@ impl RateController {
         Self {
             bitrate: START_BITRATE,
             probing: true,
-            base_rtt: None,
-            next_base_rtt: None,
+            rtt: Baseline::default(),
+            travel: Baseline::default(),
             in_flight: VecDeque::new(),
             in_flight_bytes: 0,
             sent_bytes: 0,
@@ -74,7 +102,7 @@ impl RateController {
         self.sent_bytes += bytes;
     }
 
-    pub(crate) fn on_ack(&mut self, seq: u32, now: Instant) {
+    pub(crate) fn on_ack(&mut self, seq: u32, travel_ms: i64, now: Instant) {
         let mut newest = None;
         while let Some(sent) = self.in_flight.front().copied() {
             if sent.seq > seq {
@@ -86,35 +114,22 @@ impl RateController {
         }
         let Some(sent) = newest else { return };
         let rtt = now.saturating_duration_since(sent.at);
-        self.track_base_rtt(rtt, now);
-        let queued = rtt.saturating_sub(self.base_rtt());
-        if queued > QUEUE_HIGH {
+        self.rtt.observe(rtt.as_millis() as i64, now);
+        let queued = travel_ms - self.travel.observe(travel_ms, now);
+        if queued > QUEUE_HIGH_MS {
             self.back_off(0.8, now);
-        } else if queued < QUEUE_LOW {
+        } else if queued < QUEUE_LOW_MS {
             self.grow(now);
         }
     }
 
-    /// Two staggered minima keep the baseline honest when the route changes.
-    fn track_base_rtt(&mut self, rtt: Duration, now: Instant) {
-        let keep_min = |slot: Option<(Duration, Instant)>| match slot {
-            Some((best, since)) => (best.min(rtt), since),
-            None => (rtt, now),
-        };
-        let current = keep_min(self.base_rtt);
-        let next = keep_min(self.next_base_rtt);
-        if now.saturating_duration_since(current.1) >= BASE_RTT_WINDOW {
-            self.base_rtt = Some((next.0, now));
-            self.next_base_rtt = None;
-        } else {
-            self.base_rtt = Some(current);
-            self.next_base_rtt = Some(next);
-        }
+    fn base_rtt(&self) -> Duration {
+        Duration::from_millis(self.rtt.current.map_or(200, |(rtt, _)| rtt as u64))
     }
 
-    fn base_rtt(&self) -> Duration {
-        self.base_rtt
-            .map_or(Duration::from_millis(200), |(rtt, _)| rtt)
+    /// Longest healthy wait: an ack post may first wait for the previous one.
+    fn ack_deadline(&self) -> Duration {
+        self.base_rtt() * 2 + STALL_SLACK
     }
 
     fn grow(&mut self, now: Instant) {
@@ -163,12 +178,12 @@ impl RateController {
             return true;
         };
         let age = now.saturating_duration_since(oldest.at);
-        let base = self.base_rtt();
-        if age > base + STALL_BACKOFF {
+        let deadline = self.ack_deadline();
+        if age > deadline + STALL_BACKOFF {
             self.back_off(0.6, now);
         }
-        let window = f64::from(self.bitrate) / 8.0 * (base + STALL_SLACK).as_secs_f64();
-        age <= base + STALL_SLACK && self.in_flight_bytes < (window as u64).max(MIN_WINDOW_BYTES)
+        let window = f64::from(self.bitrate) / 8.0 * deadline.as_secs_f64();
+        age <= deadline && self.in_flight_bytes < (window as u64).max(MIN_WINDOW_BYTES)
     }
 
     /// Resolution goes down with the bitrate so motion stays smooth; it is held
@@ -223,15 +238,28 @@ mod tests {
         let mut now = start;
         let mut rate = RateController::new(now);
         let mut link_free_at = now;
-        let mut acks: VecDeque<(Instant, u32)> = VecDeque::new();
+        let mut arrivals: VecDeque<(Instant, u32, i64)> = VecDeque::new();
+        let mut acks: VecDeque<(Instant, u32, i64)> = VecDeque::new();
+        let mut next_ack = now;
         let mut seq = 0u32;
         let (mut late_frames, mut worst) = (0u32, Duration::ZERO);
         let end = start + Duration::from_secs(seconds);
         let tail = end - Duration::from_secs(5);
         while now < end {
-            while acks.front().is_some_and(|(at, _)| *at <= now) {
-                let (_, seq) = acks.pop_front().unwrap();
-                rate.on_ack(seq, now);
+            // Like the browser: one post at a time, covering all that arrived.
+            if now >= next_ack {
+                let mut newest = None;
+                while arrivals.front().is_some_and(|(at, ..)| *at <= now) {
+                    newest = arrivals.pop_front();
+                }
+                if let Some((_, seq, travel)) = newest {
+                    acks.push_back((now + one_way, seq, travel));
+                    next_ack = now + one_way * 2;
+                }
+            }
+            while acks.front().is_some_and(|(at, ..)| *at <= now) {
+                let (_, seq, travel) = acks.pop_front().unwrap();
+                rate.on_ack(seq, travel, now);
             }
             if rate.may_send(now) {
                 seq += 1;
@@ -240,7 +268,7 @@ mod tests {
                 link_free_at =
                     link_free_at.max(now) + Duration::from_secs_f64(bytes as f64 * 8.0 / link_bps);
                 let arrived = link_free_at + one_way;
-                acks.push_back((arrived + one_way, seq));
+                arrivals.push_back((arrived, seq, (arrived - now).as_millis() as i64 - 5_000));
                 if now >= tail {
                     late_frames += 1;
                     worst = worst.max(arrived - now);
@@ -261,6 +289,13 @@ mod tests {
     }
 
     #[test]
+    fn a_long_round_trip_alone_does_not_lower_the_rate() {
+        let (rate, fps, _) = run(20_000_000.0, Duration::from_millis(150), 30);
+        assert!(rate.bitrate() > 10_000_000, "bitrate {}", rate.bitrate());
+        assert!(fps >= 59, "fps {fps}");
+    }
+
+    #[test]
     fn uses_spare_capacity_on_a_fast_link() {
         let (rate, fps, _) = run(100_000_000.0, Duration::from_millis(10), 20);
         assert!(rate.bitrate() > 15_000_000, "bitrate {}", rate.bitrate());
@@ -272,13 +307,13 @@ mod tests {
         let start = Instant::now();
         let mut rate = RateController::new(start);
         rate.on_sent(1, 1000, start);
-        rate.on_ack(1, start + Duration::from_millis(40));
+        rate.on_ack(1, 20, start + Duration::from_millis(40));
         rate.on_sent(2, 1000, start + Duration::from_millis(50));
         assert!(rate.may_send(start + Duration::from_millis(60)));
         let stalled = start + Duration::from_secs(3);
         assert!(!rate.may_send(stalled));
         assert!(rate.bitrate() < START_BITRATE);
-        rate.on_ack(2, stalled);
+        rate.on_ack(2, 20, stalled);
         assert!(rate.may_send(stalled));
     }
 
@@ -289,7 +324,7 @@ mod tests {
         for seq in 1..200 {
             let at = start + Duration::from_millis(u64::from(seq) * 100);
             rate.on_sent(seq, 200, at);
-            rate.on_ack(seq, at + Duration::from_millis(20));
+            rate.on_ack(seq, 10, at + Duration::from_millis(20));
         }
         assert_eq!(rate.bitrate(), START_BITRATE);
     }
@@ -298,6 +333,7 @@ mod tests {
     fn width_follows_bitrate_with_hysteresis_and_never_exceeds_the_request() {
         let now = Instant::now();
         let mut rate = RateController::new(now);
+        rate.set_bitrate(4_000_000.0, now);
         assert_eq!(rate.width(2560, now), 1920);
         rate.set_bitrate(500_000.0, now);
         assert_eq!(rate.width(2560, now), 1920);
