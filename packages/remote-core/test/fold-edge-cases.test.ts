@@ -275,7 +275,7 @@ test("conversationItems clears turnActive after turn/completed even with stale a
   assert.equal(nextTurnPass[0]?.text, "Done.");
 });
 
-test("parseDirectSseBatch triggers needsDetailReconcile on session_detached", () => {
+test("parseDirectSseBatch scopes session_detached reconcile by hub_session_id", () => {
   const eventBatch = parseDirectSseBatch(
     [
       {
@@ -296,8 +296,13 @@ test("parseDirectSseBatch triggers needsDetailReconcile on session_detached", ()
   );
   assert.equal(eventBatch.relevant, true);
   assert.equal(eventBatch.needsDetailReconcile, true);
+  assert.deepEqual(
+    eventBatch.events.map((ev) => ev.cursor),
+    [23],
+  );
 
-  const metaBatch = parseDirectSseBatch(
+  // Matching top-level session_detached triggers detail reconcile without pushing to events.
+  const matchedBatch = parseDirectSseBatch(
     [
       {
         id: "24",
@@ -312,6 +317,56 @@ test("parseDirectSseBatch triggers needsDetailReconcile on session_detached", ()
     "r1",
     "hub-1",
   );
-  assert.equal(metaBatch.relevant, true);
-  assert.equal(metaBatch.needsDetailReconcile, true);
+  assert.equal(matchedBatch.relevant, true);
+  assert.equal(matchedBatch.needsDetailReconcile, true);
+  assert.deepEqual(matchedBatch.events, []);
+
+  // Mismatched same-runner top-level session_detached is ignored.
+  const mismatchedBatch = parseDirectSseBatch(
+    [
+      {
+        id: "25",
+        event: "remote",
+        data: JSON.stringify({
+          cursor: 25,
+          runner_id: "r1",
+          payload: { type: "session_detached", hub_session_id: "hub-2" },
+        }),
+      },
+    ],
+    "r1",
+    "hub-1",
+  );
+  assert.equal(mismatchedBatch.relevant, false);
+  assert.equal(mismatchedBatch.needsDetailReconcile, false);
+  assert.deepEqual(mismatchedBatch.events, []);
+
+  // Missing or empty hub_session_id on top-level session_detached is ignored.
+  const missingIdBatch = parseDirectSseBatch(
+    [
+      {
+        id: "26",
+        event: "remote",
+        data: JSON.stringify({
+          cursor: 26,
+          runner_id: "r1",
+          payload: { type: "session_detached" },
+        }),
+      },
+      {
+        id: "27",
+        event: "remote",
+        data: JSON.stringify({
+          cursor: 27,
+          runner_id: "r1",
+          payload: { type: "session_detached", hub_session_id: "" },
+        }),
+      },
+    ],
+    "r1",
+    "hub-1",
+  );
+  assert.equal(missingIdBatch.relevant, false);
+  assert.equal(missingIdBatch.needsDetailReconcile, false);
+  assert.deepEqual(missingIdBatch.events, []);
 });

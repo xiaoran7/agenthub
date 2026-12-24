@@ -91,6 +91,7 @@ export function parseDirectSseBatch(
         runner_id?: unknown;
         payload?: {
           type?: unknown;
+          hub_session_id?: unknown;
           event?: {
             hub_session_id?: unknown;
             kind?: unknown;
@@ -168,11 +169,21 @@ export function parseDirectSseBatch(
         continue;
       }
 
-      if (
-        payload.type === "ready" ||
-        payload.type === "host_lost" ||
-        payload.type === "session_detached"
-      ) {
+      if (payload.type === "session_detached") {
+        const hub = payload.hub_session_id;
+        if (
+          typeof hub !== "string" ||
+          hub.length === 0 ||
+          hub !== hubSessionId
+        ) {
+          continue;
+        }
+        relevant = true;
+        needsDetailReconcile = true;
+        continue;
+      }
+
+      if (payload.type === "ready" || payload.type === "host_lost") {
         relevant = true;
         needsDetailReconcile = true;
         const cursor = extractFrameCursor(parsed.cursor, frame.id);
