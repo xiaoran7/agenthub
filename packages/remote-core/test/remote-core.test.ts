@@ -1007,3 +1007,77 @@ test("parseDirectSseBatch rejects same-runner frames missing verified hub_sessio
     [8, 9, 10],
   );
 });
+
+test("upsertSnapshotSessions rejects stale host_generation overwrites and applies host_generation transitions", () => {
+  const gen2Idle: RemoteBinding = {
+    hub_session_id: "hub-A",
+    provider_session_id: "native-A",
+    workspace_path: "ws-alpha",
+    host_generation: "gen-2",
+    control_connected: true,
+    execution_state: "idle",
+    current_turn_id: null,
+  };
+  const gen1Running: RemoteBinding = {
+    ...gen2Idle,
+    host_generation: "gen-1",
+    execution_state: "running",
+    current_turn_id: "turn-A1-stale",
+  };
+  const gen1Idle: RemoteBinding = {
+    ...gen2Idle,
+    host_generation: "gen-1",
+  };
+
+  // 1. RC-UPSERT-STALE-GEN-OVERWRITE: runner hello is gen-2; stale gen-1 running must be ignored.
+  const snapGen2 = {
+    cursor: 5,
+    runners: [
+      {
+        runner_id: "r1",
+        online: true,
+        revoked: false,
+        hello: { host_generation: "gen-2", workspaces: ["ws-alpha"] },
+      },
+    ],
+    sessions: [{ runner_id: "r1", online: true, binding: gen2Idle }],
+  };
+  const afterStale = upsertSnapshotSessions(snapGen2, [
+    { runnerId: "r1", binding: gen1Running },
+  ]);
+  assert.equal(afterStale, snapGen2);
+  assert.equal(afterStale.sessions[0]?.binding.host_generation, "gen-2");
+  assert.equal(afterStale.sessions[0]?.binding.execution_state, "idle");
+
+  // 2. Stale gen-1 brand-new session insert is also ignored when runner hello is gen-2.
+  const afterStaleNew = upsertSnapshotSessions(snapGen2, [
+    {
+      runnerId: "r1",
+      binding: { ...gen1Running, hub_session_id: "hub-stale-new" },
+    },
+  ]);
+  assert.equal(afterStaleNew, snapGen2);
+  assert.equal(afterStaleNew.sessions.length, 1);
+
+  // 3. RC-UPSERT-OMITS-HOST-GENERATION-UPDATE: only host_generation changes (gen-1 -> gen-2) must update.
+  const snapGen1Session = {
+    cursor: 5,
+    runners: [
+      {
+        runner_id: "r1",
+        online: true,
+        revoked: false,
+        hello: { host_generation: "gen-2", workspaces: ["ws-alpha"] },
+      },
+    ],
+    sessions: [{ runner_id: "r1", online: true, binding: gen1Idle }],
+  };
+  const afterGenTransition = upsertSnapshotSessions(snapGen1Session, [
+    { runnerId: "r1", binding: gen2Idle },
+  ]);
+  assert.notEqual(afterGenTransition, snapGen1Session);
+  assert.equal(
+    afterGenTransition.sessions[0]?.binding.host_generation,
+    "gen-2",
+  );
+});
