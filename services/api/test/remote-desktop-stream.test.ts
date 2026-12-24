@@ -122,7 +122,7 @@ test("desktop stream relays media, forwards control and enforces access", async 
     "content-type": "application/json",
   };
   const base = `${address}/v3/remote/runners/${runner}/desktop/stream`;
-  const host = await connectRunnerWs(
+  let host = await connectRunnerWs(
     address,
     runner,
     "gen-1",
@@ -190,7 +190,22 @@ test("desktop stream relays media, forwards control and enforces access", async 
     });
     assert.equal(member.status, 403);
 
+    const crossSite = await fetch(base, {
+      headers: { ...headers, "sec-fetch-site": "cross-site" },
+    });
+    assert.equal(crossSite.status, 403);
+
+    // Silent anonymous sockets must not keep a Runner with a ticket out.
+    const silent = await Promise.all(
+      Array.from({ length: 40 }, async () => {
+        const ws = new WebSocket(mediaUrl);
+        ws.on("error", () => {});
+        await new Promise((resolve) => ws.once("open", resolve));
+        return ws;
+      }),
+    );
     const stream = await open();
+    for (const ws of silent) ws.terminate();
     assert.equal(stream.params.fps, 60);
     assert.equal(stream.params.max_width, 1920);
 
@@ -243,6 +258,25 @@ test("desktop stream relays media, forwards control and enforces access", async 
     );
     await second.records.return(undefined);
     await mediaClosed;
+
+    const third = await open();
+    const capabilities = ["host_rpc", "desktop_stream"];
+    const reconnect = (generation: string) =>
+      connectRunnerWs(
+        address,
+        runner,
+        generation,
+        capabilities,
+        streaming.keys.privateKey,
+      );
+    host = await reconnect("gen-1");
+    third.media.send(record(RECORD_KEY, 1));
+    assert.deepEqual((await third.records.next()).value, record(RECORD_KEY, 1));
+    host = await reconnect("gen-2");
+    assert.deepEqual(meta((await third.records.next()).value!), {
+      type: "end",
+      reason: "runner_restarted",
+    });
   } finally {
     host.ws.terminate();
     old.ws.terminate();

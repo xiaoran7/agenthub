@@ -42,6 +42,7 @@ interface DesktopStream {
   ticket: string;
   owner: string;
   runner: string;
+  generation?: string;
   media?: WebSocket;
   onMedia: () => void;
   close: (code: string) => void;
@@ -155,11 +156,14 @@ export function sanitizeStreamControl(raw: unknown): Record<string, unknown> {
 
 export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   opts: RegisterDesktopStreamOptions<C>,
-): { closeForRunner: (runner: string, code: string) => void } {
+): {
+  /** `generation` spares streams that belong to that Runner instance. */
+  closeForRunner: (runner: string, code: string, generation?: string) => void;
+} {
   const { app, connections, invokeRunnerRpc, resolveActor, requireDevice } =
     opts;
   const streams = new Map<string, DesktopStream>();
-  let pendingMedia = 0;
+  const pendingMedia = new Set<WebSocket>();
   const revalidateMs = opts.revalidateMs ?? 15_000;
 
   const requireOperator = async (request: FastifyRequest, runner: string) => {
@@ -172,16 +176,15 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   };
 
   app.get("/v3/remote/media", { websocket: true }, (socket: WebSocket) => {
-    if (pendingMedia >= MAX_PENDING_MEDIA) {
-      socket.close(1013, "too_many_connections");
-      return;
+    // A Runner sends its ticket right away, so the longest silent socket yields.
+    if (pendingMedia.size >= MAX_PENDING_MEDIA) {
+      const [oldest] = pendingMedia;
+      pendingMedia.delete(oldest!);
+      oldest!.terminate();
     }
-    pendingMedia += 1;
-    let claimed = false;
+    pendingMedia.add(socket);
     const settle = (): void => {
-      if (claimed) return;
-      claimed = true;
-      pendingMedia -= 1;
+      pendingMedia.delete(socket);
       clearTimeout(timer);
     };
     const timer = setTimeout(() => {
@@ -217,6 +220,11 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
     Querystring: Record<string, string>;
   }>("/v3/remote/runners/:runner/desktop/stream", async (request, reply) => {
     const { runner } = request.params;
+    // Opening a stream has side effects, unlike the reads the CSRF guard skips.
+    const site = request.headers["sec-fetch-site"];
+    if (site !== undefined && site !== "same-origin" && site !== "none") {
+      throw new RemoteStoreError("workspace_permission_denied");
+    }
     const owner = await requireOperator(request, runner);
     const conn = connections.get(runner);
     if (conn?.owner === owner && !conn.supportsDesktopStream) {
@@ -250,6 +258,7 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
       ticket: randomBytes(32).toString("hex"),
       owner,
       runner,
+      ...(conn ? { generation: conn.generation } : {}),
       onMedia: () => mediaReady(),
       close: (code) => {
         if (closed) return;
@@ -393,9 +402,14 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   });
 
   return {
-    closeForRunner: (runner, code) => {
+    closeForRunner: (runner, code, generation) => {
       for (const stream of [...streams.values()]) {
-        if (stream.runner === runner) stream.close(code);
+        if (
+          stream.runner === runner &&
+          (generation === undefined || stream.generation !== generation)
+        ) {
+          stream.close(code);
+        }
       }
     },
   };
