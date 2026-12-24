@@ -10,13 +10,19 @@ import {
   authBootstrapReady,
 } from "../src/components/AccountBootstrapState";
 import { AccountSettingsSection } from "../src/components/settings/AccountSettingsSection";
-import { AuditSettingsSection } from "../src/components/settings/AuditSettingsSection";
+import {
+  AuditSettingsSection,
+  createAuditFeedController,
+} from "../src/components/settings/AuditSettingsSection";
 import { DevicesSettingsSection } from "../src/components/settings/DevicesSettingsSection";
 import { SectionErrorBanner } from "../src/components/settings/SectionErrorBanner";
 import {
   AccountApiError,
   accountErrorMessage,
   type AccountView,
+  type AuditEvent,
+  type AuditPage,
+  type AuditScope,
 } from "../src/lib/account";
 import type { PanelConfig } from "../src/lib/config";
 import type { DeviceRecord } from "../src/lib/types";
@@ -167,6 +173,140 @@ test("AuditSettingsSection renders initial loading placeholder instead of an emp
   );
   assert.match(markup, /正在读取审计记录…/);
   assert.doesNotMatch(markup, /audit-event-list/);
+});
+
+function sampleAuditEvent(id: string): AuditEvent {
+  return {
+    event_id: id,
+    scope: "account",
+    action: "auth.session_revoked",
+    metadata: {},
+    created_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+test("AuditSettingsSection retries initial refresh when revision refresh fails over a cached page without next_before", async () => {
+  const calls: Array<{ scope: AuditScope; before: string | undefined }> = [];
+  const responses: Array<() => Promise<AuditPage>> = [
+    async () => ({
+      scope: "account",
+      events: [sampleAuditEvent("evt_1")],
+    }),
+    async () => {
+      throw new AccountApiError(503, "service_unavailable");
+    },
+    async () => ({
+      scope: "account",
+      events: [sampleAuditEvent("evt_2"), sampleAuditEvent("evt_1")],
+    }),
+  ];
+  const controller = createAuditFeedController(async (scope, before) => {
+    calls.push({ scope, before });
+    const next = responses.shift();
+    assert.ok(next, "unexpected fetchAuditEvents call");
+    return next();
+  });
+
+  // Initial load succeeds with a single page and no next_before cursor.
+  await controller.loadInitial(true);
+  assert.equal(controller.getSnapshot().loading, false);
+  assert.equal(controller.getSnapshot().error, undefined);
+  assert.deepEqual(
+    controller.getSnapshot().page?.events.map((event) => event.event_id),
+    ["evt_1"],
+  );
+  assert.equal(controller.getSnapshot().page?.next_before, undefined);
+
+  // Subsequent revision change triggers loadInitial(true) which fails; cached page stays visible.
+  await controller.loadInitial(true);
+  const failedState = controller.getSnapshot();
+  assert.equal(failedState.loading, false);
+  assert.equal(failedState.error?.kind, "initial");
+  assert.deepEqual(
+    failedState.page?.events.map((event) => event.event_id),
+    ["evt_1"],
+  );
+
+  // Clicking retry must re-run initial fetch (not no-op in loadMoreAudit) and clear the error.
+  await controller.retry();
+  const recoveredState = controller.getSnapshot();
+  assert.equal(recoveredState.loading, false);
+  assert.equal(recoveredState.error, undefined);
+  assert.deepEqual(
+    recoveredState.page?.events.map((event) => event.event_id),
+    ["evt_2", "evt_1"],
+  );
+  assert.deepEqual(calls, [
+    { scope: "account", before: undefined },
+    { scope: "account", before: undefined },
+    { scope: "account", before: undefined },
+  ]);
+});
+
+test("AuditSettingsSection retries initial vs load-more according to failed request kind when next_before exists", async () => {
+  const calls: Array<{ scope: AuditScope; before: string | undefined }> = [];
+  const responses: Array<() => Promise<AuditPage>> = [
+    async () => ({
+      scope: "account",
+      events: [sampleAuditEvent("evt_2")],
+      next_before: "cursor_2",
+    }),
+    async () => {
+      throw new AccountApiError(503, "service_unavailable");
+    },
+    async () => ({
+      scope: "account",
+      events: [sampleAuditEvent("evt_3")],
+      next_before: "cursor_3",
+    }),
+    async () => {
+      throw new AccountApiError(503, "service_unavailable");
+    },
+    async () => ({
+      scope: "account",
+      events: [sampleAuditEvent("evt_1")],
+    }),
+  ];
+  const controller = createAuditFeedController(async (scope, before) => {
+    calls.push({ scope, before });
+    const next = responses.shift();
+    assert.ok(next, "unexpected fetchAuditEvents call");
+    return next();
+  });
+
+  // 1. Initial load succeeds with next_before present.
+  await controller.loadInitial(true);
+  assert.equal(controller.getSnapshot().page?.next_before, "cursor_2");
+
+  // 2. Revision refresh fails; retry must refetch latest (before: undefined), not cursor_2.
+  await controller.loadInitial(true);
+  assert.equal(controller.getSnapshot().error?.kind, "initial");
+  await controller.retry();
+  assert.equal(controller.getSnapshot().error, undefined);
+  assert.deepEqual(
+    controller.getSnapshot().page?.events.map((event) => event.event_id),
+    ["evt_3"],
+  );
+  assert.equal(controller.getSnapshot().page?.next_before, "cursor_3");
+
+  // 3. Pagination loadMore fails; retry must refetch with before: "cursor_3" and append.
+  await controller.loadMore(true);
+  assert.equal(controller.getSnapshot().error?.kind, "more");
+  await controller.retry();
+  assert.equal(controller.getSnapshot().error, undefined);
+  assert.deepEqual(
+    controller.getSnapshot().page?.events.map((event) => event.event_id),
+    ["evt_3", "evt_1"],
+  );
+  assert.equal(controller.getSnapshot().page?.next_before, undefined);
+
+  assert.deepEqual(calls, [
+    { scope: "account", before: undefined },
+    { scope: "account", before: undefined },
+    { scope: "account", before: undefined },
+    { scope: "account", before: "cursor_3" },
+    { scope: "account", before: "cursor_3" },
+  ]);
 });
 
 test("DevicesSettingsSection shows loading hint initially, surfaces initialError via SectionErrorBanner, and hides banner once devices are loaded", () => {
