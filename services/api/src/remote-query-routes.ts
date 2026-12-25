@@ -25,6 +25,27 @@ export interface QueryRouteConn {
   supportsRunnerInsights?: boolean;
   supportsConnectInitialPrompt?: boolean;
   supportsHostRpc?: boolean;
+  supportsDesktopStream?: boolean;
+}
+
+/** Maps the Runner's `hello.capabilities` onto connection flags. */
+export function parseRunnerCapabilities(
+  caps: readonly unknown[],
+  legacyPlugins: boolean,
+) {
+  return {
+    supportsPlugins: legacyPlugins || caps.includes("plugins"),
+    supportsPluginsV2: caps.includes("plugins_v2"),
+    supportsCodexSessionControl: caps.includes("codex_session_control"),
+    supportsCodexTurnSteer: caps.includes("codex_turn_steer"),
+    supportsUniversalPreview: caps.includes("universal_preview"),
+    supportsRemoteFs: caps.includes("remote_fs"),
+    supportsSessionRelease: caps.includes("session_release"),
+    supportsRunnerInsights: caps.includes("runner_insights"),
+    supportsConnectInitialPrompt: caps.includes("connect_initial_prompt"),
+    supportsHostRpc: caps.includes("host_rpc"),
+    supportsDesktopStream: caps.includes("desktop_stream"),
+  };
 }
 
 export interface RemoteQueryRoutesDeps<C extends QueryRouteConn> {
@@ -55,6 +76,7 @@ function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
   runner_insights?: true;
   connect_initial_prompt?: true;
   host_rpc?: true;
+  desktop_stream?: true;
 } {
   return {
     ...(conn?.supportsCodexSessionControl
@@ -73,6 +95,7 @@ function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
       ? { connect_initial_prompt: true as const }
       : {}),
     ...(conn?.supportsHostRpc ? { host_rpc: true as const } : {}),
+    ...(conn?.supportsDesktopStream ? { desktop_stream: true as const } : {}),
   };
 }
 

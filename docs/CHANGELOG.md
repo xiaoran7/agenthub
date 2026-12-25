@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- 新增远程桌面推流通道（`services/api/src/remote-desktop-stream.ts`）：`GET /v3/remote/runners/:runner/desktop/stream` 以长响应持续下发带长度前缀的视频记录，`POST .../desktop/stream/:stream` 批量回传确认、画质配置与鼠标键盘输入，带 `id` 的输入由 Runner 回报执行结果；Runner 凭一次性票据另开 `/v3/remote/media` WebSocket 承载画面，不再与会话事件共用连接。观看端积压超过 512 KiB 时丢弃增量帧并请求关键帧，每 15 秒复核访问权限，设备吊销立即断流；带会话 Cookie 的浏览器打开画面流时，与写操作一样校验 `Origin`/`Referer`；未声明 `desktop_stream` 能力的 Runner 返回 `501`。
+
 ## [2.8.81] - 2026-12-23
 
 - 新增受版本控制的 `.githooks/pre-commit` 本地提交前守卫脚本与 `npm run setup:hooks` 激活脚本，并在 `AGENTS.md` 补充启用说明与干净工作区提交提示；以 `git -c core.quotepath=false` 读取暂存路径，按需触发 `scripts/check-line-limits.py`（依次探测可用 Python 3：`python3`/`python`/`py -3`，兼容 Windows 商店占位别名）、`npm run format:check` 与 `cargo fmt --all --check`，缺少所需工具链时直接报错阻断提交（`.githooks/pre-commit`, `package.json`, `AGENTS.md`）。

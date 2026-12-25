@@ -28,8 +28,10 @@ import {
   parsePluginStateFrame,
   registerRemotePluginRoutes,
 } from "./remote-plugins.js";
+import { registerRemoteDesktopStreamRoutes } from "./remote-desktop-stream.js";
 import {
   registerRemoteQueryRoutes,
+  parseRunnerCapabilities,
   type QueryRouteConn,
 } from "./remote-query-routes.js";
 import {
@@ -149,6 +151,7 @@ export function registerRemoteRoutes(
       fsBroker.rejectForRunner(runner, "runner_offline");
       insightsBroker.rejectForRunner(runner, "runner_offline");
       hostRpcBroker.rejectForRunner(runner, "runner_offline");
+      desktopStreams.closeForRunner(runner, "device_revoked");
       content.deleteRunnerPlugins(runner, expectedOwner);
       insightsCache.deleteForRunner(runner, expectedOwner);
       if (conn) {
@@ -330,9 +333,6 @@ export function registerRemoteRoutes(
             const caps = Array.isArray(frame.capabilities)
               ? frame.capabilities
               : [];
-            const supportsPlugins =
-              caps.includes("plugins") || frame.plugins === true;
-            const supportsPluginsV2 = caps.includes("plugins_v2");
             const supportsReceiptReplay = caps.includes("receipt_replay");
             const nextConnection: Connection = {
               socket,
@@ -345,24 +345,16 @@ export function registerRemoteRoutes(
                 : {}),
               lastSeen: Date.now(),
               verifiedAt: Date.now(),
-              supportsPlugins,
-              supportsPluginsV2,
-              supportsCodexSessionControl: caps.includes(
-                "codex_session_control",
-              ),
-              supportsCodexTurnSteer: caps.includes("codex_turn_steer"),
-              supportsUniversalPreview: caps.includes("universal_preview"),
-              supportsRemoteFs: caps.includes("remote_fs"),
-              supportsSessionRelease: caps.includes("session_release"),
-              supportsRunnerInsights: caps.includes("runner_insights"),
-              supportsConnectInitialPrompt: caps.includes(
-                "connect_initial_prompt",
-              ),
-              supportsHostRpc: caps.includes("host_rpc"),
+              ...parseRunnerCapabilities(caps, frame.plugins === true),
             };
             connection = nextConnection;
             releaseUnauth(socket, clientIp);
             connections.set(nextConnection.runner, nextConnection);
+            desktopStreams.closeForRunner(
+              nextConnection.runner,
+              "runner_restarted",
+              nextConnection.generation,
+            );
             presence.markOnline(nextConnection.runner, nextConnection.owner);
             clearTimeout(timeout);
             app.log.info(
@@ -639,7 +631,7 @@ export function registerRemoteRoutes(
     ...(options.now ? { now: options.now } : {}),
   });
 
-  registerRemoteHostRpcRoutes({
+  const invokeRunnerRpc = registerRemoteHostRpcRoutes({
     app,
     connections,
     broker: hostRpcBroker,
@@ -647,6 +639,14 @@ export function registerRemoteRoutes(
     requireDevice,
     transmit,
     ...(options.now ? { now: options.now } : {}),
+  });
+
+  const desktopStreams = registerRemoteDesktopStreamRoutes({
+    app,
+    connections,
+    invokeRunnerRpc,
+    resolveActor,
+    requireDevice,
   });
 
   registerRemoteQueryRoutes({

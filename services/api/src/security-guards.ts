@@ -127,6 +127,13 @@ function rejectCsrf(): never {
   throw new AccountError("csrf_rejected", "cross-origin mutation denied", 403);
 }
 
+declare module "fastify" {
+  interface FastifyContextConfig {
+    /** Checks the origin of a read that has side effects. */
+    csrfProtected?: boolean;
+  }
+}
+
 /**
  * Blocks browser cross-site / sibling-site CSRF on cookie-authenticated mutations.
  */
@@ -136,7 +143,8 @@ export function enforceCookieCsrf(
   publicBaseUrl?: string,
 ): void {
   const method = request.method.toUpperCase();
-  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
+  const safe = method === "GET" || method === "HEAD" || method === "OPTIONS";
+  if (safe && !request.routeOptions.config.csrfProtected) return;
   const authHeader = request.headers.authorization;
   if (
     typeof authHeader === "string" &&

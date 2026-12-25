@@ -19,7 +19,8 @@ docker compose --env-file deploy/docker.env -f deploy/docker-compose.selfhost.ym
 
 ## 2. 生产与反代配置
 - **PostgreSQL + `remote.db`**：配置 `AGENT_PLATFORM_DATABASE_URL`、`AGENTHUB_REMOTE_DATABASE`、`AGENT_PULSE_LOGIN_RATE_LIMIT_SECRET`、`AGENTHUB_RUNNER_OFFLINE_GRACE_MS=6000`（HttpOnly Cookie 鉴权，禁设 `GATEWAY_ACCESS_TOKEN`），启动 `docker-compose.production.yml` 或 `deploy/systemd/agent-pulse-{api,web}.service`。
-- **反代与流式**：双层反代设 `AGENT_PULSE_TRUST_PROXY_HOPS=2`（或 `AGENT_PULSE_TRUST_PROXY_ADDRESSES`）；`/v1/stream`、`/v3/remote/stream`、`/v3/remote/ws` 必开 `proxy_buffering off` 并透传 `Upgrade`/`Connection`/`X-Forwarded-Proto`；核验 `/health` `200`、匿名 `/v1/devices` `401` 及 `npm run test:proxy`。
+- **反代与流式**：双层反代设 `AGENT_PULSE_TRUST_PROXY_HOPS=2`（或 `AGENT_PULSE_TRUST_PROXY_ADDRESSES`）；`/v1/stream`、`/v3/remote/stream`、`/v3/remote/runners/*/desktop/stream`（画面流）、`/v3/remote/media`、`/v3/remote/ws` 必开 `proxy_buffering off` 并透传 `Upgrade`/`Connection`/`X-Forwarded-Proto`；核验 `/health` `200`、匿名 `/v1/devices` `401` 及 `npm run test:proxy`。
+- **弱网推流**：网关所在 Linux 主机建议启用 BBR（`net.core.default_qdisc=fq`、`net.ipv4.tcp_congestion_control=bbr`）。默认 CUBIC 会把随机丢包当作拥塞而大幅降速，桌面画面流受影响最明显。
 
 ## 3. Windows 自启与 `--codex-shared`
 - `Startup` 快捷方式执行 `agenthub-runner.exe web --port 4200 --open-browser false --hide-console true`；`AGENTHUB_MANAGED_PROCESS_IDLE_SECONDS=600` 回收空闲独占进程。
