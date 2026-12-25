@@ -16,6 +16,7 @@ import {
 import {
   applyAuthorizedWorkspaceToHello,
   applyDynamicWorkspaceOverlay,
+  loadExistingRunnerHello,
   mergeBootstrapReadyHello,
   recordDynamicWorkspaceOverlay,
   syncRunnerHelloApprovals,
@@ -532,6 +533,8 @@ export function receiveRemoteFrame(
             pluginsMutated = true;
           }
           helloMutated = true;
+        } else {
+          dropFrame = true;
         }
       } else if (payload.type === "plugin_status") {
         validateRemoteMetaFrame(payload);
@@ -555,6 +558,23 @@ export function receiveRemoteFrame(
         }
       } else {
         validateRemoteMetaFrame(payload);
+        if (payload.type === "host_lost") {
+          const lostGen =
+            typeof payload.host_generation === "string"
+              ? payload.host_generation
+              : undefined;
+          if (
+            activeGeneration !== undefined &&
+            lostGen !== undefined &&
+            lostGen !== activeGeneration
+          )
+            dropFrame = true;
+          else
+            helloApprovalUpdate = {
+              kind: "clear_all",
+              hostGeneration: lostGen,
+            };
+        }
       }
       if (dropFrame) {
         ctx
@@ -576,29 +596,17 @@ export function receiveRemoteFrame(
       }
       if (detachHub) ctx.deleteBinding(owner, runner, detachHub);
       else if (binding) ctx.saveBinding(owner, runner, binding);
-      if (
-        payload.type === "host_lost" &&
-        (activeGeneration === undefined ||
-          payload.host_generation === activeGeneration)
-      ) {
-        const existing = ctx.runnerBindings(owner, runner);
+      if (payload.type === "host_lost") {
         ctx.writeBindings(
           owner,
           runner,
-          [...existing.values()].map((binding) => ({
+          [...ctx.runnerBindings(owner, runner).values()].map((binding) => ({
             ...binding,
             control_connected: false,
             execution_state: "unknown",
             current_turn_id: null,
           })),
         );
-        helloApprovalUpdate = {
-          kind: "clear_all",
-          hostGeneration:
-            typeof payload.host_generation === "string"
-              ? payload.host_generation
-              : undefined,
-        };
       }
       if (helloApprovalUpdate !== undefined && !helloMutated) {
         const existingHello = loadExistingRunnerHello(ctx, owner, runner);
@@ -763,25 +771,4 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
   db.exec(
     "CREATE INDEX IF NOT EXISTS remote_event_runner_bytes ON remote_events(runner,id,payload_bytes);",
   );
-}
-
-function loadExistingRunnerHello(
-  ctx: RemoteIngestContext,
-  owner: string,
-  runner: string,
-): Record<string, unknown> | null {
-  const cached = ctx.runnerHelloCache.get(runner);
-  if (cached && cached.owner === owner) return cached.full;
-  const row = ctx
-    .stmt("SELECT hello FROM remote_runners WHERE runner=? AND owner=?")
-    .get(runner, owner) as { hello: string | null } | undefined;
-  if (!row?.hello) return null;
-  try {
-    const parsed = JSON.parse(String(row.hello)) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
 }

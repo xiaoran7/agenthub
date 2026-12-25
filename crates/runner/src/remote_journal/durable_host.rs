@@ -178,7 +178,11 @@ impl<T: NativeTransport> DurableHost<T> {
                 Ok(events)
             }
             Err(error) => {
-                let payload = json!({"type":"host_lost","code":error.code});
+                let payload = json!({
+                    "type": "host_lost",
+                    "code": error.code,
+                    "host_generation": self.host.generation(),
+                });
                 if remote_enabled {
                     self.journal.append(&payload, &self.host.sessions())?;
                 } else {

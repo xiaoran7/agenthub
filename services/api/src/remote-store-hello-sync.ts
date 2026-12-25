@@ -324,3 +324,30 @@ export function applyDynamicWorkspaceOverlay(
   }
   return current;
 }
+
+export function loadExistingRunnerHello(
+  ctx: {
+    readonly runnerHelloCache: ReadonlyMap<
+      string,
+      { owner: string; full: Record<string, unknown> | null }
+    >;
+    stmt(sql: string): { get(...params: unknown[]): unknown };
+  },
+  owner: string,
+  runner: string,
+): Record<string, unknown> | null {
+  const cached = ctx.runnerHelloCache.get(runner);
+  if (cached && cached.owner === owner) return cached.full;
+  const row = ctx
+    .stmt("SELECT hello FROM remote_runners WHERE runner=? AND owner=?")
+    .get(runner, owner) as { hello: string | null } | undefined;
+  if (!row?.hello) return null;
+  try {
+    const parsed = JSON.parse(String(row.hello)) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
