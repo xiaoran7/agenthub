@@ -2,7 +2,11 @@
 //! and NV12 conversion; single windows and hosts without duplication (RDP,
 //! rotated or virtual displays) read pixels through GDI.
 
-use super::{super::*, convert::bgra_to_nv12, gdi_win::GdiSurface};
+use super::{
+    super::*,
+    convert::bgra_to_nv12,
+    gdi_win::{self, GdiSurface},
+};
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -383,6 +387,9 @@ impl GdiGrabber {
     fn poll(&mut self) -> Result<bool> {
         let error = |code: String| anyhow::anyhow!(code);
         let size = GdiSurface::source_size(self.hwnd).map_err(error)?;
+        if self.hwnd != 0 && !gdi_win::responds(self.hwnd) {
+            return Ok(false);
+        }
         if self.surface.as_ref().is_none_or(|s| s.size() != size) {
             self.surface = Some(GdiSurface::new(size).map_err(error)?);
             self.previous.clear();
