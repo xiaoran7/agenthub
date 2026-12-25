@@ -17,7 +17,104 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 UTF8_BOM = b"\xef\xbb\xbf"
+UTF16_BOMS: Tuple[bytes, ...] = (b"\xff\xfe", b"\xfe\xff")
+UTF32_BOMS: Tuple[bytes, ...] = (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")
 CRLF_EXEMPT_EXTENSIONS = frozenset({".bat", ".cmd"})
+
+# Fallback classifications mirroring .gitattributes (used when git check-attr
+# returns text=auto/unspecified or when checking files outside a git repo).
+KNOWN_BINARY_EXTENSIONS = frozenset(
+    {
+        ".png",
+        ".bin",
+        ".zst",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".ico",
+        ".webp",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".eot",
+        ".exe",
+        ".dll",
+        ".apk",
+        ".msi",
+        ".jar",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".7z",
+        ".pdf",
+        ".wasm",
+        ".so",
+        ".dylib",
+        ".class",
+        ".keystore",
+        ".jks",
+    }
+)
+
+KNOWN_TEXT_EXTENSIONS = frozenset(
+    {
+        ".sql",
+        ".rs",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".json",
+        ".jsonc",
+        ".webmanifest",
+        ".py",
+        ".txt",
+        ".css",
+        ".html",
+        ".md",
+        ".yml",
+        ".yaml",
+        ".kt",
+        ".kts",
+        ".sh",
+        ".properties",
+        ".pro",
+        ".ps1",
+        ".xml",
+        ".svg",
+        ".toml",
+        ".env",
+        ".bat",
+        ".cmd",
+        ".cff",
+        ".lock",
+        ".manifest",
+        ".conf",
+        ".service",
+        ".template",
+        ".example",
+        ".dockerfile",
+    }
+)
+
+KNOWN_TEXT_FILENAMES = frozenset(
+    {
+        "gradlew",
+        ".gitignore",
+        ".gitattributes",
+        ".dockerignore",
+        ".prettierignore",
+        "license",
+        "dockerfile",
+        "makefile",
+        "pre-commit",
+    }
+)
 
 JSON_VERSION_MANIFESTS: Tuple[str, ...] = (
     "package.json",
@@ -50,14 +147,78 @@ def list_tracked_files(root: Path) -> List[str]:
     return [os.fsdecode(entry) for entry in entries if entry]
 
 
-def is_crlf_exempt(rel_path: str) -> bool:
+def load_git_attributes(
+    root: Path, rel_paths: Sequence[str]
+) -> Dict[str, Dict[str, str]]:
+    """Query git check-attr for text, binary, and eol attributes if root is a git repo."""
+    if not rel_paths or not (root / ".git").exists():
+        return {}
+    try:
+        proc = subprocess.run(
+            ["git", "check-attr", "-z", "--stdin", "text", "binary", "eol"],
+            cwd=str(root),
+            input=b"\x00".join(os.fsencode(p) for p in rel_paths) + b"\x00",
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+
+    attrs: Dict[str, Dict[str, str]] = {}
+    parts = proc.stdout.split(b"\x00")
+    for idx in range(0, len(parts) - 2, 3):
+        path = os.fsdecode(parts[idx])
+        attr_name = os.fsdecode(parts[idx + 1])
+        attr_value = os.fsdecode(parts[idx + 2])
+        attrs.setdefault(path, {})[attr_name] = attr_value
+    return attrs
+
+
+def classify_file_kind(
+    rel_path: str, git_attrs: Optional[Dict[str, str]] = None
+) -> str:
+    """Classify a path as 'binary', 'text', or 'auto'."""
+    if git_attrs:
+        if git_attrs.get("binary") == "set" or git_attrs.get("text") == "unset":
+            return "binary"
+        if git_attrs.get("text") == "set":
+            return "text"
+
+    path = Path(rel_path)
+    name_lower = path.name.lower()
+    suffix_lower = path.suffix.lower()
+
+    if suffix_lower in KNOWN_BINARY_EXTENSIONS:
+        return "binary"
+    if (
+        suffix_lower in KNOWN_TEXT_EXTENSIONS
+        or name_lower in KNOWN_TEXT_FILENAMES
+        or ".env." in name_lower
+    ):
+        return "text"
+    return "auto"
+
+
+def is_crlf_exempt(
+    rel_path: str, git_attrs: Optional[Dict[str, str]] = None
+) -> bool:
+    if git_attrs and git_attrs.get("eol") == "crlf":
+        return True
     return Path(rel_path).suffix.lower() in CRLF_EXEMPT_EXTENSIONS
 
 
-def check_file_encoding(file_path: Path, display_path: str) -> Tuple[List[str], bool]:
+def check_file_encoding(
+    file_path: Path,
+    display_path: str,
+    git_attrs: Optional[Dict[str, str]] = None,
+) -> Tuple[List[str], bool]:
     """Return (violations, skipped_as_binary) for a single file."""
+    file_kind = classify_file_kind(display_path, git_attrs)
+    if file_kind == "binary":
+        return [], True
+
     data = file_path.read_bytes()
-    if b"\x00" in data:
+    if file_kind == "auto" and b"\x00" in data:
         return [], True
 
     violations: List[str] = []
@@ -65,34 +226,76 @@ def check_file_encoding(file_path: Path, display_path: str) -> Tuple[List[str], 
         violations.append(
             f"UTF-8 BOM detected: {display_path} (must be UTF-8 without BOM)"
         )
-    if b"\r\n" in data and not is_crlf_exempt(display_path):
+        payload = data[len(UTF8_BOM) :]
+    elif data.startswith(UTF32_BOMS):
         violations.append(
-            f"CRLF line endings detected: {display_path} (must use pure LF)"
+            f"Non-UTF-8 encoding detected (UTF-32 BOM): {display_path} "
+            "(must be UTF-8 without BOM)"
         )
+        return violations, False
+    elif data.startswith(UTF16_BOMS):
+        violations.append(
+            f"Non-UTF-8 encoding detected (UTF-16 BOM): {display_path} "
+            "(must be UTF-8 without BOM)"
+        )
+        return violations, False
+    else:
+        payload = data
+
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        violations.append(
+            f"Invalid UTF-8 encoding: {display_path} "
+            f"(must be valid UTF-8: {exc.reason} at byte {exc.start})"
+        )
+        return violations, False
+
+    if b"\x00" in payload:
+        violations.append(
+            f"NUL byte detected in text file: {display_path} "
+            "(possible UTF-16/UTF-32 or binary data; must be UTF-8 text)"
+        )
+        return violations, False
+
+    if not is_crlf_exempt(display_path, git_attrs):
+        if b"\r\n" in payload:
+            violations.append(
+                f"CRLF line endings detected: {display_path} (must use pure LF)"
+            )
+        if b"\r" in payload.replace(b"\r\n", b""):
+            violations.append(
+                f"CR line endings detected: {display_path} (must use pure LF)"
+            )
+
     return violations, False
 
 
 def check_encoding(
     root: Path, files: Optional[Sequence[str]] = None
 ) -> Tuple[List[str], int, int]:
-    """Check tracked or explicit files for UTF-8 BOM and non-exempt CRLF.
+    """Check tracked or explicit files for strict UTF-8, no BOM, and pure LF.
 
     Returns (errors, scanned_text_count, skipped_binary_count).
     """
     explicit = files is not None
     candidates = list(files) if files is not None else list_tracked_files(root)
+    resolved_root = root.resolve()
 
     errors: List[str] = []
     scanned_text = 0
     skipped_binary = 0
+    existing_entries: List[Tuple[Path, str, bool]] = []
 
     for raw_path in candidates:
         path = Path(raw_path)
         full_path = path if path.is_absolute() else root / path
         try:
-            display_path = full_path.resolve().relative_to(root.resolve()).as_posix()
+            display_path = full_path.resolve().relative_to(resolved_root).as_posix()
+            in_root = True
         except ValueError:
             display_path = path.as_posix()
+            in_root = False
 
         if full_path.is_symlink():
             continue
@@ -103,7 +306,14 @@ def check_encoding(
         if not full_path.is_file():
             continue
 
-        file_errors, skipped = check_file_encoding(full_path, display_path)
+        existing_entries.append((full_path, display_path, in_root))
+
+    attr_paths = [display_path for _, display_path, in_root in existing_entries if in_root]
+    git_attrs_map = load_git_attributes(root, attr_paths)
+
+    for full_path, display_path, in_root in existing_entries:
+        git_attrs = git_attrs_map.get(display_path) if in_root else None
+        file_errors, skipped = check_file_encoding(full_path, display_path, git_attrs)
         if skipped:
             skipped_binary += 1
         else:

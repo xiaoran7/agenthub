@@ -151,11 +151,112 @@ class CheckRepoHygieneTests(unittest.TestCase):
             root = Path(tmp)
             binary = root / "icon.png"
             binary.write_bytes(b"\xef\xbb\xbf\x89PNG\r\n\x1a\n\x00\x00\x00IHDR")
+            unknown_bin = root / "blob.dat"
+            unknown_bin.write_bytes(b"\x01\x02\x00\x03\xff")
 
-            errors, scanned, skipped = hygiene.check_encoding(root, ["icon.png"])
+            errors, scanned, skipped = hygiene.check_encoding(
+                root, ["icon.png", "blob.dat"]
+            )
             self.assertEqual(errors, [])
             self.assertEqual(scanned, 0)
+            self.assertEqual(skipped, 2)
+
+    def test_utf16_text_with_bom_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            utf16_le = root / "docs_le.md"
+            utf16_be = root / "docs_be.md"
+            utf16_le.write_bytes("# AgentHub\n".encode("utf-16"))
+            utf16_be.write_bytes(b"\xfe\xff" + "# AgentHub\n".encode("utf-16-be"))
+
+            errors, scanned, skipped = hygiene.check_encoding(
+                root, ["docs_le.md", "docs_be.md"]
+            )
+            self.assertEqual(scanned, 2)
+            self.assertEqual(skipped, 0)
+            self.assertEqual(len(errors), 2)
+            for name in ("docs_le.md", "docs_be.md"):
+                self.assertTrue(
+                    any("UTF-16" in err and name in err for err in errors),
+                    f"Expected UTF-16 error for {name}, got {errors}",
+                )
+
+    def test_utf16_text_without_bom_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # ASCII-only UTF-16 LE without BOM contains NUL bytes and would decode
+            # as valid UTF-8 if NUL bytes were not explicitly rejected in text files.
+            utf16_ascii = root / "notes.md"
+            utf16_ascii.write_bytes("# Title\n".encode("utf-16-le"))
+            # Non-ASCII UTF-16 LE without BOM fails UTF-8 decoding.
+            utf16_cjk = root / "guide.md"
+            utf16_cjk.write_bytes("# 中文\n".encode("utf-16-le"))
+
+            errors, scanned, skipped = hygiene.check_encoding(
+                root, ["notes.md", "guide.md"]
+            )
+            self.assertEqual(scanned, 2)
+            self.assertEqual(skipped, 0)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(
+                any("notes.md" in err and "NUL" in err for err in errors),
+                f"Expected NUL/UTF-16 error for notes.md, got {errors}",
+            )
+            self.assertTrue(
+                any("guide.md" in err and "Invalid UTF-8" in err for err in errors),
+                f"Expected Invalid UTF-8 error for guide.md, got {errors}",
+            )
+
+    def test_non_utf8_text_without_nul_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gbk_md = root / "gbk.md"
+            latin1_ts = root / "latin1.ts"
+            gbk_md.write_bytes("你好\n".encode("gbk"))
+            latin1_ts.write_bytes("export const s = 'café';\n".encode("latin-1"))
+
+            errors, scanned, skipped = hygiene.check_encoding(
+                root, ["gbk.md", "latin1.ts"]
+            )
+            self.assertEqual(scanned, 2)
+            self.assertEqual(skipped, 0)
+            self.assertEqual(len(errors), 2)
+            for name in ("gbk.md", "latin1.ts"):
+                self.assertTrue(
+                    any("Invalid UTF-8" in err and name in err for err in errors),
+                    f"Expected Invalid UTF-8 error for {name}, got {errors}",
+                )
+
+    def test_bare_cr_line_endings_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cr_file = root / "legacy.md"
+            cr_file.write_bytes(b"line1\rline2\r")
+
+            errors, scanned, skipped = hygiene.check_encoding(root, ["legacy.md"])
+            self.assertEqual(scanned, 1)
+            self.assertEqual(skipped, 0)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("CR line endings", errors[0])
+
+    def test_gitattributes_text_and_binary_respected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".gitattributes").write_text(
+                "*.customtext text eol=lf\n*.custombin binary\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (root / "doc.customtext").write_bytes("# UTF-16\n".encode("utf-16"))
+            (root / "asset.custombin").write_bytes(b"\x80\xff\xfe\r\n")
+            init_git_repo(root)
+
+            errors, scanned, skipped = hygiene.check_encoding(root)
             self.assertEqual(skipped, 1)
+            self.assertGreaterEqual(scanned, 2)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("doc.customtext", errors[0])
+            self.assertIn("UTF-16", errors[0])
 
     def test_filenames_with_spaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
