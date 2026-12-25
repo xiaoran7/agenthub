@@ -95,13 +95,19 @@ export function RunnerInsightsPanel({
   const [capError, setCapError] = useState<string | undefined>(undefined);
 
   const effectiveSingleRunner = useMemo(() => {
-    if (selectedRunner !== "all") return selectedRunner;
+    if (
+      selectedRunner !== "all" &&
+      activeRunners.some((r) => r.runner_id === selectedRunner)
+    ) {
+      return selectedRunner;
+    }
     return (
       activeRunners.find((r) => r.online)?.runner_id ??
       activeRunners[0]?.runner_id ??
       ""
     );
   }, [selectedRunner, activeRunners]);
+  const isSingleRunnerTab = tab === "capabilities" || tab === "plugins";
 
   const deviceRecords = useMemo<DeviceRecord[]>(
     () =>
@@ -295,6 +301,9 @@ export function RunnerInsightsPanel({
   const selectedRunnerObj = activeRunners.find(
     (r) => r.runner_id === effectiveSingleRunner,
   );
+  const selectedRunnerLabel = selectedRunnerObj
+    ? getDeviceLabel(selectedRunnerObj.runner_id, selectedRunnerObj.hello)
+    : undefined;
   const matchedCapResp =
     capResp && capResp.runner === effectiveSingleRunner ? capResp : undefined;
   const mergedAgents: RemoteAgentStatusItem[] =
@@ -340,10 +349,18 @@ export function RunnerInsightsPanel({
             <span className="sr-only">选择电脑</span>
             <select
               className="ri-runner-select"
-              value={selectedRunner}
+              value={isSingleRunnerTab ? effectiveSingleRunner : selectedRunner}
+              disabled={isSingleRunnerTab && activeRunners.length === 0}
               onChange={(e) => setSelectedRunner(e.target.value)}
             >
-              <option value="all">全部电脑汇总 ({activeRunners.length})</option>
+              {!isSingleRunnerTab && (
+                <option value="all">
+                  全部电脑汇总 ({activeRunners.length})
+                </option>
+              )}
+              {isSingleRunnerTab && activeRunners.length === 0 && (
+                <option value="">暂无可用电脑</option>
+              )}
               {activeRunners.map((r) => (
                 <option key={r.runner_id} value={r.runner_id}>
                   {getDeviceLabel(r.runner_id, r.hello)}
@@ -402,6 +419,8 @@ export function RunnerInsightsPanel({
           {tab === "capabilities" && (
             <div {...getPanelProps("capabilities")}>
               <RunnerInsightsCapabilitiesTab
+                runnerLabel={selectedRunnerLabel}
+                runnerOnline={selectedRunnerObj?.online}
                 capabilities={effectiveCaps}
                 stale={Boolean(matchedCapResp?.stale)}
                 staleReason={matchedCapResp?.stale_reason}
@@ -456,7 +475,8 @@ export function RunnerInsightsPanel({
                     config={panelConfig}
                     identity={identity}
                     devices={deviceRecords}
-                    preferredRunnerId={effectiveSingleRunner || undefined}
+                    controlledRunnerId={effectiveSingleRunner}
+                    hideRunnerPicker
                     onEnsureDevices={() => {}}
                   />
                 </div>

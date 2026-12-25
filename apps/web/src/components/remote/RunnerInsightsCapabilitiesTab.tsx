@@ -10,6 +10,8 @@ type CapFilter = "all" | "mcp" | "skills" | "hooks";
 const CAP_FILTER_TABS: readonly CapFilter[] = ["all", "mcp", "skills", "hooks"];
 
 export interface RunnerInsightsCapabilitiesTabProps {
+  runnerLabel?: string | undefined;
+  runnerOnline?: boolean | undefined;
   capabilities: RemoteCapabilitiesSnapshot | undefined;
   stale: boolean;
   staleReason?: string | undefined;
@@ -20,6 +22,8 @@ export interface RunnerInsightsCapabilitiesTabProps {
 }
 
 export function RunnerInsightsCapabilitiesTab({
+  runnerLabel,
+  runnerOnline,
   capabilities,
   stale,
   staleReason,
@@ -79,6 +83,10 @@ export function RunnerInsightsCapabilitiesTab({
   const showSkills = filter === "all" || filter === "skills";
   const showHooks = filter === "all" || filter === "hooks";
 
+  const runnerScopeText = runnerLabel
+    ? `${runnerLabel}${runnerOnline === undefined ? "" : runnerOnline ? " · 在线" : " · 离线"}`
+    : "未选择电脑";
+
   return (
     <div className="ri-stack">
       <div className="ri-toolbar">
@@ -102,6 +110,12 @@ export function RunnerInsightsCapabilitiesTab({
             </button>
           ))}
         </div>
+        <span
+          className={`ri-pill ${runnerLabel && runnerOnline ? "ri-pill-accent" : "ri-pill-muted"}`}
+          aria-label="当前电脑"
+        >
+          {runnerScopeText}
+        </span>
         <div className="ri-toolbar-right">
           <input
             type="search"
