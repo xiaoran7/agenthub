@@ -199,7 +199,7 @@ export function RemoteSidebar({
       document.activeElement === narrowBtnRef.current &&
       stepSidebarWidth(sidebarWidth, "narrow") <= SIDEBAR_WIDTH_MIN
     ) {
-      widenBtnRef.current?.focus();
+      widenBtnRef.current?.focus({ preventScroll: true });
     }
     onNarrowSidebar();
   };
@@ -210,7 +210,7 @@ export function RemoteSidebar({
       document.activeElement === widenBtnRef.current &&
       stepSidebarWidth(sidebarWidth, "widen") >= SIDEBAR_WIDTH_MAX
     ) {
-      narrowBtnRef.current?.focus();
+      narrowBtnRef.current?.focus({ preventScroll: true });
     }
     onWidenSidebar();
   };

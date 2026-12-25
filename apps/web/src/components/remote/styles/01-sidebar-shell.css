@@ -268,6 +268,7 @@
   flex-direction: column;
   gap: 4px;
   z-index: 2;
+  pointer-events: none;
 }
 .remote-sidebar-resize-btn {
   display: inline-flex;
@@ -278,6 +279,7 @@
   min-width: var(--a11y-target-min);
   min-height: var(--a11y-target-min);
   padding: 0;
+  pointer-events: auto;
   border-radius: var(--radius-sm, 6px);
   border: 1px solid
     var(--remote-control-border, var(--cds-border, var(--remote-line)));
