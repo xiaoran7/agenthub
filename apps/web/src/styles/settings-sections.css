@@ -386,7 +386,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+}
+.settings-plugin-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.settings-plugin-danger-zone {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding-left: 14px;
+  border-left: 1px solid var(--remote-line);
 }
 .settings-plugin-info {
   display: flex;
