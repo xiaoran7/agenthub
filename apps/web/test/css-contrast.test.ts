@@ -4,7 +4,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { extractTopLevelBlocks, stripCssComments } from "./css-parse-helpers";
+import {
+  collectStyleRules,
+  extractTopLevelBlocks,
+  stripCssComments,
+} from "./css-parse-helpers";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_SRC = path.resolve(__dirname, "../src");
@@ -460,31 +464,66 @@ test("parseThemeTokens ignores nested @media and @supports :root overrides", () 
   assert.equal(parsed.dark.get("--remote-bg"), "#0f1110");
 });
 
-test("desktop-sidebar.css excludes .remote-sidebar-resize-btn from generic button overrides", () => {
+test("desktop-sidebar.css and 01-sidebar-shell.css exclude .remote-sidebar-resize-btn from generic button overrides and preserve drag gap hit-testing", () => {
   for (const relPath of [
     "components/remote/styles/01-sidebar-shell.css",
     "components/remote/styles/desktop-sidebar.css",
   ]) {
-    const css = stripCssComments(
-      fs.readFileSync(path.join(WEB_SRC, relPath), "utf8"),
+    const css = fs.readFileSync(path.join(WEB_SRC, relPath), "utf8");
+    const rules = collectStyleRules(css);
+    const genericButtonSelectors = rules
+      .flatMap((rule) => rule.selectors)
+      .filter(
+        (selector) =>
+          selector.includes(".remote-console") &&
+          selector.includes(":where( button:not("),
+      );
+
+    assert.ok(
+      genericButtonSelectors.length >= 2,
+      `Expected base and hover generic button rules in ${relPath}`,
     );
-    const genericButtonBlocks = extractTopLevelBlocks(css).filter(
-      (block) =>
-        block.prelude.includes(".remote-console") &&
-        block.prelude.includes(":where(") &&
-        block.prelude.includes("button:not("),
-    );
-    assert.equal(
-      genericButtonBlocks.length,
-      2,
-      `Expected base and :hover generic button blocks in ${relPath}`,
-    );
-    for (const block of genericButtonBlocks) {
-      assert.match(
-        block.prelude,
-        /\.remote-sidebar-resize-btn\b/,
-        `${relPath} must exclude .remote-sidebar-resize-btn so its control border contrast and hover surface are not overridden`,
+    for (const selector of genericButtonSelectors) {
+      assert.ok(
+        selector.includes(".remote-sidebar-resize-btn"),
+        `${relPath} generic button rule must exclude .remote-sidebar-resize-btn: ${selector}`,
       );
     }
   }
+
+  const shellCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/01-sidebar-shell.css"),
+    "utf8",
+  );
+  const shellRules = collectStyleRules(shellCss);
+  const findRule = (targetSelector: string) =>
+    shellRules.find((rule) => rule.selectors.includes(targetSelector));
+
+  const controlsRule = findRule(".remote-sidebar-resize-controls");
+  assert.ok(controlsRule, "Expected .remote-sidebar-resize-controls rule");
+  assert.equal(controlsRule.declarations.get("pointer-events"), "none");
+
+  const btnRule = findRule(".remote-sidebar-resize-btn");
+  assert.ok(btnRule, "Expected .remote-sidebar-resize-btn rule");
+  assert.equal(btnRule.declarations.get("pointer-events"), "auto");
+  assert.ok(
+    (btnRule.declarations.get("border") ?? "").includes(
+      "var(--remote-control-border",
+    ),
+    "Expected .remote-sidebar-resize-btn border to use --remote-control-border",
+  );
+
+  const btnHoverRule = findRule(
+    ".remote-sidebar-resize-btn:hover:not(:disabled)",
+  );
+  assert.ok(
+    btnHoverRule,
+    "Expected .remote-sidebar-resize-btn:hover:not(:disabled) rule",
+  );
+  assert.ok(
+    (btnHoverRule.declarations.get("background") ?? "").includes(
+      "var(--cds-surface-2",
+    ),
+    "Expected .remote-sidebar-resize-btn hover background to use opaque --cds-surface-2",
+  );
 });
