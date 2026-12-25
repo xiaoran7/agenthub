@@ -435,6 +435,10 @@ impl GdiGrabber {
     }
 }
 
+/// Longer than a normal grab: giving up early looks like an unchanged picture,
+/// and the stream would resend the old one ahead of the new one.
+const GRAB_WAIT: Duration = Duration::from_millis(100);
+
 /// `PrintWindow` can wait on the captured window for as long as it hangs.
 struct GdiCapture {
     grabber: Background<Result<Option<Picture>, String>>,
@@ -453,7 +457,7 @@ impl GdiCapture {
     }
 
     fn poll(&mut self, timeout: Duration) -> Result<Option<Duration>> {
-        let Some(grabbed) = self.grabber.poll(timeout)? else {
+        let Some(grabbed) = self.grabber.poll(GRAB_WAIT)? else {
             return Ok(None);
         };
         let Some(picture) = grabbed.map_err(|code| anyhow::anyhow!(code))? else {
