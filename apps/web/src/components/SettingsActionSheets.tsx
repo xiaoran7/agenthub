@@ -75,7 +75,7 @@ export function GatewayStatusSheet({
           ok: false,
           status: res.status,
           latencyMs,
-          detail: "服务暂时返回异常，请稍后重试。",
+          detail: `服务返回异常（HTTP ${res.status}），请稍后重试。`,
         });
       }
     } catch {

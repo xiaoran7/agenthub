@@ -434,10 +434,14 @@ test("primary settings, plugins, gateway sheet, and detach dialog copy avoids in
       onClose: () => {},
     }),
   );
-  assert.doesNotMatch(sheetMarkup, /Gateway 网关|HTTP /);
+  assert.doesNotMatch(sheetMarkup, /Gateway 网关/);
 
   const sheetSrc = readSrc("components/SettingsActionSheets.tsx");
-  assert.doesNotMatch(sheetSrc, /Gateway 网关|HTTP \$\{res\.status\}/);
+  assert.doesNotMatch(sheetSrc, /Gateway 网关/);
+  assert.match(
+    sheetSrc,
+    /服务返回异常（HTTP \$\{res\.status\}），请稍后重试。/,
+  );
 
   const headerMenuSrc = readSrc("components/remote/RemoteHeaderMenu.tsx");
   assert.doesNotMatch(headerMenuSrc, /历史候选|本机 CLI/);
