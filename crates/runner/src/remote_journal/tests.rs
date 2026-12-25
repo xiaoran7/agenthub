@@ -1715,6 +1715,9 @@ mod inbound_journal_tests {
                 .len()
                 < 40
         );
+    }
+
+    #[test]
     fn durable_host_poll_host_lost_includes_host_generation() {
         struct FailingPollTransport;
         impl NativeTransport for FailingPollTransport {
