@@ -15,11 +15,11 @@ import {
   type RemoteRunner,
   type RemoteSession,
   type TurnFailure,
-} from "../../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   updateBoundedSessionState,
   type BoundedSessionState,
-} from "../../lib/remote-session-state";
+} from "@xiaoran7/agenthub-remote-core/transport";
 import { buildSendPromptPayload } from "../../lib/remote-command-helpers";
 import { DEFAULT_CONTINUE_PROMPT } from "../../lib/remote-ux-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";

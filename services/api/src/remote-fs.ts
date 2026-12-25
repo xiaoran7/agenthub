@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isRemoteWorkspaceId } from "@agent-pulse/contracts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
+import { PendingRpcBroker } from "./pending-rpc-broker.js";
 import {
   RemoteStoreError,
   requireOnlyKeys,
@@ -233,20 +234,21 @@ export function parseFsResultFrame(
   };
 }
 
-interface PendingFsCommand {
-  owner: string;
-  runner: string;
-  generation: string;
-  resolve: (result: FsResultPayload) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
 const MAX_PENDING_PER_RUNNER = 8;
 const MAX_PENDING_GLOBAL = 256;
 
 export class PendingFsCommandBroker {
-  private readonly pending = new Map<string, PendingFsCommand>();
+  private readonly broker = new PendingRpcBroker<
+    FsResultPayload,
+    { owner: string; generation: string }
+  >({
+    maxTotal: MAX_PENDING_GLOBAL,
+    maxPerRunner: MAX_PENDING_PER_RUNNER,
+    conflictCode: "fs_request_conflict",
+    busyCode: "fs_busy",
+    timeoutCode: "fs_action_timeout",
+    rejectSync: true,
+  });
 
   register(
     requestId: string,
@@ -255,33 +257,9 @@ export class PendingFsCommandBroker {
     generation: string,
     timeoutMs: number = 20_000,
   ): Promise<FsResultPayload> {
-    if (this.pending.has(requestId)) {
-      throw new RemoteStoreError("fs_request_conflict");
-    }
-    if (this.pending.size >= MAX_PENDING_GLOBAL) {
-      throw new RemoteStoreError("fs_busy");
-    }
-    let forRunner = 0;
-    for (const entry of this.pending.values()) {
-      if (entry.runner === runner) forRunner += 1;
-    }
-    if (forRunner >= MAX_PENDING_PER_RUNNER) {
-      throw new RemoteStoreError("fs_busy");
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        reject(new RemoteStoreError("fs_action_timeout"));
-      }, timeoutMs);
-      timer.unref?.();
-      this.pending.set(requestId, {
-        owner,
-        runner,
-        generation,
-        resolve,
-        reject,
-        timer,
-      });
+    return this.broker.register(requestId, runner, timeoutMs, {
+      owner,
+      generation,
     });
   }
 
@@ -291,35 +269,20 @@ export class PendingFsCommandBroker {
     generation: string,
     result: FsResultPayload,
   ): boolean {
-    const entry = this.pending.get(result.request_id);
-    if (
-      !entry ||
-      entry.owner !== owner ||
-      entry.runner !== runner ||
-      entry.generation !== generation
-    ) {
-      return false;
-    }
-    clearTimeout(entry.timer);
-    this.pending.delete(result.request_id);
-    entry.resolve(result);
-    return true;
+    return this.broker.resolveMatching(
+      result.request_id,
+      (r, meta) =>
+        r === runner && meta.owner === owner && meta.generation === generation,
+      result,
+    );
   }
 
   cancel(requestId: string): void {
-    const entry = this.pending.get(requestId);
-    if (!entry) return;
-    clearTimeout(entry.timer);
-    this.pending.delete(requestId);
-    entry.reject(new RemoteStoreError("fs_request_aborted"));
+    this.broker.cancel(requestId, "fs_request_aborted");
   }
 
   reject(requestId: string, code: string): void {
-    const entry = this.pending.get(requestId);
-    if (!entry) return;
-    clearTimeout(entry.timer);
-    this.pending.delete(requestId);
-    entry.reject(new RemoteStoreError(code));
+    this.broker.reject(requestId, code);
   }
 
   rejectForConnection(
@@ -329,36 +292,20 @@ export class PendingFsCommandBroker {
     requestId: string,
     code: string,
   ): boolean {
-    const entry = this.pending.get(requestId);
-    if (
-      !entry ||
-      entry.owner !== owner ||
-      entry.runner !== runner ||
-      entry.generation !== generation
-    ) {
-      return false;
-    }
-    clearTimeout(entry.timer);
-    this.pending.delete(requestId);
-    entry.reject(new RemoteStoreError(code));
-    return true;
+    return this.broker.rejectMatching(
+      requestId,
+      (r, meta) =>
+        r === runner && meta.owner === owner && meta.generation === generation,
+      code,
+    );
   }
 
   rejectForRunner(runner: string, code: string): void {
-    for (const [reqId, entry] of [...this.pending.entries()]) {
-      if (entry.runner !== runner) continue;
-      clearTimeout(entry.timer);
-      this.pending.delete(reqId);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectForRunner(runner, code);
   }
 
   rejectAll(code: string): void {
-    for (const [reqId, entry] of [...this.pending.entries()]) {
-      clearTimeout(entry.timer);
-      this.pending.delete(reqId);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectAll(code);
   }
 }
 

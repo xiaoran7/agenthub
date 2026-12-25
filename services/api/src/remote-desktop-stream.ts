@@ -225,156 +225,169 @@ export function registerRemoteDesktopStreamRoutes<C extends DesktopStreamConn>(
   app.get<{
     Params: { runner: string };
     Querystring: Record<string, string>;
-  }>("/v3/remote/runners/:runner/desktop/stream", async (request, reply) => {
-    const { runner } = request.params;
-    // Opening a stream has side effects, unlike the reads the CSRF guard skips.
-    const site = request.headers["sec-fetch-site"];
-    if (site !== undefined && site !== "same-origin" && site !== "none") {
-      throw new RemoteStoreError("workspace_permission_denied");
-    }
-    const owner = await requireOperator(request, runner);
-    const conn = connections.get(runner);
-    if (conn?.owner === owner && !conn.supportsDesktopStream) {
-      return reply.status(501).send({
-        ok: false,
-        error: "desktop_stream_unsupported",
-        message: "Upgrade the workstation runner to enable desktop streaming.",
-      });
-    }
-    const active = [...streams.values()].filter(
-      (item) => item.owner === owner && item.runner === runner,
-    );
-    if (active.length >= MAX_STREAMS_PER_RUNNER) {
-      active[0]!.close("replaced");
-    }
-
-    const raw = reply.raw;
-    const gate = new KeyframeGate();
-    let closed: string | null = null;
-    let connectTimer: ReturnType<typeof setTimeout> | undefined;
-    let settled!: () => void;
-    const ready = new Promise<void>((resolve) => (settled = resolve));
-    let keepalive: ReturnType<typeof setInterval> | undefined;
-    let revalidate: ReturnType<typeof setInterval> | undefined;
-    const stream: DesktopStream = {
-      id: `dst_${randomUUID().replace(/-/g, "")}`,
-      ticket: randomBytes(32).toString("hex"),
-      owner,
-      runner,
-      ...(conn ? { generation: conn.generation } : {}),
-      onMedia: () => settled(),
-      close: (code) => {
-        if (closed !== null) return;
-        closed = code;
-        clearTimeout(connectTimer);
-        clearInterval(keepalive);
-        clearInterval(revalidate);
-        streams.delete(stream.id);
-        stream.media?.close(1000, code);
-        settled();
-        if (raw.headersSent && !raw.writableEnded) {
-          raw.end(withLength(encodeMetaRecord({ type: "end", reason: code })));
-        }
-      },
-    };
-    streams.set(stream.id, stream);
-    raw.once("close", () => stream.close("viewer_closed"));
-    connectTimer = setTimeout(
-      () => stream.close("media_connect_timeout"),
-      MEDIA_CONNECT_TIMEOUT_MS,
-    );
-
-    const opened = await invokeRunnerRpc(
-      owner,
-      runner,
-      "desktop_stream_open",
-      {
-        stream_id: stream.id,
-        ticket: stream.ticket,
-        ...streamConfig(request.query),
-      },
-      MEDIA_CONNECT_TIMEOUT_MS,
-    );
-    if (!opened.ok) {
-      stream.close(opened.error);
-      if (raw.destroyed) return reply;
-      return reply.status(opened.status).send({
-        ok: false,
-        error: opened.error,
-        message: opened.message,
-      });
-    }
-    await ready;
-    if (stream.media?.readyState !== 1) stream.close("runner_media_closed");
-    // The stream may have ended between its media arriving and this reply.
-    if (closed !== null || !stream.media) {
-      if (raw.destroyed) return reply;
-      return reply.status(504).send({
-        ok: false,
-        error: closed ?? "media_connect_timeout",
-        message: "The workstation did not open its media channel.",
-      });
-    }
-    clearTimeout(connectTimer);
-    const media = stream.media;
-
-    reply.hijack();
-    for (const [name, value] of Object.entries(reply.getHeaders())) {
-      if (value !== undefined) raw.setHeader(name, value);
-    }
-    raw.writeHead(200, {
-      "Content-Type": "application/octet-stream",
-      "Cache-Control": "no-store, no-transform",
-      "X-Accel-Buffering": "no",
-    });
-    raw.socket?.setNoDelay(true);
-    const write = (payload: Buffer): void => {
-      raw.write(withLength(payload));
-    };
-    write(encodeMetaRecord({ type: "stream", stream_id: stream.id }));
-
-    media.on("message", (data, isBinary) => {
-      if (closed !== null) return;
-      const payload = Buffer.isBuffer(data)
-        ? data
-        : Array.isArray(data)
-          ? Buffer.concat(data)
-          : Buffer.from(data);
-      if (
-        !isBinary ||
-        payload.byteLength < RECORD_HEADER_BYTES ||
-        payload.byteLength > MAX_RECORD_BYTES ||
-        payload[0]! > RECORD_DELTA
-      ) {
-        stream.close("invalid_media_record");
-        return;
+  }>(
+    "/v3/remote/runners/:runner/desktop/stream",
+    { config: { csrfProtected: true } },
+    async (request, reply) => {
+      const { runner } = request.params;
+      // The web front can add its own bearer, which the CSRF guard lets through.
+      const site = request.headers["sec-fetch-site"];
+      if (site !== undefined && site !== "same-origin" && site !== "none") {
+        throw new RemoteStoreError("workspace_permission_denied");
       }
-      const verdict = gate.admit(payload[0]!, raw.writableLength);
-      if (verdict === "send") write(payload);
-      else if (verdict === "resync" && media.readyState === 1) {
-        media.send(JSON.stringify({ congested: true, keyframe: true }));
+      const owner = await requireOperator(request, runner);
+      const conn = connections.get(runner);
+      if (conn?.owner === owner && !conn.supportsDesktopStream) {
+        return reply.status(501).send({
+          ok: false,
+          error: "desktop_stream_unsupported",
+          message:
+            "Upgrade the workstation runner to enable desktop streaming.",
+        });
       }
-    });
-    media.on("error", () => stream.close("runner_media_closed"));
-    media.on("close", () => stream.close("runner_media_closed"));
-    media.send(JSON.stringify({ start: true }));
-
-    keepalive = setInterval(() => {
-      if (raw.writableLength === 0) write(encodeMetaRecord({ type: "ping" }));
-      media.ping?.();
-    }, KEEPALIVE_MS);
-    keepalive.unref?.();
-    revalidate = setInterval(() => {
-      requireOperator(request, runner).then(
-        (current) => {
-          if (current !== owner) stream.close("access_revoked");
-        },
-        () => stream.close("access_revoked"),
+      const active = [...streams.values()].filter(
+        (item) => item.owner === owner && item.runner === runner,
       );
-    }, revalidateMs);
-    revalidate.unref?.();
-    return reply;
-  });
+      if (active.length >= MAX_STREAMS_PER_RUNNER) {
+        active[0]!.close("replaced");
+      }
+
+      const raw = reply.raw;
+      const gate = new KeyframeGate();
+      let closed: string | null = null;
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      let settled!: () => void;
+      const ready = new Promise<void>((resolve) => (settled = resolve));
+      let keepalive: ReturnType<typeof setInterval> | undefined;
+      let revalidate: ReturnType<typeof setInterval> | undefined;
+      const stream: DesktopStream = {
+        id: `dst_${randomUUID().replace(/-/g, "")}`,
+        ticket: randomBytes(32).toString("hex"),
+        owner,
+        runner,
+        ...(conn ? { generation: conn.generation } : {}),
+        onMedia: () => settled(),
+        close: (code) => {
+          if (closed !== null) return;
+          closed = code;
+          clearTimeout(connectTimer);
+          clearInterval(keepalive);
+          clearInterval(revalidate);
+          streams.delete(stream.id);
+          // `ws` throws on longer reasons, and a Runner error can be any length.
+          stream.media?.close(
+            1000,
+            Buffer.byteLength(code) <= 123 ? code : "stream_closed",
+          );
+          settled();
+          if (raw.headersSent && !raw.writableEnded) {
+            raw.end(
+              withLength(encodeMetaRecord({ type: "end", reason: code })),
+            );
+          }
+        },
+      };
+      streams.set(stream.id, stream);
+      raw.once("close", () => stream.close("viewer_closed"));
+      raw.on("error", () => stream.close("viewer_closed"));
+      connectTimer = setTimeout(
+        () => stream.close("media_connect_timeout"),
+        MEDIA_CONNECT_TIMEOUT_MS,
+      );
+      connectTimer.unref?.();
+
+      const opened = await invokeRunnerRpc(
+        owner,
+        runner,
+        "desktop_stream_open",
+        {
+          stream_id: stream.id,
+          ticket: stream.ticket,
+          ...streamConfig(request.query),
+        },
+        MEDIA_CONNECT_TIMEOUT_MS,
+      );
+      if (!opened.ok) {
+        stream.close(opened.error);
+        if (raw.destroyed) return reply;
+        return reply.status(opened.status).send({
+          ok: false,
+          error: opened.error,
+          message: opened.message,
+        });
+      }
+      await ready;
+      if (stream.media?.readyState !== 1) stream.close("runner_media_closed");
+      // The stream may have ended between its media arriving and this reply.
+      if (closed !== null || !stream.media) {
+        if (raw.destroyed) return reply;
+        return reply.status(504).send({
+          ok: false,
+          error: closed ?? "media_connect_timeout",
+          message: "The workstation did not open its media channel.",
+        });
+      }
+      clearTimeout(connectTimer);
+      const media = stream.media;
+
+      reply.hijack();
+      for (const [name, value] of Object.entries(reply.getHeaders())) {
+        if (value !== undefined) raw.setHeader(name, value);
+      }
+      raw.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "no-store, no-transform",
+        "X-Accel-Buffering": "no",
+      });
+      raw.socket?.setNoDelay(true);
+      const write = (payload: Buffer): void => {
+        raw.write(withLength(payload));
+      };
+      write(encodeMetaRecord({ type: "stream", stream_id: stream.id }));
+
+      media.on("message", (data, isBinary) => {
+        if (closed !== null) return;
+        const payload = Buffer.isBuffer(data)
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data)
+            : Buffer.from(data);
+        if (
+          !isBinary ||
+          payload.byteLength < RECORD_HEADER_BYTES ||
+          payload.byteLength > MAX_RECORD_BYTES ||
+          payload[0]! > RECORD_DELTA
+        ) {
+          stream.close("invalid_media_record");
+          return;
+        }
+        const verdict = gate.admit(payload[0]!, raw.writableLength);
+        if (verdict === "send") write(payload);
+        else if (verdict === "resync" && media.readyState === 1) {
+          media.send(JSON.stringify({ congested: true, keyframe: true }));
+        }
+      });
+      media.on("error", () => stream.close("runner_media_closed"));
+      media.on("close", () => stream.close("runner_media_closed"));
+      media.send(JSON.stringify({ start: true }));
+
+      keepalive = setInterval(() => {
+        if (raw.writableLength === 0) write(encodeMetaRecord({ type: "ping" }));
+        media.ping?.();
+      }, KEEPALIVE_MS);
+      keepalive.unref?.();
+      revalidate = setInterval(() => {
+        requireOperator(request, runner).then(
+          (current) => {
+            if (current !== owner) stream.close("access_revoked");
+          },
+          () => stream.close("access_revoked"),
+        );
+      }, revalidateMs);
+      revalidate.unref?.();
+      return reply;
+    },
+  );
 
   app.post<{ Params: { runner: string; stream: string } }>(
     "/v3/remote/runners/:runner/desktop/stream/:stream",

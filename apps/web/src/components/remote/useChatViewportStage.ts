@@ -14,7 +14,7 @@ import {
   resolveScrollModeAfterUserScroll,
   scrollToAsync,
   type ChatScrollMode,
-} from "../../lib/chat-viewport-stage";
+} from "@xiaoran7/agenthub-remote-core/chat-ux";
 
 export interface UseChatViewportStageParams {
   containerRef: RefObject<HTMLDivElement | null>;

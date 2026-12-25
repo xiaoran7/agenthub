@@ -1,4 +1,4 @@
-import type { ConversationGroup } from "./remote";
+import type { ConversationGroup } from "@xiaoran7/agenthub-remote-core/fold";
 
 export interface TimelineAnchorSnapshot {
   anchorItemKey: string;

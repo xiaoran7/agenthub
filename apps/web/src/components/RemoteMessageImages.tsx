@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isRasterImageMime } from "@xiaoran7/agenthub-remote-core/fold";
+import {
+  isRasterImageMime,
+  type MessageImage,
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { useDialogFocus } from "../lib/dialog-focus";
-import type { MessageImage } from "../lib/remote-types";
 
 export function RemoteMessageImages({
   images,

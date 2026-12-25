@@ -5,7 +5,7 @@ import type {
   DiscoveryCandidate,
   RemoteRunner,
   RemoteSnapshot,
-} from "../../lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   isRunnerHelloBlocking,
   type RunnerHelloEntry,
@@ -30,6 +30,15 @@ export interface SessionBreadcrumb {
   runnerId?: string;
   provider?: ProviderKind;
   sessionKey?: string;
+}
+
+export function resolveSidebarToggleFocusTarget(
+  nextCollapsed: boolean,
+  isMobile: boolean,
+  moveFocus: boolean,
+): "expand" | "collapse" | null {
+  if (!moveFocus || isMobile) return null;
+  return nextCollapsed ? "expand" : "collapse";
 }
 
 export interface UseRemoteSidebarStateParams {
@@ -78,6 +87,9 @@ export function useRemoteSidebarState({
 
   const mobileDrawerRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const collapseSidebarBtnRef = useRef<HTMLButtonElement>(null);
+  const expandSidebarBtnRef = useRef<HTMLButtonElement>(null);
+  const pendingSidebarFocusRef = useRef<"collapse" | "expand" | null>(null);
 
   const [providerFilter, setProviderFilter] = useState<ProviderKind | "all">(
     () => {
@@ -118,17 +130,38 @@ export function useRemoteSidebarState({
     };
   }, []);
 
-  const toggleSidebar = () => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("agenthub_remote_sidebar_collapsed", String(next));
-      } catch {
-        // ignore storage errors in restricted contexts
-      }
-      return next;
-    });
+  const applySidebarCollapsed = (next: boolean, moveFocus: boolean) => {
+    pendingSidebarFocusRef.current = resolveSidebarToggleFocusTarget(
+      next,
+      isMobile,
+      moveFocus,
+    );
+    setSidebarCollapsed(next);
+    try {
+      localStorage.setItem("agenthub_remote_sidebar_collapsed", String(next));
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
   };
+
+  const toggleSidebar = () => {
+    applySidebarCollapsed(!sidebarCollapsed, true);
+  };
+
+  useEffect(() => {
+    const target = pendingSidebarFocusRef.current;
+    if (!target) return;
+    pendingSidebarFocusRef.current = null;
+    if (isMobile) return;
+    const rafId = requestAnimationFrame(() => {
+      const btn =
+        target === "expand"
+          ? expandSidebarBtnRef.current
+          : collapseSidebarBtnRef.current;
+      btn?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [sidebarCollapsed, isMobile]);
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -140,7 +173,7 @@ export function useRemoteSidebarState({
           onOpenCommandPalette();
           return;
         }
-        if (!isMobile && sidebarCollapsed) toggleSidebar();
+        if (!isMobile && sidebarCollapsed) applySidebarCollapsed(false, false);
         if (isMobile && !mobileDrawerOpen) {
           openMobileDrawer();
         }
@@ -625,6 +658,8 @@ export function useRemoteSidebarState({
     resizerProps,
     mobileDrawerRef,
     searchInputRef,
+    collapseSidebarBtnRef,
+    expandSidebarBtnRef,
     providerFilter,
     setProviderFilter: setProviderFilterPersisted,
     userSelectedProviderRef,

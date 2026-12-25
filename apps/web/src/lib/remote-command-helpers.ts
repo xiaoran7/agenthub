@@ -11,7 +11,7 @@ import {
   type RemoteSession,
   type RemoteSessionDetail,
   type RemoteSnapshot,
-} from "./remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 export type PromptEffortLevel = "default" | "low" | "medium" | "high" | "max";
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ConversationGroup } from "../src/lib/remote";
+import type { ConversationGroup } from "@xiaoran7/agenthub-remote-core/fold";
 import {
   alignContainerToAnchor,
   captureFirstVisibleAnchor,

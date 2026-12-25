@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type {
   RemoteUsageDigest,
   RemoteUsageRankRow,
@@ -14,15 +14,40 @@ import {
   formatOutputSpeed,
   formatUsd,
   staleReasonLabel,
-} from "../../lib/remote-insights-client";
+} from "@xiaoran7/agenthub-remote-core/cache";
 import { useRovingTablist } from "../../lib/useRovingTablist";
+import {
+  SegmentedToggleGroup,
+  type SegmentedToggleOption,
+} from "./SegmentedToggleGroup";
+import {
+  UsageDataTable,
+  formatHeatmapSummary,
+  formatTrendChartSummary,
+  getUsageMetricLabel,
+  getUsagePeriodLabel,
+  type UsageChartMetric,
+  type UsageHeatmapRange,
+} from "./RunnerInsightsChartTable";
 
 const USAGE_PERIOD_TABS: readonly UsagePeriod[] = USAGE_PERIOD_OPTIONS.map(
   (opt) => opt.value,
 );
 
-type ChartMetric = "cost" | "tokens" | "calls";
-type HeatmapRange = "16d" | "20w";
+const CHART_METRIC_OPTIONS: ReadonlyArray<
+  SegmentedToggleOption<UsageChartMetric>
+> = [
+  { value: "cost", label: "费用" },
+  { value: "tokens", label: "Tokens" },
+  { value: "calls", label: "调用" },
+];
+
+const HEATMAP_RANGE_OPTIONS: ReadonlyArray<
+  SegmentedToggleOption<UsageHeatmapRange>
+> = [
+  { value: "16d", label: "16 天" },
+  { value: "20w", label: "20 周" },
+];
 
 export interface RunnerInsightsUsageTabProps {
   period: UsagePeriod;
@@ -177,8 +202,15 @@ export function RunnerInsightsUsageTab({
   error,
   onRefresh,
 }: RunnerInsightsUsageTabProps) {
-  const [metric, setMetric] = useState<ChartMetric>("cost");
-  const [heatRange, setHeatRange] = useState<HeatmapRange>("20w");
+  const [metric, setMetric] = useState<UsageChartMetric>("cost");
+  const [heatRange, setHeatRange] = useState<UsageHeatmapRange>("20w");
+  const [showTrendTable, setShowTrendTable] = useState(false);
+  const [showHeatTable, setShowHeatTable] = useState(false);
+  const chartIdPrefix = useId();
+  const trendSummaryId = `${chartIdPrefix}-trend-summary`;
+  const trendTableId = `${chartIdPrefix}-trend-table`;
+  const heatSummaryId = `${chartIdPrefix}-heat-summary`;
+  const heatTableId = `${chartIdPrefix}-heat-table`;
 
   const seriesMax = useMemo(() => {
     if (!digest || digest.series.length === 0) return 1;
@@ -223,6 +255,36 @@ export function RunnerInsightsUsageTab({
   );
   const heatActiveCount = useMemo(
     () => heatDays.filter((d) => d.tokens > 0).length,
+    [heatDays],
+  );
+  const trendSummary = useMemo(
+    () => formatTrendChartSummary(digest?.series ?? [], period, metric),
+    [digest?.series, period, metric],
+  );
+  const heatSummary = useMemo(
+    () => formatHeatmapSummary(heatDays, heatRange),
+    [heatDays, heatRange],
+  );
+  const trendTableRows = useMemo(
+    () =>
+      (digest?.series ?? []).map((pt, idx) => ({
+        key: `${pt.t}-${idx}`,
+        label: formatSeriesBucketLabel(pt.t, period),
+        cost: pt.cost,
+        tokens: pt.tokens,
+        calls: pt.calls,
+      })),
+    [digest?.series, period],
+  );
+  const heatTableRows = useMemo(
+    () =>
+      heatDays.map((day) => ({
+        key: day.date,
+        label: day.date,
+        cost: day.cost,
+        tokens: day.tokens,
+        calls: day.calls,
+      })),
     [heatDays],
   );
 
@@ -417,67 +479,92 @@ export function RunnerInsightsUsageTab({
           <section className="ri-card">
             <div className="ri-card-head">
               <h3>消耗趋势</h3>
-              <div className="ri-segmented ri-segmented-sm">
-                {(
-                  [
-                    ["cost", "费用"],
-                    ["tokens", "Tokens"],
-                    ["calls", "调用"],
-                  ] as const
-                ).map(([key, label]) => (
+              <div className="ri-card-head-actions">
+                <SegmentedToggleGroup
+                  label="消耗趋势指标"
+                  options={CHART_METRIC_OPTIONS}
+                  value={metric}
+                  onChange={setMetric}
+                  size="sm"
+                />
+                {digest.series.length > 0 && (
                   <button
-                    key={key}
                     type="button"
-                    className={`ri-seg-btn${metric === key ? " active" : ""}`}
-                    onClick={() => setMetric(key)}
+                    className="ri-chart-table-toggle"
+                    aria-expanded={showTrendTable}
+                    aria-controls={trendTableId}
+                    onClick={() => setShowTrendTable((prev) => !prev)}
                   >
-                    {label}
+                    {showTrendTable ? "收起数据表" : "查看数据表"}
                   </button>
-                ))}
+                )}
               </div>
             </div>
+            <p id={trendSummaryId} className="ri-chart-summary ri-num">
+              {trendSummary}
+            </p>
             {digest.series.length === 0 ? (
               <div className="ri-empty-inline">该周期内暂无趋势数据</div>
             ) : (
-              <div className="ri-chart-wrap">
-                <div className="ri-chart-bars">
-                  {digest.series.map((pt, idx) => {
-                    const val =
-                      metric === "cost"
-                        ? pt.cost
-                        : metric === "tokens"
-                          ? pt.tokens
-                          : pt.calls;
-                    const h = Math.max(
-                      val > 0 ? 6 : 2,
-                      Math.round((val / seriesMax) * 100),
-                    );
-                    const label = formatSeriesBucketLabel(pt.t, period);
-                    const tip = `${label} · ${formatUsd(pt.cost)} · ${formatCompactTokens(pt.tokens)} tok · ${pt.calls} 次`;
-                    return (
-                      <div
-                        className="ri-chart-col"
-                        key={`${pt.t}-${idx}`}
-                        title={tip}
-                      >
-                        <div className="ri-chart-bar-box">
-                          <div
-                            className={`ri-chart-bar${val === 0 ? " zero" : ""}`}
-                            style={{ height: `${h}%` }}
-                          />
+              <>
+                <div
+                  className="ri-chart-wrap"
+                  role="region"
+                  aria-label="消耗趋势图"
+                  aria-describedby={trendSummaryId}
+                >
+                  <div className="ri-chart-bars">
+                    {digest.series.map((pt, idx) => {
+                      const val =
+                        metric === "cost"
+                          ? pt.cost
+                          : metric === "tokens"
+                            ? pt.tokens
+                            : pt.calls;
+                      const h = Math.max(
+                        val > 0 ? 6 : 2,
+                        Math.round((val / seriesMax) * 100),
+                      );
+                      const label = formatSeriesBucketLabel(pt.t, period);
+                      const tip = `${label} · ${formatUsd(pt.cost)} · ${formatCompactTokens(pt.tokens)} tok · ${pt.calls} 次`;
+                      return (
+                        <div
+                          className="ri-chart-col"
+                          key={`${pt.t}-${idx}`}
+                          title={tip}
+                        >
+                          <div className="ri-chart-bar-box">
+                            <div
+                              className={`ri-chart-bar${val === 0 ? " zero" : ""}`}
+                              style={{ height: `${h}%` }}
+                            />
+                          </div>
+                          {(idx === 0 ||
+                            idx === digest.series.length - 1 ||
+                            idx %
+                              Math.max(
+                                1,
+                                Math.ceil(digest.series.length / 6),
+                              ) ===
+                              0) && (
+                            <span className="ri-chart-label ri-num">
+                              {label}
+                            </span>
+                          )}
                         </div>
-                        {(idx === 0 ||
-                          idx === digest.series.length - 1 ||
-                          idx %
-                            Math.max(1, Math.ceil(digest.series.length / 6)) ===
-                            0) && (
-                          <span className="ri-chart-label ri-num">{label}</span>
-                        )}
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+                {showTrendTable && (
+                  <UsageDataTable
+                    id={trendTableId}
+                    caption={`消耗趋势数据表（${getUsagePeriodLabel(period)} · 按${getUsageMetricLabel(metric)}查看）`}
+                    firstColHeader="时段"
+                    rows={trendTableRows}
+                  />
+                )}
+              </>
             )}
           </section>
 
@@ -508,29 +595,36 @@ export function RunnerInsightsUsageTab({
                   {heatActiveCount} / {heatDays.length} 天活跃
                 </span>
               </div>
-              <div className="ri-segmented ri-segmented-sm">
-                {(
-                  [
-                    ["16d", "16 天"],
-                    ["20w", "20 周"],
-                  ] as const
-                ).map(([key, label]) => (
+              <div className="ri-card-head-actions">
+                <SegmentedToggleGroup
+                  label="活跃热力图时间范围"
+                  options={HEATMAP_RANGE_OPTIONS}
+                  value={heatRange}
+                  onChange={setHeatRange}
+                  size="sm"
+                />
+                {heatDays.length > 0 && (
                   <button
-                    key={key}
                     type="button"
-                    className={`ri-seg-btn${heatRange === key ? " active" : ""}`}
-                    onClick={() => setHeatRange(key)}
+                    className="ri-chart-table-toggle"
+                    aria-expanded={showHeatTable}
+                    aria-controls={heatTableId}
+                    onClick={() => setShowHeatTable((prev) => !prev)}
                   >
-                    {label}
+                    {showHeatTable ? "收起数据表" : "查看数据表"}
                   </button>
-                ))}
+                )}
               </div>
             </div>
+            <p id={heatSummaryId} className="ri-chart-summary ri-num">
+              {heatSummary}
+            </p>
             {heatRange === "16d" ? (
               <div
                 className="ri-heat-grid-16d"
-                role="img"
+                role="region"
                 aria-label="近 16 天每日 Token 活跃热力图"
+                aria-describedby={heatSummaryId}
               >
                 {heatDays.map((day) => {
                   const lv = heatLevel(day.tokens, heatMax);
@@ -553,8 +647,9 @@ export function RunnerInsightsUsageTab({
             ) : (
               <div
                 className="ri-heat-grid"
-                role="img"
+                role="region"
                 aria-label="近 20 周每日 Token 活跃热力图"
+                aria-describedby={heatSummaryId}
               >
                 {heatDays.map((day) => (
                   <span
@@ -572,6 +667,18 @@ export function RunnerInsightsUsageTab({
               ))}
               <span className="ri-muted">多</span>
             </div>
+            {showHeatTable && heatDays.length > 0 && (
+              <UsageDataTable
+                id={heatTableId}
+                caption={
+                  heatRange === "16d"
+                    ? "近 16 天活跃热力图数据表"
+                    : "近 20 周活跃热力图数据表"
+                }
+                firstColHeader="日期"
+                rows={heatTableRows}
+              />
+            )}
           </section>
 
           {digest.session_rows.length > 0 &&

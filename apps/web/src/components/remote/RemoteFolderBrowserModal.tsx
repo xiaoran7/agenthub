@@ -8,7 +8,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useDialogFocus } from "../../lib/dialog-focus";
-import { remoteError, type RemoteRequest } from "../../lib/remote";
+import {
+  remoteError,
+  type RemoteRequest,
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { validateNewFolderName } from "../../lib/remote-command-helpers";
 import { useListboxNavigation } from "../../lib/useListboxNavigation";
 

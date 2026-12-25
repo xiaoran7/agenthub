@@ -8,14 +8,14 @@ import {
   type PreloadFreshnessEntry,
   type PreloadedWebSessionResult,
   type SessionCursorMeta,
-} from "../src/lib/remote-session-preload";
+} from "@xiaoran7/agenthub-remote-core/cache";
 import type {
   DiscoveryCandidate,
   RemoteEvent,
   RemoteRequest,
   RemoteSession,
   RemoteSessionDetail,
-} from "../src/lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 function makeSession(
   runnerId: string,

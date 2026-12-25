@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   accountErrorMessage,
   fetchAuditEvents,
@@ -11,62 +11,165 @@ import {
   auditDetail,
   AuditIcon,
 } from "../settings-constants";
+import { SectionErrorBanner } from "./SectionErrorBanner";
+
+export type AuditErrorKind = "initial" | "more";
+
+export interface AuditLoadError {
+  kind: AuditErrorKind;
+  message: string;
+}
+
+export interface AuditFeedState {
+  scope: AuditScope;
+  page: AuditPage | undefined;
+  error: AuditLoadError | undefined;
+  loading: boolean;
+}
+
+export interface AuditFeedController {
+  getSnapshot: () => AuditFeedState;
+  subscribe: (listener: () => void) => () => void;
+  setScope: (scope: AuditScope) => void;
+  loadInitial: (clearError?: boolean) => Promise<void>;
+  loadMore: (clearError?: boolean) => Promise<void>;
+  retry: () => Promise<void>;
+  invalidate: () => void;
+}
+
+export function createAuditFeedController(
+  fetchEvents: typeof fetchAuditEvents = fetchAuditEvents,
+): AuditFeedController {
+  let state: AuditFeedState = {
+    scope: "account",
+    page: undefined,
+    error: undefined,
+    loading: true,
+  };
+  let seq = 0;
+  const listeners = new Set<() => void>();
+
+  const update = (next: AuditFeedState) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+
+  const loadInitial = async (clearError = true): Promise<void> => {
+    const requestSeq = ++seq;
+    const scope = state.scope;
+    update({
+      ...state,
+      loading: true,
+      error: clearError ? undefined : state.error,
+    });
+    try {
+      const page = await fetchEvents(scope);
+      if (seq !== requestSeq) return;
+      update({ ...state, page, error: undefined, loading: false });
+    } catch (cause) {
+      if (seq !== requestSeq) return;
+      update({
+        ...state,
+        error: { kind: "initial", message: accountErrorMessage(cause) },
+        loading: false,
+      });
+    }
+  };
+
+  const loadMore = async (clearError = true): Promise<void> => {
+    const before = state.page?.next_before;
+    if (before === undefined || state.loading) return;
+    const requestSeq = ++seq;
+    const scope = state.scope;
+    update({
+      ...state,
+      loading: true,
+      error: clearError ? undefined : state.error,
+    });
+    try {
+      const next = await fetchEvents(scope, before);
+      if (seq !== requestSeq) return;
+      update({
+        ...state,
+        page: {
+          ...next,
+          events: [...(state.page?.events ?? []), ...next.events],
+        },
+        error: undefined,
+        loading: false,
+      });
+    } catch (cause) {
+      if (seq !== requestSeq) return;
+      update({
+        ...state,
+        error: { kind: "more", message: accountErrorMessage(cause) },
+        loading: false,
+      });
+    }
+  };
+
+  const retry = (): Promise<void> => {
+    if (state.loading) return Promise.resolve();
+    if (state.error?.kind === "more") {
+      return loadMore(false);
+    }
+    return loadInitial(false);
+  };
+
+  const setScope = (scope: AuditScope): void => {
+    if (scope === state.scope) return;
+    seq += 1;
+    update({
+      scope,
+      page: undefined,
+      error: undefined,
+      loading: true,
+    });
+  };
+
+  const invalidate = (): void => {
+    seq += 1;
+  };
+
+  return {
+    getSnapshot: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setScope,
+    loadInitial,
+    loadMore,
+    retry,
+    invalidate,
+  };
+}
 
 export interface AuditSettingsSectionProps {
   revision: number;
 }
 
 export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
-  const [auditScope, setAuditScope] = useState<AuditScope>("account");
-  const [auditPage, setAuditPage] = useState<AuditPage>();
-  const [auditError, setAuditError] = useState<string>();
-  const [auditLoading, setAuditLoading] = useState(false);
-  const requestSeqRef = useRef(0);
+  const [controller] = useState(() => createAuditFeedController());
+  const {
+    scope: auditScope,
+    page: auditPage,
+    error: auditError,
+    loading: auditLoading,
+  } = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  );
 
   useEffect(() => {
-    const seq = ++requestSeqRef.current;
-    setAuditLoading(true);
-    setAuditError(undefined);
-    void fetchAuditEvents(auditScope)
-      .then((page) => {
-        if (requestSeqRef.current === seq) setAuditPage(page);
-      })
-      .catch((cause) => {
-        if (requestSeqRef.current === seq) {
-          setAuditError(accountErrorMessage(cause));
-        }
-      })
-      .finally(() => {
-        if (requestSeqRef.current === seq) setAuditLoading(false);
-      });
+    void controller.loadInitial(true);
     return () => {
-      requestSeqRef.current += 1;
+      controller.invalidate();
     };
-  }, [revision, auditScope]);
-
-  async function loadMoreAudit() {
-    const before = auditPage?.next_before;
-    if (before === undefined || auditLoading) return;
-    const seq = ++requestSeqRef.current;
-    setAuditLoading(true);
-    setAuditError(undefined);
-    try {
-      const next = await fetchAuditEvents(auditScope, before);
-      if (requestSeqRef.current !== seq) return;
-      setAuditPage((current) => ({
-        ...next,
-        events: [...(current?.events ?? []), ...next.events],
-      }));
-    } catch (cause) {
-      if (requestSeqRef.current === seq) {
-        setAuditError(accountErrorMessage(cause));
-      }
-    } finally {
-      if (requestSeqRef.current === seq) {
-        setAuditLoading(false);
-      }
-    }
-  }
+  }, [revision, auditScope, controller]);
 
   return (
     <section className="settings-section" aria-labelledby="audit-settings">
@@ -83,10 +186,7 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
             <button
               aria-pressed={auditScope === scope}
               key={scope}
-              onClick={() => {
-                setAuditPage(undefined);
-                setAuditScope(scope);
-              }}
+              onClick={() => controller.setScope(scope)}
               type="button"
             >
               {scope === "account" ? "账户" : "当前工作区"}
@@ -94,7 +194,13 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
           ))}
         </div>
       </div>
-      {auditPage === undefined && auditLoading ? (
+      {auditPage === undefined && auditError !== undefined ? (
+        <SectionErrorBanner
+          message={auditError.message}
+          onRetry={() => void controller.retry()}
+          retrying={auditLoading}
+        />
+      ) : auditPage === undefined && auditLoading ? (
         <p className="settings-hint">正在读取审计记录…</p>
       ) : auditPage?.events.length === 0 ? (
         <p className="audit-empty">当前范围还没有审计记录。</p>
@@ -125,16 +231,18 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
         <button
           className="secondary audit-load-more"
           disabled={auditLoading}
-          onClick={() => void loadMoreAudit()}
+          onClick={() => void controller.loadMore(true)}
           type="button"
         >
           {auditLoading ? "读取中…" : "加载更多"}
         </button>
       )}
-      {auditError !== undefined && (
-        <p className="error-text" role="alert">
-          {auditError}
-        </p>
+      {auditPage !== undefined && auditError !== undefined && (
+        <SectionErrorBanner
+          message={auditError.message}
+          onRetry={() => void controller.retry()}
+          retrying={auditLoading}
+        />
       )}
     </section>
   );

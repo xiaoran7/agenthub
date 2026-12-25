@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { RemoteSessionTree } from "../src/components/remote/RemoteSessionTree";
-import type { RemoteSession } from "../src/lib/remote-types";
+import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
 import type { TreeSessionItem } from "../src/lib/session-tree";
 
 function makeSession(

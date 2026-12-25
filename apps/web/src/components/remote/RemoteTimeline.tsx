@@ -7,7 +7,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { groupVisibleIntoTurns } from "../../lib/chat-viewport-stage";
+import { groupVisibleIntoTurns } from "@xiaoran7/agenthub-remote-core/chat-ux";
 import {
   alignContainerToAnchor,
   captureFirstVisibleAnchor,
@@ -26,7 +26,8 @@ import {
   type RemoteCommandRecord,
   type RemoteSession,
   type TurnFailure,
-} from "../../lib/remote";
+  type PlanStepEntry,
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   formatFallbackTitle,
   getProviderInfo,
@@ -36,7 +37,6 @@ import { ConversationSkeleton } from "../ConversationSkeleton";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { RemoteMessageCard } from "../RemoteMessageCard";
 import { RemoteToolCard } from "../RemoteToolCard";
-import type { PlanStepEntry } from "../../lib/remote-types";
 import { RemoteActivityGroup } from "./RemoteActivityGroup";
 import {
   RemoteLiveProgress,

@@ -1,6 +1,6 @@
 import { memo, useState } from "react";
 import { readableRemoteText } from "../../lib/remote-client";
-import type { ConversationActivityEntry } from "../../lib/remote-types";
+import type { ConversationActivityEntry } from "@xiaoran7/agenthub-remote-core/fold";
 import { summarizeWebActivitySentence } from "../../lib/remote-ux-helpers";
 import { RemoteToolCard } from "../RemoteToolCard";
 import { ThinkingAccordion } from "../ThinkingAccordion";
@@ -102,20 +102,22 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
             </span>
           </span>
         </summary>
-        <div className="remote-activity-group-body">
-          {entries.map((entry) =>
-            entry.type === "tool" ? (
-              <RemoteToolCard key={entry.item.id} item={entry.item} />
-            ) : (
-              <ThinkingAccordion
-                key={entry.id}
-                thoughtText={readableRemoteText(entry.text)}
-                isThinking={entry.id === activeThinkingId}
-                embedded
-              />
-            ),
-          )}
-        </div>
+        {open && (
+          <div className="remote-activity-group-body">
+            {entries.map((entry) =>
+              entry.type === "tool" ? (
+                <RemoteToolCard key={entry.item.id} item={entry.item} />
+              ) : (
+                <ThinkingAccordion
+                  key={entry.id}
+                  thoughtText={readableRemoteText(entry.text)}
+                  isThinking={entry.id === activeThinkingId}
+                  embedded
+                />
+              ),
+            )}
+          </div>
+        )}
       </details>
 
       <RemoteTurnDiffRollup tools={tools} />

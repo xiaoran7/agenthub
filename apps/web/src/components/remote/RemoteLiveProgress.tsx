@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { looksLikeBackgroundTaskOutput } from "@xiaoran7/agenthub-remote-core/fold";
+import {
+  looksLikeBackgroundTaskOutput,
+  type ConversationGroup,
+  type PlanStepEntry,
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   collectCurrentTurnToolsFromGroups,
   extractLivePlanStepsFromGroups,
@@ -12,7 +16,6 @@ import {
   resolveWebLiveStatusText,
   shouldShowLowerLiveShimmer,
 } from "@xiaoran7/agenthub-remote-core/live-progress";
-import type { ConversationGroup, PlanStepEntry } from "../../lib/remote-types";
 
 export {
   extractLivePlanStepsFromGroups,
