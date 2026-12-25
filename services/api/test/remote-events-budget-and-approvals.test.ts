@@ -364,3 +364,102 @@ test("approval_requested, receipt, approval_resolved, turn/completed, and host_l
     store.close();
   }
 });
+
+test("stale-generation ready and host_lost do not pollute gen-2 approvals, questions, or approvals_cursor", () => {
+  const store = new RemoteContentStore(":memory:");
+  try {
+    store.register(owner, runner);
+    const apprGen1 = makeApproval("1", "hub-1", "gen-1");
+    const apprGen2 = makeApproval("2", "hub-1", "gen-2");
+    const questionGen2 = {
+      question_id: "q-gen2-1",
+      hub_session_id: "hub-1",
+      host_generation: "gen-2",
+      turn_id: "turn-2",
+      prompt: "Proceed with gen-2?",
+    };
+
+    store.receive(
+      owner,
+      runner,
+      1,
+      makeReady({
+        host_generation: "gen-2",
+        pending_approvals: [apprGen2],
+        pending_questions: [questionGen2],
+      }),
+      "gen-2",
+    );
+    const eventsBefore = store.events(owner, 0, runner).length;
+    const approvalsCursorBefore = store.resumePoint(
+      owner,
+      runner,
+      "hub-1",
+    ).approvals;
+    let notifies = 0;
+    const off = store.onChange(() => {
+      notifies += 1;
+    });
+    try {
+      assert.equal(
+        store.receive(
+          owner,
+          runner,
+          2,
+          {
+            type: "host_lost",
+            code: "native_host_lost",
+            host_generation: "gen-1",
+          },
+          "gen-2",
+        ),
+        2,
+      );
+      assert.equal(
+        store.receive(
+          owner,
+          runner,
+          3,
+          makeReady({
+            host_generation: "gen-1",
+            pending_approvals: [apprGen1],
+            pending_questions: [],
+          }),
+          "gen-2",
+        ),
+        3,
+      );
+    } finally {
+      off();
+    }
+
+    assert.equal(store.events(owner, 0, runner).length, eventsBefore);
+    assert.equal(
+      store.resumePoint(owner, runner, "hub-1").approvals,
+      approvalsCursorBefore,
+    );
+    assert.equal(notifies, 0);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_approvals, [
+      apprGen2,
+    ]);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_questions, [
+      questionGen2,
+    ]);
+
+    // Legacy host_lost without host_generation still clears active gen-2 approvals and questions.
+    assert.equal(
+      store.receive(
+        owner,
+        runner,
+        4,
+        { type: "host_lost", code: "native_host_lost" },
+        "gen-2",
+      ),
+      4,
+    );
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_approvals, []);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_questions, []);
+  } finally {
+    store.close();
+  }
+});

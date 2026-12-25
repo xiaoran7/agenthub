@@ -34,6 +34,7 @@ export const REMOTE_STORE_SCHEMA = `PRAGMA busy_timeout=5000; PRAGMA journal_mod
   CREATE TABLE IF NOT EXISTS remote_runners (runner TEXT PRIMARY KEY, owner TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0, command_seq INTEGER NOT NULL DEFAULT 0, command_ack INTEGER NOT NULL DEFAULT 0, hello TEXT, device_name TEXT);
   CREATE INDEX IF NOT EXISTS remote_runner_owner ON remote_runners(owner,runner);
   CREATE TABLE IF NOT EXISTS remote_commands (runner TEXT NOT NULL, cmd_id TEXT NOT NULL, seq INTEGER NOT NULL, hub TEXT, cmd_digest TEXT, body TEXT NOT NULL, receipt TEXT, PRIMARY KEY(runner,cmd_id), UNIQUE(runner,seq));
+  CREATE INDEX IF NOT EXISTS remote_commands_runner_receipt_seq ON remote_commands(runner, seq) WHERE receipt IS NOT NULL;
   CREATE TABLE IF NOT EXISTS remote_superseded_commands (runner TEXT NOT NULL, cmd_id TEXT NOT NULL, hub TEXT NOT NULL, host_generation TEXT, superseded_at INTEGER NOT NULL, PRIMARY KEY(runner,cmd_id));
   CREATE INDEX IF NOT EXISTS remote_superseded_runner_at ON remote_superseded_commands(runner,superseded_at);
   CREATE TABLE IF NOT EXISTS remote_sessions (owner TEXT NOT NULL, runner TEXT NOT NULL, hub TEXT NOT NULL, native TEXT NOT NULL, binding TEXT NOT NULL, privileged INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(runner,hub), UNIQUE(runner,native));

@@ -423,6 +423,7 @@ fn batched_appends_commit_every_event_and_trim_only_once_at_the_end() {
         .map(|payload| BatchedAppend {
             local: payload,
             remote: Some(payload),
+            remote_json: None,
             bindings: &[],
         })
         .collect();
@@ -454,6 +455,7 @@ fn a_batch_of_local_only_events_skips_the_remote_outbox() {
         .map(|payload| BatchedAppend {
             local: payload,
             remote: None,
+            remote_json: None,
             bindings: &[],
         })
         .collect();

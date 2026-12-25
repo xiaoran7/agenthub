@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
+import { getCurrentItemAriaProps } from "../../lib/aria-state";
 import {
   workspaceLabel,
   workspaceTooltip,
@@ -216,6 +217,7 @@ export function RemoteSessionTree({
                     <button
                       type="button"
                       className="remote-session-main"
+                      {...getCurrentItemAriaProps(isSelected)}
                       onClick={() => {
                         if (activeSession === undefined) return;
                         onSelectActiveSession(item.sessionKey);

@@ -41,6 +41,8 @@ pub struct BatchedAppend<'a> {
     pub local: &'a Value,
     /// Remote projection; `None` keeps this event local-only.
     pub remote: Option<&'a Value>,
+    /// Pre-serialized JSON for `remote` when already encoded during frame-cap checks.
+    pub remote_json: Option<&'a str>,
     pub bindings: &'a [SessionBinding],
 }
 
