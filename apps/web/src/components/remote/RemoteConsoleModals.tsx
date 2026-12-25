@@ -7,7 +7,7 @@ import type {
   RemoteRequest,
   RemoteRunner,
   RemoteSession,
-} from "../../lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   getDeviceLabel,
   type AttentionEntry,

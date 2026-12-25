@@ -19,9 +19,48 @@ import {
 } from "../../lib/account";
 import { AvatarError, fileToAvatarDataUrl } from "../../lib/avatar";
 import { formatClock } from "../../lib/format";
+import { Confirm } from "../Confirm";
 import { FormFieldError, useFormFieldError } from "../FormFieldError";
 import { ShieldIcon } from "../settings-constants";
 import { SectionErrorBanner } from "./SectionErrorBanner";
+
+export type PendingSessionRevoke =
+  | { kind: "single"; session: WebSessionView }
+  | { kind: "others"; count: number };
+
+export function getSessionRevokeConfirmCopy(
+  pending: PendingSessionRevoke,
+  busy: boolean,
+): {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel: string;
+} {
+  if (pending.kind === "others") {
+    return {
+      title: `撤销其余 ${pending.count} 个登录会话？`,
+      description: `将立即下线其余 ${pending.count} 个网页登录会话，这些设备需要重新登录；当前浏览器会话不受影响。`,
+      confirmLabel: busy ? "撤销中…" : "撤销其他会话",
+      cancelLabel: "取消",
+    };
+  }
+  if (pending.session.current) {
+    return {
+      title: "撤销当前登录会话？",
+      description:
+        "撤销当前会话会立即退出当前浏览器登录，需要重新登录才能继续访问。电脑端正在运行的任务不受影响。",
+      confirmLabel: busy ? "撤销中…" : "撤销并退出",
+      cancelLabel: "取消",
+    };
+  }
+  return {
+    title: "撤销该网页登录会话？",
+    description: "该浏览器会话将立即失效，对应设备需要重新登录才能继续访问。",
+    confirmLabel: busy ? "撤销中…" : "确认撤销",
+    cancelLabel: "取消",
+  };
+}
 
 export interface AccountSettingsSectionProps {
   account: AccountView;
@@ -43,6 +82,9 @@ export function AccountSettingsSection({
   const [accountAction, setAccountAction] = useState<string>();
   const [accountMessage, setAccountMessage] = useState<string>();
   const [accountError, setAccountError] = useState<string>();
+  const [pendingRevoke, setPendingRevoke] = useState<
+    PendingSessionRevoke | undefined
+  >(undefined);
   const [passwordErrorMessage, setPasswordErrorMessage] = useState<string>();
   const [passwordErrorTarget, setPasswordErrorTarget] = useState<
     "none" | "mismatch" | "all"
@@ -172,7 +214,7 @@ export function AccountSettingsSection({
     }
   }
 
-  async function revokeSession(session: WebSessionView) {
+  async function executeRevokeSession(session: WebSessionView) {
     setAccountAction(session.session_id);
     setAccountError(undefined);
     setAccountMessage(undefined);
@@ -192,6 +234,11 @@ export function AccountSettingsSection({
     } finally {
       setAccountAction(undefined);
     }
+  }
+
+  function revokeSession(session: WebSessionView) {
+    if (accountAction !== undefined) return;
+    setPendingRevoke({ kind: "single", session });
   }
 
   async function revokeOthers() {
@@ -242,6 +289,35 @@ export function AccountSettingsSection({
       setAccountAction(undefined);
     }
   }
+
+  const otherSessionsCount =
+    webSessions?.filter((session) => !session.current).length ?? 0;
+
+  const isRevokeBusy =
+    pendingRevoke !== undefined &&
+    accountAction ===
+      (pendingRevoke.kind === "others"
+        ? "others"
+        : pendingRevoke.session.session_id);
+
+  async function confirmPendingRevoke() {
+    if (pendingRevoke === undefined || isRevokeBusy) return;
+    const target = pendingRevoke;
+    try {
+      if (target.kind === "others") {
+        await revokeOthers();
+      } else {
+        await executeRevokeSession(target.session);
+      }
+    } finally {
+      setPendingRevoke(undefined);
+    }
+  }
+
+  const revokeConfirmCopy =
+    pendingRevoke !== undefined
+      ? getSessionRevokeConfirmCopy(pendingRevoke, isRevokeBusy)
+      : undefined;
 
   return (
     <section className="settings-section" aria-labelledby="account-settings">
@@ -413,11 +489,12 @@ export function AccountSettingsSection({
         <button
           type="button"
           className="secondary danger-button"
-          disabled={
-            accountAction !== undefined ||
-            !webSessions?.some((session) => !session.current)
-          }
-          onClick={() => void revokeOthers()}
+          disabled={accountAction !== undefined || otherSessionsCount === 0}
+          onClick={() => {
+            if (otherSessionsCount > 0) {
+              setPendingRevoke({ kind: "others", count: otherSessionsCount });
+            }
+          }}
         >
           {accountAction === "others" ? "撤销中…" : "撤销其他会话"}
         </button>
@@ -472,6 +549,21 @@ export function AccountSettingsSection({
           {accountError}
         </p>
       )}
+      <Confirm
+        open={pendingRevoke !== undefined}
+        title={revokeConfirmCopy?.title ?? "撤销登录会话？"}
+        {...(revokeConfirmCopy !== undefined
+          ? { description: revokeConfirmCopy.description }
+          : {})}
+        confirmLabel={revokeConfirmCopy?.confirmLabel ?? "确认撤销"}
+        cancelLabel={revokeConfirmCopy?.cancelLabel ?? "取消"}
+        danger
+        busy={isRevokeBusy}
+        onConfirm={() => void confirmPendingRevoke()}
+        onCancel={() => {
+          if (!isRevokeBusy) setPendingRevoke(undefined);
+        }}
+      />
     </section>
   );
 }

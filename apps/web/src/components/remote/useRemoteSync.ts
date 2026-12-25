@@ -11,13 +11,10 @@ import {
   type RemoteSession,
   type RemoteSessionDetail,
   type RemoteSnapshot,
-} from "../../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   mergeMonotonicEvents,
   updateBoundedSessionState,
-  type BoundedSessionState,
-} from "../../lib/remote-session-state";
-import {
   computeResumeStartCursor,
   createRafBatcher,
   extractReadyRunnerIds,
@@ -25,8 +22,12 @@ import {
   fetchSessionEventsSince,
   parseDirectSseBatch,
   upsertSnapshotSessions,
+  followContentStream,
+  reviveContentStreams,
+  streamBatchAffectsSnapshot,
+  type BoundedSessionState,
   type RemoteEventsBatchResponse,
-} from "../../lib/remote-sse-sync";
+} from "@xiaoran7/agenthub-remote-core/transport";
 import {
   SESSION_PRELOAD_DEBOUNCE_MS,
   SESSION_PRELOAD_LIMIT,
@@ -35,12 +36,7 @@ import {
   selectRecentPreloadSessions,
   type PreloadFreshnessEntry,
   type SessionCursorMeta,
-} from "../../lib/remote-session-preload";
-import {
-  followContentStream,
-  reviveContentStreams,
-  streamBatchAffectsSnapshot,
-} from "../../lib/stream";
+} from "@xiaoran7/agenthub-remote-core/cache";
 import { useRemoteAuxiliarySync } from "./useRemoteAuxiliarySync";
 
 const EMPTY_SNAPSHOT: RemoteSnapshot = { cursor: 0, runners: [], sessions: [] };

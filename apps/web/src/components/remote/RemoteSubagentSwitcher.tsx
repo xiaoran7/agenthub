@@ -9,7 +9,7 @@ import type {
   DiscoveryCandidate,
   RemoteRunner,
   RemoteSession,
-} from "../../lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { sanitizeSessionTitle } from "../../lib/session-tree";
 import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { sessionKey } from "./remote-model-options";

@@ -1,4 +1,4 @@
-import type { ConversationItem } from "../lib/remote";
+import type { ConversationItem } from "@xiaoran7/agenthub-remote-core/fold";
 
 /** The launch dialog's fixed choices. Everything else is derived from the Host. */
 export const EFFORT_OPTIONS = [

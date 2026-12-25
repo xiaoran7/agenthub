@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { RemoteSession } from "../../lib/remote-types";
+import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
 import {
   workspaceLabel,
   workspaceTooltip,

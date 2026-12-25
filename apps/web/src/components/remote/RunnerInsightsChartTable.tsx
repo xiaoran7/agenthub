@@ -7,7 +7,7 @@ import {
   formatCompactTokens,
   formatSeriesBucketLabel,
   formatUsd,
-} from "../../lib/remote-insights-client";
+} from "@xiaoran7/agenthub-remote-core/cache";
 
 export type UsageChartMetric = "cost" | "tokens" | "calls";
 export type UsageHeatmapRange = "16d" | "20w";

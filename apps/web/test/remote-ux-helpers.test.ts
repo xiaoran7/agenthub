@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ConversationItem } from "../src/lib/remote-types";
+import type { ConversationItem } from "@xiaoran7/agenthub-remote-core/fold";
 import type { AttentionEntry, DeviceGroup } from "../src/lib/session-tree";
 import {
   buildCommandPaletteItems,

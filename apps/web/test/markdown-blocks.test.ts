@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { splitMarkdownBlocks } from "../src/lib/markdown-blocks";
+import { splitMarkdownBlocks } from "@xiaoran7/agenthub-remote-core/chat-ux";
 
 describe("splitMarkdownBlocks", () => {
   it("splits top-level paragraphs while keeping fenced code blocks with blank lines intact", () => {

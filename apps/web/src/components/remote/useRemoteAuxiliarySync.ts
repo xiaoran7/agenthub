@@ -17,7 +17,7 @@ import type {
   RemoteRunner,
   RemoteRunnerHelloResponse,
   RemoteSnapshot,
-} from "../../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   mergeAuthorizedWorkspaceIntoSnapshot,
   parseDirectSessionKey,
@@ -29,7 +29,7 @@ import {
   mergeRunnerHelloEntries,
   type RunnerHelloEntry,
 } from "../../lib/runner-hello-sync";
-import { followContentStream } from "../../lib/stream";
+import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { parseSessionRef, type SessionRef } from "../../lib/types";
 
 export interface UseRemoteAuxiliarySyncParams {

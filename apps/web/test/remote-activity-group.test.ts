@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { RemoteActivityGroup } from "../src/components/remote/RemoteActivityGroup";
-import type { ConversationActivityEntry } from "../src/lib/remote-types";
+import type { ConversationActivityEntry } from "@xiaoran7/agenthub-remote-core/fold";
 
 test("RemoteActivityGroup omits body, tool cards, and thinking blocks while collapsed but keeps summary and diff rollup", () => {
   const entries: ConversationActivityEntry[] = [

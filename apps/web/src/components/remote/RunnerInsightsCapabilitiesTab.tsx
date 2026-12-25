@@ -3,7 +3,7 @@ import type { RemoteCapabilitiesSnapshot } from "@agent-pulse/contracts/insights
 import {
   formatSyncTimestamp,
   staleReasonLabel,
-} from "../../lib/remote-insights-client";
+} from "@xiaoran7/agenthub-remote-core/cache";
 import { useRovingTablist } from "../../lib/useRovingTablist";
 
 type CapFilter = "all" | "mcp" | "skills" | "hooks";

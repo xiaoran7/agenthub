@@ -2,7 +2,10 @@ import type { RefObject } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../../lib/account";
 import { useDialogFocus } from "../../lib/dialog-focus";
-import type { RemoteRunner, RemoteSession } from "../../lib/remote-types";
+import type {
+  RemoteRunner,
+  RemoteSession,
+} from "@xiaoran7/agenthub-remote-core/fold";
 import type {
   AttentionEntry,
   ProviderKind,

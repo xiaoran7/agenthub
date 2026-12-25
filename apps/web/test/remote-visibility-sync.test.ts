@@ -7,7 +7,7 @@ import type {
   RemoteRequest,
   RemoteSessionDetail,
   RemoteSnapshot,
-} from "../src/lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 type Listener = () => void;
 

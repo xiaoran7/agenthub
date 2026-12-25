@@ -1,5 +1,8 @@
 import type { RefObject } from "react";
-import type { DiscoveryCandidate, RemoteSession } from "../../lib/remote-types";
+import type {
+  DiscoveryCandidate,
+  RemoteSession,
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   getProviderInfo,
   workspaceLabel,

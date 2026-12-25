@@ -3,9 +3,9 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import {
   isRedactedPathOnly,
   readableRemoteText,
+  splitThinkingContent,
   type ConversationItem,
-} from "../lib/remote";
-import { splitThinkingContent } from "../lib/thinking-content";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { MarkdownView } from "./MarkdownView";
 import { RemoteMessageImages } from "./RemoteMessageImages";
 import { ThinkingAccordion } from "./ThinkingAccordion";

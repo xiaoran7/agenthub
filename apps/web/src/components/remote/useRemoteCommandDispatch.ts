@@ -7,12 +7,12 @@ import {
   type RemoteRequest,
   type RemoteRunner,
   type RemoteSession,
-} from "../../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   isIndeterminateCommandError,
   reconcileTimedOutPromptCommand,
 } from "../../lib/remote-command-helpers";
-import { buildCommandAttemptKey } from "../../lib/remote-session-state";
+import { buildCommandAttemptKey } from "@xiaoran7/agenthub-remote-core/transport";
 import { safeRandomUUID } from "../../lib/uuid";
 import { isCodexThreadId, sessionKey } from "./remote-model-options";
 import type {
