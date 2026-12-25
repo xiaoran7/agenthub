@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useDialogFocus } from "../lib/dialog-focus";
 
 /** The widest the desktop menu may get, before the viewport clamps it. */
 const MAX_MENU_WIDTH = 560;
@@ -92,7 +93,9 @@ export function Select({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const listId = useId();
+  const sheetTitleId = `${listId}-title`;
 
   const selectedIndex = useMemo(
     () => options.findIndex((option) => option.value === value),
@@ -229,8 +232,18 @@ export function Select({
     };
   }, [open, measure]);
 
+  const isMobileSheetOpen = open && Boolean(rect?.mobileSheet);
+
+  const handleMobileSheetEscape = useCallback(() => {
+    close(true);
+  }, [close]);
+
+  useDialogFocus(isMobileSheetOpen, menuRef, {
+    onEscape: handleMobileSheetEscape,
+  });
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || isMobileSheetOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (
@@ -242,6 +255,7 @@ export function Select({
       close(false);
     };
     const onWindowEscape = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -254,7 +268,7 @@ export function Select({
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onWindowEscape, true);
     };
-  }, [open, close]);
+  }, [open, isMobileSheetOpen, close]);
 
   useLayoutEffect(() => {
     if (!open || rect === null || rect.mobileSheet) return;
@@ -309,13 +323,18 @@ export function Select({
       return;
     }
     const isFilterFocused = document.activeElement === filterInputRef.current;
+    const isCloseFocused = document.activeElement === closeButtonRef.current;
     switch (event.key) {
       case "Escape":
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          break;
+        }
         event.preventDefault();
         event.stopPropagation();
         close(true);
         break;
       case "Tab":
+        if (rect?.mobileSheet) break;
         if (
           !event.shiftKey &&
           showFilter &&
@@ -330,7 +349,7 @@ export function Select({
           buttonRef.current?.focus();
           break;
         }
-        if (!rect?.mobileSheet) close(false);
+        close(false);
         break;
       case "ArrowDown":
       case "ArrowUp": {
@@ -365,13 +384,17 @@ export function Select({
         }
         break;
       case " ":
-        if (!isFilterFocused) {
+        if (!isFilterFocused && !isCloseFocused) {
           event.preventDefault();
           commit(activeIndex);
         }
         break;
       case "Enter":
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        if (
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229 ||
+          isCloseFocused
+        ) {
           break;
         }
         event.preventDefault();
@@ -433,17 +456,17 @@ export function Select({
             {rect.mobileSheet && (
               <div
                 className="cds-select-sheet-backdrop"
+                data-dialog-inert-ignore="true"
                 aria-hidden="true"
                 onClick={() => close(true)}
               />
             )}
             <div
               ref={menuRef}
-              id={listId}
               className={`cds-select-menu ${rect.above ? "above" : ""} ${rect.mobileSheet ? "mobile-sheet" : ""}`}
-              role="listbox"
-              aria-label={label}
-              aria-activedescendant={activeDescendantId}
+              role={rect.mobileSheet ? "dialog" : undefined}
+              aria-modal={rect.mobileSheet ? true : undefined}
+              aria-labelledby={rect.mobileSheet ? sheetTitleId : undefined}
               tabIndex={-1}
               style={
                 rect.mobileSheet
@@ -463,8 +486,11 @@ export function Select({
                 <div className="cds-select-sheet-header">
                   <span className="cds-select-sheet-pill" aria-hidden="true" />
                   <div className="cds-select-sheet-title-row">
-                    <span className="cds-select-sheet-title">{label}</span>
+                    <span id={sheetTitleId} className="cds-select-sheet-title">
+                      {label}
+                    </span>
                     <button
+                      ref={closeButtonRef}
                       type="button"
                       className="cds-select-sheet-close"
                       aria-label="完成，关闭选项列表"
@@ -494,70 +520,85 @@ export function Select({
                   />
                 </div>
               )}
-              <div className="cds-select-options-scroll">
-                {filteredEntries.length === 0 ? (
-                  <div className="cds-select-empty">无匹配选项</div>
-                ) : (
-                  filteredEntries.map(({ option, originalIndex }) => {
-                    const isSelected = originalIndex === selectedIndex;
-                    return (
-                      <button
-                        type="button"
-                        id={`${listId}-opt-${originalIndex}`}
-                        key={`${option.value}-${originalIndex}`}
-                        data-index={originalIndex}
-                        role="option"
-                        aria-selected={isSelected}
-                        disabled={option.disabled}
-                        className={`cds-select-option ${
-                          isSelected ? "selected" : ""
-                        } ${originalIndex === activeIndex ? "active" : ""}`}
-                        onMouseEnter={() => {
-                          if (!option.disabled) setActiveIndex(originalIndex);
-                        }}
-                        onClick={() => commit(originalIndex)}
+              {filteredEntries.length === 0 && (
+                <div
+                  className="cds-select-empty"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  无匹配选项
+                </div>
+              )}
+              <div
+                id={listId}
+                className="cds-select-options-scroll"
+                role="listbox"
+                aria-label={label}
+                aria-activedescendant={activeDescendantId}
+              >
+                {filteredEntries.map(({ option, originalIndex }) => {
+                  const isSelected = originalIndex === selectedIndex;
+                  return (
+                    <button
+                      type="button"
+                      id={`${listId}-opt-${originalIndex}`}
+                      key={`${option.value}-${originalIndex}`}
+                      data-index={originalIndex}
+                      role="option"
+                      aria-selected={isSelected}
+                      disabled={option.disabled}
+                      className={`cds-select-option ${
+                        isSelected ? "selected" : ""
+                      } ${originalIndex === activeIndex ? "active" : ""}`}
+                      onMouseEnter={() => {
+                        if (!option.disabled) setActiveIndex(originalIndex);
+                      }}
+                      onFocus={() => {
+                        if (!option.disabled) setActiveIndex(originalIndex);
+                      }}
+                      onClick={() => commit(originalIndex)}
+                    >
+                      <span
+                        className="cds-select-option-text"
+                        title={option.title ?? option.label}
                       >
-                        <span
-                          className="cds-select-option-text"
-                          title={option.title ?? option.label}
-                        >
-                          <span className="cds-select-option-label">
-                            {option.label}
-                          </span>
-                          {option.description !== undefined && (
-                            <span className="cds-select-option-desc">
-                              {option.description}
-                            </span>
-                          )}
+                        <span className="cds-select-option-label">
+                          {option.label}
                         </span>
-                        {option.tag !== undefined && (
-                          <span
-                            className="cds-select-tag"
-                            data-tone={option.tagTone ?? "other"}
-                          >
-                            {option.tag}
+                        {option.description !== undefined && (
+                          <span className="cds-select-option-desc">
+                            {option.description}
                           </span>
                         )}
-                        {isSelected && (
-                          <svg
-                            className="cds-select-check"
-                            width="14"
-                            height="14"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                        )}
-                      </button>
-                    );
-                  })
-                )}
+                      </span>
+                      {option.tag !== undefined && (
+                        <span
+                          className="cds-select-tag"
+                          data-tone={option.tagTone ?? "other"}
+                        >
+                          {option.tag}
+                        </span>
+                      )}
+                      {isSelected && (
+                        <svg
+                          className="cds-select-check"
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </>,
