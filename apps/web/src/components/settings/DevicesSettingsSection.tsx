@@ -9,20 +9,14 @@ import {
 } from "../../lib/api";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import type { PanelConfig } from "../../lib/config";
-import { deviceShortId } from "../../lib/format";
+import { getDeviceLabel } from "../../lib/session-tree";
 import type { DeviceRecord } from "../../lib/types";
 import { Confirm } from "../Confirm";
 import { DevicesIcon } from "../settings-constants";
 import { SectionErrorBanner } from "./SectionErrorBanner";
 
 function deviceFriendlyName(device: DeviceRecord): string {
-  if (device.display_name && device.display_name.trim().length > 0) {
-    return device.display_name.trim();
-  }
-  const shortTail = device.device_id.startsWith("dev_")
-    ? device.device_id.slice(-6)
-    : deviceShortId(device.device_id);
-  return `电脑 · ${shortTail}`;
+  return getDeviceLabel(device.device_id, { device_name: device.display_name });
 }
 
 export interface DevicesSettingsSectionProps {
@@ -213,7 +207,7 @@ export function DevicesSettingsSection({
           </span>
           <div>
             <h3 id="device-settings">设备</h3>
-            <p>绑定新的 Runner，或撤销不再使用的设备。</p>
+            <p>配对新的电脑，或撤销不再使用的设备。</p>
           </div>
         </div>
         <div className="settings-toggle">

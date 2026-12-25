@@ -1,5 +1,5 @@
 import { useCallback, useRef, type RefObject } from "react";
-import type { ProviderKind } from "../../lib/session-tree";
+import { getDeviceLabel, type ProviderKind } from "../../lib/session-tree";
 import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { ChevronDownIcon } from "../remote-console-constants";
 import { AgentBrandIcon } from "./AgentBrandIcon";
@@ -151,7 +151,7 @@ export function RemoteSidebarSelectors({
               <span className="remote-selector-btn-text">
                 {activeDevice?.label ??
                   (activeRunnerId
-                    ? `电脑 · ${activeRunnerId.slice(-6)}`
+                    ? getDeviceLabel(activeRunnerId)
                     : hasPairedDevices
                       ? "选择电脑"
                       : "尚未配对电脑")}

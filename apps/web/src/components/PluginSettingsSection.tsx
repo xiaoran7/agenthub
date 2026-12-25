@@ -16,22 +16,23 @@ import {
   type GatewayIdentity,
 } from "../lib/api";
 import type { PanelConfig } from "../lib/config";
+import { getDeviceLabel } from "../lib/session-tree";
 import type { DeviceRecord } from "../lib/types";
 import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { PluginsIcon } from "./settings-constants";
 import { Confirm } from "./Confirm";
 import { SectionErrorBanner } from "./settings/SectionErrorBanner";
 
-export const OFFLINE_ACTION_TOOLTIP = "目标 Runner 当前离线，请上线后再操作";
+export const OFFLINE_ACTION_TOOLTIP = "目标电脑当前离线，请上线后再操作";
 export const OFFLINE_RUNNER_NOTICE =
-  "目标 Runner 当前离线，刷新目录、保存仓库、安装、启用/停用与卸载等插件管理操作均需 Runner 上线后执行。";
+  "目标电脑当前离线，刷新目录、保存仓库、安装、启用/停用与卸载等插件管理操作均需电脑上线后执行。";
 
 export function getPluginActionBlockReason(
   targetRunner: string,
   activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[],
 ): string | undefined {
   if (!targetRunner) {
-    return "请先选择一台在线的 Runner 设备。";
+    return "请先选择一台在线电脑。";
   }
   const dev = activeDevices.find((d) => d.device_id === targetRunner);
   if (dev !== undefined && !dev.online) {
@@ -56,7 +57,7 @@ export function getPluginBadgeState(
     return { tone: "downloading", label: "下载校验中…" };
   }
   if (plugin.available === false) {
-    return { tone: "error", label: "已启用 · 缺少底层 CLI" };
+    return { tone: "error", label: "已启用 · 缺少本机运行程序" };
   }
   if (plugin.runtimeStatus === "error" || Boolean(plugin.error)) {
     return { tone: "error", label: "已启用 · 异常" };
@@ -87,7 +88,10 @@ export function createPendingPluginUninstall(
   if (dev && !dev.online) return undefined;
   return {
     runnerId,
-    runnerLabel: dev ? deviceLabel(dev) : `Runner · ${runnerId.slice(-6)}`,
+    runnerLabel: getDeviceLabel(
+      runnerId,
+      dev ? { device_name: dev.display_name } : null,
+    ),
     pluginId: plugin.id,
     pluginName: plugin.displayName || plugin.name,
   };
@@ -124,7 +128,7 @@ export function getPluginUninstallConfirmCopy(
   confirmLabel: string;
   cancelLabel: string;
 } {
-  const runner = target.runnerLabel || "当前 Runner";
+  const runner = target.runnerLabel || "当前电脑";
   return {
     title: `卸载插件 "${target.pluginName}"？`,
     description: `将从 ${runner} 卸载 "${target.pluginName}"，之后无法通过该插件发起或恢复会话；如需继续使用可从可用目录重新安装。`,
@@ -153,14 +157,6 @@ const CAP_LABELS: ReadonlyArray<
   ["history", "历史消息"],
   ["approvals", "审批交互"],
 ];
-
-function deviceLabel(
-  d: Pick<DeviceRecord, "device_id" | "display_name">,
-): string {
-  const name = d.display_name?.trim();
-  const tail = d.device_id.slice(-6);
-  return name ? `${name} (${tail})` : `Runner · ${tail}`;
-}
 
 export interface InstalledPluginCardProps {
   plugin: AgentPlugin;
@@ -213,7 +209,7 @@ export function InstalledPluginCard({
               disabled={busyKey !== null || isSelectedRunnerOffline}
               title={
                 isSelectedRunnerOffline
-                  ? "目标 Runner 当前离线，请上线后再卸载"
+                  ? "目标电脑当前离线，请上线后再卸载"
                   : undefined
               }
               onClick={() => onRequestUninstall(plugin)}
@@ -242,7 +238,6 @@ export function InstalledPluginCard({
     </div>
   );
 }
-
 export function PluginSettingsSection({
   config,
   identity,
@@ -453,7 +448,7 @@ export function PluginSettingsSection({
     if (!isPendingTargetValid) {
       setPendingUninstall(undefined);
       setActionError(
-        `目标 Runner (${pendingUninstall.runnerLabel}) 状态已变化，已取消卸载确认，请重新确认。`,
+        `目标电脑（${pendingUninstall.runnerLabel}）状态已变化，已取消卸载确认，请重新确认。`,
       );
     }
   }, [pendingUninstall, isUninstallBusy, isPendingTargetValid]);
@@ -467,8 +462,8 @@ export function PluginSettingsSection({
     if (!target) {
       setActionError(
         isSelectedRunnerOffline
-          ? "目标 Runner 当前离线，请上线后再卸载。"
-          : "请先选择一台在线的 Runner 设备。",
+          ? "目标电脑当前离线，请上线后再卸载。"
+          : "请先选择一台在线电脑。",
       );
       return;
     }
@@ -489,7 +484,7 @@ export function PluginSettingsSection({
     ) {
       setPendingUninstall(undefined);
       setActionError(
-        `目标 Runner (${target.runnerLabel}) 状态已变化，已取消卸载确认，请重新确认。`,
+        `目标电脑（${target.runnerLabel}）状态已变化，已取消卸载确认，请重新确认。`,
       );
       return;
     }
@@ -517,37 +512,40 @@ export function PluginSettingsSection({
           <PluginsIcon size={18} />
         </span>
         <div>
-          <h3 id="plugins-settings">插件扩展 (Runner 权威源)</h3>
+          <h3 id="plugins-settings">插件扩展</h3>
           <p>
-            原生内置 Antigravity、Codex、Claude Desktop、Claude Code 与 DeepSeek
-            Harness；其余外部 ACP 智能体由目标 Runner 在本机校验安装并统一纳管。
+            内置支持 Antigravity、Codex、Claude Desktop、Claude Code 与 DeepSeek
+            Harness；其他扩展智能体可按电脑单独安装与管理。
           </p>
         </div>
       </div>
 
       <div className="settings-toggle" style={{ gap: 10, flexWrap: "wrap" }}>
-        <span>目标 Runner 设备</span>
+        <span>目标电脑</span>
         {runnerIds.length === 0 ? (
           devices === undefined &&
           devicesError !== undefined ? null : devices === undefined &&
             devicesLoading ? (
             <span className="settings-hint" style={{ margin: 0 }}>
-              正在读取已绑定 Runner…
+              正在读取已配对电脑…
             </span>
           ) : (
             <span className="settings-hint" style={{ margin: 0 }}>
-              暂无已绑定 Runner，请先在"设备"页完成配对
+              暂无已配对电脑，请先在"设备"页完成配对
             </span>
           )
         ) : (
           <select
             value={selectedRunner}
             onChange={(e) => setSelectedRunner(e.target.value)}
-            aria-label="选择目标 Runner 设备"
+            aria-label="选择目标电脑"
           >
             {runnerIds.map((id) => {
               const dev = activeDevices.find((d) => d.device_id === id);
-              const label = dev ? deviceLabel(dev) : `Runner · ${id.slice(-6)}`;
+              const label = getDeviceLabel(
+                id,
+                dev ? { device_name: dev.display_name } : null,
+              );
               const status = dev ? (dev.online ? "在线" : "离线") : "已同步";
               return (
                 <option key={id} value={id}>
@@ -568,7 +566,7 @@ export function PluginSettingsSection({
             void runAction(
               "refresh_catalog",
               { action: "refresh_catalog" },
-              "已由 Runner 同步最新插件仓库目录。",
+              "已同步最新插件目录。",
             )
           }
         >
@@ -590,7 +588,7 @@ export function PluginSettingsSection({
                 registry_url: registryInput.trim(),
               },
               registryInput.trim()
-                ? "已更新 Runner 插件仓库地址。"
+                ? "已更新插件仓库地址。"
                 : "已恢复默认官方插件仓库地址。",
             );
           }}
@@ -646,7 +644,7 @@ export function PluginSettingsSection({
       )}
 
       {selectedRunner && loading && response === undefined && (
-        <p className="settings-hint">正在读取 Runner 插件状态…</p>
+        <p className="settings-hint">正在读取电脑上的插件状态…</p>
       )}
 
       {!(
@@ -660,13 +658,12 @@ export function PluginSettingsSection({
           </span>
           {!selectedRunner ? (
             <p className="settings-hint">
-              绑定在线 Runner 后，即可在此查看并管理外部 ACP 插件。
+              连接在线电脑后，即可在此查看并管理扩展插件。
             </p>
           ) : loading &&
             response === undefined ? null : installedPlugins.length === 0 ? (
             <p className="settings-hint">
-              当前 Runner 尚未安装外部 ACP
-              插件；可点击"刷新目录"从下方列表安装。
+              当前电脑尚未安装扩展插件；可点击"刷新目录"从下方列表安装。
             </p>
           ) : (
             installedPlugins.map((plugin) => (
@@ -701,7 +698,7 @@ export function PluginSettingsSection({
             <p className="settings-hint">
               {currentPlugins.length > 0
                 ? "目录中的可用插件均已安装。"
-                : '点击上方"刷新目录"让在线 Runner 拉取最新插件仓库清单。'}
+                : '点击上方"刷新目录"获取最新可用插件列表。'}
             </p>
           ) : (
             catalogPlugins.map((plugin) => {
@@ -739,7 +736,7 @@ export function PluginSettingsSection({
                             action: "install",
                             plugin_id: plugin.id,
                           },
-                          `已在 Runner 上安装并启用插件 ${plugin.displayName || plugin.name}。`,
+                          `已在电脑上安装并启用插件 ${plugin.displayName || plugin.name}。`,
                         )
                       }
                     >
