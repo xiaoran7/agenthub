@@ -1538,4 +1538,52 @@ mod inbound_journal_tests {
         assert_eq!(proj_int["result"]["already_completed"], false);
         assert_eq!(proj_int["result"]["stale_turn"], true);
     }
+
+    #[test]
+    fn durable_host_poll_host_lost_includes_host_generation() {
+        struct FailingPollTransport;
+        impl NativeTransport for FailingPollTransport {
+            fn request(
+                &mut self,
+                _method: &str,
+                _params: Value,
+            ) -> std::result::Result<Value, NativeError> {
+                unreachable!()
+            }
+            fn respond(&mut self, _: Value, _: Value) -> std::result::Result<(), NativeError> {
+                unreachable!()
+            }
+            fn drain(&mut self) -> std::result::Result<Vec<Value>, NativeError> {
+                Err(NativeError::uncertain("native_host_lost"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap();
+        let journal_path = workspace.join("host_lost_gen.db");
+        let host = NativeSessionHost::new(FailingPollTransport, vec![workspace.clone()]).unwrap();
+        let expected_gen = host.generation().to_string();
+        let journal = RemoteJournal::open(&journal_path).unwrap();
+        let mut durable = DurableHost::new(host, journal).unwrap();
+
+        let err = durable.poll(true).unwrap_err();
+        assert!(matches!(err, JournalError::HostLost(code) if code == "native_host_lost"));
+
+        let outbox = durable.journal.pending(0, 16).unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].1["type"], "host_lost");
+        assert_eq!(outbox[0].1["code"], "native_host_lost");
+        assert_eq!(outbox[0].1["host_generation"], expected_gen);
+
+        let local = durable.journal.events_after(0, 16).unwrap();
+        match local {
+            EventsAfter::Events { events, .. } => {
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].payload["type"], "host_lost");
+                assert_eq!(events[0].payload["code"], "native_host_lost");
+                assert_eq!(events[0].payload["host_generation"], expected_gen);
+            }
+            EventsAfter::SnapshotRequired { .. } => panic!("expected local host_lost event"),
+        }
+    }
 }
