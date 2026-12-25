@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 export interface ScrollableCodeRegionProps {
   as?: "pre" | "div";
+  id?: string | undefined;
   label: string;
   className?: string;
   children: ReactNode;
@@ -9,6 +10,7 @@ export interface ScrollableCodeRegionProps {
 
 export function ScrollableCodeRegion({
   as = "div",
+  id,
   label,
   className,
   children,
@@ -19,14 +21,26 @@ export function ScrollableCodeRegion({
 
   if (as === "pre") {
     return (
-      <pre className={classes} role="region" aria-label={label} tabIndex={0}>
+      <pre
+        id={id}
+        className={classes}
+        role="region"
+        aria-label={label}
+        tabIndex={0}
+      >
         {children}
       </pre>
     );
   }
 
   return (
-    <div className={classes} role="region" aria-label={label} tabIndex={0}>
+    <div
+      id={id}
+      className={classes}
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+    >
       {children}
     </div>
   );

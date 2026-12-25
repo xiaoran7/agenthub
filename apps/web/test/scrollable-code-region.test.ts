@@ -63,6 +63,35 @@ test("ScrollableCodeRegion renders div by default and pre when requested with re
   );
 });
 
+test("ScrollableCodeRegion forwards stable id consistently on both div and pre elements", () => {
+  const divMarkup = renderToStaticMarkup(
+    createElement(ScrollableCodeRegion, {
+      id: "approval-diff-panel-1",
+      label: "拟修改代码变更",
+      className: "remote-approval-diff-body",
+      children: "diff body",
+    }),
+  );
+  assert.match(
+    divMarkup,
+    /<div id="approval-diff-panel-1" class="remote-scrollable-region remote-approval-diff-body" role="region" aria-label="拟修改代码变更" tabindex="0">diff body<\/div>/,
+  );
+
+  const preMarkup = renderToStaticMarkup(
+    createElement(ScrollableCodeRegion, {
+      as: "pre",
+      id: "tool-output-panel-1",
+      label: "执行结果输出",
+      className: "remote-tool-output",
+      children: "ok",
+    }),
+  );
+  assert.match(
+    preMarkup,
+    /<pre id="tool-output-panel-1" class="remote-scrollable-region remote-tool-output" role="region" aria-label="执行结果输出" tabindex="0">ok<\/pre>/,
+  );
+});
+
 test("MarkdownView wraps fenced code blocks in a keyboard-focusable ScrollableCodeRegion", () => {
   const tsMarkup = renderToStaticMarkup(
     createElement(MarkdownView, {
@@ -153,7 +182,7 @@ test("RemoteApprovalCard wraps command preview, target path, and diff body in Sc
   );
   assert.match(
     cmdMarkup,
-    /<div class="remote-scrollable-region remote-approval-diff-body" role="region" aria-label="拟修改代码变更" tabindex="0">/,
+    /<div(?:\s+id="[^"]+")?\s+class="remote-scrollable-region remote-approval-diff-body" role="region" aria-label="拟修改代码变更" tabindex="0">/,
   );
 
   const pathMarkup = renderToStaticMarkup(
@@ -175,7 +204,7 @@ test("RemoteApprovalCard wraps command preview, target path, and diff body in Sc
   );
   assert.match(
     pathMarkup,
-    /<div class="remote-scrollable-region remote-approval-diff-body" role="region" aria-label="拟修改代码变更" tabindex="0"><pre class="remote-diff-pre remote-approval-raw-diff">raw diff without plus\/minus prefix<\/pre><\/div>/,
+    /<div(?:\s+id="[^"]+")?\s+class="remote-scrollable-region remote-approval-diff-body" role="region" aria-label="拟修改代码变更" tabindex="0"><pre class="remote-diff-pre remote-approval-raw-diff">raw diff without plus\/minus prefix<\/pre><\/div>/,
   );
 });
 
