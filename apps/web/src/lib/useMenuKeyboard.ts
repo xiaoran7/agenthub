@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
@@ -75,6 +76,109 @@ export function isKeyboardFocused(
   }
 }
 
+export function shouldCloseMenuOnFocusOut(
+  menu: Pick<Node, "contains"> | null | undefined,
+  trigger: Pick<Node, "contains"> | null | undefined,
+  nextTarget: Node | null | undefined,
+  pendingTabExit = false,
+): boolean {
+  if (nextTarget && menu?.contains(nextTarget)) return false;
+  if (!pendingTabExit && nextTarget && trigger?.contains(nextTarget)) {
+    return false;
+  }
+  return true;
+}
+
+export interface AttachMenuListenersOptions {
+  doc: Pick<
+    Document,
+    "activeElement" | "addEventListener" | "removeEventListener"
+  >;
+  getMenu: () => HTMLElement | null;
+  getTrigger?: () => HTMLElement | null | undefined;
+  moveFocus: (menu: HTMLElement, key: string) => boolean;
+  onClose: () => void;
+  closeAndRestoreFocus: () => void;
+  isTabExitPending: () => boolean;
+  clearPendingTabExit: () => void;
+}
+
+export function attachMenuListeners({
+  doc,
+  getMenu,
+  getTrigger,
+  moveFocus,
+  onClose,
+  closeAndRestoreFocus,
+  isTabExitPending,
+  clearPendingTabExit,
+}: AttachMenuListenersOptions): () => void {
+  const menu = getMenu();
+  const onDocumentKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || isImeComposingEvent(event)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndRestoreFocus();
+      return;
+    }
+    if (
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    const trigger = getTrigger?.();
+    const currentMenu = getMenu();
+    if (
+      currentMenu &&
+      trigger &&
+      doc.activeElement === trigger &&
+      moveFocus(currentMenu, event.key)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+  const onMenuFocusOut = (event: FocusEvent) => {
+    const nextTarget = event.relatedTarget as Node | null;
+    const pendingTabExit = isTabExitPending();
+    clearPendingTabExit();
+    if (
+      shouldCloseMenuOnFocusOut(
+        getMenu(),
+        getTrigger?.(),
+        nextTarget,
+        pendingTabExit,
+      )
+    ) {
+      onClose();
+    }
+  };
+  const onDocumentFocusIn = (event: FocusEvent) => {
+    const target = event.target as Node | null;
+    if (!target) return;
+    const currentMenu = getMenu();
+    const currentTrigger = getTrigger?.();
+    if (currentMenu?.contains(target) || currentTrigger?.contains(target)) {
+      return;
+    }
+    clearPendingTabExit();
+    onClose();
+  };
+  doc.addEventListener("keydown", onDocumentKeyDown);
+  doc.addEventListener("focusin", onDocumentFocusIn);
+  menu?.addEventListener("focusout", onMenuFocusOut);
+  return () => {
+    clearPendingTabExit();
+    doc.removeEventListener("keydown", onDocumentKeyDown);
+    doc.removeEventListener("focusin", onDocumentFocusIn);
+    menu?.removeEventListener("focusout", onMenuFocusOut);
+  };
+}
+
 export function useMenuKeyboard({
   open,
   menuRef,
@@ -83,13 +187,25 @@ export function useMenuKeyboard({
   itemSelector = DEFAULT_MENU_ITEM_SELECTOR,
   autoFocusFirst = "keyboard",
 }: UseMenuKeyboardOptions): UseMenuKeyboardResult {
+  const tabExitPendingRef = useRef(false);
+  const tabExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPendingTabExit = useCallback(() => {
+    tabExitPendingRef.current = false;
+    if (tabExitTimerRef.current !== null) {
+      clearTimeout(tabExitTimerRef.current);
+      tabExitTimerRef.current = null;
+    }
+  }, []);
+
   const closeAndRestoreFocus = useCallback(() => {
+    clearPendingTabExit();
     onClose();
     const trigger = triggerRef?.current;
     if (trigger && trigger.isConnected) {
       trigger.focus({ preventScroll: true });
     }
-  }, [onClose, triggerRef]);
+  }, [clearPendingTabExit, onClose, triggerRef]);
 
   const moveFocus = useCallback(
     (menu: HTMLElement, key: string): boolean => {
@@ -129,37 +245,25 @@ export function useMenuKeyboard({
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
-    const onDocumentKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isImeComposingEvent(event)) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeAndRestoreFocus();
-        return;
-      }
-      if (
-        event.key !== "ArrowDown" &&
-        event.key !== "ArrowUp" &&
-        event.key !== "Home" &&
-        event.key !== "End"
-      ) {
-        return;
-      }
-      const trigger = triggerRef?.current;
-      const menu = menuRef.current;
-      if (
-        menu &&
-        trigger &&
-        document.activeElement === trigger &&
-        moveFocus(menu, event.key)
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    document.addEventListener("keydown", onDocumentKeyDown);
-    return () => document.removeEventListener("keydown", onDocumentKeyDown);
-  }, [open, closeAndRestoreFocus, menuRef, triggerRef, moveFocus]);
+    return attachMenuListeners({
+      doc: document,
+      getMenu: () => menuRef.current,
+      getTrigger: () => triggerRef?.current,
+      moveFocus,
+      onClose,
+      closeAndRestoreFocus,
+      isTabExitPending: () => tabExitPendingRef.current,
+      clearPendingTabExit,
+    });
+  }, [
+    open,
+    clearPendingTabExit,
+    closeAndRestoreFocus,
+    menuRef,
+    triggerRef,
+    moveFocus,
+    onClose,
+  ]);
 
   const onMenuKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -168,6 +272,17 @@ export function useMenuKeyboard({
         event.preventDefault();
         event.stopPropagation();
         closeAndRestoreFocus();
+        return;
+      }
+      if (event.key === "Tab") {
+        clearPendingTabExit();
+        tabExitPendingRef.current = true;
+        tabExitTimerRef.current = setTimeout(() => {
+          tabExitTimerRef.current = null;
+          if (!tabExitPendingRef.current) return;
+          tabExitPendingRef.current = false;
+          onClose();
+        }, 0);
         return;
       }
 
@@ -186,7 +301,7 @@ export function useMenuKeyboard({
         event.stopPropagation();
       }
     },
-    [closeAndRestoreFocus, menuRef, moveFocus],
+    [clearPendingTabExit, closeAndRestoreFocus, menuRef, moveFocus, onClose],
   );
 
   return { onMenuKeyDown, closeAndRestoreFocus };

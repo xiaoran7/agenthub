@@ -26,6 +26,7 @@ export const RemoteContextCapacity = memo(function RemoteContextCapacity({
     () => latestContextUsage(events, candidate),
     [events, candidate],
   );
+  const isHidden = readOnly && !usage;
   const percentage =
     usage && usage.window > 0
       ? Math.min(100, (usage.used / usage.window) * 100)
@@ -34,14 +35,20 @@ export const RemoteContextCapacity = memo(function RemoteContextCapacity({
   const circumference = 2 * Math.PI * radius;
 
   useEffect(() => {
-    if (!open || typeof document === "undefined") return;
+    if (isHidden) {
+      setOpen(false);
+    }
+  }, [isHidden]);
+
+  useEffect(() => {
+    if (!open || isHidden || typeof document === "undefined") return;
     if (isKeyboardFocused(triggerRef.current)) {
       popoverRef.current?.focus({ preventScroll: true });
     }
-  }, [open]);
+  }, [open, isHidden]);
 
   useEffect(() => {
-    if (!open || typeof document === "undefined") return;
+    if (!open || isHidden || typeof document === "undefined") return;
     const closeOutside = (event: PointerEvent) => {
       if (!container.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -63,9 +70,9 @@ export const RemoteContextCapacity = memo(function RemoteContextCapacity({
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("keydown", closeEscape);
     };
-  }, [open]);
+  }, [open, isHidden]);
 
-  if (readOnly && !usage) {
+  if (isHidden) {
     return null;
   }
 

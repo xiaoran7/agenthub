@@ -20,8 +20,10 @@ import {
   resolveListboxOptionSelected,
 } from "../src/lib/useListboxNavigation";
 import {
+  attachMenuListeners,
   isImeComposingEvent,
   nextMenuFocusIndex,
+  shouldCloseMenuOnFocusOut,
 } from "../src/lib/useMenuKeyboard";
 import {
   nextRadioIndex,
@@ -333,11 +335,12 @@ test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA k
   assert.match(launchComposerSrc, /aria-haspopup="menu"/);
   assert.match(launchComposerSrc, /role="menu"/);
   assert.match(launchComposerSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
-  const menuItems = launchComposerSrc.match(/role="menuitem"/g) ?? [];
+  const menuItems =
+    launchComposerSrc.match(/role="menuitem"\s+tabIndex=\{-1\}/g) ?? [];
   assert.equal(
     menuItems.length,
     3,
-    "RemoteLaunchComposer attach menu should expose three menuitem buttons",
+    "RemoteLaunchComposer attach menu should expose three non-tabbable menuitem buttons",
   );
   assert.doesNotMatch(
     launchComposerSrc,
@@ -353,6 +356,17 @@ test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA k
 
   const capacitySrc = readSrc("components/RemoteContextCapacity.tsx");
   assert.match(capacitySrc, /useId\(\)/);
+  assert.match(capacitySrc, /const isHidden = readOnly && !usage;/);
+  const hiddenGuards =
+    capacitySrc.match(
+      /if \(!open \|\| isHidden \|\| typeof document === "undefined"\) return;/g,
+    ) ?? [];
+  assert.equal(
+    hiddenGuards.length,
+    2,
+    "RemoteContextCapacity should guard both open effects when hidden",
+  );
+  assert.match(capacitySrc, /if \(isHidden\) \{\s*setOpen\(false\);\s*\}/);
   assert.match(capacitySrc, /aria-controls=\{open \? popoverId : undefined\}/);
   assert.match(capacitySrc, /aria-labelledby=\{headingId\}/);
   assert.match(capacitySrc, /tabIndex=\{-1\}/);
@@ -549,4 +563,214 @@ test("pasteFromLaunchClipboard restores trigger focus on close and focuses texta
     assert.equal(updatedPrompt, "prefix hello");
     assert.equal(active, "textarea");
   }
+});
+
+test("useMenuKeyboard closes on Tab/focusout without restoring trigger focus and stops consuming external Escape", () => {
+  type Listener = (event: unknown) => void;
+  interface FakeNode {
+    name: string;
+    children: FakeNode[];
+    contains: (target: unknown) => boolean;
+    addEventListener: (type: string, fn: Listener) => void;
+    removeEventListener: (type: string, fn: Listener) => void;
+    dispatch: (type: string, event: Record<string, unknown>) => void;
+  }
+  const makeNode = (name: string): FakeNode => {
+    const children: FakeNode[] = [];
+    const listeners = new Map<string, Set<Listener>>();
+    const node: FakeNode = {
+      name,
+      children,
+      contains(target: unknown): boolean {
+        if (target === node) return true;
+        return children.some((child) => child.contains(target));
+      },
+      addEventListener(type: string, fn: Listener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string, event: Record<string, unknown>) {
+        for (const fn of [...(listeners.get(type) ?? [])]) {
+          fn(event);
+        }
+      },
+    };
+    return node;
+  };
+
+  const trigger = makeNode("trigger");
+  const menu = makeNode("menu");
+  const item1 = makeNode("item1");
+  const item2 = makeNode("item2");
+  menu.children.push(item1, item2);
+  const externalControl = makeNode("externalControl");
+
+  // Pure helper checks
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, item2 as unknown as Node, false),
+    false,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, item2 as unknown as Node, true),
+    false,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, trigger as unknown as Node, false),
+    false,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, trigger as unknown as Node, true),
+    true,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(
+      menu,
+      trigger,
+      externalControl as unknown as Node,
+      false,
+    ),
+    true,
+  );
+  assert.equal(shouldCloseMenuOnFocusOut(menu, trigger, null, false), true);
+
+  // Full Tab-away + external Escape scenario
+  const docListeners = new Map<string, Set<Listener>>();
+  const doc = {
+    activeElement: item1 as unknown as Element | null,
+    addEventListener(type: string, fn: Listener) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatch(type: string, event: Record<string, unknown>) {
+      for (const fn of [...(docListeners.get(type) ?? [])]) {
+        fn(event);
+      }
+    },
+  };
+
+  let open = true;
+  let closeCalls = 0;
+  let restoreFocusCalls = 0;
+  let pendingTabExit = true;
+  let detach = () => {};
+
+  const onClose = () => {
+    closeCalls += 1;
+    open = false;
+    detach();
+  };
+
+  detach = attachMenuListeners({
+    doc: doc as unknown as Document,
+    getMenu: () => menu as unknown as HTMLElement,
+    getTrigger: () => trigger as unknown as HTMLElement,
+    moveFocus: () => false,
+    onClose,
+    closeAndRestoreFocus: () => {
+      restoreFocusCalls += 1;
+      onClose();
+    },
+    isTabExitPending: () => pendingTabExit,
+    clearPendingTabExit: () => {
+      pendingTabExit = false;
+    },
+  });
+
+  // 1. Tab leaves first menu item -> focus moves to externalControl; menu closes via onClose (NOT closeAndRestoreFocus).
+  doc.activeElement = externalControl as unknown as Element;
+  menu.dispatch("focusout", { relatedTarget: externalControl });
+
+  assert.equal(open, false);
+  assert.equal(closeCalls, 1);
+  assert.equal(restoreFocusCalls, 0);
+  assert.equal(doc.activeElement, externalControl);
+
+  // 2. Subsequent Escape on externalControl must NOT be consumed by the closed menu.
+  let escapePrevented = false;
+  let escapeStopped = false;
+  doc.dispatch("keydown", {
+    key: "Escape",
+    defaultPrevented: false,
+    preventDefault: () => {
+      escapePrevented = true;
+    },
+    stopPropagation: () => {
+      escapeStopped = true;
+    },
+  });
+  assert.equal(escapePrevented, false);
+  assert.equal(escapeStopped, false);
+  assert.equal(restoreFocusCalls, 0);
+  assert.equal(doc.activeElement, externalControl);
+
+  // 3. Re-open and Shift+Tab from item1 back to trigger: closes via onClose without restoreFocus.
+  open = true;
+  closeCalls = 0;
+  pendingTabExit = true;
+  detach = attachMenuListeners({
+    doc: doc as unknown as Document,
+    getMenu: () => menu as unknown as HTMLElement,
+    getTrigger: () => trigger as unknown as HTMLElement,
+    moveFocus: () => false,
+    onClose,
+    closeAndRestoreFocus: () => {
+      restoreFocusCalls += 1;
+      onClose();
+    },
+    isTabExitPending: () => pendingTabExit,
+    clearPendingTabExit: () => {
+      pendingTabExit = false;
+    },
+  });
+
+  doc.activeElement = trigger as unknown as Element;
+  menu.dispatch("focusout", { relatedTarget: trigger });
+  assert.equal(open, false);
+  assert.equal(closeCalls, 1);
+  assert.equal(restoreFocusCalls, 0);
+
+  // 4. Re-open and focus moves to trigger via mouse click (pendingTabExit=false): stays open for trigger onClick toggle.
+  open = true;
+  closeCalls = 0;
+  pendingTabExit = false;
+  detach = attachMenuListeners({
+    doc: doc as unknown as Document,
+    getMenu: () => menu as unknown as HTMLElement,
+    getTrigger: () => trigger as unknown as HTMLElement,
+    moveFocus: () => false,
+    onClose,
+    closeAndRestoreFocus: () => {
+      restoreFocusCalls += 1;
+      onClose();
+    },
+    isTabExitPending: () => pendingTabExit,
+    clearPendingTabExit: () => {
+      pendingTabExit = false;
+    },
+  });
+
+  menu.dispatch("focusout", { relatedTarget: trigger });
+  assert.equal(open, true);
+  assert.equal(closeCalls, 0);
+
+  // 5. While open with focus on trigger, Tabbing to externalControl triggers document focusin and closes menu.
+  doc.activeElement = externalControl as unknown as Element;
+  doc.dispatch("focusin", { target: externalControl });
+  assert.equal(open, false);
+  assert.equal(closeCalls, 1);
+  assert.equal(restoreFocusCalls, 0);
 });

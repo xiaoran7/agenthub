@@ -445,6 +445,7 @@ export function RemoteLaunchComposer({
                 <button
                   type="button"
                   role="menuitem"
+                  tabIndex={-1}
                   className="remote-attach-menu-item"
                   onClick={() => {
                     closeAttachMenuAndRestoreFocus();
@@ -477,6 +478,7 @@ export function RemoteLaunchComposer({
                 <button
                   type="button"
                   role="menuitem"
+                  tabIndex={-1}
                   className="remote-attach-menu-item"
                   onClick={() => void handlePasteFromClipboard()}
                 >
@@ -509,6 +511,7 @@ export function RemoteLaunchComposer({
                 <button
                   type="button"
                   role="menuitem"
+                  tabIndex={-1}
                   className="remote-attach-menu-item"
                   onClick={handleInsertCodeSnippet}
                 >
