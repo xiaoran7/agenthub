@@ -789,7 +789,7 @@ test("RemoteApprovalCard exposes disclosure aria-expanded, aria-controls, and ar
   assert.match(
     markup,
     new RegExp(
-      `<div id="${toggleMatch[1]}" class="remote-approval-diff-body">`,
+      `<div id="${toggleMatch[1]}" class="remote-scrollable-region remote-approval-diff-body"`,
     ),
   );
   assert.match(

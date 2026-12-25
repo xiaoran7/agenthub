@@ -61,7 +61,7 @@ function makePlugin(overrides: Partial<AgentPlugin> = {}): AgentPlugin {
 test("getPluginActionBlockReason blocks missing and offline runners and allows online or synced-only runners", () => {
   assert.equal(
     getPluginActionBlockReason("", [ONLINE_DEVICE]),
-    "请先选择一台在线的 Runner 设备。",
+    "请先选择一台在线电脑。",
   );
   assert.equal(
     getPluginActionBlockReason(OFFLINE_DEVICE.device_id, [
@@ -132,8 +132,8 @@ test("PluginSettingsSection renders SectionErrorBanner for devicesError, suppres
     errorMarkup,
     /<button type="button" class="secondary section-error-banner-retry">重试<\/button>/,
   );
-  assert.doesNotMatch(errorMarkup, /暂无已绑定 Runner/);
-  assert.doesNotMatch(errorMarkup, /绑定在线 Runner 后/);
+  assert.doesNotMatch(errorMarkup, /暂无已配对电脑/);
+  assert.doesNotMatch(errorMarkup, /连接在线电脑后/);
 
   const retryingMarkup = renderToStaticMarkup(
     createElement(PluginSettingsSection, {
@@ -149,7 +149,7 @@ test("PluginSettingsSection renders SectionErrorBanner for devicesError, suppres
     retryingMarkup,
     /<button type="button" class="secondary section-error-banner-retry" disabled="">重试中…<\/button>/,
   );
-  assert.doesNotMatch(retryingMarkup, /暂无已绑定 Runner/);
+  assert.doesNotMatch(retryingMarkup, /暂无已配对电脑/);
 
   const loadedMarkup = renderToStaticMarkup(
     createElement(PluginSettingsSection, {
@@ -181,7 +181,7 @@ test("getPluginBadgeState returns concise labels without embedding verbose probe
     });
     assert.deepEqual(missingCli, {
       tone: "error",
-      label: "已启用 · 缺少底层 CLI",
+      label: "已启用 · 缺少本机运行程序",
     });
     assert.equal(missingCli.label.includes(probeError), false);
   }
@@ -243,7 +243,7 @@ test("InstalledPluginCard renders verbose probe error once in card body, keeps b
   assert.equal(occurrences, 1, "plugin.error should appear exactly once");
   assert.match(
     markup,
-    /<span class="settings-plugin-badge error">已启用 · 缺少底层 CLI<\/span>/,
+    /<span class="settings-plugin-badge error">已启用 · 缺少本机运行程序<\/span>/,
   );
   assert.match(
     markup,
@@ -253,6 +253,6 @@ test("InstalledPluginCard renders verbose probe error once in card body, keeps b
   );
   assert.match(
     markup,
-    /<button type="button" class="secondary danger-button" disabled="" title="目标 Runner 当前离线，请上线后再卸载">卸载<\/button>/,
+    /<button type="button" class="secondary danger-button" disabled="" title="目标电脑当前离线，请上线后再卸载">卸载<\/button>/,
   );
 });

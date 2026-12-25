@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentPlugin } from "@agent-pulse/contracts";
 import { copyTextToClipboard } from "../../lib/clipboard";
+import { matchGlobalShortcut } from "../../lib/console-shortcuts";
 import type {
   DiscoveryCandidate,
   RemoteRunner,
@@ -167,13 +168,17 @@ export function useRemoteSidebarState({
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const shortcut = matchGlobalShortcut(e);
+      if (shortcut === "commandPalette") {
+        if (!onOpenCommandPalette) return;
         e.preventDefault();
         if (settingsOpen) setSettingsOpen(false);
-        if (onOpenCommandPalette) {
-          onOpenCommandPalette();
-          return;
-        }
+        onOpenCommandPalette();
+        return;
+      }
+      if (shortcut === "sidebarSearch") {
+        e.preventDefault();
+        if (settingsOpen) setSettingsOpen(false);
         if (!isMobile && sidebarCollapsed) applySidebarCollapsed(false, false);
         if (isMobile && !mobileDrawerOpen) {
           openMobileDrawer();
@@ -182,11 +187,7 @@ export function useRemoteSidebarState({
         requestAnimationFrame(() => searchInputRef.current?.focus());
         return;
       }
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === "b" &&
-        !isMobile
-      ) {
+      if (shortcut === "toggleSidebar" && !isMobile) {
         e.preventDefault();
         toggleSidebar();
         return;

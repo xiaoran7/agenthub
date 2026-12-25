@@ -1,6 +1,7 @@
 import { useRef, type RefObject } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../../lib/account";
+import { formatShortcutTooltip } from "../../lib/console-shortcuts";
 import { useDialogFocus } from "../../lib/dialog-focus";
 import type {
   RemoteRunner,
@@ -266,7 +267,10 @@ export function RemoteSidebar({
               className={`remote-header-icon-btn ${
                 searchOpen || sessionSearchQuery ? "active" : ""
               }`}
-              title={searchOpen ? "收起搜索 (Ctrl+K)" : "搜索会话 (Ctrl+K)"}
+              title={formatShortcutTooltip(
+                searchOpen ? "收起搜索" : "搜索会话",
+                "sidebarSearch",
+              )}
               aria-label="搜索会话"
               onClick={() => setSearchOpen((prev) => !prev)}
             >
@@ -343,7 +347,7 @@ export function RemoteSidebar({
                 ref={collapseSidebarBtnRef}
                 type="button"
                 className="remote-header-icon-btn"
-                title="收起侧边栏 (Ctrl+B)"
+                title={formatShortcutTooltip("收起侧边栏", "toggleSidebar")}
                 aria-label="收起侧边栏"
                 aria-controls={REMOTE_SIDEBAR_ID}
                 aria-expanded={!sidebarCollapsed}
