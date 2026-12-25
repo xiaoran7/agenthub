@@ -5,7 +5,7 @@ import {
   inferModelContextWindow,
   latestContextUsage,
   type RemoteEvent,
-} from "../src/lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { sanitizeSessionTitle } from "../src/lib/session-tree";
 
 function evt(

@@ -10,8 +10,10 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { copyTextToClipboard } from "../lib/clipboard";
-import { splitMarkdownBlocks } from "../lib/markdown-blocks";
-import { normalizeLatexDelimiters } from "../lib/markdown-math";
+import {
+  splitMarkdownBlocks,
+  normalizeLatexDelimiters,
+} from "@xiaoran7/agenthub-remote-core/chat-ux";
 
 interface MarkdownViewProps {
   content: string;

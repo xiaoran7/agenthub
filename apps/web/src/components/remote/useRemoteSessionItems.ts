@@ -8,7 +8,7 @@ import {
   type RemoteCommandRecord,
   type RemoteEvent,
   type RemoteSession,
-} from "../../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 export function useRemoteSessionItems(
   events: RemoteEvent[],

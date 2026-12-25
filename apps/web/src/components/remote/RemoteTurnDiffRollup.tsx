@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import { copyTextToClipboard } from "../../lib/clipboard";
-import type { ConversationItem } from "../../lib/remote-types";
+import type { ConversationItem } from "@xiaoran7/agenthub-remote-core/fold";
 import { buildWebTurnDiffRollup } from "../../lib/remote-ux-helpers";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
 

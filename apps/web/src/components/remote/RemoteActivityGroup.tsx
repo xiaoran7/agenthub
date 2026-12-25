@@ -1,6 +1,6 @@
 import { memo, useState } from "react";
 import { readableRemoteText } from "../../lib/remote-client";
-import type { ConversationActivityEntry } from "../../lib/remote-types";
+import type { ConversationActivityEntry } from "@xiaoran7/agenthub-remote-core/fold";
 import { summarizeWebActivitySentence } from "../../lib/remote-ux-helpers";
 import { RemoteToolCard } from "../RemoteToolCard";
 import { ThinkingAccordion } from "../ThinkingAccordion";

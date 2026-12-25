@@ -2,7 +2,7 @@ import type {
   RemoteRunner,
   RemoteRunnerHello,
   RemoteRunnerHelloResponse,
-} from "./remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 export const HELLO_TTL_MS = 30_000;
 export const HELLO_RETRY_MS = 3_000;

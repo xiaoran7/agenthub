@@ -9,7 +9,7 @@ import {
   parseCursorComment,
   reviveContentStreams,
   streamBatchAffectsSnapshot,
-} from "../src/lib/stream";
+} from "@xiaoran7/agenthub-remote-core/transport";
 
 test("frames are only emitted once the blank-line boundary arrives", () => {
   const decoder = new SseDecoder();

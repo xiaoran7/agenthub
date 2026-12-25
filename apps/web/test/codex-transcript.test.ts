@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationItems } from "../src/lib/remote-transcript-fold";
-import type { RemoteEvent } from "../src/lib/remote-types";
+import {
+  conversationItems,
+  type RemoteEvent,
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 const citation = [
   "<oai-mem-citation>",

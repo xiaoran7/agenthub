@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RemoteSession } from "../../lib/remote-types";
+import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
 import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { Confirm } from "../Confirm";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";

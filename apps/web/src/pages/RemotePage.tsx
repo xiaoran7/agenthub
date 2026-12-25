@@ -11,7 +11,7 @@ import {
   logoutAccount,
   type AccountView,
 } from "../lib/account";
-import { clearUsageSummaryCache } from "../lib/remote-insights-client";
+import { clearUsageSummaryCache } from "@xiaoran7/agenthub-remote-core/cache";
 
 const RemoteConsole = lazy(loadRemoteConsoleModule);
 

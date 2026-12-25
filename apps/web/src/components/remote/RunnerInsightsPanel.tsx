@@ -10,9 +10,11 @@ import type {
 import type { PanelConfig } from "../../lib/config";
 import { useDialogFocus } from "../../lib/dialog-focus";
 import type { GatewayIdentity } from "../../lib/api";
-import { type RemoteRequest } from "../../lib/remote";
+import type {
+  RemoteRequest,
+  RemoteRunner,
+} from "@xiaoran7/agenthub-remote-core/fold";
 import { remoteError } from "../../lib/remote-client";
-import type { RemoteRunner } from "../../lib/remote-types";
 import type { DeviceRecord } from "../../lib/types";
 import { getDeviceLabel } from "../../lib/session-tree";
 import { useRovingTablist } from "../../lib/useRovingTablist";
@@ -22,7 +24,7 @@ import {
   fetchUsageSummary,
   getCachedUsageSummary,
   isCachedUsageSummaryFresh,
-} from "../../lib/remote-insights-client";
+} from "@xiaoran7/agenthub-remote-core/cache";
 import { ArrowLeftIcon } from "../settings-constants";
 import { PluginSettingsSection } from "../PluginSettingsSection";
 import { RunnerInsightsUsageTab } from "./RunnerInsightsUsageTab";
