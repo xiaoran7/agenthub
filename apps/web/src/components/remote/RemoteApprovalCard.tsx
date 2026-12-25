@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
+import { getDisclosureAriaProps } from "../../lib/aria-state";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { ChevronDownIcon } from "../remote-console-constants";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
@@ -30,6 +31,7 @@ export function RemoteApprovalCard({
   const [collapsed, setCollapsed] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedbackText, setFeedbackText] = useState("");
+  const diffBodyId = useId();
   const feedbackInputId = useId();
   const feedbackInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -260,6 +262,7 @@ export function RemoteApprovalCard({
               <button
                 type="button"
                 className="remote-approval-diff-toggle-btn"
+                {...getDisclosureAriaProps(!diffCollapsed, diffBodyId)}
                 onClick={() => setDiffCollapsed((prev) => !prev)}
                 title={diffCollapsed ? "展开比对" : "折叠比对"}
               >
@@ -267,12 +270,13 @@ export function RemoteApprovalCard({
                 <ChevronDownIcon
                   size={12}
                   className={`remote-diff-chevron ${diffCollapsed ? "" : "open"}`}
+                  aria-hidden="true"
                 />
               </button>
             </div>
           </div>
           {!diffCollapsed && (
-            <div className="remote-approval-diff-body">
+            <div id={diffBodyId} className="remote-approval-diff-body">
               {diffStats.oldText || diffStats.newText ? (
                 <div className="remote-diff-viewer">
                   {diffStats.oldText && (
