@@ -46,6 +46,7 @@ mod prompt_attachments;
 mod session_control;
 pub mod session_host_exec;
 pub mod session_host_poll;
+mod streaming_turn;
 pub mod transport_adapter;
 pub mod types;
 pub use types::*;

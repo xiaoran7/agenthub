@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useRovingRadiogroup } from "../../lib/useRovingRadiogroup";
 import { AgentHubLogoMark } from "../AgentHubLogoMark";
 import {
   PERMISSION_MODE_OPTIONS,
@@ -77,6 +78,25 @@ export function RemoteWelcome({
   const selectedResumeSession = nativeId
     ? launchSessionOptions.find((opt) => opt.value === nativeId)
     : undefined;
+
+  const { setAgentType, setModel } = launchState;
+  const agentOptionValues = useMemo(
+    () => launchAgentOptions.map((opt) => opt.value),
+    [launchAgentOptions],
+  );
+  const handleSelectAgent = useCallback(
+    (nextAgent: string) => {
+      setAgentType(nextAgent as LaunchAgentType);
+      setModel("");
+    },
+    [setAgentType, setModel],
+  );
+  const { getRadioProps } = useRovingRadiogroup({
+    options: agentOptionValues,
+    value: agentType,
+    onSelect: handleSelectAgent,
+    disabled: busy,
+  });
 
   return (
     <div
@@ -189,14 +209,10 @@ export function RemoteWelcome({
                     <button
                       key={opt.value}
                       type="button"
-                      role="radio"
-                      aria-checked={active}
+                      {...getRadioProps(opt.value)}
                       disabled={busy}
                       className={`remote-launch-engine-pill${active ? " active" : ""}`}
-                      onClick={() => {
-                        launchState.setAgentType(opt.value as LaunchAgentType);
-                        launchState.setModel("");
-                      }}
+                      onClick={() => handleSelectAgent(opt.value)}
                     >
                       <AgentBrandIcon agent={opt.value} size={18} eager />
                       <span className="remote-launch-engine-pill-label">

@@ -4,12 +4,14 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { pasteFromLaunchClipboard } from "../src/components/remote/RemoteLaunchComposer";
 import {
   SIDEBAR_WIDTH_DEFAULT,
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
   SIDEBAR_WIDTH_STEP,
   clampSidebarWidth,
+  handoffSidebarResizeButtonFocus,
   nextSidebarWidthForKey,
   stepSidebarWidth,
 } from "../src/lib/sidebar-resizer";
@@ -19,9 +21,15 @@ import {
   resolveListboxOptionSelected,
 } from "../src/lib/useListboxNavigation";
 import {
+  attachMenuListeners,
   isImeComposingEvent,
   nextMenuFocusIndex,
+  shouldCloseMenuOnFocusOut,
 } from "../src/lib/useMenuKeyboard";
+import {
+  nextRadioIndex,
+  resolveRovingRadioIndex,
+} from "../src/lib/useRovingRadiogroup";
 import { getTabElementIds, nextTabIndex } from "../src/lib/useRovingTablist";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,6 +79,99 @@ test("sidebar resizer clamps widths and handles keyboard navigation keys", () =>
     stepSidebarWidth(Number.NaN, "widen"),
     SIDEBAR_WIDTH_DEFAULT + SIDEBAR_WIDTH_STEP,
   );
+});
+
+test("handoffSidebarResizeButtonFocus moves focus with preventScroll only when active button hits min/max bound", () => {
+  const calls: Array<{ target: string; options: FocusOptions | undefined }> =
+    [];
+  const narrowBtn = {
+    focus(options?: FocusOptions) {
+      calls.push({ target: "narrow", options });
+    },
+  };
+  const widenBtn = {
+    focus(options?: FocusOptions) {
+      calls.push({ target: "widen", options });
+    },
+  };
+
+  // Reaching min bound while narrow button is active hands focus to widen button
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MIN + SIDEBAR_WIDTH_STEP,
+      "narrow",
+      narrowBtn,
+      narrowBtn,
+      widenBtn,
+    ),
+    true,
+  );
+  assert.deepEqual(calls, [
+    { target: "widen", options: { preventScroll: true } },
+  ]);
+
+  // Reaching max bound while widen button is active hands focus to narrow button
+  calls.length = 0;
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MAX - 4,
+      "widen",
+      widenBtn,
+      widenBtn,
+      narrowBtn,
+    ),
+    true,
+  );
+  assert.deepEqual(calls, [
+    { target: "narrow", options: { preventScroll: true } },
+  ]);
+
+  // Intermediate step does not hand off focus
+  calls.length = 0;
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_DEFAULT,
+      "narrow",
+      narrowBtn,
+      narrowBtn,
+      widenBtn,
+    ),
+    false,
+  );
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_DEFAULT,
+      "widen",
+      widenBtn,
+      widenBtn,
+      narrowBtn,
+    ),
+    false,
+  );
+  assert.deepEqual(calls, []);
+
+  // Unfocused click or missing refs do not hand off focus
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MIN + SIDEBAR_WIDTH_STEP,
+      "narrow",
+      null,
+      narrowBtn,
+      widenBtn,
+    ),
+    false,
+  );
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MIN + SIDEBAR_WIDTH_STEP,
+      "narrow",
+      narrowBtn,
+      narrowBtn,
+      null,
+    ),
+    false,
+  );
+  assert.deepEqual(calls, []);
 });
 
 test("useMenuKeyboard helpers wrap navigation keys and detect IME composition", () => {
@@ -259,4 +360,511 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
     questionSrc,
     /aria-pressed=\{isMulti \? isOptionSelected : undefined\}/,
   );
+});
+
+test("useRovingRadiogroup helpers wrap arrow/Home/End keys and resolve focus target", () => {
+  assert.equal(nextRadioIndex(0, 3, "ArrowRight"), 1);
+  assert.equal(nextRadioIndex(2, 3, "ArrowRight"), 0);
+  assert.equal(nextRadioIndex(0, 3, "ArrowDown"), 1);
+  assert.equal(nextRadioIndex(2, 3, "ArrowDown"), 0);
+  assert.equal(nextRadioIndex(-1, 3, "ArrowRight"), 0);
+
+  assert.equal(nextRadioIndex(0, 3, "ArrowLeft"), 2);
+  assert.equal(nextRadioIndex(2, 3, "ArrowLeft"), 1);
+  assert.equal(nextRadioIndex(0, 3, "ArrowUp"), 2);
+  assert.equal(nextRadioIndex(1, 3, "ArrowUp"), 0);
+  assert.equal(nextRadioIndex(-1, 3, "ArrowLeft"), 2);
+
+  assert.equal(nextRadioIndex(2, 3, "Home"), 0);
+  assert.equal(nextRadioIndex(0, 3, "End"), 2);
+  assert.equal(nextRadioIndex(0, 0, "ArrowRight"), -1);
+  assert.equal(nextRadioIndex(1, 3, "Tab"), -1);
+  assert.equal(nextRadioIndex(1, 3, "Enter"), -1);
+
+  const isDisabled = (i: number) => i === 0 || i === 2;
+  assert.equal(nextRadioIndex(1, 4, "ArrowRight", isDisabled), 3);
+  assert.equal(nextRadioIndex(3, 4, "ArrowDown", isDisabled), 1);
+  assert.equal(nextRadioIndex(3, 4, "ArrowLeft", isDisabled), 1);
+  assert.equal(nextRadioIndex(1, 4, "ArrowUp", isDisabled), 3);
+  assert.equal(nextRadioIndex(3, 4, "Home", isDisabled), 1);
+  assert.equal(nextRadioIndex(1, 4, "End", isDisabled), 3);
+
+  const allDisabled = () => true;
+  assert.equal(nextRadioIndex(0, 3, "ArrowRight", allDisabled), -1);
+  assert.equal(nextRadioIndex(0, 3, "ArrowLeft", allDisabled), -1);
+  assert.equal(nextRadioIndex(0, 3, "Home", allDisabled), -1);
+  assert.equal(nextRadioIndex(0, 3, "End", allDisabled), -1);
+
+  assert.equal(resolveRovingRadioIndex(["claude", "codex", "agy"], "codex"), 1);
+  assert.equal(resolveRovingRadioIndex(["claude", "codex", "agy"], "other"), 0);
+  assert.equal(resolveRovingRadioIndex([], "claude"), -1);
+  assert.equal(
+    resolveRovingRadioIndex(
+      ["claude", "codex", "agy", "acp"],
+      "claude",
+      isDisabled,
+    ),
+    1,
+  );
+  assert.equal(
+    resolveRovingRadioIndex(["claude", "codex"], "claude", allDisabled),
+    -1,
+  );
+});
+
+test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA keyboard hooks and contrast rules", () => {
+  const welcomeSrc = readSrc("components/remote/RemoteWelcome.tsx");
+  assert.match(welcomeSrc, /useRovingRadiogroup\(/);
+  assert.match(welcomeSrc, /role="radiogroup"/);
+  assert.match(welcomeSrc, /\{\.\.\.getRadioProps\(opt\.value\)\}/);
+
+  const launchComposerSrc = readSrc(
+    "components/remote/RemoteLaunchComposer.tsx",
+  );
+  assert.match(launchComposerSrc, /useMenuKeyboard\(/);
+  assert.match(
+    launchComposerSrc,
+    /closeAndRestoreFocus:\s*closeAttachMenuAndRestoreFocus/,
+  );
+  assert.match(launchComposerSrc, /aria-haspopup="menu"/);
+  assert.match(launchComposerSrc, /role="menu"/);
+  assert.match(launchComposerSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
+  const menuItems =
+    launchComposerSrc.match(/role="menuitem"\s+tabIndex=\{-1\}/g) ?? [];
+  assert.equal(
+    menuItems.length,
+    3,
+    "RemoteLaunchComposer attach menu should expose three non-tabbable menuitem buttons",
+  );
+  assert.doesNotMatch(
+    launchComposerSrc,
+    /document\.addEventListener\("keydown"/,
+    "RemoteLaunchComposer should delegate Escape handling to useMenuKeyboard",
+  );
+  const closeRestoreCalls =
+    launchComposerSrc.match(/closeAttachMenuAndRestoreFocus\b/g) ?? [];
+  assert.ok(
+    closeRestoreCalls.length >= 4,
+    "RemoteLaunchComposer should use closeAttachMenuAndRestoreFocus across all three attach menu actions",
+  );
+
+  const capacitySrc = readSrc("components/RemoteContextCapacity.tsx");
+  assert.match(capacitySrc, /useId\(\)/);
+  assert.match(capacitySrc, /const isHidden = readOnly && !usage;/);
+  const hiddenGuards =
+    capacitySrc.match(
+      /if \(!open \|\| isHidden \|\| typeof document === "undefined"\) return;/g,
+    ) ?? [];
+  assert.equal(
+    hiddenGuards.length,
+    2,
+    "RemoteContextCapacity should guard both open effects when hidden",
+  );
+  assert.match(capacitySrc, /if \(isHidden\) \{\s*setOpen\(false\);\s*\}/);
+  assert.match(capacitySrc, /aria-controls=\{open \? popoverId : undefined\}/);
+  assert.match(capacitySrc, /aria-labelledby=\{headingId\}/);
+  assert.match(capacitySrc, /tabIndex=\{-1\}/);
+  assert.match(capacitySrc, /isImeComposingEvent\(/);
+  assert.match(capacitySrc, /trigger\.focus\(\{ preventScroll: true \}\)/);
+  assert.doesNotMatch(
+    capacitySrc,
+    /opacity:\s*0\.6/,
+    "RemoteContextCapacity should not dim the read-only ring with inline opacity: 0.6",
+  );
+
+  const desktopCss = readSrc("components/remote/styles/desktop-content.css");
+  assert.match(desktopCss, /\.remote-context-popover:focus-visible\s*\{/);
+});
+
+test("pasteFromLaunchClipboard restores trigger focus on close and focuses textarea on Ctrl+V fallback or text paste", async () => {
+  // 1. Clipboard read() rejected after keyboard-opening the attach menu:
+  // menu closes immediately, trigger regains focus before menuitem unmounts,
+  // error prompts Ctrl+V, and focus lands in the enabled textarea.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" | "body" = "menuitem";
+    const focusHistory: string[] = [];
+    const errors: string[] = [];
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => {
+          // While awaiting permission/read, focus must already be off the unmounted menuitem.
+          assert.equal(menuOpen, false);
+          assert.equal(active, "trigger");
+          throw new DOMException("Permission denied", "NotAllowedError");
+        },
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+        focusHistory.push("trigger");
+      },
+      focusTextarea: () => {
+        active = "textarea";
+        focusHistory.push("textarea");
+      },
+      onFilesSelected: () => {
+        assert.fail("should not select files on rejected clipboard read");
+      },
+      onInitialPromptChange: () => {
+        assert.fail("should not change prompt on rejected clipboard read");
+      },
+      onError: (msg) => {
+        errors.push(msg);
+      },
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(active, "textarea");
+    assert.deepEqual(focusHistory, ["trigger", "textarea"]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0]!, /Ctrl\+V/);
+  }
+
+  // 2. Clipboard read() rejected while textarea is disabled:
+  // focus stays cleanly restored on trigger rather than falling back to body.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    const errors: string[] = [];
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => {
+          throw new Error("denied");
+        },
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        // Simulate disabled textarea guard in focusLaunchTextarea.
+      },
+      onFilesSelected: () => {},
+      onInitialPromptChange: () => {},
+      onError: (msg) => errors.push(msg),
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(active, "trigger");
+    assert.equal(errors.length, 1);
+  }
+
+  // 3. Empty clipboard: closes menu, restores trigger focus, prompts Ctrl+V, focuses textarea.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    const errors: string[] = [];
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => [],
+        readText: async () => "",
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        active = "textarea";
+      },
+      onFilesSelected: () => {},
+      onInitialPromptChange: () => {},
+      onError: (msg) => errors.push(msg),
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(active, "textarea");
+    assert.equal(errors.length, 1);
+    assert.match(errors[0]!, /Ctrl\+V/);
+  }
+
+  // 4. Image clipboard item: closes menu, attaches file, and keeps focus cleanly on trigger.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    let selectedCount = 0;
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => [
+          {
+            types: ["image/png"],
+            getType: async () => new Blob(["png-bytes"], { type: "image/png" }),
+          } as unknown as ClipboardItem,
+        ],
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        active = "textarea";
+      },
+      onFilesSelected: (files) => {
+        selectedCount = Array.isArray(files) ? files.length : files.length;
+      },
+      onInitialPromptChange: () => {
+        assert.fail("should not change prompt when image is pasted");
+      },
+      onError: (msg) => {
+        assert.fail(`unexpected error: ${msg}`);
+      },
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(selectedCount, 1);
+    assert.equal(active, "trigger");
+  }
+
+  // 5. Text clipboard item: closes menu, updates prompt, and focuses textarea.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    let updatedPrompt = "";
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => [],
+        readText: async () => "hello",
+      },
+      initialPrompt: "prefix ",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        active = "textarea";
+      },
+      onFilesSelected: () => {
+        assert.fail("should not select files on text paste");
+      },
+      onInitialPromptChange: (value) => {
+        updatedPrompt = value;
+      },
+      onError: (msg) => {
+        assert.fail(`unexpected error: ${msg}`);
+      },
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(updatedPrompt, "prefix hello");
+    assert.equal(active, "textarea");
+  }
+});
+
+test("useMenuKeyboard closes on Tab/focusout without restoring trigger focus and stops consuming external Escape", () => {
+  type Listener = (event: unknown) => void;
+  interface FakeNode {
+    name: string;
+    children: FakeNode[];
+    contains: (target: unknown) => boolean;
+    addEventListener: (type: string, fn: Listener) => void;
+    removeEventListener: (type: string, fn: Listener) => void;
+    dispatch: (type: string, event: Record<string, unknown>) => void;
+  }
+  const makeNode = (name: string): FakeNode => {
+    const children: FakeNode[] = [];
+    const listeners = new Map<string, Set<Listener>>();
+    const node: FakeNode = {
+      name,
+      children,
+      contains(target: unknown): boolean {
+        if (target === node) return true;
+        return children.some((child) => child.contains(target));
+      },
+      addEventListener(type: string, fn: Listener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string, event: Record<string, unknown>) {
+        for (const fn of [...(listeners.get(type) ?? [])]) {
+          fn(event);
+        }
+      },
+    };
+    return node;
+  };
+
+  const trigger = makeNode("trigger");
+  const menu = makeNode("menu");
+  const item1 = makeNode("item1");
+  const item2 = makeNode("item2");
+  menu.children.push(item1, item2);
+  const externalControl = makeNode("externalControl");
+
+  // Pure helper checks
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, item2 as unknown as Node, false),
+    false,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, item2 as unknown as Node, true),
+    false,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, trigger as unknown as Node, false),
+    false,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(menu, trigger, trigger as unknown as Node, true),
+    true,
+  );
+  assert.equal(
+    shouldCloseMenuOnFocusOut(
+      menu,
+      trigger,
+      externalControl as unknown as Node,
+      false,
+    ),
+    true,
+  );
+  assert.equal(shouldCloseMenuOnFocusOut(menu, trigger, null, false), true);
+
+  // Full Tab-away + external Escape scenario
+  const docListeners = new Map<string, Set<Listener>>();
+  const doc = {
+    activeElement: item1 as unknown as Element | null,
+    addEventListener(type: string, fn: Listener) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatch(type: string, event: Record<string, unknown>) {
+      for (const fn of [...(docListeners.get(type) ?? [])]) {
+        fn(event);
+      }
+    },
+  };
+
+  let open = true;
+  let closeCalls = 0;
+  let restoreFocusCalls = 0;
+  let pendingTabExit = true;
+  let detach = () => {};
+
+  const onClose = () => {
+    closeCalls += 1;
+    open = false;
+    detach();
+  };
+
+  detach = attachMenuListeners({
+    doc: doc as unknown as Document,
+    getMenu: () => menu as unknown as HTMLElement,
+    getTrigger: () => trigger as unknown as HTMLElement,
+    moveFocus: () => false,
+    onClose,
+    closeAndRestoreFocus: () => {
+      restoreFocusCalls += 1;
+      onClose();
+    },
+    isTabExitPending: () => pendingTabExit,
+    clearPendingTabExit: () => {
+      pendingTabExit = false;
+    },
+  });
+
+  // 1. Tab leaves first menu item -> focus moves to externalControl; menu closes via onClose (NOT closeAndRestoreFocus).
+  doc.activeElement = externalControl as unknown as Element;
+  menu.dispatch("focusout", { relatedTarget: externalControl });
+
+  assert.equal(open, false);
+  assert.equal(closeCalls, 1);
+  assert.equal(restoreFocusCalls, 0);
+  assert.equal(doc.activeElement, externalControl);
+
+  // 2. Subsequent Escape on externalControl must NOT be consumed by the closed menu.
+  let escapePrevented = false;
+  let escapeStopped = false;
+  doc.dispatch("keydown", {
+    key: "Escape",
+    defaultPrevented: false,
+    preventDefault: () => {
+      escapePrevented = true;
+    },
+    stopPropagation: () => {
+      escapeStopped = true;
+    },
+  });
+  assert.equal(escapePrevented, false);
+  assert.equal(escapeStopped, false);
+  assert.equal(restoreFocusCalls, 0);
+  assert.equal(doc.activeElement, externalControl);
+
+  // 3. Re-open and Shift+Tab from item1 back to trigger: closes via onClose without restoreFocus.
+  open = true;
+  closeCalls = 0;
+  pendingTabExit = true;
+  detach = attachMenuListeners({
+    doc: doc as unknown as Document,
+    getMenu: () => menu as unknown as HTMLElement,
+    getTrigger: () => trigger as unknown as HTMLElement,
+    moveFocus: () => false,
+    onClose,
+    closeAndRestoreFocus: () => {
+      restoreFocusCalls += 1;
+      onClose();
+    },
+    isTabExitPending: () => pendingTabExit,
+    clearPendingTabExit: () => {
+      pendingTabExit = false;
+    },
+  });
+
+  doc.activeElement = trigger as unknown as Element;
+  menu.dispatch("focusout", { relatedTarget: trigger });
+  assert.equal(open, false);
+  assert.equal(closeCalls, 1);
+  assert.equal(restoreFocusCalls, 0);
+
+  // 4. Re-open and focus moves to trigger via mouse click (pendingTabExit=false): stays open for trigger onClick toggle.
+  open = true;
+  closeCalls = 0;
+  pendingTabExit = false;
+  detach = attachMenuListeners({
+    doc: doc as unknown as Document,
+    getMenu: () => menu as unknown as HTMLElement,
+    getTrigger: () => trigger as unknown as HTMLElement,
+    moveFocus: () => false,
+    onClose,
+    closeAndRestoreFocus: () => {
+      restoreFocusCalls += 1;
+      onClose();
+    },
+    isTabExitPending: () => pendingTabExit,
+    clearPendingTabExit: () => {
+      pendingTabExit = false;
+    },
+  });
+
+  menu.dispatch("focusout", { relatedTarget: trigger });
+  assert.equal(open, true);
+  assert.equal(closeCalls, 0);
+
+  // 5. While open with focus on trigger, Tabbing to externalControl triggers document focusin and closes menu.
+  doc.activeElement = externalControl as unknown as Element;
+  doc.dispatch("focusin", { target: externalControl });
+  assert.equal(open, false);
+  assert.equal(closeCalls, 1);
+  assert.equal(restoreFocusCalls, 0);
 });

@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import test from "node:test";
 import type { FastifyRequest } from "fastify";
-import type { RemoteCommand, RemoteUsageDigest } from "@agent-pulse/contracts";
+import type {
+  RemoteBinding,
+  RemoteCommand,
+  RemoteUsageDigest,
+} from "@agent-pulse/contracts";
 import {
   InMemoryAccountStore,
   SessionAuthenticator,
@@ -15,6 +20,10 @@ import { BearerTokenAuthenticator } from "../src/auth.js";
 import { RemoteAuthCache } from "../src/remote-auth-cache.js";
 import { SingleFlightCoalescer } from "../src/remote-insights-cache.js";
 import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
+import {
+  syncPrivilegedBindingsInSqlite,
+  writeBindingsInSqlite,
+} from "../src/remote-store-bounds.js";
 import {
   InMemoryGatewayStore,
   type DeviceView,
@@ -796,6 +805,352 @@ test("PATCH /v1/team/members/:userId immediately invalidates cached RemoteAuthCa
   } finally {
     await app.close();
     remoteContent.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("syncPrivilegedBindingsInSqlite preloads privileged sets once and matches hub, native, chained, and non-privileged bindings", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE remote_sessions (
+        owner TEXT NOT NULL,
+        runner TEXT NOT NULL,
+        hub TEXT NOT NULL,
+        native TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        composer TEXT,
+        privileged INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(runner, hub)
+      );
+      CREATE TABLE remote_privileged_sessions (
+        owner TEXT NOT NULL,
+        runner TEXT NOT NULL,
+        hub TEXT NOT NULL,
+        native TEXT,
+        PRIMARY KEY(runner, hub)
+      );
+      CREATE INDEX remote_priv_native ON remote_privileged_sessions(owner, runner, native);
+    `);
+
+    const stmts = new Map<string, StatementSync>();
+    let privSelectCount = 0;
+    const stmt = (sql: string) => {
+      if (
+        sql.includes("SELECT") &&
+        sql.includes("remote_privileged_sessions")
+      ) {
+        privSelectCount += 1;
+      }
+      let s = stmts.get(sql);
+      if (!s) {
+        s = db.prepare(sql);
+        stmts.set(sql, s);
+      }
+      return s;
+    };
+
+    const makeBinding = (hub: string, native: string): RemoteBinding =>
+      ({
+        hub_session_id: hub,
+        provider_session_id: native,
+        workspace_path: "ws-demo-0123456789abcdef",
+        host_generation: "gen-1",
+        control_connected: true,
+        execution_state: "idle",
+        current_turn_id: null,
+      }) as unknown as RemoteBinding;
+
+    // Empty bindings array returns early without querying SQLite.
+    syncPrivilegedBindingsInSqlite(stmt, "owner-a", "runner-1", []);
+    assert.equal(privSelectCount, 0);
+
+    // Runner with no privileged sessions exits after a single preload SELECT.
+    writeBindingsInSqlite(db, stmt, "owner-a", "runner-1", [
+      makeBinding("hub-unpriv-0", "prov-unpriv-0"),
+    ]);
+    assert.equal(privSelectCount, 1);
+
+    // Seed privileged rows:
+    // - hub-by-hub has NULL native (will match by hub_session_id and introduce prov-chain)
+    // - hub-seed-native has prov-by-native (will match a new hub via provider_session_id)
+    // - hub-empty-native has empty string native (must NOT match unrelated empty provider_session_id)
+    // - hub-other-owner belongs to another owner (must NOT match owner-a)
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-a", "runner-1", "hub-by-hub", null);
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-a", "runner-1", "hub-seed-native", "prov-by-native");
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-a", "runner-1", "hub-empty-native", "");
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-b", "runner-1", "hub-other-owner", "prov-other-owner");
+
+    privSelectCount = 0;
+    const batch: RemoteBinding[] = [
+      makeBinding("hub-by-hub", "prov-chain"),
+      makeBinding("hub-chained-via-native", "prov-chain"),
+      makeBinding("hub-via-native", "prov-by-native"),
+      makeBinding("hub-nonpriv-1", "prov-nonpriv-1"),
+      makeBinding("hub-nonpriv-empty-native", ""),
+      makeBinding("hub-other-owner", "prov-other-owner"),
+    ];
+    writeBindingsInSqlite(db, stmt, "owner-a", "runner-1", batch);
+    // Only one preload SELECT regardless of batch size.
+    assert.equal(privSelectCount, 1);
+
+    const sessionFlags = new Map<string, number>();
+    for (const row of db
+      .prepare(
+        "SELECT hub, privileged FROM remote_sessions WHERE owner=? AND runner=?",
+      )
+      .all("owner-a", "runner-1") as Array<{
+      hub: string;
+      privileged: number;
+    }>) {
+      sessionFlags.set(row.hub, row.privileged);
+    }
+
+    assert.equal(sessionFlags.get("hub-by-hub"), 1);
+    assert.equal(sessionFlags.get("hub-chained-via-native"), 1);
+    assert.equal(sessionFlags.get("hub-via-native"), 1);
+    assert.equal(sessionFlags.get("hub-nonpriv-1"), 0);
+    assert.equal(sessionFlags.get("hub-nonpriv-empty-native"), 0);
+    assert.equal(sessionFlags.get("hub-other-owner"), 0);
+
+    const privMap = new Map<string, string | null>();
+    for (const row of db
+      .prepare(
+        "SELECT hub, native FROM remote_privileged_sessions WHERE owner=? AND runner=?",
+      )
+      .all("owner-a", "runner-1") as Array<{
+      hub: string;
+      native: string | null;
+    }>) {
+      privMap.set(row.hub, row.native);
+    }
+    assert.equal(privMap.get("hub-by-hub"), "prov-chain");
+    assert.equal(privMap.get("hub-chained-via-native"), "prov-chain");
+    assert.equal(privMap.get("hub-via-native"), "prov-by-native");
+    assert.equal(privMap.has("hub-nonpriv-1"), false);
+    assert.equal(privMap.has("hub-nonpriv-empty-native"), false);
+  } finally {
+    db.close();
+  }
+});
+
+test("syncPrivilegedBindingsInSqlite evicts replaced native identities on rebind and preserves shared native refcounts", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE remote_sessions (
+        owner TEXT NOT NULL,
+        runner TEXT NOT NULL,
+        hub TEXT NOT NULL,
+        native TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        composer TEXT,
+        privileged INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(runner, hub)
+      );
+      CREATE TABLE remote_privileged_sessions (
+        owner TEXT NOT NULL,
+        runner TEXT NOT NULL,
+        hub TEXT NOT NULL,
+        native TEXT,
+        PRIMARY KEY(runner, hub)
+      );
+      CREATE INDEX remote_priv_native ON remote_privileged_sessions(owner, runner, native);
+    `);
+
+    const stmts = new Map<string, StatementSync>();
+    let privSelectCount = 0;
+    const stmt = (sql: string) => {
+      if (
+        sql.includes("SELECT") &&
+        sql.includes("remote_privileged_sessions")
+      ) {
+        privSelectCount += 1;
+      }
+      let s = stmts.get(sql);
+      if (!s) {
+        s = db.prepare(sql);
+        stmts.set(sql, s);
+      }
+      return s;
+    };
+
+    const makeBinding = (hub: string, native: string): RemoteBinding =>
+      ({
+        hub_session_id: hub,
+        provider_session_id: native,
+        workspace_path: "ws-demo-0123456789abcdef",
+        host_generation: "gen-1",
+        control_connected: true,
+        execution_state: "idle",
+        current_turn_id: null,
+      }) as unknown as RemoteBinding;
+
+    // Seed privileged sessions:
+    // - hub-solo holds unique native "claude_old"
+    // - hub-shared-a and hub-shared-b share native "codex_shared" (refcount = 2)
+    const insertPriv = db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    );
+    insertPriv.run("owner-a", "runner-1", "hub-solo", "claude_old");
+    insertPriv.run("owner-a", "runner-1", "hub-shared-a", "codex_shared");
+    insertPriv.run("owner-a", "runner-1", "hub-shared-b", "codex_shared");
+
+    const batch: RemoteBinding[] = [
+      // 1. hub-solo rebinds claude_old -> claude_new (claude_old refcount drops 1 -> 0)
+      makeBinding("hub-solo", "claude_new"),
+      // 2. Later binding with replaced claude_old must NOT become privileged
+      makeBinding("hub-after-solo-rebind", "claude_old"),
+      // 3. Later binding with newly assigned claude_new MUST become privileged
+      makeBinding("hub-follows-solo-new", "claude_new"),
+      // 4. hub-shared-a rebinds codex_shared -> codex_a_new (codex_shared refcount drops 2 -> 1)
+      makeBinding("hub-shared-a", "codex_a_new"),
+      // 5. codex_shared is still held by hub-shared-b, so this binding MUST become privileged (refcount 1 -> 2)
+      makeBinding("hub-joins-shared", "codex_shared"),
+      // 6. Both remaining holders rebind away (codex_shared refcount drops 2 -> 1 -> 0)
+      makeBinding("hub-shared-b", "codex_b_new"),
+      makeBinding("hub-joins-shared", "codex_c_new"),
+      // 7. Now codex_shared has 0 references; a subsequent binding must NOT become privileged
+      makeBinding("hub-after-shared-drained", "codex_shared"),
+    ];
+
+    // Write distinct sessions first, then invoke syncPrivilegedBindingsInSqlite directly
+    // so we also verify multi-step rebinds for the same hub within one batch.
+    writeBindingsInSqlite(db, stmt, "owner-a", "runner-1", [
+      makeBinding("hub-solo", "claude_new"),
+      makeBinding("hub-after-solo-rebind", "claude_old"),
+      makeBinding("hub-follows-solo-new", "claude_new"),
+      makeBinding("hub-shared-a", "codex_a_new"),
+      makeBinding("hub-shared-b", "codex_b_new"),
+      makeBinding("hub-joins-shared", "codex_c_new"),
+      makeBinding("hub-after-shared-drained", "codex_shared"),
+    ]);
+
+    // Reset session flags and privileged rows to run the exact ordered sequence via syncPrivilegedBindingsInSqlite.
+    db.exec(
+      "UPDATE remote_sessions SET privileged=0; DELETE FROM remote_privileged_sessions;",
+    );
+    insertPriv.run("owner-a", "runner-1", "hub-solo", "claude_old");
+    insertPriv.run("owner-a", "runner-1", "hub-shared-a", "codex_shared");
+    insertPriv.run("owner-a", "runner-1", "hub-shared-b", "codex_shared");
+
+    privSelectCount = 0;
+    syncPrivilegedBindingsInSqlite(stmt, "owner-a", "runner-1", batch);
+    assert.equal(privSelectCount, 1);
+
+    const flags = new Map<string, number>();
+    for (const row of db
+      .prepare(
+        "SELECT hub, privileged FROM remote_sessions WHERE owner=? AND runner=?",
+      )
+      .all("owner-a", "runner-1") as Array<{
+      hub: string;
+      privileged: number;
+    }>) {
+      flags.set(row.hub, row.privileged);
+    }
+
+    assert.equal(flags.get("hub-solo"), 1);
+    assert.equal(flags.get("hub-after-solo-rebind"), 0);
+    assert.equal(flags.get("hub-follows-solo-new"), 1);
+    assert.equal(flags.get("hub-shared-a"), 1);
+    assert.equal(flags.get("hub-shared-b"), 1);
+    assert.equal(flags.get("hub-joins-shared"), 1);
+    assert.equal(flags.get("hub-after-shared-drained"), 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("RemoteContentStore ready batch same-provider rebind does not misclassify later binding using replaced native ID", () => {
+  const { dir, dbPath } = makeTempDb("agenthub-rebind-priv-");
+  try {
+    const store = new RemoteContentStore(dbPath);
+    store.register("owner-a", "runner-1");
+
+    const makeBinding = (hub: string, native: string) => ({
+      hub_session_id: hub,
+      provider_session_id: native,
+      workspace_path: "ws-demo-0123456789abcdef",
+      host_generation: "gen-1",
+      control_connected: true,
+      execution_state: "idle",
+      current_turn_id: null,
+    });
+
+    // Submit a privileged command for hub-priv, then bind it to claude_old.
+    store.submit(
+      "owner-a",
+      "runner-1",
+      sampleConnectCommand("cmd-1", "hub-priv"),
+    );
+    store.receive("owner-a", "runner-1", 1, {
+      type: "ready",
+      host_generation: "gen-1",
+      workspaces: ["ws-demo-0123456789abcdef"],
+      sessions: [makeBinding("hub-priv", "claude_old")],
+    });
+
+    // Next ready batch performs an allowed same-provider rebind (claude_old -> claude_new)
+    // and introduces a separate non-privileged session bound to the replaced claude_old.
+    store.receive("owner-a", "runner-1", 2, {
+      type: "ready",
+      host_generation: "gen-1",
+      workspaces: ["ws-demo-0123456789abcdef"],
+      sessions: [
+        makeBinding("hub-priv", "claude_new"),
+        makeBinding("hub-other", "claude_old"),
+      ],
+    });
+
+    assert.equal(
+      store.isPrivilegedSession(
+        "owner-a",
+        "runner-1",
+        "hub-priv",
+        "claude_new",
+      ),
+      true,
+    );
+    assert.equal(
+      store.isPrivilegedSession(
+        "owner-a",
+        "runner-1",
+        "hub-other",
+        "claude_old",
+      ),
+      false,
+    );
+    store.close();
+
+    // Verify exact persisted remote_sessions.privileged flags in SQLite.
+    const db = new DatabaseSync(dbPath);
+    try {
+      const flags = new Map<string, number>();
+      for (const row of db
+        .prepare(
+          "SELECT hub, privileged FROM remote_sessions WHERE owner=? AND runner=?",
+        )
+        .all("owner-a", "runner-1") as Array<{
+        hub: string;
+        privileged: number;
+      }>) {
+        flags.set(row.hub, row.privileged);
+      }
+      assert.equal(flags.get("hub-priv"), 1);
+      assert.equal(flags.get("hub-other"), 0);
+    } finally {
+      db.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

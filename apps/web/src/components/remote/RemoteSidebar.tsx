@@ -16,7 +16,7 @@ import type {
 import {
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
-  stepSidebarWidth,
+  handoffSidebarResizeButtonFocus,
   type SidebarResizerProps,
 } from "../../lib/sidebar-resizer";
 import { AttentionQueue } from "../AttentionQueue";
@@ -195,24 +195,24 @@ export function RemoteSidebar({
   const atMaxWidth = sidebarWidth >= SIDEBAR_WIDTH_MAX;
 
   const handleNarrowClick = () => {
-    if (
-      typeof document !== "undefined" &&
-      document.activeElement === narrowBtnRef.current &&
-      stepSidebarWidth(sidebarWidth, "narrow") <= SIDEBAR_WIDTH_MIN
-    ) {
-      widenBtnRef.current?.focus({ preventScroll: true });
-    }
+    handoffSidebarResizeButtonFocus(
+      sidebarWidth,
+      "narrow",
+      typeof document !== "undefined" ? document.activeElement : null,
+      narrowBtnRef.current,
+      widenBtnRef.current,
+    );
     onNarrowSidebar();
   };
 
   const handleWidenClick = () => {
-    if (
-      typeof document !== "undefined" &&
-      document.activeElement === widenBtnRef.current &&
-      stepSidebarWidth(sidebarWidth, "widen") >= SIDEBAR_WIDTH_MAX
-    ) {
-      narrowBtnRef.current?.focus({ preventScroll: true });
-    }
+    handoffSidebarResizeButtonFocus(
+      sidebarWidth,
+      "widen",
+      typeof document !== "undefined" ? document.activeElement : null,
+      widenBtnRef.current,
+      narrowBtnRef.current,
+    );
     onWidenSidebar();
   };
 

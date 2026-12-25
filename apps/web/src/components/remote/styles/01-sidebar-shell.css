@@ -274,6 +274,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  pointer-events: auto;
   width: var(--a11y-target-min);
   height: var(--a11y-target-min);
   min-width: var(--a11y-target-min);

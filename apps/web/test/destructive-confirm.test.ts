@@ -223,10 +223,18 @@ test("LogoutConfirmBottomSheet renders account email and confirmation controls",
 test("destructive web console flows use shared dialogs without window.confirm and keep RemoteConsole within line limit", () => {
   for (const pageFile of ["pages/RemotePage.tsx", "pages/PanelPage.tsx"]) {
     const pageSrc = fs.readFileSync(path.join(WEB_SRC_DIR, pageFile), "utf8");
-    assert.match(pageSrc, /LogoutConfirmBottomSheet/);
+    assert.match(pageSrc, /ConsoleEntryShell/);
     assert.doesNotMatch(pageSrc, /logoutAccount\(/);
     assert.doesNotMatch(pageSrc, /window\.confirm/);
   }
+
+  const entryShellSrc = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/ConsoleEntryShell.tsx"),
+    "utf8",
+  );
+  assert.match(entryShellSrc, /LogoutConfirmBottomSheet/);
+  assert.doesNotMatch(entryShellSrc, /logoutAccount\(/);
+  assert.doesNotMatch(entryShellSrc, /window\.confirm/);
 
   const accountSectionSrc = fs.readFileSync(
     path.join(WEB_SRC_DIR, "components/settings/AccountSettingsSection.tsx"),

@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Fastify from "fastify";
+import websocket from "@fastify/websocket";
+import WebSocket from "ws";
+import { DevelopmentIdentityAuthenticator } from "../src/auth.js";
 import { RunnerPresence } from "../src/presence.js";
+import { RemoteFcmDispatcher } from "../src/remote-fcm.js";
 import { PendingFsCommandBroker } from "../src/remote-fs.js";
 import { PendingInsightsCommandBroker } from "../src/remote-insights.js";
 import { PendingPluginCommandBroker } from "../src/remote-plugins.js";
 import { registerRemoteQueryRoutes } from "../src/remote-query-routes.js";
+import { registerRemoteRoutes } from "../src/remote-routes.js";
 import { RemoteContentStore } from "../src/remote-store.js";
+import { InMemoryGatewayStore } from "../src/store.js";
 
 test("detach_session receipt and session_detached event unbind active remote_sessions row", () => {
   const dir = mkdtempSync(join(tmpdir(), "agenthub-release-"));
@@ -565,6 +572,309 @@ test("replayed stale detach_session receipt after reconnect does not unbind the 
     assert.equal(store.session(owner, runner, hub)?.control_connected, true);
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy host_lost without host_generation clears runtime state and stale ready/host_lost are dropped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-host-lost-gen-"));
+  const store = new RemoteContentStore(join(dir, "remote.db"));
+  try {
+    const owner = "owner-hl";
+    const runner = "runner-hl";
+    const ws = "ws-hl-0123456789abcdef";
+    const gen1 = "gen-1";
+    const gen2 = "gen-2";
+    const hub = "hub-hl-1";
+    store.register(owner, runner);
+
+    const approvalGen1 = {
+      approval_id: `approval-${"1".repeat(64)}`,
+      hub_session_id: hub,
+      host_generation: gen1,
+      turn_id: "turn-1",
+      can_approve: true,
+      can_decline: true,
+      tool_name: "Bash",
+    };
+    const questionGen1 = {
+      question_id: "question-gen1-1",
+      hub_session_id: hub,
+      host_generation: gen1,
+      turn_id: "turn-1",
+      prompt: "Continue gen-1?",
+    };
+    const bindingGen1 = {
+      hub_session_id: hub,
+      provider_session_id: "codex-hl-1",
+      workspace_path: ws,
+      host_generation: gen1,
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-1",
+    };
+
+    store.receive(
+      owner,
+      runner,
+      1,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen1,
+        workspaces: [ws],
+        sessions: [bindingGen1],
+        pending_approvals: [approvalGen1],
+        pending_questions: [questionGen1],
+      },
+      gen1,
+    );
+    assert.equal(store.session(owner, runner, hub)?.execution_state, "running");
+    assert.equal(store.session(owner, runner, hub)?.current_turn_id, "turn-1");
+    assert.equal(
+      (store.runnerHello(owner, runner)?.pending_approvals as unknown[]).length,
+      1,
+    );
+
+    // 1. Legacy Runner emits host_lost without host_generation while gateway passes activeGeneration=gen1.
+    assert.equal(
+      store.receive(
+        owner,
+        runner,
+        2,
+        { type: "host_lost", code: "native_host_lost" },
+        gen1,
+      ),
+      2,
+    );
+    const afterLegacyLost = store.session(owner, runner, hub);
+    assert.equal(afterLegacyLost?.control_connected, false);
+    assert.equal(afterLegacyLost?.execution_state, "unknown");
+    assert.equal(afterLegacyLost?.current_turn_id, null);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_approvals, []);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_questions, []);
+
+    // 2. Runner reconnects as gen-2 with active running turn, pending approval, and pending question.
+    const approvalGen2 = {
+      approval_id: `approval-${"2".repeat(64)}`,
+      hub_session_id: hub,
+      host_generation: gen2,
+      turn_id: "turn-2",
+      can_approve: true,
+      can_decline: true,
+      tool_name: "Write",
+    };
+    const questionGen2 = {
+      question_id: "question-gen2-1",
+      hub_session_id: hub,
+      host_generation: gen2,
+      turn_id: "turn-2",
+      prompt: "Continue gen-2?",
+    };
+    const bindingGen2 = {
+      ...bindingGen1,
+      host_generation: gen2,
+      execution_state: "running",
+      current_turn_id: "turn-2",
+    };
+    store.receive(
+      owner,
+      runner,
+      3,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen2,
+        workspaces: [ws],
+        sessions: [bindingGen2],
+        pending_approvals: [approvalGen2],
+        pending_questions: [questionGen2],
+      },
+      gen2,
+    );
+
+    const eventsBefore = store.events(owner, 0, runner).length;
+    const cursorBefore = store.cursor(owner);
+    const approvalsResumeBefore = store.resumePoint(
+      owner,
+      runner,
+      hub,
+    ).approvals;
+    let notifyCount = 0;
+    const unsubscribe = store.onChange(() => {
+      notifyCount += 1;
+    });
+    try {
+      // Late gen-1 host_lost under active gen-2 must be dropped (ack advances, no event/SSE/state loss).
+      assert.equal(
+        store.receive(
+          owner,
+          runner,
+          4,
+          {
+            type: "host_lost",
+            code: "native_host_lost",
+            host_generation: gen1,
+          },
+          gen2,
+        ),
+        4,
+      );
+      // Late gen-1 ready under active gen-2 must also be dropped.
+      assert.equal(
+        store.receive(
+          owner,
+          runner,
+          5,
+          {
+            type: "ready",
+            provider: "codex_app_server",
+            host_generation: gen1,
+            workspaces: [ws],
+            sessions: [bindingGen1],
+            pending_approvals: [approvalGen1],
+            pending_questions: [questionGen1],
+          },
+          gen2,
+        ),
+        5,
+      );
+    } finally {
+      unsubscribe();
+    }
+
+    assert.equal(store.watermarks(runner).received, 5);
+    assert.equal(store.events(owner, 0, runner).length, eventsBefore);
+    assert.equal(store.cursor(owner), cursorBefore);
+    assert.equal(
+      store.resumePoint(owner, runner, hub).approvals,
+      approvalsResumeBefore,
+    );
+    assert.equal(notifyCount, 0);
+    assert.equal(store.session(owner, runner, hub)?.host_generation, gen2);
+    assert.equal(store.session(owner, runner, hub)?.execution_state, "running");
+    assert.equal(store.session(owner, runner, hub)?.current_turn_id, "turn-2");
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_approvals, [
+      approvalGen2,
+    ]);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_questions, [
+      questionGen2,
+    ]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("dropped stale host_lost over WebSocket acks sequence without triggering FCM push", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-stale-fcm-"));
+  const content = new RemoteContentStore(join(dir, "remote.db"));
+  const devices = new InMemoryGatewayStore();
+  const app = Fastify();
+  const fcmCalls: Array<Record<string, unknown>> = [];
+  const fcm = new RemoteFcmDispatcher(content.fcmTokens(), null);
+  fcm.onRunnerFrame = async (_owner, _runner, payload) => {
+    fcmCalls.push(payload);
+    return null;
+  };
+  await app.register(websocket);
+  registerRemoteRoutes(
+    app,
+    devices,
+    new DevelopmentIdentityAuthenticator(),
+    content,
+    { fcmDispatcher: fcm },
+  );
+  let ws: WebSocket | undefined;
+  try {
+    const owner = "owner-fcm-stale";
+    const runner = `dev_${"c".repeat(32)}`;
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubDer = publicKey.export({ format: "der", type: "spki" });
+    const rawPub = pubDer.subarray(pubDer.length - 32).toString("hex");
+    await devices.registerDevice(owner, runner, rawPub);
+    const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+    ws = new WebSocket(`${baseUrl.replace(/^http/u, "ws")}/v3/remote/ws`);
+    const frames: Array<Record<string, unknown>> = [];
+    ws.on("message", (raw) => {
+      frames.push(JSON.parse(raw.toString("utf8")) as Record<string, unknown>);
+    });
+    const next = async (type: string): Promise<Record<string, unknown>> => {
+      for (let i = 0; i < 300; i++) {
+        const idx = frames.findIndex((f) => f.type === type);
+        if (idx >= 0) return frames.splice(idx, 1)[0]!;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.fail(`missing ${type}`);
+    };
+    const challenge = await next("challenge");
+    const gen2 = "gen-2";
+    const signed = Buffer.from(
+      `agenthub.remote.v3\n${runner}\n${String(challenge.nonce)}\n${gen2}\n0`,
+    );
+    ws.send(
+      JSON.stringify({
+        type: "hello",
+        runner_id: runner,
+        host_generation: gen2,
+        received_command_seq: 0,
+        signature: sign(null, signed, privateKey).toString("hex"),
+        capabilities: [],
+      }),
+    );
+    assert.equal((await next("hello_ack")).version, 3);
+
+    // seq=1: valid gen-2 ready -> committed -> FCM hook runs.
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 1,
+        payload: {
+          type: "ready",
+          host_generation: gen2,
+          workspaces: ["ws-fcm-0123456789abcdef"],
+          sessions: [],
+          pending_approvals: [],
+        },
+      }),
+    );
+    assert.equal((await next("ack")).seq, 1);
+    assert.equal(fcmCalls.length, 1);
+
+    // seq=2: stale gen-1 host_lost -> acked but dropped -> FCM hook must NOT run.
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 2,
+        payload: {
+          type: "host_lost",
+          code: "native_host_lost",
+          host_generation: "gen-1",
+        },
+      }),
+    );
+    assert.equal((await next("ack")).seq, 2);
+    assert.equal(fcmCalls.length, 1);
+
+    // seq=3: current gen-2 host_lost -> committed -> FCM hook runs.
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 3,
+        payload: {
+          type: "host_lost",
+          code: "native_host_lost",
+          host_generation: gen2,
+        },
+      }),
+    );
+    assert.equal((await next("ack")).seq, 3);
+    assert.equal(fcmCalls.length, 2);
+    assert.equal(fcmCalls[1]?.type, "host_lost");
+  } finally {
+    ws?.close();
+    await app.close();
+    content.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
