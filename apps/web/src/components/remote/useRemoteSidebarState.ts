@@ -71,7 +71,8 @@ export function useRemoteSidebarState({
   setSettingsOpen,
   onOpenCommandPalette,
 }: UseRemoteSidebarStateParams) {
-  const { sidebarWidth, resizerProps } = useSidebarResizer();
+  const { sidebarWidth, resizerProps, narrowSidebar, widenSidebar } =
+    useSidebarResizer();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     if (typeof window !== "undefined") {
       try {
@@ -656,6 +657,8 @@ export function useRemoteSidebarState({
     sidebarCollapsed,
     toggleSidebar,
     resizerProps,
+    narrowSidebar,
+    widenSidebar,
     mobileDrawerRef,
     searchInputRef,
     collapseSidebarBtnRef,

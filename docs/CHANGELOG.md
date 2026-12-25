@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 为 Web 端桌面侧边栏分隔条补齐单点步进缩放按钮（满足 WCAG 2.2 SC 2.5.7 Dragging Movements 与 SC 2.5.8 Target Size Minimum）：`sidebar-resizer.ts` 新增纯函数 `stepSidebarWidth` 并从 `useSidebarResizer` 暴露 `narrowSidebar`/`widenSidebar` 回调，经 `useRemoteSidebarState` 与 `RemoteConsole` 透传至 `RemoteSidebar`；在桌面展开态将拖拽分隔条与同级 `role="group"` 按钮组（`aria-label="调窄侧边栏"` / `aria-label="加宽侧边栏"`，独立于 `role="separator"` 与侧边栏顶栏）并列呈现，触及最小/最大宽度时禁用对应按钮并在聚焦态交接焦点至兄弟按钮，样式接入 `--a11y-target-min`（24×24px）且移动端隐藏，补齐单测与目标尺寸守护（`apps/web/src/lib/sidebar-resizer.ts`, `apps/web/src/components/RemoteConsole.tsx`, `apps/web/src/components/remote/{useRemoteSidebarState.ts,RemoteSidebar.tsx}`, `apps/web/src/components/remote/styles/{01-sidebar-shell,10-mobile-layout}.css`, `apps/web/test/{aria-hooks,a11y-helpers,css-target-size}.test.ts`）。
 - 完善英文/中文 README 与 `llms.txt`/`llms-full.txt` 的首次使用入口：明确 Release 下载、SHA-256 核验、本机 `web` 已启动 daemon、远端网关绑定与自托管安全配置；移除无法顺序执行的 `web && daemon` 示例。
 
 - 新增远程桌面推流通道（`services/api/src/remote-desktop-stream.ts`）：`GET /v3/remote/runners/:runner/desktop/stream` 以长响应持续下发带长度前缀的视频记录，`POST .../desktop/stream/:stream` 批量回传确认、画质配置与鼠标键盘输入，带 `id` 的输入由 Runner 回报执行结果；Runner 凭一次性票据另开 `/v3/remote/media` WebSocket 承载画面，不再与会话事件共用连接。观看端积压超过 512 KiB 时丢弃增量帧并请求关键帧，每 15 秒复核访问权限，设备吊销立即断流；带会话 Cookie 的浏览器打开画面流时，与写操作一样校验 `Origin`/`Referer`；未声明 `desktop_stream` 能力的 Runner 返回 `501`。
