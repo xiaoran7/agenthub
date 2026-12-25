@@ -1633,3 +1633,115 @@ fn schema_v4_to_v5_purges_legacy_other_and_preserves_claude() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn digest_agg_heat_calendar_builder_handles_fast_days_overflow_and_cold_merge() {
+    use super::digest_agg::{HeatCalendarBuilder, LocalTzCache};
+
+    let day = 86_400_000_i64;
+    let now = chrono::Local::now().timestamp_millis();
+    let mut tz = LocalTzCache::new(now);
+
+    let mut heat = HeatCalendarBuilder::new(now, &mut tz);
+    // Before 53-week window: must be ignored
+    let too_old = record(now - 420 * day, "claude_code", "claude-opus-4-6", 100, 50);
+    heat.observe_hot(&too_old, &mut tz);
+
+    // Within fast_days window: hot + cold on the same day should merge
+    let mut hot_today = record(now, "claude_code", "claude-opus-4-6", 200, 100);
+    hot_today.cost = 0.25;
+    hot_today.error = Some(intern("timeout"));
+    heat.observe_hot(&hot_today, &mut tz);
+
+    let cold_today = ColdHourBucket {
+        half_hour_ms: now,
+        max_t: now,
+        agent: "codex",
+        provider: intern("openai"),
+        model: intern("gpt-5"),
+        has_error: false,
+        calls: 2,
+        input: 400,
+        output: 100,
+        cache_read: 0,
+        cache_write: 0,
+        cost: 0.5,
+        errors: 1,
+        recovered: 0,
+        retried: 0,
+        timing: Timing::default(),
+    };
+    heat.observe_cold_bucket(&cold_today, &mut tz);
+
+    // Beyond 400-day fast_days capacity: must land in BTreeMap overflow
+    let mut future = record(now + 450 * day, "codex", "gpt-5", 300, 50);
+    future.cost = 0.1;
+    heat.observe_hot(&future, &mut tz);
+
+    let days = heat.finish();
+    assert_eq!(days.len(), 2);
+    assert_eq!(days[0].date, local_day(now));
+    assert_eq!(days[0].calls, 3);
+    assert_eq!(days[0].tokens, 800);
+    assert_eq!(days[0].errors, 2);
+    assert!((days[0].cost - 0.75).abs() < 1e-9);
+    assert_eq!(days[1].date, local_day(now + 450 * day));
+    assert_eq!(days[1].calls, 1);
+    assert_eq!(days[1].tokens, 350);
+}
+
+#[test]
+fn digest_agg_session_latest_t_and_truncation_preserve_semantics() {
+    use super::digest_agg::{
+        FastMap, FxBuildHasher, SESSION_ROW_LIMIT, SessionAgg, finalize_session_rows,
+    };
+
+    // Default latest_t is 0 (digest.rs) vs i64::MIN in new_cold (cold_rollup_digest.rs)
+    let neg_rec = record(-1_000, "claude_code", "claude-opus-4-6", 100, 50);
+    let mut default_agg = SessionAgg {
+        id: "s-neg",
+        first: neg_rec.t,
+        ..SessionAgg::default()
+    };
+    default_agg.observe(&neg_rec, false);
+    assert_eq!(default_agg.latest_t, 0);
+    assert!(default_agg.model.is_empty());
+
+    let mut cold_agg = SessionAgg::new_cold("s-neg", neg_rec.t);
+    cold_agg.observe(&neg_rec, false);
+    assert_eq!(cold_agg.latest_t, -1_000);
+    assert_eq!(cold_agg.model, "claude-opus-4-6");
+
+    // Truncation at SESSION_ROW_LIMIT with tie-breaking by (last DESC, id ASC)
+    let ids: Vec<String> = (0..(SESSION_ROW_LIMIT + 15))
+        .map(|i| format!("sess-{i:04}"))
+        .collect();
+    let recs: Vec<LedgerRecord> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let mut r = record(10_000 + (i as i64 / 2), "codex", "gpt-5", 10, 5);
+            r.session = intern(id);
+            r
+        })
+        .collect();
+    let mut sessions: FastMap<&str, SessionAgg<'_>> = FastMap::with_hasher(FxBuildHasher);
+    for r in &recs {
+        sessions
+            .entry(r.session.as_ref())
+            .or_insert_with(|| SessionAgg {
+                id: r.session.as_ref(),
+                first: r.t,
+                ..SessionAgg::default()
+            })
+            .observe(r, false);
+    }
+    let rows = finalize_session_rows(sessions);
+    assert_eq!(rows.len(), SESSION_ROW_LIMIT);
+    for w in rows.windows(2) {
+        assert!(
+            w[0].last > w[1].last || (w[0].last == w[1].last && w[0].id < w[1].id),
+            "expected newest-first then id-asc ordering"
+        );
+    }
+}

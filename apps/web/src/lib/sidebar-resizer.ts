@@ -33,6 +33,32 @@ export function stepSidebarWidth(
   return clampSidebarWidth(clamped + delta);
 }
 
+export interface SidebarResizeFocusable {
+  focus: (options?: FocusOptions) => void;
+}
+
+export function handoffSidebarResizeButtonFocus(
+  currentWidth: number,
+  direction: SidebarResizeDirection,
+  activeElement: unknown,
+  currentButton: SidebarResizeFocusable | null,
+  siblingButton: SidebarResizeFocusable | null,
+): boolean {
+  if (!currentButton || !siblingButton || activeElement !== currentButton) {
+    return false;
+  }
+  const nextWidth = stepSidebarWidth(currentWidth, direction);
+  const reachedBound =
+    direction === "narrow"
+      ? nextWidth <= SIDEBAR_WIDTH_MIN
+      : nextWidth >= SIDEBAR_WIDTH_MAX;
+  if (!reachedBound) {
+    return false;
+  }
+  siblingButton.focus({ preventScroll: true });
+  return true;
+}
+
 export function nextSidebarWidthForKey(
   currentWidth: number,
   key: string,

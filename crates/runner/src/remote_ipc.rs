@@ -87,7 +87,12 @@ pub fn run(binary: PathBuf, workspaces: Vec<PathBuf>) -> Result<()> {
             Err(error) => {
                 emit(
                     &mut output,
-                    json!({"type": "host_lost", "code": error.code, "sessions": host.sessions()}),
+                    json!({
+                        "type": "host_lost",
+                        "code": error.code,
+                        "host_generation": host.generation(),
+                        "sessions": host.sessions(),
+                    }),
                 )?;
                 bail!("native_host_lost");
             }
@@ -99,7 +104,11 @@ pub fn run(binary: PathBuf, workspaces: Vec<PathBuf>) -> Result<()> {
                 if !host.is_alive() {
                     emit(
                         &mut output,
-                        json!({"type": "host_lost", "sessions": host.sessions()}),
+                        json!({
+                            "type": "host_lost",
+                            "host_generation": host.generation(),
+                            "sessions": host.sessions(),
+                        }),
                     )?;
                     bail!("native_host_lost");
                 }

@@ -139,14 +139,18 @@ export function pruneReceiptedRunnerCommands(
   stmt: (sql: string) => StatementSync,
   runner: string,
   maxReceipted: number = MAX_RECEIPTED_COMMANDS_PER_RUNNER,
-): void {
-  const row = stmt(
-    "SELECT COUNT(*) AS cnt FROM remote_commands WHERE runner=? AND receipt IS NOT NULL",
-  ).get(runner) as { cnt: number } | undefined;
-  const count = Number(row?.cnt ?? 0);
-  if (count <= maxReceipted) return;
+  trackedCount?: number,
+): number {
+  let count = trackedCount;
+  if (count === undefined) {
+    const row = stmt(
+      "SELECT COUNT(*) AS cnt FROM remote_commands WHERE runner=? AND receipt IS NOT NULL",
+    ).get(runner) as { cnt: number } | undefined;
+    count = Number(row?.cnt ?? 0);
+  }
+  if (count <= maxReceipted) return count;
   const excess = count - maxReceipted;
-  stmt(
+  const deleted = stmt(
     `DELETE FROM remote_commands
      WHERE runner=?
        AND receipt IS NOT NULL
@@ -157,6 +161,7 @@ export function pruneReceiptedRunnerCommands(
          LIMIT ?
        )`,
   ).run(runner, runner, excess);
+  return Math.max(0, count - Number(deleted.changes));
 }
 
 export function recordPrivilegedCommandInSqlite(
@@ -196,11 +201,27 @@ export function syncPrivilegedBindingsInSqlite(
   runner: string,
   bindings: readonly RemoteBinding[],
 ): void {
+  if (bindings.length === 0) return;
+  const rows = stmt(
+    "SELECT hub, native FROM remote_privileged_sessions WHERE owner=? AND runner=?",
+  ).all(owner, runner) as Array<{ hub: string; native: string | null }>;
+  if (rows.length === 0) return;
+  const hubToNative = new Map<string, string | null>();
+  const nativeCounts = new Map<string, number>();
+  for (const row of rows) {
+    const hub = String(row.hub);
+    const native = row.native ? String(row.native) : null;
+    hubToNative.set(hub, native);
+    if (native) {
+      nativeCounts.set(native, (nativeCounts.get(native) ?? 0) + 1);
+    }
+  }
   for (const b of bindings) {
-    const priv = stmt(
-      "SELECT 1 FROM remote_privileged_sessions WHERE owner=? AND runner=? AND (hub=? OR (native IS NOT NULL AND native=?)) LIMIT 1",
-    ).get(owner, runner, b.hub_session_id, b.provider_session_id);
-    if (priv) {
+    const nextNative = b.provider_session_id ? b.provider_session_id : null;
+    if (
+      hubToNative.has(b.hub_session_id) ||
+      (nextNative !== null && nativeCounts.has(nextNative))
+    ) {
       stmt(
         `INSERT INTO remote_privileged_sessions(owner, runner, hub, native)
          VALUES (?, ?, ?, ?)
@@ -211,6 +232,21 @@ export function syncPrivilegedBindingsInSqlite(
       stmt(
         "UPDATE remote_sessions SET privileged=1 WHERE owner=? AND runner=? AND hub=?",
       ).run(owner, runner, b.hub_session_id);
+      const prevNative = hubToNative.get(b.hub_session_id) ?? null;
+      if (prevNative !== nextNative) {
+        if (prevNative) {
+          const remaining = (nativeCounts.get(prevNative) ?? 0) - 1;
+          if (remaining > 0) {
+            nativeCounts.set(prevNative, remaining);
+          } else {
+            nativeCounts.delete(prevNative);
+          }
+        }
+        if (nextNative) {
+          nativeCounts.set(nextNative, (nativeCounts.get(nextNative) ?? 0) + 1);
+        }
+      }
+      hubToNative.set(b.hub_session_id, nextNative);
     }
   }
 }

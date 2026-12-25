@@ -105,6 +105,7 @@ export class RemoteContentStore {
   private readonly maxReceiptedCommands: number;
   private readonly statements = new Map<string, StatementSync>();
   private readonly runnerEventSizes = new Map<string, RunnerEventSize>();
+  private readonly runnerReceiptedCounts = new Map<string, number>();
   private readonly helloCache: BoundedHelloCache;
   private readonly hotCache = new RemoteStoreHotCache();
   private readonly queryCache = new RemoteStoreQueryCache();
@@ -138,9 +139,7 @@ export class RemoteContentStore {
       resolved.maxHelloCacheBytes ?? MAX_HELLO_CACHE_BYTES,
     );
     const dir = dirname(path);
-    if (dir && dir !== "." && dir !== "") {
-      mkdirSync(dir, { recursive: true });
-    }
+    if (dir && dir !== "." && dir !== "") mkdirSync(dir, { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(REMOTE_STORE_SCHEMA);
     migrateRemoteStoreSchema(this.db);
@@ -216,9 +215,7 @@ export class RemoteContentStore {
 
   onPluginChange(listener: RemotePluginChangeListener): () => void {
     this.pluginListeners.add(listener);
-    return () => {
-      this.pluginListeners.delete(listener);
-    };
+    return () => void this.pluginListeners.delete(listener);
   }
 
   private notifyPlugins(owner: string, runner: string): void {
@@ -244,9 +241,7 @@ export class RemoteContentStore {
 
   onChange(listener: RemoteChangeListener): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => void this.listeners.delete(listener);
   }
 
   notify(owner: string): void {
@@ -264,6 +259,7 @@ export class RemoteContentStore {
     this.closed = true;
     this.statements.clear();
     this.runnerEventSizes.clear();
+    this.runnerReceiptedCounts.clear();
     this.helloCache.clear();
     this.hotCache.clear();
     this.queryCache.clear();
@@ -284,6 +280,7 @@ export class RemoteContentStore {
         this.archives.forgetRunner(previousOwner, runner);
       });
       this.runnerEventSizes.delete(runner);
+      this.runnerReceiptedCounts.delete(runner);
       this.helloCache.delete(runner);
       this.dynamicWorkspaces.delete(runner);
       this.cachedInsights?.deleteForRunner(runner);
@@ -583,6 +580,7 @@ export class RemoteContentStore {
       retentionBytes: this.retentionBytes,
       maxReceiptedCommands: this.maxReceiptedCommands,
       runnerEventSizes: this.runnerEventSizes,
+      runnerReceiptedCounts: this.runnerReceiptedCounts,
       runnerHelloCache: this.helloCache.map,
       dynamicWorkspaces: this.dynamicWorkspaces,
       stmt: (sql) => this.stmt(sql),

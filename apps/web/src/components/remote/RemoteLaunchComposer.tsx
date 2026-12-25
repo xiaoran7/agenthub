@@ -3,9 +3,69 @@ import type {
   RemoteAttachment,
   RemotePermissionMode,
 } from "@xiaoran7/agenthub-remote-core/fold";
+import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { EFFORT_OPTIONS } from "../remote-console-constants";
 import { Select, type SelectOption } from "../Select";
 import type { EffortLevel } from "./useRemoteComposer";
+
+export interface LaunchClipboardPasteDeps {
+  clipboard?: Partial<Clipboard> | undefined;
+  initialPrompt: string;
+  closeAndRestoreFocus: () => void;
+  focusTextarea: () => void;
+  onFilesSelected: (files: FileList | File[]) => void;
+  onInitialPromptChange: (value: string) => void;
+  onError: (msg: string) => void;
+}
+
+export async function pasteFromLaunchClipboard({
+  clipboard,
+  initialPrompt,
+  closeAndRestoreFocus,
+  focusTextarea,
+  onFilesSelected,
+  onInitialPromptChange,
+  onError,
+}: LaunchClipboardPasteDeps): Promise<void> {
+  closeAndRestoreFocus();
+  try {
+    if (clipboard && typeof clipboard.read === "function") {
+      const clipItems = await clipboard.read();
+      const files: File[] = [];
+      for (const item of clipItems) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.split("/")[1]?.split("+")[0] || "png";
+          files.push(
+            new File([blob], `clipboard-${Date.now()}.${ext}`, {
+              type: imgType,
+            }),
+          );
+        }
+      }
+      if (files.length > 0) {
+        onFilesSelected(files);
+        return;
+      }
+    }
+    if (clipboard && typeof clipboard.readText === "function") {
+      const clipText = await clipboard.readText();
+      if (clipText) {
+        onInitialPromptChange(
+          initialPrompt ? `${initialPrompt}${clipText}` : clipText,
+        );
+        focusTextarea();
+        return;
+      }
+    }
+    onError("剪贴板为空，可直接按 Ctrl+V 粘贴文字或截图");
+    focusTextarea();
+  } catch {
+    onError("浏览器限制了剪贴板读取，请在输入框中直接按 Ctrl+V 粘贴");
+    focusTextarea();
+  }
+}
 
 export interface RemoteLaunchComposerProps {
   busy: boolean;
@@ -77,8 +137,30 @@ export function RemoteLaunchComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
+  const attachTriggerRef = useRef<HTMLButtonElement>(null);
+  const attachPopoverRef = useRef<HTMLDivElement>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+
+  const closeAttachMenu = useCallback(() => {
+    setAttachMenuOpen(false);
+  }, []);
+  const {
+    onMenuKeyDown: onAttachMenuKeyDown,
+    closeAndRestoreFocus: closeAttachMenuAndRestoreFocus,
+  } = useMenuKeyboard({
+    open: attachMenuOpen,
+    menuRef: attachPopoverRef,
+    triggerRef: attachTriggerRef,
+    onClose: closeAttachMenu,
+  });
+
+  const focusLaunchTextarea = useCallback(() => {
+    const el = textareaRef.current;
+    if (el && el.isConnected && !el.disabled) {
+      el.focus();
+    }
+  }, []);
 
   const supportsFieldSizing =
     typeof CSS !== "undefined" &&
@@ -117,68 +199,33 @@ export function RemoteLaunchComposer({
         setAttachMenuOpen(false);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setAttachMenuOpen(false);
-      }
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, [attachMenuOpen]);
 
   const handlePasteFromClipboard = async () => {
-    setAttachMenuOpen(false);
-    try {
-      if (navigator.clipboard && "read" in navigator.clipboard) {
-        const clipItems = await navigator.clipboard.read();
-        const files: File[] = [];
-        for (const item of clipItems) {
-          const imgType = item.types.find((t) => t.startsWith("image/"));
-          if (imgType) {
-            const blob = await item.getType(imgType);
-            const ext = imgType.split("/")[1]?.split("+")[0] || "png";
-            files.push(
-              new File([blob], `clipboard-${Date.now()}.${ext}`, {
-                type: imgType,
-              }),
-            );
-          }
-        }
-        if (files.length > 0) {
-          onFilesSelected(files);
-          return;
-        }
-      }
-      if (navigator.clipboard && "readText" in navigator.clipboard) {
-        const clipText = await navigator.clipboard.readText();
-        if (clipText) {
-          onInitialPromptChange(
-            initialPrompt ? `${initialPrompt}${clipText}` : clipText,
-          );
-          requestAnimationFrame(() => textareaRef.current?.focus());
-          return;
-        }
-      }
-      onError("剪贴板为空，可直接按 Ctrl+V 粘贴文字或截图");
-    } catch {
-      onError("浏览器限制了剪贴板读取，请在输入框中直接按 Ctrl+V 粘贴");
-    }
+    await pasteFromLaunchClipboard({
+      clipboard:
+        typeof navigator !== "undefined" ? navigator.clipboard : undefined,
+      initialPrompt,
+      closeAndRestoreFocus: closeAttachMenuAndRestoreFocus,
+      focusTextarea: focusLaunchTextarea,
+      onFilesSelected,
+      onInitialPromptChange,
+      onError,
+    });
   };
 
   const handleInsertCodeSnippet = () => {
-    setAttachMenuOpen(false);
+    closeAttachMenuAndRestoreFocus();
     const snippet = "\n```\n\n```";
     const next = initialPrompt ? `${initialPrompt}${snippet}` : "```\n\n```";
     onInitialPromptChange(next);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
-      if (!el) return;
+      if (!el || el.disabled) return;
       el.focus();
       const pos = next.length - 4;
       el.setSelectionRange(pos, pos);
@@ -362,10 +409,12 @@ export function RemoteLaunchComposer({
           />
           <div className="remote-attach-menu-wrap" ref={attachMenuRef}>
             <button
+              ref={attachTriggerRef}
               type="button"
               className={`remote-attach-btn ${attachMenuOpen ? "open" : ""}`}
               title="添加附件或代码片段"
               aria-label="添加附件或代码片段"
+              aria-haspopup="menu"
               aria-expanded={attachMenuOpen}
               disabled={controlsDisabled}
               onClick={() => setAttachMenuOpen((prev) => !prev)}
@@ -387,15 +436,19 @@ export function RemoteLaunchComposer({
             </button>
             {attachMenuOpen && (
               <div
+                ref={attachPopoverRef}
                 className="remote-attach-popover"
-                role="group"
+                role="menu"
                 aria-label="添加附件或快捷内容"
+                onKeyDown={onAttachMenuKeyDown}
               >
                 <button
                   type="button"
+                  role="menuitem"
+                  tabIndex={-1}
                   className="remote-attach-menu-item"
                   onClick={() => {
-                    setAttachMenuOpen(false);
+                    closeAttachMenuAndRestoreFocus();
                     fileInputRef.current?.click();
                   }}
                 >
@@ -424,6 +477,8 @@ export function RemoteLaunchComposer({
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
+                  tabIndex={-1}
                   className="remote-attach-menu-item"
                   onClick={() => void handlePasteFromClipboard()}
                 >
@@ -455,6 +510,8 @@ export function RemoteLaunchComposer({
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
+                  tabIndex={-1}
                   className="remote-attach-menu-item"
                   onClick={handleInsertCodeSnippet}
                 >

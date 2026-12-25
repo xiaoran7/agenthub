@@ -6,6 +6,15 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
+import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
+import type { SubagentLink } from "@xiaoran7/agenthub-remote-core/subagents";
+
+import {
+  getCurrentItemAriaProps,
+  getDisclosureAriaProps,
+} from "../src/lib/aria-state";
+import type { TreeSessionItem } from "../src/lib/session-tree";
 import {
   FormFieldError,
   getFormFieldAriaProps,
@@ -30,6 +39,9 @@ import {
   RemoteSidebar,
   type RemoteSidebarProps,
 } from "../src/components/remote/RemoteSidebar";
+import { RemoteApprovalCard } from "../src/components/remote/RemoteApprovalCard";
+import { RemoteSessionTree } from "../src/components/remote/RemoteSessionTree";
+import { SidebarSubagentBranch } from "../src/components/remote/RemoteSubagentSwitcher";
 import { resolveSidebarToggleFocusTarget } from "../src/components/remote/useRemoteSidebarState";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -534,4 +546,254 @@ test("resolveSidebarToggleFocusTarget hands off focus only on desktop user toggl
   assert.equal(resolveSidebarToggleFocusTarget(false, false, false), null);
   assert.equal(resolveSidebarToggleFocusTarget(true, true, true), null);
   assert.equal(resolveSidebarToggleFocusTarget(false, true, true), null);
+});
+
+test("getCurrentItemAriaProps sets aria-current only when active", () => {
+  assert.deepEqual(getCurrentItemAriaProps(true), { "aria-current": "page" });
+  assert.deepEqual(getCurrentItemAriaProps(true, "step"), {
+    "aria-current": "step",
+  });
+  const inactive = getCurrentItemAriaProps(false);
+  assert.deepEqual(inactive, {});
+  assert.equal("aria-current" in inactive, false);
+});
+
+test("getDisclosureAriaProps sets aria-expanded and binds aria-controls only when expanded with a non-empty id", () => {
+  assert.deepEqual(getDisclosureAriaProps(true, "panel-1"), {
+    "aria-expanded": true,
+    "aria-controls": "panel-1",
+  });
+  const collapsed = getDisclosureAriaProps(false, "panel-1");
+  assert.deepEqual(collapsed, { "aria-expanded": false });
+  assert.equal("aria-controls" in collapsed, false);
+
+  for (const emptyId of [undefined, "", "   "]) {
+    const props = getDisclosureAriaProps(true, emptyId);
+    assert.deepEqual(props, { "aria-expanded": true });
+    assert.equal("aria-controls" in props, false);
+  }
+});
+
+function makeTestSession(
+  runnerId: string,
+  hubSessionId: string,
+  providerSessionId = `thread-${hubSessionId}`,
+): RemoteSession {
+  return {
+    runner_id: runnerId,
+    online: true,
+    provider: "codex",
+    binding: {
+      hub_session_id: hubSessionId,
+      host_generation: "gen-1",
+      provider_session_id: providerSessionId,
+      workspace_path: "/work/repo",
+      control_connected: true,
+      execution_state: "idle",
+      created_at: "2026-12-20T00:00:00Z",
+      updated_at: "2026-12-20T00:00:00Z",
+    },
+  } as unknown as RemoteSession;
+}
+
+function makeTestTreeItem(
+  runnerId: string,
+  hubSessionId: string,
+): TreeSessionItem {
+  const sKey = `${runnerId}/${hubSessionId}`;
+  return {
+    kind: "active",
+    key: `active:${sKey}`,
+    sessionKey: sKey,
+    runnerId,
+    workspaceId: "/work/repo",
+    providerSessionId: `thread-${hubSessionId}`,
+    title: `Session ${hubSessionId}`,
+    provider: { type: "codex", name: "Codex", shortName: "Codex" },
+    session: {
+      runner_id: runnerId,
+      hub_session_id: hubSessionId,
+      provider_session_id: `thread-${hubSessionId}`,
+      workspace_path: "/work/repo",
+      online: true,
+      control_connected: true,
+      execution_state: "idle",
+    },
+  } as unknown as TreeSessionItem;
+}
+
+test("RemoteSessionTree sets aria-current=page on the selected session button and omits it on unselected sessions", () => {
+  const sessions = [
+    makeTestSession("runner-1", "hub-1"),
+    makeTestSession("runner-1", "hub-2"),
+  ];
+  const flatItems = [
+    makeTestTreeItem("runner-1", "hub-1"),
+    makeTestTreeItem("runner-1", "hub-2"),
+  ];
+  const markup = renderToStaticMarkup(
+    createElement(RemoteSessionTree, {
+      activeRunnerId: "runner-1",
+      isActiveRunnerHelloPending: false,
+      hasAvailableAgents: true,
+      activeDeviceOnline: true,
+      currentAgentName: "Codex",
+      providerFilter: "all",
+      sessionSearchQuery: "",
+      flatSessionsForDevice: flatItems,
+      visibleSessionCount: 10,
+      sessions,
+      selected: "runner-1/hub-1",
+      busy: false,
+      resumingCandidateKey: null,
+      copiedSessionId: null,
+      pendingApprovalCounts: new Map(),
+      supportsCodexControl: () => true,
+      onShowMore: () => {},
+      onOpenLaunchModal: () => {},
+      onSelectActiveSession: () => {},
+      onResumeCandidate: () => {},
+      onCopySessionId: () => {},
+    }),
+  );
+
+  assert.match(
+    markup,
+    /<div class="remote-session selected"><button type="button" class="remote-session-main" aria-current="page">/,
+  );
+  assert.match(
+    markup,
+    /<div class="remote-session"><button type="button" class="remote-session-main">/,
+  );
+  assert.equal((markup.match(/aria-current="page"/g) ?? []).length, 1);
+});
+
+test("SidebarSubagentBranch exposes disclosure aria-controls when expanded and aria-current=page on the active subagent", () => {
+  const sessions = [
+    makeTestSession("runner-1", "sub-1", "prov-sub-1"),
+    makeTestSession("runner-1", "sub-2", "prov-sub-2"),
+  ];
+  const subagents: SubagentLink[] = [
+    {
+      runnerId: "runner-1",
+      parentProviderSessionId: "prov-parent",
+      parentTitle: "Main",
+      parentWorkspacePath: "/work/repo",
+      parentProvider: "codex",
+      subagent: { id: "sub-1", provider_session_id: "prov-sub-1" },
+      previewSessionId: "prov-sub-1",
+      kind: "subagent",
+      title: "子任务一",
+      depth: 1,
+      parentSubagentId: null,
+      isRunning: false,
+      lastActivityAtMs: 1,
+    },
+    {
+      runnerId: "runner-1",
+      parentProviderSessionId: "prov-parent",
+      parentTitle: "Main",
+      parentWorkspacePath: "/work/repo",
+      parentProvider: "codex",
+      subagent: { id: "sub-2", provider_session_id: "prov-sub-2" },
+      previewSessionId: "prov-sub-2",
+      kind: "subagent",
+      title: "子任务二",
+      depth: 1,
+      parentSubagentId: null,
+      isRunning: false,
+      lastActivityAtMs: 2,
+    },
+  ];
+
+  const collapsedMarkup = renderToStaticMarkup(
+    createElement(SidebarSubagentBranch, {
+      subagents,
+      sessions,
+      selected: "runner-1/other",
+      busy: false,
+      onSelectActiveSession: () => {},
+      onResumeCandidate: () => {},
+    }),
+  );
+  assert.match(
+    collapsedMarkup,
+    /<button type="button" class="remote-sidebar-subagents-toggle" aria-expanded="false">/,
+  );
+  assert.doesNotMatch(collapsedMarkup, /aria-controls=/);
+  assert.doesNotMatch(collapsedMarkup, /remote-sidebar-subagents-list/);
+
+  const expandedMarkup = renderToStaticMarkup(
+    createElement(SidebarSubagentBranch, {
+      subagents,
+      sessions,
+      selected: "runner-1/sub-1",
+      busy: false,
+      onSelectActiveSession: () => {},
+      onResumeCandidate: () => {},
+    }),
+  );
+  const toggleMatch = expandedMarkup.match(
+    /<button type="button" class="remote-sidebar-subagents-toggle" aria-expanded="true" aria-controls="([^"]+)">/,
+  );
+  assert.ok(
+    toggleMatch?.[1],
+    "Expanded subagent toggle should expose aria-expanded=true and aria-controls",
+  );
+  assert.match(
+    expandedMarkup,
+    new RegExp(
+      `<div id="${toggleMatch[1]}" class="remote-sidebar-subagents-list">`,
+    ),
+  );
+  assert.match(
+    expandedMarkup,
+    /<button type="button" class="remote-sidebar-subagent-row active" aria-current="page"/,
+  );
+  assert.match(
+    expandedMarkup,
+    /<button type="button" class="remote-sidebar-subagent-row" style="/,
+  );
+  assert.equal((expandedMarkup.match(/aria-current="page"/g) ?? []).length, 1);
+});
+
+test("RemoteApprovalCard exposes disclosure aria-expanded, aria-controls, and aria-hidden chevron on the diff toggle", () => {
+  const approval: RemotePendingApproval = {
+    approval_id: "appr-1",
+    hub_session_id: "hub-1",
+    host_generation: "gen-1",
+    turn_id: "turn-1",
+    can_approve: true,
+    can_decline: true,
+    tool_name: "apply_patch",
+    diff: "--- a/demo.ts\n+++ b/demo.ts\n@@ -1 +1 @@\n-old\n+new\n",
+  };
+  const markup = renderToStaticMarkup(
+    createElement(RemoteApprovalCard, {
+      approval,
+      providerName: "Codex",
+      connected: true,
+      busy: false,
+      submittingApproval: null,
+      onResolve: () => {},
+    }),
+  );
+
+  const toggleMatch = markup.match(
+    /<button type="button" class="remote-approval-diff-toggle-btn" aria-expanded="true" aria-controls="([^"]+)" title="折叠比对">/,
+  );
+  assert.ok(
+    toggleMatch?.[1],
+    "Expanded approval diff toggle should set aria-expanded=true and aria-controls",
+  );
+  assert.match(
+    markup,
+    new RegExp(
+      `<div id="${toggleMatch[1]}" class="remote-scrollable-region remote-approval-diff-body"`,
+    ),
+  );
+  assert.match(
+    markup,
+    /<svg[^>]*class="remote-diff-chevron open"[^>]*aria-hidden="true"/,
+  );
 });

@@ -857,11 +857,13 @@ mod inbound_journal_tests {
                 BatchedAppend {
                     local: &payload_a,
                     remote: None,
+                    remote_json: None,
                     bindings: std::slice::from_ref(&binding_a),
                 },
                 BatchedAppend {
                     local: &payload_b,
                     remote: None,
+                    remote_json: None,
                     bindings: std::slice::from_ref(&binding_b),
                 },
             ])
@@ -1537,5 +1539,229 @@ mod inbound_journal_tests {
         assert_eq!(proj_int["result"]["interrupted"], false);
         assert_eq!(proj_int["result"]["already_completed"], false);
         assert_eq!(proj_int["result"]["stale_turn"], true);
+    }
+
+    #[test]
+    fn projected_remote_event_with_json_matches_serde_json_and_reuses_in_outbox() {
+        let event = crate::remote_host::HostEvent {
+            event_id: "ev-reuse-1".into(),
+            host_generation: "gen-1".into(),
+            hub_session_id: Some("hub-1".into()),
+            provider_session_id: Some("sess-1".into()),
+            kind: "item/agentMessage/delta".into(),
+            raw: json!({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "itemId": "msg-1",
+                    "turnId": "turn-1",
+                    "delta": "hello ".repeat(512)
+                }
+            }),
+            binding: None,
+            approval_id: None,
+            approval: None,
+            question_id: None,
+            question: None,
+        };
+        let (frame, pre_serialized) = projected_remote_event_with_json(&event).unwrap();
+        assert_eq!(pre_serialized, serde_json::to_string(&frame).unwrap());
+        assert!(pre_serialized.len() <= MAX_PROJECTED_FRAME_BYTES);
+
+        let (_dir, mut journal) = open();
+        let local = json!({"type": "event", "event": &event});
+        journal
+            .append_batch(&[BatchedAppend {
+                local: &local,
+                remote: Some(&frame),
+                remote_json: Some(pre_serialized.as_str()),
+                bindings: &[],
+            }])
+            .unwrap();
+        let stored_raw: String = journal
+            .connection
+            .query_row(
+                "SELECT payload_json FROM remote_outbox ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_raw, pre_serialized);
+        let pending = journal.pending(0, 10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1, frame);
+    }
+
+    #[test]
+    fn enforce_projected_frame_cap_strips_120_snapshot_images_incrementally_under_cap() {
+        let image_blob = "A".repeat(48 * 1024);
+        let items: Vec<Value> = (0..120)
+            .map(|i| {
+                json!({
+                    "role": "user",
+                    "kind": "message",
+                    "text": format!("turn-{i}"),
+                    "images": [{"media_type": "image/png", "data": image_blob}]
+                })
+            })
+            .collect();
+        let mut frame = json!({
+            "type": "event",
+            "event": {
+                "event_id": "hist-120-imgs",
+                "kind": "history/snapshot",
+                "raw": {
+                    "params": {
+                        "items": items
+                    }
+                }
+            }
+        });
+        assert!(serde_json::to_string(&frame).unwrap().len() > MAX_PROJECTED_FRAME_BYTES);
+
+        let serialized =
+            enforce_projected_frame_cap(&mut frame, MAX_PROJECTED_FRAME_BYTES).unwrap();
+        assert!(
+            serialized.len() <= MAX_PROJECTED_FRAME_BYTES,
+            "frame exceeded cap: {}",
+            serialized.len()
+        );
+        assert_eq!(serialized, serde_json::to_string(&frame).unwrap());
+
+        let result_items = frame["event"]["raw"]["params"]["items"].as_array().unwrap();
+        assert_eq!(
+            result_items.len(),
+            120,
+            "all text turns should be preserved"
+        );
+        assert!(
+            result_items[0].get("images").is_none(),
+            "oldest image should be stripped first"
+        );
+        assert!(
+            result_items[119].get("images").is_some(),
+            "newest images that fit within cap should remain"
+        );
+        assert!(frame["event"]["raw"]["params"].get("truncated").is_none());
+    }
+
+    #[test]
+    fn enforce_projected_frame_cap_handles_estimate_variance_and_item_trimming_exactly() {
+        // Items with ONLY an `"images"` key have no removed comma (9 bytes vs 10-byte estimate).
+        // Set `max_bytes` tightly so the exact verification pass must catch the 1-byte variance
+        // and continue stripping the next item's images.
+        let mut frame = json!({
+            "type": "event",
+            "event": {
+                "kind": "history/snapshot",
+                "raw": {
+                    "params": {
+                        "items": [
+                            {"images": [{"data": "x".repeat(40)}]},
+                            {"images": [{"data": "y".repeat(40)}]},
+                            {"images": [{"data": "z".repeat(40)}]}
+                        ]
+                    }
+                }
+            }
+        });
+        let initial_len = serde_json::to_string(&frame).unwrap().len();
+        let first_img_len =
+            serde_json::to_vec(&frame["event"]["raw"]["params"]["items"][0]["images"])
+                .unwrap()
+                .len();
+        // Exact length after removing only item[0]["images"] is `initial_len - (first_img_len + 9)`,
+        // whereas the estimate is `initial_len - (first_img_len + 10)`.
+        let tight_cap = initial_len - (first_img_len + 10);
+        let serialized = enforce_projected_frame_cap(&mut frame, tight_cap).unwrap();
+        assert!(
+            serialized.len() <= tight_cap,
+            "exact verification must prevent exceeding cap ({} > {})",
+            serialized.len(),
+            tight_cap
+        );
+        assert_eq!(serialized, serde_json::to_string(&frame).unwrap());
+        let items = frame["event"]["raw"]["params"]["items"].as_array().unwrap();
+        assert!(items[0].get("images").is_none());
+        assert!(items[1].get("images").is_none());
+        assert!(items[2].get("images").is_some());
+
+        // Exercise item trimming + truncated flag + exact returned JSON.
+        let text_items: Vec<Value> = (0..40)
+            .map(|i| json!({"role": "assistant", "text": format!("row-{i}-{}", "m".repeat(120))}))
+            .collect();
+        let mut trim_frame = json!({
+            "type": "event",
+            "event": {
+                "kind": "history/snapshot",
+                "raw": {
+                    "params": {
+                        "items": text_items
+                    }
+                }
+            }
+        });
+        let trim_cap = 2048;
+        let trimmed_json = enforce_projected_frame_cap(&mut trim_frame, trim_cap).unwrap();
+        assert!(trimmed_json.len() <= trim_cap);
+        assert_eq!(trimmed_json, serde_json::to_string(&trim_frame).unwrap());
+        assert_eq!(
+            trim_frame["event"]["raw"]["params"]["truncated"],
+            json!(true)
+        );
+        assert!(
+            trim_frame["event"]["raw"]["params"]["items"]
+                .as_array()
+                .unwrap()
+                .len()
+                < 40
+        );
+    }
+
+    #[test]
+    fn durable_host_poll_host_lost_includes_host_generation() {
+        struct FailingPollTransport;
+        impl NativeTransport for FailingPollTransport {
+            fn request(
+                &mut self,
+                _method: &str,
+                _params: Value,
+            ) -> std::result::Result<Value, NativeError> {
+                unreachable!()
+            }
+            fn respond(&mut self, _: Value, _: Value) -> std::result::Result<(), NativeError> {
+                unreachable!()
+            }
+            fn drain(&mut self) -> std::result::Result<Vec<Value>, NativeError> {
+                Err(NativeError::uncertain("native_host_lost"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap();
+        let journal_path = workspace.join("host_lost_gen.db");
+        let host = NativeSessionHost::new(FailingPollTransport, vec![workspace.clone()]).unwrap();
+        let expected_gen = host.generation().to_string();
+        let journal = RemoteJournal::open(&journal_path).unwrap();
+        let mut durable = DurableHost::new(host, journal).unwrap();
+
+        let err = durable.poll(true).unwrap_err();
+        assert!(matches!(err, JournalError::HostLost(code) if code == "native_host_lost"));
+
+        let outbox = durable.journal.pending(0, 16).unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].1["type"], "host_lost");
+        assert_eq!(outbox[0].1["code"], "native_host_lost");
+        assert_eq!(outbox[0].1["host_generation"], expected_gen);
+
+        let local = durable.journal.events_after(0, 16).unwrap();
+        match local {
+            EventsAfter::Events { events, .. } => {
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].payload["type"], "host_lost");
+                assert_eq!(events[0].payload["code"], "native_host_lost");
+                assert_eq!(events[0].payload["host_generation"], expected_gen);
+            }
+            EventsAfter::SnapshotRequired { .. } => panic!("expected local host_lost event"),
+        }
     }
 }
