@@ -339,165 +339,34 @@ impl MultiProviderTransport {
                     }
                 }
 
-                let binary = self.claude_binary.clone();
-                let session_id_clone = session_id.clone();
-                let turn_id_clone = turn_id.clone();
-                let emitted_text = Arc::new(AtomicBool::new(false));
-                let emitted_text_cb = emitted_text.clone();
-
-                std::thread::spawn(move || {
-                    let events_queue = events_tx.clone();
-                    let s_id = session_id_clone.clone();
-                    let t_id = turn_id_clone.clone();
-                    let on_update = {
-                        let events_queue = events_queue.clone();
-                        let s_id = s_id.clone();
-                        let t_id = t_id.clone();
-                        let emitted_text_cb = emitted_text_cb.clone();
-                        move |update: crate::collectors::AgentTurnUpdate| match update {
-                            crate::collectors::AgentTurnUpdate::AssistantDelta(delta) => {
-                                if !delta.is_empty() {
-                                    emitted_text_cb.store(true, Ordering::Relaxed);
-                                }
-                                if let Ok(mut q) = events_queue.lock() {
-                                    q.push_back(json!({
-                                        "method": "item/agentMessage/delta",
-                                        "params": {
-                                            "threadId": s_id,
-                                            "turnId": t_id,
-                                            "itemId": format!("claude_msg:{t_id}"),
-                                            "delta": delta
-                                        }
-                                    }));
-                                }
-                            }
-                            crate::collectors::AgentTurnUpdate::AssistantMessage(msg) => {
-                                if !msg.is_empty() {
-                                    emitted_text_cb.store(true, Ordering::Relaxed);
-                                }
-                                if let Ok(mut q) = events_queue.lock() {
-                                    q.push_back(json!({
-                                        "method": "item/agentMessage/delta",
-                                        "params": {
-                                            "threadId": s_id,
-                                            "turnId": t_id,
-                                            "itemId": format!("claude_msg:{t_id}"),
-                                            "delta": msg
-                                        }
-                                    }));
-                                }
-                            }
-                            crate::collectors::AgentTurnUpdate::Activity(activity) => {
-                                if let Ok(mut q) = events_queue.lock() {
-                                    q.push_back(json!({
-                                        "method": "item/started",
-                                        "params": {
-                                            "threadId": s_id,
-                                            "turnId": t_id,
-                                            "item": {
-                                                "id": format!("claude_tool:{t_id}"),
-                                                "type": "commandExecution",
-                                                "toolName": activity
-                                            }
-                                        }
-                                    }));
-                                }
-                            }
-                        }
-                    };
-
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        crate::collectors::run_agent_session_turn_streaming(
-                            crate::domain::AgentType::ClaudeCode,
-                            binary,
-                            cwd.as_deref(),
-                            &raw_id,
-                            &text,
-                            crate::collectors::TurnOptions {
-                                model: model.as_deref(),
-                                permission_mode: permission_mode.as_deref(),
-                                reasoning_effort: effort.as_deref(),
-                                session_exists,
-                                claude_desktop,
-                            },
-                            crate::collectors::NO_TURN_TIMEOUT,
-                            &cancel,
-                            on_update,
-                        )
-                    }));
-
-                    if let Ok(mut q) = events_queue.lock() {
-                        let status_type = if matches!(outcome, Ok(Ok(_))) {
-                            "completed"
-                        } else if cancel.load(Ordering::SeqCst)
-                            || matches!(
-                                outcome,
-                                Ok(Err(crate::collectors::CollectorError::Cancelled { .. }))
-                            )
-                        {
-                            "interrupted"
-                        } else {
-                            "failed"
-                        };
-                        let mut completed_params = json!({
-                            "threadId": session_id_clone,
-                            "turn": {
-                                "id": turn_id_clone,
-                                "status": status_type
-                            }
-                        });
-                        if let Ok(Ok(ref res)) = outcome {
-                            if !emitted_text.load(Ordering::Relaxed) && !res.response.is_empty() {
-                                q.push_back(json!({
-                                    "method": "item/agentMessage/delta",
-                                    "params": {
-                                        "threadId": session_id_clone,
-                                        "turnId": turn_id_clone,
-                                        "itemId": format!("claude_msg:{turn_id_clone}"),
-                                        "delta": &res.response
-                                    }
-                                }));
-                            }
-                            completed_params["turn"]["output"] = json!(&res.response);
-                            if let Some(ref real_id) = res.session_id {
-                                completed_params["realSessionId"] =
-                                    json!(format!("claude_{}", real_id));
-                            }
-                            if let Some(usage) = res.usage {
-                                q.push_back(json!({
-                                    "method": "thread/tokenUsage/updated",
-                                    "params": {
-                                        "threadId": session_id_clone,
-                                        "turnId": turn_id_clone,
-                                        "tokenUsage": {
-                                            "last": {"inputTokens": usage.used},
-                                            "modelContextWindow": usage.window
-                                        }
-                                    }
-                                }));
-                            }
-                        } else if !cancel.load(Ordering::Relaxed) {
-                            let err_str = match outcome {
-                                Ok(Err(ref err)) => err.to_string(),
-                                _ => "进程执行异常中断".to_string(),
-                            };
-                            q.push_back(json!({
-                                "method": "error",
-                                "params": {
-                                    "threadId": session_id_clone,
-                                    "turnId": turn_id_clone,
-                                    "willRetry": false,
-                                    "error": { "message": &err_str }
-                                }
-                            }));
-                            completed_params["turn"]["error"] = json!(err_str);
-                        }
-                        q.push_back(json!({
-                            "method": "turn/completed",
-                            "params": completed_params
-                        }));
-                    }
-                });
+                streaming_turn::spawn_fallback_streaming_turn(
+                    streaming_turn::FallbackTurnConfig {
+                        agent: AgentType::ClaudeCode,
+                        message_item_prefix: "claude_msg",
+                        tool_item_id: streaming_turn::ToolItemIdFormat::WithTurnId("claude_tool"),
+                        real_session_id: streaming_turn::RealSessionIdFormat::AlwaysPrefix(
+                            "claude_",
+                        ),
+                        token_usage_shape: streaming_turn::TokenUsageShape::Compact,
+                        context_window_resolver: None,
+                        format_error: streaming_turn::default_turn_error,
+                    },
+                    streaming_turn::FallbackTurnRequest {
+                        binary: self.claude_binary.clone(),
+                        cwd,
+                        session_id,
+                        raw_id,
+                        turn_id: turn_id.clone(),
+                        text,
+                        model,
+                        permission_mode,
+                        effort,
+                        session_exists,
+                        claude_desktop,
+                        cancel,
+                        events_queue: events_tx,
+                    },
+                );
 
                 Ok(json!({
                     "turn": {
@@ -506,39 +375,13 @@ impl MultiProviderTransport {
                     }
                 }))
             }
-            "turn/interrupt" => {
-                let session_id = params["threadId"].as_str().unwrap_or("");
-                if let Some(req_turn_id) = params
-                    .get("turnId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    match self.claude_active_turns.get(session_id).map(String::as_str) {
-                        None => return Ok(json!({"ok": true, "already_completed": true})),
-                        Some(active) if active != req_turn_id => {
-                            return Ok(json!({"ok": true, "stale_turn": true}));
-                        }
-                        Some(_) => {}
-                    }
-                }
-                let has_session = if let Some(session) = self.claude_sessions.get_mut(session_id) {
-                    let _ = session.interrupt();
-                    true
-                } else {
-                    false
-                };
-                let has_cancel = if let Some(cancel) = self.claude_cancels.get(session_id) {
-                    cancel.store(true, Ordering::SeqCst);
-                    true
-                } else {
-                    false
-                };
-                // Keep active turn_id until `turn/completed` drains so NativeSessionHost matches turn.id.
-                if !has_session && !has_cancel {
-                    self.claude_active_turns.remove(session_id);
-                }
-                Ok(json!({"ok": true}))
-            }
+            "turn/interrupt" => Ok(streaming_turn::handle_turn_interrupt(
+                &params,
+                &mut self.claude_active_turns,
+                &mut self.claude_sessions,
+                &self.claude_cancels,
+                None,
+            )),
             "thread/unsubscribe" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
                 self.claude_sessions.remove(session_id);
