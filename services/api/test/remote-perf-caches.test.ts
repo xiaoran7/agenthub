@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import test from "node:test";
 import type { FastifyRequest } from "fastify";
-import type { RemoteCommand, RemoteUsageDigest } from "@agent-pulse/contracts";
+import type {
+  RemoteBinding,
+  RemoteCommand,
+  RemoteUsageDigest,
+} from "@agent-pulse/contracts";
 import {
   InMemoryAccountStore,
   SessionAuthenticator,
@@ -15,6 +20,10 @@ import { BearerTokenAuthenticator } from "../src/auth.js";
 import { RemoteAuthCache } from "../src/remote-auth-cache.js";
 import { SingleFlightCoalescer } from "../src/remote-insights-cache.js";
 import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
+import {
+  syncPrivilegedBindingsInSqlite,
+  writeBindingsInSqlite,
+} from "../src/remote-store-bounds.js";
 import {
   InMemoryGatewayStore,
   type DeviceView,
@@ -797,5 +806,138 @@ test("PATCH /v1/team/members/:userId immediately invalidates cached RemoteAuthCa
     await app.close();
     remoteContent.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("syncPrivilegedBindingsInSqlite preloads privileged sets once and matches hub, native, chained, and non-privileged bindings", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE remote_sessions (
+        owner TEXT NOT NULL,
+        runner TEXT NOT NULL,
+        hub TEXT NOT NULL,
+        native TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        composer TEXT,
+        privileged INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(runner, hub)
+      );
+      CREATE TABLE remote_privileged_sessions (
+        owner TEXT NOT NULL,
+        runner TEXT NOT NULL,
+        hub TEXT NOT NULL,
+        native TEXT,
+        PRIMARY KEY(runner, hub)
+      );
+      CREATE INDEX remote_priv_native ON remote_privileged_sessions(owner, runner, native);
+    `);
+
+    const stmts = new Map<string, StatementSync>();
+    let privSelectCount = 0;
+    const stmt = (sql: string) => {
+      if (
+        sql.includes("SELECT") &&
+        sql.includes("remote_privileged_sessions")
+      ) {
+        privSelectCount += 1;
+      }
+      let s = stmts.get(sql);
+      if (!s) {
+        s = db.prepare(sql);
+        stmts.set(sql, s);
+      }
+      return s;
+    };
+
+    const makeBinding = (hub: string, native: string): RemoteBinding =>
+      ({
+        hub_session_id: hub,
+        provider_session_id: native,
+        workspace_path: "ws-demo-0123456789abcdef",
+        host_generation: "gen-1",
+        control_connected: true,
+        execution_state: "idle",
+        current_turn_id: null,
+      }) as unknown as RemoteBinding;
+
+    // Empty bindings array returns early without querying SQLite.
+    syncPrivilegedBindingsInSqlite(stmt, "owner-a", "runner-1", []);
+    assert.equal(privSelectCount, 0);
+
+    // Runner with no privileged sessions exits after a single preload SELECT.
+    writeBindingsInSqlite(db, stmt, "owner-a", "runner-1", [
+      makeBinding("hub-unpriv-0", "prov-unpriv-0"),
+    ]);
+    assert.equal(privSelectCount, 1);
+
+    // Seed privileged rows:
+    // - hub-by-hub has NULL native (will match by hub_session_id and introduce prov-chain)
+    // - hub-seed-native has prov-by-native (will match a new hub via provider_session_id)
+    // - hub-empty-native has empty string native (must NOT match unrelated empty provider_session_id)
+    // - hub-other-owner belongs to another owner (must NOT match owner-a)
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-a", "runner-1", "hub-by-hub", null);
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-a", "runner-1", "hub-seed-native", "prov-by-native");
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-a", "runner-1", "hub-empty-native", "");
+    db.prepare(
+      "INSERT INTO remote_privileged_sessions(owner, runner, hub, native) VALUES (?, ?, ?, ?)",
+    ).run("owner-b", "runner-1", "hub-other-owner", "prov-other-owner");
+
+    privSelectCount = 0;
+    const batch: RemoteBinding[] = [
+      makeBinding("hub-by-hub", "prov-chain"),
+      makeBinding("hub-chained-via-native", "prov-chain"),
+      makeBinding("hub-via-native", "prov-by-native"),
+      makeBinding("hub-nonpriv-1", "prov-nonpriv-1"),
+      makeBinding("hub-nonpriv-empty-native", ""),
+      makeBinding("hub-other-owner", "prov-other-owner"),
+    ];
+    writeBindingsInSqlite(db, stmt, "owner-a", "runner-1", batch);
+    // Only one preload SELECT regardless of batch size.
+    assert.equal(privSelectCount, 1);
+
+    const sessionFlags = new Map<string, number>();
+    for (const row of db
+      .prepare(
+        "SELECT hub, privileged FROM remote_sessions WHERE owner=? AND runner=?",
+      )
+      .all("owner-a", "runner-1") as Array<{
+      hub: string;
+      privileged: number;
+    }>) {
+      sessionFlags.set(row.hub, row.privileged);
+    }
+
+    assert.equal(sessionFlags.get("hub-by-hub"), 1);
+    assert.equal(sessionFlags.get("hub-chained-via-native"), 1);
+    assert.equal(sessionFlags.get("hub-via-native"), 1);
+    assert.equal(sessionFlags.get("hub-nonpriv-1"), 0);
+    assert.equal(sessionFlags.get("hub-nonpriv-empty-native"), 0);
+    assert.equal(sessionFlags.get("hub-other-owner"), 0);
+
+    const privMap = new Map<string, string | null>();
+    for (const row of db
+      .prepare(
+        "SELECT hub, native FROM remote_privileged_sessions WHERE owner=? AND runner=?",
+      )
+      .all("owner-a", "runner-1") as Array<{
+      hub: string;
+      native: string | null;
+    }>) {
+      privMap.set(row.hub, row.native);
+    }
+    assert.equal(privMap.get("hub-by-hub"), "prov-chain");
+    assert.equal(privMap.get("hub-chained-via-native"), "prov-chain");
+    assert.equal(privMap.get("hub-via-native"), "prov-by-native");
+    assert.equal(privMap.has("hub-nonpriv-1"), false);
+    assert.equal(privMap.has("hub-nonpriv-empty-native"), false);
+  } finally {
+    db.close();
   }
 });

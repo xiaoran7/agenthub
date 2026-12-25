@@ -196,11 +196,22 @@ export function syncPrivilegedBindingsInSqlite(
   runner: string,
   bindings: readonly RemoteBinding[],
 ): void {
+  if (bindings.length === 0) return;
+  const rows = stmt(
+    "SELECT hub, native FROM remote_privileged_sessions WHERE owner=? AND runner=?",
+  ).all(owner, runner) as Array<{ hub: string; native: string | null }>;
+  const hubs = new Set<string>();
+  const natives = new Set<string>();
+  for (const row of rows) {
+    hubs.add(String(row.hub));
+    if (row.native) natives.add(String(row.native));
+  }
+  if (hubs.size === 0 && natives.size === 0) return;
   for (const b of bindings) {
-    const priv = stmt(
-      "SELECT 1 FROM remote_privileged_sessions WHERE owner=? AND runner=? AND (hub=? OR (native IS NOT NULL AND native=?)) LIMIT 1",
-    ).get(owner, runner, b.hub_session_id, b.provider_session_id);
-    if (priv) {
+    if (
+      hubs.has(b.hub_session_id) ||
+      (Boolean(b.provider_session_id) && natives.has(b.provider_session_id))
+    ) {
       stmt(
         `INSERT INTO remote_privileged_sessions(owner, runner, hub, native)
          VALUES (?, ?, ?, ?)
@@ -211,6 +222,10 @@ export function syncPrivilegedBindingsInSqlite(
       stmt(
         "UPDATE remote_sessions SET privileged=1 WHERE owner=? AND runner=? AND hub=?",
       ).run(owner, runner, b.hub_session_id);
+      hubs.add(b.hub_session_id);
+      if (b.provider_session_id) {
+        natives.add(b.provider_session_id);
+      }
     }
   }
 }
