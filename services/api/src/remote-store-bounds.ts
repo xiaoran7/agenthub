@@ -139,14 +139,18 @@ export function pruneReceiptedRunnerCommands(
   stmt: (sql: string) => StatementSync,
   runner: string,
   maxReceipted: number = MAX_RECEIPTED_COMMANDS_PER_RUNNER,
-): void {
-  const row = stmt(
-    "SELECT COUNT(*) AS cnt FROM remote_commands WHERE runner=? AND receipt IS NOT NULL",
-  ).get(runner) as { cnt: number } | undefined;
-  const count = Number(row?.cnt ?? 0);
-  if (count <= maxReceipted) return;
+  trackedCount?: number,
+): number {
+  let count = trackedCount;
+  if (count === undefined) {
+    const row = stmt(
+      "SELECT COUNT(*) AS cnt FROM remote_commands WHERE runner=? AND receipt IS NOT NULL",
+    ).get(runner) as { cnt: number } | undefined;
+    count = Number(row?.cnt ?? 0);
+  }
+  if (count <= maxReceipted) return count;
   const excess = count - maxReceipted;
-  stmt(
+  const deleted = stmt(
     `DELETE FROM remote_commands
      WHERE runner=?
        AND receipt IS NOT NULL
@@ -157,6 +161,7 @@ export function pruneReceiptedRunnerCommands(
          LIMIT ?
        )`,
   ).run(runner, runner, excess);
+  return Math.max(0, count - Number(deleted.changes));
 }
 
 export function recordPrivilegedCommandInSqlite(

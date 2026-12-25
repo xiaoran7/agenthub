@@ -71,6 +71,7 @@ export interface RemoteIngestContext {
   readonly retentionBytes: number;
   readonly maxReceiptedCommands?: number;
   readonly runnerEventSizes: Map<string, RunnerEventSize>;
+  readonly runnerReceiptedCounts?: Map<string, number>;
   readonly runnerHelloCache: Map<string, CachedRunnerHello>;
   readonly dynamicWorkspaces?: Map<string, DynamicWorkspaceOverlay>;
   stmt(sql: string): StatementSync;
@@ -157,6 +158,7 @@ export function receiveRemoteFrame(
 ): number {
   ctx.register(owner, runner);
   let committedSize: RunnerEventSize | undefined;
+  let committedReceiptedCount: number | undefined;
   let commitNotification: FrameCommitNotification | undefined;
   let helloMutated = false;
   let storedHello: Record<string, unknown> | null = null;
@@ -438,7 +440,7 @@ export function receiveRemoteFrame(
             }
           }
           const dehydrated = dehydrateRemoteCommandBody(rawBody);
-          ctx
+          const updateResult = ctx
             .stmt(
               "UPDATE remote_commands SET receipt=?, body=? WHERE runner=? AND cmd_id=? AND receipt IS NULL",
             )
@@ -450,11 +452,15 @@ export function receiveRemoteFrame(
             );
           receiptCommandId = receipt.client_cmd_id;
           receiptValue = receipt;
-          pruneReceiptedRunnerCommands(
-            (sql) => ctx.stmt(sql),
-            runner,
-            ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
-          );
+          if (Number(updateResult.changes) > 0) {
+            const prev = ctx.runnerReceiptedCounts?.get(runner);
+            committedReceiptedCount = pruneReceiptedRunnerCommands(
+              (sql) => ctx.stmt(sql),
+              runner,
+              ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
+              prev !== undefined ? prev + 1 : undefined,
+            );
+          }
         }
       } else if (payload.type === "ready") {
         let ready: RemoteReady;
@@ -666,6 +672,9 @@ export function receiveRemoteFrame(
     if (committedSize !== undefined) {
       ctx.runnerEventSizes.set(runner, committedSize);
     }
+    if (committedReceiptedCount !== undefined) {
+      ctx.runnerReceiptedCounts?.set(runner, committedReceiptedCount);
+    }
     if (commitNotification !== undefined) {
       ctx.onFrameCommitted?.(commitNotification);
     }
@@ -684,6 +693,7 @@ export function receiveRemoteFrame(
     return receivedWatermark;
   } catch (error) {
     ctx.runnerEventSizes.delete(runner);
+    ctx.runnerReceiptedCounts?.delete(runner);
     if (helloMutated) ctx.runnerHelloCache.delete(runner);
     throw error;
   }
@@ -732,39 +742,16 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
     );
   }
   db.exec(
-    `CREATE TABLE IF NOT EXISTS remote_privileged_sessions (
-       owner TEXT NOT NULL,
-       runner TEXT NOT NULL,
-       hub TEXT NOT NULL,
-       native TEXT,
-       PRIMARY KEY(runner,hub)
-     );
+    `CREATE TABLE IF NOT EXISTS remote_privileged_sessions (owner TEXT NOT NULL, runner TEXT NOT NULL, hub TEXT NOT NULL, native TEXT, PRIMARY KEY(runner,hub));
      CREATE INDEX IF NOT EXISTS remote_priv_native ON remote_privileged_sessions(owner,runner,native);
      CREATE INDEX IF NOT EXISTS remote_command_session ON remote_commands(runner,hub,seq);
+     CREATE INDEX IF NOT EXISTS remote_commands_runner_receipt_seq ON remote_commands(runner, seq) WHERE receipt IS NOT NULL;
      CREATE INDEX IF NOT EXISTS remote_event_owner_runner_id ON remote_events(owner,runner,id);
      CREATE INDEX IF NOT EXISTS remote_event_owner_runner_hub_id ON remote_events(owner,runner,hub,id);
-     CREATE TABLE IF NOT EXISTS remote_resume_points (
-       owner TEXT NOT NULL,
-       runner TEXT NOT NULL,
-       hub TEXT NOT NULL,
-       transcript_cursor INTEGER,
-       PRIMARY KEY(owner,runner,hub)
-     );
+     CREATE TABLE IF NOT EXISTS remote_resume_points (owner TEXT NOT NULL, runner TEXT NOT NULL, hub TEXT NOT NULL, transcript_cursor INTEGER, PRIMARY KEY(owner,runner,hub));
      CREATE INDEX IF NOT EXISTS remote_resume_points_runner ON remote_resume_points(runner);
-     CREATE TABLE IF NOT EXISTS remote_runner_resume (
-       owner TEXT NOT NULL,
-       runner TEXT NOT NULL,
-       approvals_cursor INTEGER,
-       PRIMARY KEY(owner,runner)
-     );
-     CREATE TABLE IF NOT EXISTS remote_superseded_commands (
-       runner TEXT NOT NULL,
-       cmd_id TEXT NOT NULL,
-       hub TEXT NOT NULL,
-       host_generation TEXT,
-       superseded_at INTEGER NOT NULL,
-       PRIMARY KEY(runner,cmd_id)
-     );
+     CREATE TABLE IF NOT EXISTS remote_runner_resume (owner TEXT NOT NULL, runner TEXT NOT NULL, approvals_cursor INTEGER, PRIMARY KEY(owner,runner));
+     CREATE TABLE IF NOT EXISTS remote_superseded_commands (runner TEXT NOT NULL, cmd_id TEXT NOT NULL, hub TEXT NOT NULL, host_generation TEXT, superseded_at INTEGER NOT NULL, PRIMARY KEY(runner,cmd_id));
      CREATE INDEX IF NOT EXISTS remote_superseded_runner_at ON remote_superseded_commands(runner,superseded_at);`,
   );
   const eventColumns = db
