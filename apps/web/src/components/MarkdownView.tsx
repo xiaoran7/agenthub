@@ -14,6 +14,7 @@ import {
   splitMarkdownBlocks,
   normalizeLatexDelimiters,
 } from "@xiaoran7/agenthub-remote-core/chat-ux";
+import { ScrollableCodeRegion } from "./remote/ScrollableCodeRegion";
 
 interface MarkdownViewProps {
   content: string;
@@ -94,15 +95,20 @@ function CopyButton({ text }: { text: string }) {
 }
 
 function CodeBlock({ language, value }: { language: string; value: string }) {
+  const regionLabel = language ? `代码块（${language}）` : "代码块";
   return (
     <div className="remote-code-block">
       <div className="remote-code-header">
         <span className="remote-code-lang">{language}</span>
         <CopyButton text={value} />
       </div>
-      <pre className="remote-code-pre">
+      <ScrollableCodeRegion
+        as="pre"
+        className="remote-code-pre"
+        label={regionLabel}
+      >
         <code>{value}</code>
-      </pre>
+      </ScrollableCodeRegion>
     </div>
   );
 }

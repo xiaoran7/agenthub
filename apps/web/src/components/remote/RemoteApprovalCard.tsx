@@ -4,6 +4,7 @@ import { copyTextToClipboard } from "../../lib/clipboard";
 import { ChevronDownIcon } from "../remote-console-constants";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
 import { parseDiffStats } from "../RemoteToolCard";
+import { ScrollableCodeRegion } from "./ScrollableCodeRegion";
 
 export interface RemoteApprovalCardProps {
   approval: RemotePendingApproval;
@@ -179,9 +180,13 @@ export function RemoteApprovalCard({
               )}
             </button>
           </div>
-          <div className="remote-approval-command-box">
+          <ScrollableCodeRegion
+            as="div"
+            className="remote-approval-command-box"
+            label="待执行命令参数"
+          >
             {approval.command_preview}
-          </div>
+          </ScrollableCodeRegion>
         </div>
       )}
 
@@ -210,7 +215,13 @@ export function RemoteApprovalCard({
               )}
             </button>
           </div>
-          <div className="remote-approval-command-box">{approval.path}</div>
+          <ScrollableCodeRegion
+            as="div"
+            className="remote-approval-command-box"
+            label="涉及目标文件路径"
+          >
+            {approval.path}
+          </ScrollableCodeRegion>
         </div>
       )}
 
@@ -272,7 +283,11 @@ export function RemoteApprovalCard({
             </div>
           </div>
           {!diffCollapsed && (
-            <div className="remote-approval-diff-body">
+            <ScrollableCodeRegion
+              as="div"
+              className="remote-approval-diff-body"
+              label="拟修改代码变更"
+            >
               {diffStats.oldText || diffStats.newText ? (
                 <div className="remote-diff-viewer">
                   {diffStats.oldText && (
@@ -341,7 +356,7 @@ export function RemoteApprovalCard({
                   {approval.diff}
                 </pre>
               )}
-            </div>
+            </ScrollableCodeRegion>
           )}
         </div>
       )}

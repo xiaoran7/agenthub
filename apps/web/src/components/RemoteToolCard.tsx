@@ -7,6 +7,7 @@ import {
 import { matchesSelectedOption } from "@xiaoran7/agenthub-remote-core/transport";
 import { CheckIcon, CopyIcon } from "./RemoteMessageCard";
 import { ToolIcon, toolKind } from "./remote-console-constants";
+import { ScrollableCodeRegion } from "./remote/ScrollableCodeRegion";
 
 interface DiffStats {
   additions: number;
@@ -300,9 +301,13 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                               </div>
                             )}
                             {opt.preview && (
-                              <pre className="remote-option-preview">
+                              <ScrollableCodeRegion
+                                as="pre"
+                                className="remote-option-preview"
+                                label="选项预览"
+                              >
                                 {opt.preview}
-                              </pre>
+                              </ScrollableCodeRegion>
                             )}
                           </div>
                         );
@@ -418,9 +423,13 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                   )}
                 </button>
               </div>
-              <pre className="remote-tool-output">
+              <ScrollableCodeRegion
+                as="pre"
+                className="remote-tool-output"
+                label="执行结果输出"
+              >
                 {readableRemoteText(item.output)}
-              </pre>
+              </ScrollableCodeRegion>
             </div>
           )}
         </div>
