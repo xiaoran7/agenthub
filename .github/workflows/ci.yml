@@ -16,10 +16,11 @@ permissions:
 jobs:
   rust-checks:
     name: Rust Workspace Checks
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install System Dependencies (Linux)
         run: |
@@ -53,10 +54,11 @@ jobs:
 
   node-checks:
     name: Node.js & Web Checks
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -80,7 +82,6 @@ jobs:
         run: npm run build --workspace @xiaoran7/agenthub-remote-core && npm run build --workspace @agent-pulse/web
 
       - name: Validate Web Proxy Config
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           WEB_HOST: 0.0.0.0
           WEB_PORT: 3100
@@ -121,12 +122,10 @@ jobs:
         run: npm test
 
       - name: Test Web Proxy Contract
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: bash scripts/test-web-proxy.sh
 
   postgres-checks:
     name: PostgreSQL Integration Tests
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -144,6 +143,8 @@ jobs:
           --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -162,13 +163,14 @@ jobs:
 
   android-checks:
     name: Android Unit Tests
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: apps/android
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
