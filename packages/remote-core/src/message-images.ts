@@ -1,4 +1,8 @@
-import type { MessageImage, RemoteAttachment } from "./remote-types.js";
+import type {
+  ConversationItem,
+  MessageImage,
+  RemoteAttachment,
+} from "./remote-types.js";
 
 const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/iu;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/u;
@@ -195,4 +199,94 @@ export function matchesRecentCommandUserItem(
     }
   }
   return false;
+}
+
+export interface SnapshotUserDedupState {
+  items: ReadonlyArray<ConversationItem>;
+  historyItemCount: number;
+  historyTurnId?: string | null | undefined;
+  claimedSnapshotUserIndices?: Set<number> | undefined;
+}
+
+export function formatCommandPromptContent(prompt: {
+  text: string;
+  attachments?: ReadonlyArray<RemoteAttachment>;
+}): { text: string; images: MessageImage[] | undefined } {
+  const { images, nonImageLabels } = extractCommandAttachmentImages(
+    prompt.attachments,
+  );
+  const attNames = nonImageLabels.join(" ");
+  const text = [attNames, prompt.text]
+    .filter((part) => part && part.trim().length > 0)
+    .join("\n");
+  return { text, images };
+}
+
+function matchesSnapshotUserItem(
+  item: Pick<ConversationItem, "text" | "images">,
+  promptText: string,
+  promptImages?: ReadonlyArray<MessageImage>,
+): boolean {
+  const itemKey = userMessageDedupKey(item.text, item.images);
+  const promptKey = userMessageDedupKey(promptText, promptImages);
+  if (!itemKey || !promptKey) return false;
+  if (itemKey === promptKey) return true;
+  if (item.images?.length && promptImages?.length) {
+    const normalizedItemKey = userMessageDedupKey(
+      stripRedundantDehydratedImageLabels(item.text, item.images),
+      item.images,
+    );
+    const normalizedPromptKey = userMessageDedupKey(
+      stripRedundantDehydratedImageLabels(promptText, promptImages),
+      promptImages,
+    );
+    if (normalizedItemKey && normalizedItemKey === normalizedPromptKey) {
+      return true;
+    }
+  }
+  if (promptImages?.length && !item.images?.length) {
+    const a = stripRedundantDehydratedImageLabels(
+      item.text,
+      promptImages,
+    ).trim();
+    const b = stripRedundantDehydratedImageLabels(
+      promptText,
+      promptImages,
+    ).trim();
+    if (a === b && (a.length > 0 || item.text.trim().length > 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findAndClaimSnapshotUser(
+  state: SnapshotUserDedupState,
+  turnId: string | undefined,
+  promptText: string,
+  promptImages: ReadonlyArray<MessageImage> | undefined,
+  claimedOverride?: Set<number>,
+): number {
+  if (state.historyItemCount <= 0 || state.historyTurnId === null) return -1;
+  if (
+    state.historyTurnId !== undefined &&
+    (turnId === undefined || state.historyTurnId !== turnId)
+  ) {
+    return -1;
+  }
+  const claimed = claimedOverride ?? state.claimedSnapshotUserIndices;
+  const limit = Math.min(state.historyItemCount, state.items.length);
+  for (let i = limit - 1; i >= 0; i--) {
+    const item = state.items[i]!;
+    if (item.kind !== "user") continue;
+    if (claimed?.has(i)) return -1;
+    if (!matchesSnapshotUserItem(item, promptText, promptImages)) return -1;
+    if (claimedOverride) {
+      claimedOverride.add(i);
+    } else {
+      (state.claimedSnapshotUserIndices ??= new Set()).add(i);
+    }
+    return i;
+  }
+  return -1;
 }
