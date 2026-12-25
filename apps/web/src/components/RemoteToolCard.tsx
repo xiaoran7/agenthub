@@ -1,7 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { copyTextToClipboard } from "../lib/clipboard";
-import { readableRemoteText, type ConversationItem } from "../lib/remote";
-import { matchesSelectedOption } from "../lib/remote-session-state";
+import {
+  readableRemoteText,
+  type ConversationItem,
+} from "@xiaoran7/agenthub-remote-core/fold";
+import { matchesSelectedOption } from "@xiaoran7/agenthub-remote-core/transport";
 import { CheckIcon, CopyIcon } from "./RemoteMessageCard";
 import { ToolIcon, toolKind } from "./remote-console-constants";
 

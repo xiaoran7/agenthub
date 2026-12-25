@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mergeMonotonicEvents } from "../src/lib/remote-session-state";
 import {
+  mergeMonotonicEvents,
   computeResumeStartCursor,
   createRafBatcher,
   extractSnapshotBindingUpdates,
   fetchSessionEventsSince,
   parseDirectSseBatch,
   upsertSnapshotSessions,
-} from "../src/lib/remote-sse-sync";
-import type { RemoteEvent, RemoteSnapshot } from "../src/lib/remote-types";
+} from "@xiaoran7/agenthub-remote-core/transport";
+import type {
+  RemoteEvent,
+  RemoteSnapshot,
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 describe("computeResumeStartCursor", () => {
   it("starts at the beginning when either checkpoint is missing", () => {

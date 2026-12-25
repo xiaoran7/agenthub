@@ -15,16 +15,14 @@ import { buildLaunchConnectCommand } from "../../lib/remote-ux-helpers";
 import { safeRandomUUID } from "../../lib/uuid";
 import {
   extractCommandAttachmentImages,
-  type MessageImage,
-} from "@xiaoran7/agenthub-remote-core/fold";
-import {
   remoteError,
+  type MessageImage,
   type RemoteAttachment,
   type RemotePermissionMode,
   type RemoteRequest,
   type RemoteRunner,
   type RemoteSnapshot,
-} from "../../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import type { ProviderKind } from "../../lib/session-tree";
 import {
   CORE_LAUNCH_AGENTS,

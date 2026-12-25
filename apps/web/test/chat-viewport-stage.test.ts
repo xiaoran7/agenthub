@@ -10,7 +10,7 @@ import {
   computePromptAnchorScrollTop,
   groupVisibleIntoTurns,
   resolveScrollModeAfterUserScroll,
-} from "../src/lib/chat-viewport-stage";
+} from "@xiaoran7/agenthub-remote-core/chat-ux";
 
 test("computeChatViewportStageMetrics reserves ~80% live stage below ~20% context anchor", () => {
   const mobile = computeChatViewportStageMetrics(680, true);

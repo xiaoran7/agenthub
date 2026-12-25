@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { remoteRequest } from "../src/lib/remote-client";
-import type { RemoteRequest } from "../src/lib/remote-types";
+import type { RemoteRequest } from "@xiaoran7/agenthub-remote-core/fold";
 import {
   formatUsageMetricPair,
   sortUsageRowsByMetric,
@@ -16,7 +16,7 @@ import {
   isCachedUsageSummaryFresh,
   preloadUsageSummary,
   shouldWaitForSummaryIndex,
-} from "../src/lib/remote-insights-client";
+} from "@xiaoran7/agenthub-remote-core/cache";
 
 test("the browser sends usage and capabilities to the Gateway routes", async (context) => {
   const paths: string[] = [];

@@ -9,6 +9,7 @@ import {
   type RemoteUsageSummaryResponse,
   type UsagePeriod,
 } from "@agent-pulse/contracts";
+import { PendingRpcBroker } from "./pending-rpc-broker.js";
 import {
   compactUsageDigestForSummary,
   sanitizeRemoteAgents,
@@ -373,18 +374,17 @@ export function cacheAgeMs(
 const INSIGHTS_ACTION_TIMEOUT_MS = 15_000;
 const MAX_PENDING_INSIGHTS_PER_RUNNER = 8;
 
-interface PendingInsightsRequest {
-  owner: string;
-  runner: string;
-  generation: string;
-  action: InsightsCommandAction;
-  resolve: (result: InsightsResultPayload) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
 export class PendingInsightsCommandBroker {
-  private readonly pending = new Map<string, PendingInsightsRequest>();
+  private readonly broker = new PendingRpcBroker<
+    InsightsResultPayload,
+    { owner: string; generation: string; action: InsightsCommandAction }
+  >({
+    maxPerRunner: MAX_PENDING_INSIGHTS_PER_RUNNER,
+    conflictCode: "insights_request_conflict",
+    busyCode: "insights_busy",
+    timeoutCode: "insights_action_timeout",
+    rejectSync: false,
+  });
 
   register(
     requestId: string,
@@ -394,31 +394,10 @@ export class PendingInsightsCommandBroker {
     action: InsightsCommandAction,
     timeoutMs = INSIGHTS_ACTION_TIMEOUT_MS,
   ): Promise<InsightsResultPayload> {
-    if (this.pending.has(requestId)) {
-      return Promise.reject(new RemoteStoreError("insights_request_conflict"));
-    }
-    let countForRunner = 0;
-    for (const item of this.pending.values()) {
-      if (item.runner === runner) countForRunner += 1;
-    }
-    if (countForRunner >= MAX_PENDING_INSIGHTS_PER_RUNNER) {
-      return Promise.reject(new RemoteStoreError("insights_busy"));
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        reject(new RemoteStoreError("insights_action_timeout"));
-      }, timeoutMs);
-      timer.unref?.();
-      this.pending.set(requestId, {
-        owner,
-        runner,
-        generation,
-        action,
-        resolve,
-        reject,
-        timer,
-      });
+    return this.broker.register(requestId, runner, timeoutMs, {
+      owner,
+      generation,
+      action,
     });
   }
 
@@ -428,31 +407,18 @@ export class PendingInsightsCommandBroker {
     generation: string,
     result: InsightsResultPayload,
   ): boolean {
-    const entry = this.pending.get(result.request_id);
-    if (
-      !entry ||
-      entry.owner !== owner ||
-      entry.runner !== runner ||
-      entry.generation !== generation
-    ) {
-      return false;
-    }
-    this.pending.delete(result.request_id);
-    clearTimeout(entry.timer);
-    if (entry.action !== result.action) {
-      entry.reject(new RemoteStoreError("invalid_insights_result"));
-      return true;
-    }
-    entry.resolve(result);
-    return true;
+    return this.broker.resolveMatching(
+      result.request_id,
+      (r, meta) =>
+        r === runner && meta.owner === owner && meta.generation === generation,
+      result,
+      (meta) =>
+        meta.action !== result.action ? "invalid_insights_result" : undefined,
+    );
   }
 
   reject(requestId: string, code: string): void {
-    const entry = this.pending.get(requestId);
-    if (!entry) return;
-    this.pending.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.reject(new RemoteStoreError(code));
+    this.broker.reject(requestId, code);
   }
 
   rejectForConnection(
@@ -462,35 +428,19 @@ export class PendingInsightsCommandBroker {
     requestId: string,
     code: string,
   ): boolean {
-    const entry = this.pending.get(requestId);
-    if (
-      !entry ||
-      entry.owner !== owner ||
-      entry.runner !== runner ||
-      entry.generation !== generation
-    ) {
-      return false;
-    }
-    this.pending.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.reject(new RemoteStoreError(code));
-    return true;
+    return this.broker.rejectMatching(
+      requestId,
+      (r, meta) =>
+        r === runner && meta.owner === owner && meta.generation === generation,
+      code,
+    );
   }
 
   rejectForRunner(runner: string, code: string): void {
-    for (const [id, entry] of this.pending) {
-      if (entry.runner !== runner) continue;
-      this.pending.delete(id);
-      clearTimeout(entry.timer);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectForRunner(runner, code);
   }
 
   rejectAll(code: string): void {
-    for (const [id, entry] of this.pending) {
-      this.pending.delete(id);
-      clearTimeout(entry.timer);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectAll(code);
   }
 }

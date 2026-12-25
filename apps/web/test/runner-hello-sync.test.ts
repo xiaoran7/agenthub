@@ -3,7 +3,7 @@ import test from "node:test";
 import type {
   RemoteRunner,
   RemoteRunnerHelloResponse,
-} from "../src/lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   RunnerHelloSyncController,
   isRunnerHelloBlocking,

@@ -14,6 +14,7 @@ import {
 } from "@agent-pulse/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
+import { PendingRpcBroker } from "./pending-rpc-broker.js";
 import { isSafeHttpsRegistryUrl } from "./remote-plugin-ssrf.js";
 import { RemoteStoreError } from "./remote-store-validation.js";
 
@@ -306,38 +307,28 @@ export function parsePluginStateFrame(
   };
 }
 
-interface PendingCommand {
-  runner: string;
-  resolve: (state: PluginStatePayload) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
 const MAX_PENDING_PLUGIN_PER_RUNNER = 8;
 const MAX_PENDING_PLUGIN_TOTAL = 256;
 
 export class PendingPluginCommandBroker {
-  private readonly pending = new Map<string, PendingCommand>();
-  private readonly runnerCounts = new Map<string, number>();
+  private readonly broker: PendingRpcBroker<PluginStatePayload>;
 
   constructor(
-    private readonly maxPerRunner: number = MAX_PENDING_PLUGIN_PER_RUNNER,
-    private readonly maxTotal: number = MAX_PENDING_PLUGIN_TOTAL,
-  ) {}
-
-  get pendingCount(): number {
-    return this.pending.size;
+    maxPerRunner: number = MAX_PENDING_PLUGIN_PER_RUNNER,
+    maxTotal: number = MAX_PENDING_PLUGIN_TOTAL,
+  ) {
+    this.broker = new PendingRpcBroker<PluginStatePayload>({
+      maxPerRunner,
+      maxTotal,
+      conflictCode: "plugin_request_conflict",
+      busyCode: "plugin_busy",
+      timeoutCode: "plugin_action_timeout",
+      rejectSync: true,
+    });
   }
 
-  private removeEntry(requestId: string): PendingCommand | undefined {
-    const entry = this.pending.get(requestId);
-    if (!entry) return undefined;
-    clearTimeout(entry.timer);
-    this.pending.delete(requestId);
-    const prev = this.runnerCounts.get(entry.runner) ?? 0;
-    if (prev <= 1) this.runnerCounts.delete(entry.runner);
-    else this.runnerCounts.set(entry.runner, prev - 1);
-    return entry;
+  get pendingCount(): number {
+    return this.broker.pendingCount;
   }
 
   register(
@@ -345,59 +336,30 @@ export class PendingPluginCommandBroker {
     runner: string,
     timeoutMs: number = 60_000,
   ): Promise<PluginStatePayload> {
-    const runnerActive = this.runnerCounts.get(runner) ?? 0;
-    if (
-      this.pending.size >= this.maxTotal ||
-      runnerActive >= this.maxPerRunner
-    ) {
-      throw new RemoteStoreError("plugin_busy");
-    }
-    if (this.pending.has(requestId)) {
-      throw new RemoteStoreError("plugin_request_conflict");
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.removeEntry(requestId);
-        reject(new RemoteStoreError("plugin_action_timeout"));
-      }, timeoutMs);
-      timer.unref?.();
-      this.pending.set(requestId, { runner, resolve, reject, timer });
-      this.runnerCounts.set(runner, runnerActive + 1);
-    });
+    return this.broker.register(requestId, runner, timeoutMs, undefined);
   }
 
   resolve(runner: string, state: PluginStatePayload): boolean {
     if (!state.request_id || typeof state.ok !== "boolean") {
       return false;
     }
-    const current = this.pending.get(state.request_id);
-    if (!current || current.runner !== runner) {
-      return false;
-    }
-    const entry = this.removeEntry(state.request_id);
-    entry?.resolve(state);
-    return true;
+    return this.broker.resolveMatching(
+      state.request_id,
+      (r) => r === runner,
+      state,
+    );
   }
 
   reject(requestId: string, code: string): void {
-    const entry = this.removeEntry(requestId);
-    if (!entry) return;
-    entry.reject(new RemoteStoreError(code));
+    this.broker.reject(requestId, code);
   }
 
   rejectForRunner(runner: string, code: string): void {
-    for (const [reqId, entry] of [...this.pending.entries()]) {
-      if (entry.runner !== runner) continue;
-      this.removeEntry(reqId);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectForRunner(runner, code);
   }
 
   rejectAll(code: string): void {
-    for (const [reqId, entry] of [...this.pending.entries()]) {
-      this.removeEntry(reqId);
-      entry.reject(new RemoteStoreError(code));
-    }
+    this.broker.rejectAll(code);
   }
 }
 

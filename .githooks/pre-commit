@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+staged_files="$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR)"
+if [ -z "$staged_files" ]; then
+  exit 0
+fi
+
+run_line_limits=0
+run_format_check=0
+run_cargo_fmt=0
+
+while IFS= read -r path; do
+  [ -z "$path" ] && continue
+
+  case "$path" in
+    crates/runner/build.rs)
+      run_line_limits=1
+      ;;
+    crates/runner/src/*|crates/runner/resources/*|packages/contracts/src/*|packages/remote-core/src/*|services/api/src/*|apps/web/src/*|apps/web/public/*|apps/android/app/src/main/java/*)
+      case "$path" in
+        *.rs|*.ts|*.tsx|*.kt|*.js|*.css|*.html)
+          run_line_limits=1
+          ;;
+      esac
+      ;;
+  esac
+
+  case "$path" in
+    package.json|tsconfig.base.json|packages/*|services/*|apps/*)
+      run_format_check=1
+      ;;
+  esac
+
+  case "$path" in
+    *.rs|Cargo.toml|*/Cargo.toml)
+      run_cargo_fmt=1
+      ;;
+  esac
+done <<EOF
+$staged_files
+EOF
+
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    printf 'pre-commit: error: required command "%s" not found in PATH\n' "$1" >&2
+    exit 1
+  fi
+}
+
+run_python3() {
+  local check='import sys; sys.exit(0 if sys.version_info >= (3, 0) else 1)'
+  if command -v python3 >/dev/null 2>&1 && python3 -c "$check" >/dev/null 2>&1; then
+    python3 "$@"
+  elif command -v python >/dev/null 2>&1 && python -c "$check" >/dev/null 2>&1; then
+    python "$@"
+  elif command -v py >/dev/null 2>&1 && py -3 -c "$check" >/dev/null 2>&1; then
+    py -3 "$@"
+  else
+    printf 'pre-commit: error: Python 3 interpreter (python3, python, or py -3) not found in PATH\n' >&2
+    exit 1
+  fi
+}
+
+if [ "$run_line_limits" -eq 1 ]; then
+  run_python3 scripts/check-line-limits.py
+fi
+
+if [ "$run_format_check" -eq 1 ]; then
+  require_cmd npm
+  npm run format:check
+fi
+
+if [ "$run_cargo_fmt" -eq 1 ]; then
+  require_cmd cargo
+  cargo fmt --all --check
+fi

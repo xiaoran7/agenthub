@@ -17,7 +17,7 @@ import type {
   RemoteRunner,
   RemoteRunnerHelloResponse,
   RemoteSnapshot,
-} from "../../lib/remote";
+} from "@xiaoran7/agenthub-remote-core/fold";
 import {
   mergeAuthorizedWorkspaceIntoSnapshot,
   parseDirectSessionKey,
@@ -29,7 +29,7 @@ import {
   mergeRunnerHelloEntries,
   type RunnerHelloEntry,
 } from "../../lib/runner-hello-sync";
-import { followContentStream } from "../../lib/stream";
+import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { parseSessionRef, type SessionRef } from "../../lib/types";
 
 export interface UseRemoteAuxiliarySyncParams {
@@ -43,7 +43,6 @@ export interface UseRemoteAuxiliarySyncParams {
   settingsOpen: boolean;
   launchRunner: string;
   refresh: MutableRefObject<() => void>;
-  refreshSessionDetail: MutableRefObject<() => void>;
   helloTtlMs: number;
 }
 
@@ -58,7 +57,6 @@ export function useRemoteAuxiliarySync({
   settingsOpen,
   launchRunner,
   refresh,
-  refreshSessionDetail,
   helloTtlMs,
 }: UseRemoteAuxiliarySyncParams) {
   const pendingPushSessionRef = useRef<SessionRef | null>(null);
@@ -121,20 +119,6 @@ export function useRemoteAuxiliarySync({
       }));
     helloSyncRef.current?.sync(targets);
   }, [snapshot.runners, requestWithIdentity]);
-
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        refresh.current();
-        refreshSessionDetail.current();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [refresh, refreshSessionDetail]);
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
