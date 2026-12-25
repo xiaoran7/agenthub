@@ -10,6 +10,7 @@ import {
   SIDEBAR_WIDTH_MIN,
   SIDEBAR_WIDTH_STEP,
   clampSidebarWidth,
+  handoffSidebarResizeButtonFocus,
   nextSidebarWidthForKey,
   stepSidebarWidth,
 } from "../src/lib/sidebar-resizer";
@@ -71,6 +72,99 @@ test("sidebar resizer clamps widths and handles keyboard navigation keys", () =>
     stepSidebarWidth(Number.NaN, "widen"),
     SIDEBAR_WIDTH_DEFAULT + SIDEBAR_WIDTH_STEP,
   );
+});
+
+test("handoffSidebarResizeButtonFocus moves focus with preventScroll only when active button hits min/max bound", () => {
+  const calls: Array<{ target: string; options: FocusOptions | undefined }> =
+    [];
+  const narrowBtn = {
+    focus(options?: FocusOptions) {
+      calls.push({ target: "narrow", options });
+    },
+  };
+  const widenBtn = {
+    focus(options?: FocusOptions) {
+      calls.push({ target: "widen", options });
+    },
+  };
+
+  // Reaching min bound while narrow button is active hands focus to widen button
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MIN + SIDEBAR_WIDTH_STEP,
+      "narrow",
+      narrowBtn,
+      narrowBtn,
+      widenBtn,
+    ),
+    true,
+  );
+  assert.deepEqual(calls, [
+    { target: "widen", options: { preventScroll: true } },
+  ]);
+
+  // Reaching max bound while widen button is active hands focus to narrow button
+  calls.length = 0;
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MAX - 4,
+      "widen",
+      widenBtn,
+      widenBtn,
+      narrowBtn,
+    ),
+    true,
+  );
+  assert.deepEqual(calls, [
+    { target: "narrow", options: { preventScroll: true } },
+  ]);
+
+  // Intermediate step does not hand off focus
+  calls.length = 0;
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_DEFAULT,
+      "narrow",
+      narrowBtn,
+      narrowBtn,
+      widenBtn,
+    ),
+    false,
+  );
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_DEFAULT,
+      "widen",
+      widenBtn,
+      widenBtn,
+      narrowBtn,
+    ),
+    false,
+  );
+  assert.deepEqual(calls, []);
+
+  // Unfocused click or missing refs do not hand off focus
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MIN + SIDEBAR_WIDTH_STEP,
+      "narrow",
+      null,
+      narrowBtn,
+      widenBtn,
+    ),
+    false,
+  );
+  assert.equal(
+    handoffSidebarResizeButtonFocus(
+      SIDEBAR_WIDTH_MIN + SIDEBAR_WIDTH_STEP,
+      "narrow",
+      narrowBtn,
+      narrowBtn,
+      null,
+    ),
+    false,
+  );
+  assert.deepEqual(calls, []);
 });
 
 test("useMenuKeyboard helpers wrap navigation keys and detect IME composition", () => {
