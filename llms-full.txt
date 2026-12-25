@@ -44,8 +44,14 @@ JSON-RPC 2.0 stdio (`protocolVersion: 1`): `initialize`, `session/new`, `session
 
 ## 6. Deployment Recipes
 
+Download release assets from https://github.com/xiaoran7/agenthub/releases. For remote access, bind the workstation to the deployed gateway with a one-time code and use that gateway in Web or Android; local console mode does not need a gateway.
+
 ```bash
-agenthub-runner web && agenthub-runner daemon --codex-shared
+# Local workstation console (choose one; web already runs the daemon).
+agenthub-runner web
+# Optional shared Codex app-server: agenthub-runner web --codex-shared
+
+# On the gateway host, after downloading the repository and setting the login-rate-limit secret:
 cp deploy/docker.env.selfhost.example deploy/docker.env && chmod 600 deploy/docker.env
 docker compose --env-file deploy/docker.env -f deploy/docker-compose.selfhost.yml up -d --build
 tailscale serve --https=3443 http://127.0.0.1:3000

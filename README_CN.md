@@ -30,6 +30,8 @@
 
 ## 为什么选择 AgentHub？
 
+如果你想在手机或另一台电脑的浏览器里查看开发机正在运行的编程会话、处理支持的工具审批与 Diff，再继续原会话，可以使用 AgentHub。
+
 纯 Rust 单二进制守护进程 (`agenthub-runner`，Windows 稳态 `~1–4 MB` WorkingSet / Linux `~13.5 MB` RSS) 直连官方原生协议并经 **Tailnet、局域网或自部署 HTTPS Relay** 主动出站，替代厂商闭源云中继与 120 列手机 SSH / `tmux`。
 
 <table>
@@ -63,16 +65,41 @@ Gateway (@agent-pulse/api, Node 22 SQLite / PG, Ed25519 验签, 2 万条回放, 
 
 ## 快速开始
 
+### 1. 启动开发机 Runner
+
+在 [GitHub Releases](https://github.com/xiaoran7/agenthub/releases) 下载 Windows x64 Runner 和所需的 Android APK，并通过随版本发布的 SHA-256 清单核验安装包。
+
+在需要使用的工作目录启动：
+
 ```bash
-agenthub-runner web && agenthub-runner daemon --codex-shared
+agenthub-runner web
+# 可选：与本机 Codex 共用 app-server
+agenthub-runner web --codex-shared
+```
 
-# 自部署全栈（内置 Node 22 SQLite；配置 AGENT_PULSE_LOGIN_RATE_LIMIT_SECRET）
-cp deploy/docker.env.selfhost.example deploy/docker.env && chmod 600 deploy/docker.env
+`web` 命令已包含本机控制面与 4200 端口的嵌入式控制台，以上二选一即可。本机模式不需要远端网关；高级 `daemon` 子命令需显式指定 Codex 二进制、工作区和设备身份，详见 `agenthub-runner daemon --help`。
+
+### 2. 在手机或浏览器远程连接
+
+在网关主机部署自托管 Gateway 与 Web PWA（Node 22 SQLite），再使用一次性绑定码将开发机绑定到该网关，手机 Android 客户端或远端 Web 使用同一网关。
+
+```bash
+git clone https://github.com/xiaoran7/agenthub.git
+cd agenthub
+cp deploy/docker.env.selfhost.example deploy/docker.env
+chmod 600 deploy/docker.env
+# 启动前随机生成并配置 AGENT_PULSE_LOGIN_RATE_LIMIT_SECRET。
 docker compose --env-file deploy/docker.env -f deploy/docker-compose.selfhost.yml up -d --build
+```
 
-# 可选 Tailscale Serve 零公网端口直连 + 多通道回退
+HTTPS、私有网络与访问控制见 [部署说明](docs/DEPLOYMENT.md)。不要将 API 或数据库端口直接暴露到公网。
+
+可选 Tailnet 私有路径：在网关主机配置 Tailscale Serve，再在已绑定的开发机指定首选网关。
+
+```bash
 tailscale serve --https=3443 http://127.0.0.1:3000
-agenthub-runner daemon --preferred-server https://your-gateway.ts.net:3443 --codex-shared
+# 在已绑定的开发机：
+agenthub-runner web --preferred-server https://your-gateway.ts.net:3443 --codex-shared
 ```
 
 门禁核验（1,350 项自动化单测全绿：Rust 579 + Node/TS 386 + Android 385）：
