@@ -93,7 +93,7 @@ impl Duplicator {
         }
     }
 
-    fn poll(&mut self, timeout: Duration) -> Result<bool> {
+    fn poll(&mut self, timeout: Duration) -> Result<Option<Duration>> {
         let Some(duplication) = self.duplication.clone() else {
             // UAC prompts and mode switches revoke duplication for a while.
             thread::sleep(timeout);
@@ -107,7 +107,7 @@ impl Duplicator {
                     Err(_) => {}
                 }
             }
-            return Ok(false);
+            return Ok(None);
         };
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -115,13 +115,14 @@ impl Duplicator {
             match duplication.AcquireNextFrame(timeout.as_millis() as u32, &mut info, &mut resource)
             {
                 Ok(()) => {}
-                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
+                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
                 Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => {
                     self.duplication = None;
-                    return Ok(false);
+                    return Ok(None);
                 }
                 Err(error) => return Err(error.into()),
             }
+            let begun = Instant::now();
             // Pointer-only updates carry no new desktop image.
             let changed = info.LastPresentTime != 0 || self.latest.is_none();
             let copied = match resource.filter(|_| changed) {
@@ -132,7 +133,7 @@ impl Duplicator {
                 None => Ok(()),
             };
             let _ = duplication.ReleaseFrame();
-            copied.map(|()| changed)
+            copied.map(|()| changed.then(|| begun.elapsed()))
         }
     }
 
@@ -430,12 +431,13 @@ impl DesktopCapture {
         }))
     }
 
-    pub(super) fn poll(&mut self, timeout: Duration) -> Result<bool> {
+    pub(super) fn poll(&mut self, timeout: Duration) -> Result<Option<Duration>> {
         match &mut self.0 {
             Source::Duplication(duplicator) => duplicator.poll(timeout),
             Source::Gdi(grabber) => {
-                let changed = grabber.poll()?;
-                if !changed {
+                let begun = Instant::now();
+                let changed = grabber.poll()?.then(|| begun.elapsed());
+                if changed.is_none() {
                     thread::sleep(timeout);
                 }
                 Ok(changed)

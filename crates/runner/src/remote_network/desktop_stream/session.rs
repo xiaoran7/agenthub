@@ -66,8 +66,9 @@ pub(crate) trait Pipeline {
     fn set_window(&mut self, hwnd: usize) -> Result<()>;
     /// Current source size, `(0, 0)` until the first picture.
     fn size(&self) -> (u32, u32);
-    /// Waits up to `timeout` for the desktop to change.
-    fn poll(&mut self, timeout: Duration) -> Result<bool>;
+    /// Waits up to `timeout` for the desktop to change, and returns how long
+    /// capturing the change took without that wait.
+    fn poll(&mut self, timeout: Duration) -> Result<Option<Duration>>;
     /// Encodes the latest picture into zero or more Annex B access units.
     fn encode(&mut self, spec: &EncodeSpec) -> Result<Vec<Vec<u8>>>;
 }
@@ -371,9 +372,9 @@ fn stream(
             continue;
         }
 
-        if pipeline.poll(CONTROL_POLL)? {
+        if let Some(capture) = pipeline.poll(CONTROL_POLL)? {
             dirty = true;
-            budget.capture += now.elapsed();
+            budget.capture += capture;
         }
         let source = pipeline.size();
         if source.0 == 0 {
@@ -460,8 +461,8 @@ mod tests {
         fn size(&self) -> (u32, u32) {
             self.size
         }
-        fn poll(&mut self, _timeout: Duration) -> Result<bool> {
-            Ok(true)
+        fn poll(&mut self, _timeout: Duration) -> Result<Option<Duration>> {
+            Ok(Some(Duration::ZERO))
         }
         fn encode(&mut self, spec: &EncodeSpec) -> Result<Vec<Vec<u8>>> {
             self.seen.0.lock().unwrap().push(*spec);
@@ -559,24 +560,26 @@ mod tests {
 
     #[test]
     fn slow_capture_does_not_hide_slow_encoding() {
-        let max_width_after = |encode_ms, capture_ms| {
+        let max_width_after = |encode_ms, capture_ms, wait_ms| {
             let mut now = Instant::now();
             let mut budget = EncodeBudget::new(now);
             for _ in 0..100 {
                 let capture = Duration::from_millis(capture_ms);
                 let encode = Duration::from_millis(encode_ms);
                 budget.capture += capture;
-                now += capture + encode;
+                now += capture + Duration::from_millis(wait_ms) + encode;
                 budget.record(encode, 60, 1280, now);
             }
             budget.max_width
         };
-        assert_eq!(max_width_after(20, 15), 960);
-        assert_eq!(max_width_after(20, 0), 960);
+        assert_eq!(max_width_after(20, 15, 0), 960);
+        assert_eq!(max_width_after(20, 0, 0), 960);
         // Smaller pictures would not help when capture alone is slow, nor when
         // the target rate is met.
-        assert_eq!(max_width_after(8, 25), u32::MAX);
-        assert_eq!(max_width_after(13, 4), u32::MAX);
+        assert_eq!(max_width_after(8, 25, 0), u32::MAX);
+        assert_eq!(max_width_after(13, 0, 4), u32::MAX);
+        // A 50 Hz display that is waited for.
+        assert_eq!(max_width_after(17, 0, 3), u32::MAX);
     }
 
     #[test]

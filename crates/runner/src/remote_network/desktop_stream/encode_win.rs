@@ -539,7 +539,7 @@ impl Pipeline for WindowsPipeline {
         self.capture.size()
     }
 
-    fn poll(&mut self, timeout: Duration) -> Result<bool> {
+    fn poll(&mut self, timeout: Duration) -> Result<Option<Duration>> {
         self.capture.poll(timeout)
     }
 
@@ -657,7 +657,11 @@ mod tests {
         let mut encoding = Duration::ZERO;
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) {
-            if !pipeline.poll(Duration::from_millis(8)).expect("capture") {
+            if pipeline
+                .poll(Duration::from_millis(8))
+                .expect("capture")
+                .is_none()
+            {
                 continue;
             }
             changed += 1;
