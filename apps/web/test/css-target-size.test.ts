@@ -46,6 +46,10 @@ const COMPACT_CONTROL_SELECTORS: ReadonlyArray<{
     selector: ".remote-search-clear",
   },
   {
+    file: "components/remote/styles/01-sidebar-shell.css",
+    selector: ".remote-sidebar-resize-btn",
+  },
+  {
     file: "components/remote/styles/02-session-tree.css",
     selector: ".remote-session-action-btn",
   },

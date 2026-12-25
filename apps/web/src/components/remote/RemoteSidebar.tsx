@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../../lib/account";
 import { useDialogFocus } from "../../lib/dialog-focus";
@@ -12,7 +12,12 @@ import type {
   TreeSessionItem,
   WorkingSessionEntry,
 } from "../../lib/session-tree";
-import type { SidebarResizerProps } from "../../lib/sidebar-resizer";
+import {
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  stepSidebarWidth,
+  type SidebarResizerProps,
+} from "../../lib/sidebar-resizer";
 import { AttentionQueue } from "../AttentionQueue";
 import { SettingsIcon } from "../remote-console-constants";
 import type { SettingsSectionKey } from "../settings-constants";
@@ -44,6 +49,8 @@ export interface RemoteSidebarProps {
   onCloseMobileDrawer: (restoreFocus?: boolean) => void;
   onToggleSidebar: () => void;
   resizerProps: SidebarResizerProps;
+  onNarrowSidebar: () => void;
+  onWidenSidebar: () => void;
   searchOpen: boolean;
   setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>;
   sessionSearchQuery: string;
@@ -118,6 +125,8 @@ export function RemoteSidebar({
   onCloseMobileDrawer,
   onToggleSidebar,
   resizerProps,
+  onNarrowSidebar,
+  onWidenSidebar,
   searchOpen,
   setSearchOpen,
   sessionSearchQuery,
@@ -179,6 +188,32 @@ export function RemoteSidebar({
   const hasPairedDevices = deviceList.length > 0;
   const handleOpenDevicePairing = () => onOpenSettings("devices");
   const isSidebarHidden = isMobile ? !mobileDrawerOpen : sidebarCollapsed;
+  const narrowBtnRef = useRef<HTMLButtonElement>(null);
+  const widenBtnRef = useRef<HTMLButtonElement>(null);
+  const atMinWidth = sidebarWidth <= SIDEBAR_WIDTH_MIN;
+  const atMaxWidth = sidebarWidth >= SIDEBAR_WIDTH_MAX;
+
+  const handleNarrowClick = () => {
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement === narrowBtnRef.current &&
+      stepSidebarWidth(sidebarWidth, "narrow") <= SIDEBAR_WIDTH_MIN
+    ) {
+      widenBtnRef.current?.focus({ preventScroll: true });
+    }
+    onNarrowSidebar();
+  };
+
+  const handleWidenClick = () => {
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement === widenBtnRef.current &&
+      stepSidebarWidth(sidebarWidth, "widen") >= SIDEBAR_WIDTH_MAX
+    ) {
+      narrowBtnRef.current?.focus({ preventScroll: true });
+    }
+    onWidenSidebar();
+  };
 
   return (
     <>
@@ -538,7 +573,61 @@ export function RemoteSidebar({
         </div>
       </aside>
       {!sidebarCollapsed && !isMobile && (
-        <div className="remote-sidebar-resizer" {...resizerProps} />
+        <div className="remote-sidebar-resizer-wrap">
+          <div className="remote-sidebar-resizer" {...resizerProps} />
+          <div
+            className="remote-sidebar-resize-controls"
+            role="group"
+            aria-label="调整侧边栏宽度"
+          >
+            <button
+              ref={narrowBtnRef}
+              type="button"
+              className="remote-sidebar-resize-btn"
+              aria-label="调窄侧边栏"
+              title="调窄侧边栏"
+              disabled={atMinWidth}
+              onClick={handleNarrowClick}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+            </button>
+            <button
+              ref={widenBtnRef}
+              type="button"
+              className="remote-sidebar-resize-btn"
+              aria-label="加宽侧边栏"
+              title="加宽侧边栏"
+              disabled={atMaxWidth}
+              onClick={handleWidenClick}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          </div>
+        </div>
       )}
     </>
   );
