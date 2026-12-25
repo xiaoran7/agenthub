@@ -239,8 +239,18 @@ impl SoftwareRate {
     }
 }
 
+/// Hardware transforms hold a scarce encoder session until shut down, which also
+/// makes the next `ActivateObject` build a fresh transform.
+struct Activation(IMFActivate);
+
+impl Drop for Activation {
+    fn drop(&mut self) {
+        let _ = unsafe { self.0.ShutdownObject() };
+    }
+}
+
 struct Encoder {
-    activate: IMFActivate,
+    _activation: Activation,
     transform: IMFTransform,
     codec: ICodecAPI,
     /// Present for asynchronous (hardware) transforms.
@@ -255,6 +265,7 @@ impl Encoder {
     fn new(mf: &MediaFoundation, activate: &IMFActivate, spec: &EncodeSpec) -> Result<Self> {
         unsafe {
             let transform: IMFTransform = activate.ActivateObject()?;
+            let activation = Activation(activate.clone());
             let attributes = transform.GetAttributes().ok();
             let is_async = attributes
                 .as_ref()
@@ -287,7 +298,7 @@ impl Encoder {
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             Ok(Self {
-                activate: activate.clone(),
+                _activation: activation,
                 events: if is_async {
                     Some(transform.cast()?)
                 } else {
@@ -395,6 +406,23 @@ impl Encoder {
 
     unsafe fn take_output(&mut self, mf: &MediaFoundation) -> Result<Option<Vec<u8>>> {
         unsafe {
+            match self.process_output(mf) {
+                // An asynchronous transform allows one call per output event.
+                Err(error) if is_stream_change(&error) => {
+                    let kind = self.transform.GetOutputAvailableType(0, 0)?;
+                    self.transform.SetOutputType(0, &kind, 0)?;
+                    if self.events.is_some() {
+                        return Ok(None);
+                    }
+                    self.process_output(mf)
+                }
+                result => result,
+            }
+        }
+    }
+
+    unsafe fn process_output(&mut self, mf: &MediaFoundation) -> Result<Option<Vec<u8>>> {
+        unsafe {
             let info = self.transform.GetOutputStreamInfo(0)?;
             let provides = (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
                 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32;
@@ -416,11 +444,6 @@ impl Encoder {
             match result {
                 Ok(()) => {}
                 Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
-                Err(error) if error.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    let kind = self.transform.GetOutputAvailableType(0, 0)?;
-                    self.transform.SetOutputType(0, &kind, 0)?;
-                    return Ok(None);
-                }
                 Err(error) => return Err(error.into()),
             }
             let Some(sample) = sample else {
@@ -429,23 +452,29 @@ impl Encoder {
             let buffer = sample.ConvertToContiguousBuffer()?;
             let (mut data, mut length) = (std::ptr::null_mut(), 0);
             buffer.Lock(&mut data, None, Some(&mut length))?;
-            let unit = std::slice::from_raw_parts(data, length as usize).to_vec();
+            let unit = if data.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(data, length as usize).to_vec()
+            };
             buffer.Unlock()?;
             Ok(Some(unit))
         }
     }
 }
 
+fn is_stream_change(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<windows::core::Error>()
+        .is_some_and(|error| error.code() == MF_E_TRANSFORM_STREAM_CHANGE)
+}
+
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // Hardware transforms hold a scarce encoder session until shut down.
-        unsafe {
-            let _ = self
-                .transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            // Also makes the next `ActivateObject` build a fresh transform.
-            let _ = self.activate.ShutdownObject();
-        }
+        let _ = unsafe {
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)
+        };
     }
 }
 
@@ -643,6 +672,30 @@ mod tests {
                 assert_eq!(rate.next(&spec), (bitrate, false));
                 rate.record(&[vec![0; bitrate as usize * 6 / 5 / 8 / 60]]);
             }
+        }
+    }
+
+    #[test]
+    fn an_encoder_that_fails_to_start_is_shut_down() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let _com = ComApartment;
+        let mf = MediaFoundation::get().unwrap();
+        let encoders = mf.encoders();
+        let (activate, _) = encoders.last().expect("software encoder");
+        let too_small = EncodeSpec {
+            width: 2,
+            height: 2,
+            fps: 60,
+            bitrate: 250_000,
+            keyframe: false,
+        };
+        unsafe {
+            // Activating again returns the same transform until it is shut down.
+            let first: IMFTransform = activate.ActivateObject().unwrap();
+            assert!(activate.ActivateObject::<IMFTransform>().unwrap() == first);
+            assert!(Encoder::new(mf, activate, &too_small).is_err());
+            assert!(activate.ActivateObject::<IMFTransform>().unwrap() != first);
+            activate.ShutdownObject().unwrap();
         }
     }
 
