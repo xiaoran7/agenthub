@@ -99,7 +99,7 @@ fn fit(source: (u32, u32), max_width: u32) -> (u32, u32) {
 }
 
 const BUDGET_WINDOW: Duration = Duration::from_secs(1);
-/// Share of the time spent encoding above which pictures are being missed.
+/// Share of the available time spent encoding above which pictures are being missed.
 const ENCODE_OVERLOAD: f32 = 0.9;
 /// Share a larger picture may be expected to take, leaving room below that.
 const ENCODE_COMFORT: f32 = 0.7;
@@ -110,8 +110,12 @@ struct EncodeBudget {
     /// What the time below was spent on.
     width: u32,
     busy: Duration,
+    /// Capture runs between pictures, so its time is not free for encoding.
+    capture: Duration,
+    /// What the target rate allows for the pictures encoded.
+    allowed: Duration,
     since: Instant,
-    /// Share of the last full window spent encoding.
+    /// Share of the available time in the last full window spent encoding.
     share: f32,
 }
 
@@ -121,6 +125,8 @@ impl EncodeBudget {
             max_width: u32::MAX,
             width: 0,
             busy: Duration::ZERO,
+            capture: Duration::ZERO,
+            allowed: Duration::ZERO,
             since: now,
             share: 1.0,
         }
@@ -144,13 +150,13 @@ impl EncodeBudget {
         sharpen
     }
 
-    fn record(&mut self, took: Duration, width: u32, now: Instant) {
+    fn record(&mut self, took: Duration, fps: u32, width: u32, now: Instant) {
         if width != self.width {
             (self.width, self.share) = (width, 1.0);
-            (self.busy, self.since) = (took, now - took);
-            return;
+            self.restart(now - took);
         }
         self.busy += took;
+        self.allowed += Duration::from_secs(1) / fps;
         self.measure(now);
     }
 
@@ -159,11 +165,17 @@ impl EncodeBudget {
         if elapsed < BUDGET_WINDOW {
             return;
         }
-        self.share = self.busy.as_secs_f32() / elapsed.as_secs_f32();
-        (self.busy, self.since) = (Duration::ZERO, now);
+        let available = elapsed.saturating_sub(self.capture).max(self.allowed);
+        self.share = self.busy.as_secs_f32() / available.as_secs_f32();
+        self.restart(now);
         if self.share > ENCODE_OVERLOAD && self.width > 960 {
             self.max_width = (self.width * 3 / 4).max(960);
         }
+    }
+
+    fn restart(&mut self, now: Instant) {
+        (self.busy, self.capture, self.allowed) = Default::default();
+        self.since = now;
     }
 }
 
@@ -359,7 +371,10 @@ fn stream(
             continue;
         }
 
-        dirty |= pipeline.poll(CONTROL_POLL)?;
+        if pipeline.poll(CONTROL_POLL)? {
+            dirty = true;
+            budget.capture += now.elapsed();
+        }
         let source = pipeline.size();
         if source.0 == 0 {
             continue;
@@ -388,7 +403,7 @@ fn stream(
             bitrate: rate.bitrate(),
             keyframe,
         })?;
-        budget.record(begun.elapsed(), width, Instant::now());
+        budget.record(begun.elapsed(), fps, width, Instant::now());
         let capture_us = begun.duration_since(started).as_micros() as u64;
         for mut unit in units {
             let is_key = parameter_sets.absorb(&mut unit);
@@ -525,7 +540,7 @@ mod tests {
                 }
                 let width = rate.width(budget.max_width.min(1920), now);
                 // Few bytes, but larger pictures take too long to encode.
-                budget.record(Duration::from_millis(u64::from(width) / 67), width, now);
+                budget.record(Duration::from_millis(u64::from(width) / 67), 50, width, now);
                 rate.on_sent(tick, 200, now);
                 rate.on_ack(tick, 20, now);
                 if widths.last() != Some(&width) {
@@ -540,6 +555,28 @@ mod tests {
         assert_eq!(play(30, |_| true), [1280, 960]);
         assert_eq!(play(10, |_| false), [1280]);
         assert_eq!(play(30, blinking), [1280]);
+    }
+
+    #[test]
+    fn slow_capture_does_not_hide_slow_encoding() {
+        let max_width_after = |encode_ms, capture_ms| {
+            let mut now = Instant::now();
+            let mut budget = EncodeBudget::new(now);
+            for _ in 0..100 {
+                let capture = Duration::from_millis(capture_ms);
+                let encode = Duration::from_millis(encode_ms);
+                budget.capture += capture;
+                now += capture + encode;
+                budget.record(encode, 60, 1280, now);
+            }
+            budget.max_width
+        };
+        assert_eq!(max_width_after(20, 15), 960);
+        assert_eq!(max_width_after(20, 0), 960);
+        // Smaller pictures would not help when capture alone is slow, nor when
+        // the target rate is met.
+        assert_eq!(max_width_after(8, 25), u32::MAX);
+        assert_eq!(max_width_after(13, 4), u32::MAX);
     }
 
     #[test]
