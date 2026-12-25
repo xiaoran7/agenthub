@@ -206,6 +206,31 @@ test("desktop stream relays media, forwards control and enforces access", async 
     });
     assert.equal(crossSite.status, 403);
 
+    // Browsers send no Sec-Fetch-Site from plain HTTP pages.
+    for (const from of [
+      { origin: "https://evil.example" },
+      { referer: "https://evil.example/page" },
+    ]) {
+      const foreign = await fetch(base, {
+        headers: { cookie: `agent_pulse_session=${memberCookie}`, ...from },
+      });
+      assert.equal(foreign.status, 403);
+      assert.equal(
+        ((await foreign.json()) as { error: string }).error,
+        "csrf_rejected",
+      );
+    }
+    const samePage = await fetch(base, {
+      headers: {
+        cookie: `agent_pulse_session=${memberCookie}`,
+        referer: `${address}/remote`,
+      },
+    });
+    assert.equal(
+      ((await samePage.json()) as { error: string }).error,
+      "workspace_permission_denied",
+    );
+
     // Silent anonymous sockets must not keep a Runner with a ticket out.
     const silent = await Promise.all(
       Array.from({ length: 40 }, async () => {
@@ -295,6 +320,33 @@ test("desktop stream relays media, forwards control and enforces access", async 
       ((await ended.json()) as { error: string }).error,
       "runner_media_closed",
     );
+
+    // A Runner error longer than a close reason still ends the request.
+    const failing = fetch(base, { headers });
+    const failedRpc = await host.nextFrame("host_rpc");
+    const failedMedia = new WebSocket(mediaUrl);
+    await new Promise((resolve) => failedMedia.once("open", resolve));
+    failedMedia.send(
+      String((failedRpc.params as Record<string, unknown>).ticket),
+    );
+    const failedClose = new Promise((resolve) =>
+      failedMedia.once("close", (_code, reason) => resolve(String(reason))),
+    );
+    // The pong proves the gateway has already read the ticket.
+    failedMedia.ping();
+    await new Promise((resolve) => failedMedia.once("pong", resolve));
+    const longError = "x".repeat(200);
+    host.ws.send(
+      JSON.stringify({
+        type: "host_rpc_result",
+        request_id: failedRpc.request_id,
+        ok: false,
+        error: longError,
+      }),
+    );
+    const failed = await failing;
+    assert.equal(((await failed.json()) as { error: string }).error, longError);
+    assert.equal(await failedClose, "stream_closed");
 
     const third = await open();
     const capabilities = ["host_rpc", "desktop_stream"];
