@@ -15,6 +15,7 @@ import {
   formatUsd,
   staleReasonLabel,
 } from "@xiaoran7/agenthub-remote-core/cache";
+import { getDeviceLabel } from "../../lib/session-tree";
 import { useRovingTablist } from "../../lib/useRovingTablist";
 import {
   SegmentedToggleGroup,
@@ -442,8 +443,7 @@ export function RunnerInsightsUsageTab({
                           <span
                             className={`ri-dot ${item.online ? "online" : "offline"}`}
                           />
-                          {item.device_name ||
-                            `Runner · ${item.runner.slice(-6)}`}
+                          {getDeviceLabel(item.runner, item)}
                           {item.stale && (
                             <span className="ri-pill ri-pill-muted">
                               {item.usage
@@ -760,12 +760,12 @@ export function RunnerInsightsUsageTab({
             <section className="ri-card ri-offline-card">
               <div className="ri-card-head">
                 <h3>电脑未连接</h3>
-                <span className="ri-muted">等待 Runner 上线后自动同步</span>
+                <span className="ri-muted">等待电脑上线后自动同步</span>
               </div>
               <p className="ri-muted">
                 {singleMode
-                  ? "所选电脑当前离线且暂无历史缓存快照，启动电脑端 AgentHub Runner 后即可查看用量统计。"
-                  : "当前没有在线电脑且暂无历史缓存快照，启动电脑端 AgentHub Runner 后即可查看用量统计。"}
+                  ? "所选电脑当前离线且暂无历史缓存快照，启动电脑端 AgentHub 后即可查看用量统计。"
+                  : "当前没有在线电脑且暂无历史缓存快照，启动电脑端 AgentHub 后即可查看用量统计。"}
               </p>
               <div className="ri-runner-share-list">
                 {rowsToShow.map((item) => (
@@ -775,8 +775,7 @@ export function RunnerInsightsUsageTab({
                         <span
                           className={`ri-dot ${item.online ? "online" : "offline"}`}
                         />
-                        {item.device_name ||
-                          `Runner · ${item.runner.slice(-6)}`}
+                        {getDeviceLabel(item.runner, item)}
                       </span>
                       <span className="ri-muted ri-num">
                         {staleReasonLabel(item.stale_reason)}
@@ -790,7 +789,7 @@ export function RunnerInsightsUsageTab({
         })()
       ) : (
         <div className="ri-empty-box">
-          暂未连接到电脑端 Runner，绑定并上线后即可同步用量统计。
+          暂未连接到电脑，配对并上线后即可同步用量统计。
         </div>
       )}
     </div>
