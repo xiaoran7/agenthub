@@ -99,7 +99,7 @@ impl<T: NativeTransport> DurableHost<T> {
                         let bindings: Vec<SessionBinding> = event.binding.iter().cloned().collect();
                         local_payloads.push(json!({"type":"event","event":event}));
                         remote_payloads.push(if remote_enabled {
-                            Some(projected_remote_event(event)?)
+                            Some(projected_remote_event_with_json(event)?)
                         } else {
                             None
                         });
@@ -111,7 +111,8 @@ impl<T: NativeTransport> DurableHost<T> {
                         .zip(binding_refs.iter())
                         .map(|((local, remote), bindings)| BatchedAppend {
                             local,
-                            remote: remote.as_ref(),
+                            remote: remote.as_ref().map(|(val, _)| val),
+                            remote_json: remote.as_ref().map(|(_, json)| json.as_str()),
                             bindings,
                         })
                         .collect();
@@ -156,7 +157,7 @@ impl<T: NativeTransport> DurableHost<T> {
                     let bindings: Vec<SessionBinding> = event.binding.iter().cloned().collect();
                     local_payloads.push(json!({"type":"event","event":event}));
                     remote_payloads.push(if remote_enabled {
-                        Some(projected_remote_event(event)?)
+                        Some(projected_remote_event_with_json(event)?)
                     } else {
                         None
                     });
@@ -168,7 +169,8 @@ impl<T: NativeTransport> DurableHost<T> {
                     .zip(binding_refs.iter())
                     .map(|((local, remote), bindings)| BatchedAppend {
                         local,
-                        remote: remote.as_ref(),
+                        remote: remote.as_ref().map(|(val, _)| val),
+                        remote_json: remote.as_ref().map(|(_, json)| json.as_str()),
                         bindings,
                     })
                     .collect();
