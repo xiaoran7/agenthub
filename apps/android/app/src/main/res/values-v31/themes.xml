@@ -6,6 +6,8 @@
         <item name="android:windowBackground">#F8FAFC</item>
         <item name="android:colorBackground">#F8FAFC</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#F8FAFC</item>
+        <item name="android:navigationBarColor">#F8FAFC</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowSplashScreenBackground">#F8FAFC</item>
