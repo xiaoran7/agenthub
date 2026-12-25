@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 补齐 Web 端欢迎页 Agent 选择器、启动附件菜单与上下文容量弹窗的共享 ARIA 键盘导航与非文本对比度：新增共享 `useRovingRadiogroup` Hook（`apps/web/src/lib/useRovingRadiogroup.ts`，支持方向键/`Home`/`End` 环绕、IME 组合态防护与漫游 `tabIndex`）并接入 `RemoteWelcome` Agent 单选组；为 `RemoteLaunchComposer` 附件弹窗接入 `useMenuKeyboard`、补齐 `aria-haspopup="menu"`、`role="menu"` 与三项 `role="menuitem"` 并移除重复 `Escape` 监听；重构 `RemoteContextCapacity` 为非模态披露弹窗（`useId()` 生成稳定 `aria-controls` / `aria-labelledby`、`tabIndex={-1}`、键盘展开聚焦、`Escape` 焦点回退与 `.remote-context-popover:focus-visible` 焦点环），移除只读态内联 `opacity: 0.6` 使浅色模式环形指示器保持 5.43:1 对比度，并在 `apps/web/test/aria-hooks.test.ts` 补齐单测。
 - 新增远程桌面推流通道（`services/api/src/remote-desktop-stream.ts`）：`GET /v3/remote/runners/:runner/desktop/stream` 以长响应持续下发带长度前缀的视频记录，`POST .../desktop/stream/:stream` 批量回传确认、画质配置与鼠标键盘输入，带 `id` 的输入由 Runner 回报执行结果；Runner 凭一次性票据另开 `/v3/remote/media` WebSocket 承载画面，不再与会话事件共用连接。观看端积压超过 512 KiB 时丢弃增量帧并请求关键帧，每 15 秒复核访问权限，设备吊销立即断流；带会话 Cookie 的浏览器打开画面流时，与写操作一样校验 `Origin`/`Referer`；未声明 `desktop_stream` 能力的 Runner 返回 `501`。
 - Windows Runner 新增 `desktop_stream`（`crates/runner/src/remote_network/desktop_stream/`）：整屏以 DXGI Desktop Duplication 截取、GPU 缩放并转 NV12，经 Media Foundation 编码 H.264（硬件编码器优先，微软软件编码器兜底；`mfplat.dll` 运行时加载，缺失时返回 `h264_encoder_unavailable`）；单窗口、RDP 与旋转屏走 GDI 逐像素比对，不再抽样判断画面是否变化。按确认延迟自适应码率与分辨率，拥塞时在编码前跳帧；鼠标键盘经画面连接直达，断线时自动释放仍按住的鼠标键。`windows` crate 改为 Windows 目标常驻依赖。
 - 优化 Windows 桌面推流在 GPU 无法转换时的 CPU 缩放（`desktop_stream/convert.rs`、`capture_win.rs`）：先整行累加再按列平均，并复用回读纹理，缩放结果不变，1600×1200 缩到 1280 宽的读取加转换由约 18 毫秒降到约 11 毫秒。

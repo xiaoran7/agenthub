@@ -21,6 +21,10 @@ import {
   isImeComposingEvent,
   nextMenuFocusIndex,
 } from "../src/lib/useMenuKeyboard";
+import {
+  nextRadioIndex,
+  resolveRovingRadioIndex,
+} from "../src/lib/useRovingRadiogroup";
 import { getTabElementIds, nextTabIndex } from "../src/lib/useRovingTablist";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -238,4 +242,96 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
     questionSrc,
     /aria-pressed=\{isMulti \? isOptionSelected : undefined\}/,
   );
+});
+
+test("useRovingRadiogroup helpers wrap arrow/Home/End keys and resolve focus target", () => {
+  assert.equal(nextRadioIndex(0, 3, "ArrowRight"), 1);
+  assert.equal(nextRadioIndex(2, 3, "ArrowRight"), 0);
+  assert.equal(nextRadioIndex(0, 3, "ArrowDown"), 1);
+  assert.equal(nextRadioIndex(2, 3, "ArrowDown"), 0);
+  assert.equal(nextRadioIndex(-1, 3, "ArrowRight"), 0);
+
+  assert.equal(nextRadioIndex(0, 3, "ArrowLeft"), 2);
+  assert.equal(nextRadioIndex(2, 3, "ArrowLeft"), 1);
+  assert.equal(nextRadioIndex(0, 3, "ArrowUp"), 2);
+  assert.equal(nextRadioIndex(1, 3, "ArrowUp"), 0);
+  assert.equal(nextRadioIndex(-1, 3, "ArrowLeft"), 2);
+
+  assert.equal(nextRadioIndex(2, 3, "Home"), 0);
+  assert.equal(nextRadioIndex(0, 3, "End"), 2);
+  assert.equal(nextRadioIndex(0, 0, "ArrowRight"), -1);
+  assert.equal(nextRadioIndex(1, 3, "Tab"), -1);
+  assert.equal(nextRadioIndex(1, 3, "Enter"), -1);
+
+  const isDisabled = (i: number) => i === 0 || i === 2;
+  assert.equal(nextRadioIndex(1, 4, "ArrowRight", isDisabled), 3);
+  assert.equal(nextRadioIndex(3, 4, "ArrowDown", isDisabled), 1);
+  assert.equal(nextRadioIndex(3, 4, "ArrowLeft", isDisabled), 1);
+  assert.equal(nextRadioIndex(1, 4, "ArrowUp", isDisabled), 3);
+  assert.equal(nextRadioIndex(3, 4, "Home", isDisabled), 1);
+  assert.equal(nextRadioIndex(1, 4, "End", isDisabled), 3);
+
+  const allDisabled = () => true;
+  assert.equal(nextRadioIndex(0, 3, "ArrowRight", allDisabled), -1);
+  assert.equal(nextRadioIndex(0, 3, "ArrowLeft", allDisabled), -1);
+  assert.equal(nextRadioIndex(0, 3, "Home", allDisabled), -1);
+  assert.equal(nextRadioIndex(0, 3, "End", allDisabled), -1);
+
+  assert.equal(resolveRovingRadioIndex(["claude", "codex", "agy"], "codex"), 1);
+  assert.equal(resolveRovingRadioIndex(["claude", "codex", "agy"], "other"), 0);
+  assert.equal(resolveRovingRadioIndex([], "claude"), -1);
+  assert.equal(
+    resolveRovingRadioIndex(
+      ["claude", "codex", "agy", "acp"],
+      "claude",
+      isDisabled,
+    ),
+    1,
+  );
+  assert.equal(
+    resolveRovingRadioIndex(["claude", "codex"], "claude", allDisabled),
+    -1,
+  );
+});
+
+test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA keyboard hooks and contrast rules", () => {
+  const welcomeSrc = readSrc("components/remote/RemoteWelcome.tsx");
+  assert.match(welcomeSrc, /useRovingRadiogroup\(/);
+  assert.match(welcomeSrc, /role="radiogroup"/);
+  assert.match(welcomeSrc, /\{\.\.\.getRadioProps\(opt\.value\)\}/);
+
+  const launchComposerSrc = readSrc(
+    "components/remote/RemoteLaunchComposer.tsx",
+  );
+  assert.match(launchComposerSrc, /useMenuKeyboard\(/);
+  assert.match(launchComposerSrc, /aria-haspopup="menu"/);
+  assert.match(launchComposerSrc, /role="menu"/);
+  assert.match(launchComposerSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
+  const menuItems = launchComposerSrc.match(/role="menuitem"/g) ?? [];
+  assert.equal(
+    menuItems.length,
+    3,
+    "RemoteLaunchComposer attach menu should expose three menuitem buttons",
+  );
+  assert.doesNotMatch(
+    launchComposerSrc,
+    /document\.addEventListener\("keydown"/,
+    "RemoteLaunchComposer should delegate Escape handling to useMenuKeyboard",
+  );
+
+  const capacitySrc = readSrc("components/RemoteContextCapacity.tsx");
+  assert.match(capacitySrc, /useId\(\)/);
+  assert.match(capacitySrc, /aria-controls=\{open \? popoverId : undefined\}/);
+  assert.match(capacitySrc, /aria-labelledby=\{headingId\}/);
+  assert.match(capacitySrc, /tabIndex=\{-1\}/);
+  assert.match(capacitySrc, /isImeComposingEvent\(/);
+  assert.match(capacitySrc, /trigger\.focus\(\{ preventScroll: true \}\)/);
+  assert.doesNotMatch(
+    capacitySrc,
+    /opacity:\s*0\.6/,
+    "RemoteContextCapacity should not dim the read-only ring with inline opacity: 0.6",
+  );
+
+  const desktopCss = readSrc("components/remote/styles/desktop-content.css");
+  assert.match(desktopCss, /\.remote-context-popover:focus-visible\s*\{/);
 });

@@ -3,6 +3,7 @@ import type {
   RemoteAttachment,
   RemotePermissionMode,
 } from "@xiaoran7/agenthub-remote-core/fold";
+import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { EFFORT_OPTIONS } from "../remote-console-constants";
 import { Select, type SelectOption } from "../Select";
 import type { EffortLevel } from "./useRemoteComposer";
@@ -77,8 +78,20 @@ export function RemoteLaunchComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
+  const attachTriggerRef = useRef<HTMLButtonElement>(null);
+  const attachPopoverRef = useRef<HTMLDivElement>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+
+  const closeAttachMenu = useCallback(() => {
+    setAttachMenuOpen(false);
+  }, []);
+  const { onMenuKeyDown: onAttachMenuKeyDown } = useMenuKeyboard({
+    open: attachMenuOpen,
+    menuRef: attachPopoverRef,
+    triggerRef: attachTriggerRef,
+    onClose: closeAttachMenu,
+  });
 
   const supportsFieldSizing =
     typeof CSS !== "undefined" &&
@@ -117,18 +130,9 @@ export function RemoteLaunchComposer({
         setAttachMenuOpen(false);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setAttachMenuOpen(false);
-      }
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, [attachMenuOpen]);
 
@@ -362,10 +366,12 @@ export function RemoteLaunchComposer({
           />
           <div className="remote-attach-menu-wrap" ref={attachMenuRef}>
             <button
+              ref={attachTriggerRef}
               type="button"
               className={`remote-attach-btn ${attachMenuOpen ? "open" : ""}`}
               title="添加附件或代码片段"
               aria-label="添加附件或代码片段"
+              aria-haspopup="menu"
               aria-expanded={attachMenuOpen}
               disabled={controlsDisabled}
               onClick={() => setAttachMenuOpen((prev) => !prev)}
@@ -387,12 +393,15 @@ export function RemoteLaunchComposer({
             </button>
             {attachMenuOpen && (
               <div
+                ref={attachPopoverRef}
                 className="remote-attach-popover"
-                role="group"
+                role="menu"
                 aria-label="添加附件或快捷内容"
+                onKeyDown={onAttachMenuKeyDown}
               >
                 <button
                   type="button"
+                  role="menuitem"
                   className="remote-attach-menu-item"
                   onClick={() => {
                     setAttachMenuOpen(false);
@@ -424,6 +433,7 @@ export function RemoteLaunchComposer({
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   className="remote-attach-menu-item"
                   onClick={() => void handlePasteFromClipboard()}
                 >
@@ -455,6 +465,7 @@ export function RemoteLaunchComposer({
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   className="remote-attach-menu-item"
                   onClick={handleInsertCodeSnippet}
                 >

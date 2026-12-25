@@ -345,6 +345,10 @@
   font-size: 12.5px;
   animation: cds-popover-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
+.remote-context-popover:focus-visible {
+  outline: 2px solid var(--remote-terracotta);
+  outline-offset: 2px;
+}
 @keyframes cds-popover-in {
   from {
     opacity: 0;

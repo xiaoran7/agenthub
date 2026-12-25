@@ -63,7 +63,9 @@ function getFocusableMenuItems(
   return Array.from(container.querySelectorAll<HTMLElement>(selector));
 }
 
-function isKeyboardFocused(element: HTMLElement | null | undefined): boolean {
+export function isKeyboardFocused(
+  element: HTMLElement | null | undefined,
+): boolean {
   if (!element) return false;
   try {
     return element.matches(":focus-visible");
