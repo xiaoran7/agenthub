@@ -522,9 +522,11 @@ export function useRemoteSync({
         ) {
           liveBatcher.cancel();
           accumulated = [];
+          preSeedEvents = [];
           httpCursor = 0;
           sseCursor = 0;
           lastPolledGlobalCursor = -1;
+          epochRecovering = true;
           resetCleared = true;
         }
         if (detail.cursor > lastPolledGlobalCursor || sseCursor > httpCursor) {
@@ -562,6 +564,7 @@ export function useRemoteSync({
             isStopped: () => stopped,
             onTruncatedReset: () => {
               liveBatcher.cancel();
+              preSeedEvents = [];
               httpCursor = 0;
               sseCursor = 0;
               lastPolledGlobalCursor = -1;
@@ -577,6 +580,9 @@ export function useRemoteSync({
           if (result.changed || wasEpochReplace || result.truncatedReset) {
             setEventsForSession(sKey, accumulated);
             if (wasEpochReplace) {
+              if (epochRecovering || result.truncatedReset) {
+                preSeedEvents = [];
+              }
               setSnapshotEpoch((n) => n + 1);
             }
           }
@@ -589,6 +595,7 @@ export function useRemoteSync({
             replayEpoch: detail.replay_epoch,
           });
         } else if (resetCleared || epochRecovering) {
+          preSeedEvents = [];
           setEventsForSession(sKey, accumulated);
           sessionCursorRef.current.delete(sKey);
           setSnapshotEpoch((n) => n + 1);
@@ -631,6 +638,7 @@ export function useRemoteSync({
             replayEpoch = undefined;
             liveBatcher.cancel();
             accumulated = [];
+            preSeedEvents = [];
             sessionCursorRef.current.delete(sKey);
             epochRecovering = true;
             if (epochResetRetries < 2) {
@@ -697,8 +705,13 @@ export function useRemoteSync({
         }
         const parsed = parseDirectSseBatch(frames, runnerId, hub);
         if (!parsed.relevant) return;
+        if (epochRecovering) {
+          clearTimeout(timer);
+          void poll();
+          return;
+        }
         if (parsed.latestBinding) applyBindingUpdate(parsed.latestBinding);
-        if (!seeded || epochRecovering) {
+        if (!seeded) {
           if (parsed.events.length > 0) {
             preSeedEvents.push(...parsed.events);
             if (preSeedEvents.length > 512) {
