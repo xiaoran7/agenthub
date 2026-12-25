@@ -459,3 +459,32 @@ test("parseThemeTokens ignores nested @media and @supports :root overrides", () 
   assert.equal(parsed.dark.get("--remote-ink"), "#f4f5f3");
   assert.equal(parsed.dark.get("--remote-bg"), "#0f1110");
 });
+
+test("desktop-sidebar.css excludes .remote-sidebar-resize-btn from generic button overrides", () => {
+  for (const relPath of [
+    "components/remote/styles/01-sidebar-shell.css",
+    "components/remote/styles/desktop-sidebar.css",
+  ]) {
+    const css = stripCssComments(
+      fs.readFileSync(path.join(WEB_SRC, relPath), "utf8"),
+    );
+    const genericButtonBlocks = extractTopLevelBlocks(css).filter(
+      (block) =>
+        block.prelude.includes(".remote-console") &&
+        block.prelude.includes(":where(") &&
+        block.prelude.includes("button:not("),
+    );
+    assert.equal(
+      genericButtonBlocks.length,
+      2,
+      `Expected base and :hover generic button blocks in ${relPath}`,
+    );
+    for (const block of genericButtonBlocks) {
+      assert.match(
+        block.prelude,
+        /\.remote-sidebar-resize-btn\b/,
+        `${relPath} must exclude .remote-sidebar-resize-btn so its control border contrast and hover surface are not overridden`,
+      );
+    }
+  }
+});
