@@ -144,3 +144,41 @@ test("RemoteActivityGroup keeps running and failed groups collapsed while surfac
   assert.match(failedMarkup, /<span class="status-label">异常<\/span>/);
   assert.doesNotMatch(failedMarkup, /remote-activity-group-preview/);
 });
+
+test("RemoteActivityGroup settles running tool groups to non-running UI when allowLiveRunning is false", () => {
+  const staleRunningEntries: ConversationActivityEntry[] = [
+    {
+      type: "thinking",
+      id: "think-stale",
+      text: "Waiting for host response...",
+      unclosed: true,
+    },
+    {
+      type: "tool",
+      item: {
+        id: "tool-stale-1",
+        kind: "tool",
+        title: "命令执行",
+        command: "sleep 30",
+        text: "running...",
+        status: "running",
+      },
+    },
+  ];
+
+  const settledMarkup = renderToStaticMarkup(
+    createElement(RemoteActivityGroup, {
+      entries: staleRunningEntries,
+      activeThinkingId: "think-stale",
+      allowLiveRunning: false,
+      anchorKey: "group-stale-offline",
+    }),
+  );
+
+  assert.doesNotMatch(settledMarkup, /state-running/);
+  assert.match(settledMarkup, /state-completed/);
+  assert.doesNotMatch(settledMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(settledMarkup, /remote-activity-group-preview/);
+  assert.doesNotMatch(settledMarkup, /进行中/);
+  assert.match(settledMarkup, /<span class="status-label">已完成<\/span>/);
+});

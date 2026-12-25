@@ -583,3 +583,150 @@ test("parseDirectSseBatch scopes session_detached reconcile by hub_session_id", 
   assert.equal(missingIdBatch.needsDetailReconcile, false);
   assert.deepEqual(missingIdBatch.events, []);
 });
+
+test("host_lost settles open thinking and all running/background tools while normal turn/completed preserves background tasks", () => {
+  const started: RemoteEvent = {
+    cursor: 1,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turn: { id: "turn-lost-1" } } },
+      },
+    },
+  };
+  const thinkingDelta: RemoteEvent = {
+    cursor: 2,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/agentMessage/delta",
+        raw: {
+          params: {
+            turnId: "turn-lost-1",
+            itemId: "msg-lost-1",
+            delta: "<thinking>正在检查远端状态",
+          },
+        },
+      },
+    },
+  };
+  const normalTool: RemoteEvent = {
+    cursor: 3,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/started",
+        raw: {
+          params: {
+            turnId: "turn-lost-1",
+            item: {
+              id: "tool-normal-1",
+              type: "commandExecution",
+              command: "npm test",
+            },
+          },
+        },
+      },
+    },
+  };
+  const backgroundTool: RemoteEvent = {
+    cursor: 4,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/started",
+        raw: {
+          params: {
+            turnId: "turn-lost-1",
+            item: {
+              id: "tool-bg-1",
+              type: "commandExecution",
+              command: "npm run dev",
+              background: true,
+            },
+          },
+        },
+      },
+    },
+  };
+  const hostLost: RemoteEvent = {
+    cursor: 5,
+    runner_id: "r1",
+    payload: {
+      type: "host_lost",
+    },
+  };
+
+  const lostScope = "r1/hub-host-lost/";
+  const beforeLost = conversationItems(
+    [started, thinkingDelta, normalTool, backgroundTool],
+    [],
+    lostScope,
+    "turn-lost-1",
+  );
+  assert.equal(
+    beforeLost
+      .find((item) => item.id === "msg-lost-1")
+      ?.text.includes("</thinking>"),
+    false,
+  );
+  assert.equal(
+    beforeLost.find((item) => item.id === "tool-normal-1")?.status,
+    "running",
+  );
+  assert.equal(
+    beforeLost.find((item) => item.id === "tool-bg-1")?.status,
+    "running",
+  );
+
+  // Incremental fold with stale activeTurnId still settles thinking and all running tools.
+  const afterLost = conversationItems(
+    [started, thinkingDelta, normalTool, backgroundTool, hostLost],
+    [],
+    lostScope,
+    "turn-lost-1",
+  );
+  const settledMsg = afterLost.find((item) => item.id === "msg-lost-1");
+  assert.equal(settledMsg?.text, "<thinking>正在检查远端状态</thinking>");
+  for (const toolId of ["tool-normal-1", "tool-bg-1"]) {
+    const tool = afterLost.find((item) => item.id === toolId);
+    assert.equal(tool?.status, "failed");
+    assert.equal(tool?.background, false);
+    assert.equal(tool?.text, "宿主连接中断，执行已终止");
+  }
+
+  // Normal turn/completed closes thinking and settles regular tools while keeping background tasks running.
+  const completed: RemoteEvent = {
+    cursor: 5,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/completed",
+        raw: { params: { turn: { id: "turn-lost-1", status: "completed" } } },
+      },
+    },
+  };
+  const afterComplete = conversationItems(
+    [started, thinkingDelta, normalTool, backgroundTool, completed],
+    [],
+    "r1/hub-turn-complete-bg/",
+    null,
+  );
+  assert.equal(
+    afterComplete.find((item) => item.id === "msg-lost-1")?.text,
+    "<thinking>正在检查远端状态</thinking>",
+  );
+  assert.equal(
+    afterComplete.find((item) => item.id === "tool-normal-1")?.status,
+    "completed",
+  );
+  const preservedBg = afterComplete.find((item) => item.id === "tool-bg-1");
+  assert.equal(preservedBg?.status, "running");
+  assert.equal(preservedBg?.background, true);
+});

@@ -9,6 +9,7 @@ import { RemoteTurnDiffRollup } from "./RemoteTurnDiffRollup";
 interface RemoteActivityGroupProps {
   entries: ConversationActivityEntry[];
   activeThinkingId?: string | undefined;
+  allowLiveRunning?: boolean | undefined;
   anchorKey?: string | undefined;
 }
 
@@ -19,6 +20,7 @@ function sameActivityGroup(
   return (
     prev.anchorKey === next.anchorKey &&
     prev.activeThinkingId === next.activeThinkingId &&
+    (prev.allowLiveRunning ?? true) === (next.allowLiveRunning ?? true) &&
     prev.entries.length === next.entries.length &&
     prev.entries.every((entry, index) => {
       const other = next.entries[index];
@@ -38,6 +40,7 @@ function sameActivityGroup(
 export const RemoteActivityGroup = memo(function RemoteActivityGroup({
   entries,
   activeThinkingId,
+  allowLiveRunning = true,
   anchorKey,
 }: RemoteActivityGroupProps) {
   // Always default collapsed — even while running — so multi-tool turns stay calm and scannable.
@@ -47,8 +50,9 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
   );
   const hasThinking = entries.length > tools.length;
   const isRunning =
-    activeThinkingId !== undefined ||
-    tools.some((tool) => tool.status === "running");
+    allowLiveRunning &&
+    (activeThinkingId !== undefined ||
+      tools.some((tool) => tool.status === "running"));
   const status = isRunning
     ? "running"
     : tools.some((tool) => tool.status === "failed")
@@ -111,7 +115,7 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
                 <ThinkingAccordion
                   key={entry.id}
                   thoughtText={readableRemoteText(entry.text)}
-                  isThinking={entry.id === activeThinkingId}
+                  isThinking={allowLiveRunning && entry.id === activeThinkingId}
                   embedded
                 />
               ),
