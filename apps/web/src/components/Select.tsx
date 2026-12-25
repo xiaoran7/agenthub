@@ -74,6 +74,145 @@ interface Rect {
   mobileSheet: boolean;
 }
 
+export interface SelectKeyDownEvent {
+  key: string;
+  shiftKey?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean };
+  isComposing?: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+export interface SelectKeyDownContext {
+  disabled: boolean;
+  open: boolean;
+  mobileSheet: boolean;
+  showFilter: boolean;
+  activeIndex: number;
+  enabledOriginalIndexes: readonly number[];
+  activeElement: EventTarget | null;
+  triggerElement: EventTarget | null;
+  filterInputElement: EventTarget | null;
+  closeButtonElement: EventTarget | null;
+  openMenu: () => void;
+  close: (restoreFocus: boolean) => void;
+  setActiveIndex: (index: number) => void;
+  focusTrigger: () => void;
+  focusFilterInput: () => void;
+  focusOption: (index: number) => void;
+  commit: (index: number) => void;
+}
+
+export function handleSelectKeyDown(
+  event: SelectKeyDownEvent,
+  ctx: SelectKeyDownContext,
+): void {
+  if (ctx.disabled) return;
+  if (!ctx.open) {
+    if (["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      ctx.openMenu();
+    }
+    return;
+  }
+  const isComposing =
+    Boolean(event.nativeEvent?.isComposing) ||
+    Boolean(event.isComposing) ||
+    event.keyCode === 229;
+  const isFilterFocused =
+    ctx.filterInputElement !== null &&
+    ctx.activeElement === ctx.filterInputElement;
+  const isCloseFocused =
+    ctx.closeButtonElement !== null &&
+    ctx.activeElement === ctx.closeButtonElement;
+  const moveActive = (next: number) => {
+    ctx.setActiveIndex(next);
+    if (ctx.mobileSheet && !isFilterFocused && next >= 0) {
+      ctx.focusOption(next);
+    }
+  };
+  switch (event.key) {
+    case "Escape":
+      if (isComposing) break;
+      event.preventDefault();
+      event.stopPropagation();
+      ctx.close(true);
+      break;
+    case "Tab":
+      if (ctx.mobileSheet) break;
+      if (
+        !event.shiftKey &&
+        ctx.showFilter &&
+        ctx.triggerElement !== null &&
+        ctx.activeElement === ctx.triggerElement
+      ) {
+        event.preventDefault();
+        ctx.focusFilterInput();
+        break;
+      }
+      if (event.shiftKey && isFilterFocused) {
+        event.preventDefault();
+        ctx.focusTrigger();
+        break;
+      }
+      ctx.close(false);
+      break;
+    case "ArrowDown":
+    case "ArrowUp": {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      if (ctx.enabledOriginalIndexes.length === 0) break;
+      const current = ctx.enabledOriginalIndexes.indexOf(ctx.activeIndex);
+      const next =
+        current === -1
+          ? ctx.enabledOriginalIndexes[
+              step === 1 ? 0 : ctx.enabledOriginalIndexes.length - 1
+            ]
+          : ctx.enabledOriginalIndexes[
+              (current + step + ctx.enabledOriginalIndexes.length) %
+                ctx.enabledOriginalIndexes.length
+            ];
+      moveActive(next ?? -1);
+      break;
+    }
+    case "Home":
+      if (!isFilterFocused) {
+        event.preventDefault();
+        moveActive(ctx.enabledOriginalIndexes[0] ?? -1);
+      }
+      break;
+    case "End":
+      if (!isFilterFocused) {
+        event.preventDefault();
+        moveActive(
+          ctx.enabledOriginalIndexes[ctx.enabledOriginalIndexes.length - 1] ??
+            -1,
+        );
+      }
+      break;
+    case " ":
+      if (!isFilterFocused && !isCloseFocused) {
+        event.preventDefault();
+        ctx.commit(ctx.activeIndex);
+      }
+      break;
+    case "Enter":
+      if (isComposing || isCloseFocused) {
+        break;
+      }
+      event.preventDefault();
+      if (ctx.activeIndex >= 0) {
+        ctx.commit(ctx.activeIndex);
+      } else if (ctx.enabledOriginalIndexes.length > 0) {
+        ctx.commit(ctx.enabledOriginalIndexes[0]!);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
 export function Select({
   value,
   options,
@@ -94,6 +233,7 @@ export function Select({
   const menuRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const listId = useId();
   const sheetTitleId = `${listId}-title`;
 
@@ -198,16 +338,12 @@ export function Select({
     setFilterText("");
     measure();
     setOpen(true);
-    setActiveIndex(
-      selectedIndex >= 0 ? selectedIndex : (enabledOriginalIndexes[0] ?? -1),
-    );
-  }, [
-    disabled,
-    options.length,
-    measure,
-    selectedIndex,
-    enabledOriginalIndexes,
-  ]);
+    const initialActive =
+      selectedIndex >= 0 && !options[selectedIndex]?.disabled
+        ? selectedIndex
+        : options.findIndex((option) => !option.disabled);
+    setActiveIndex(initialActive);
+  }, [disabled, options, measure, selectedIndex]);
 
   const commit = useCallback(
     (index: number) => {
@@ -239,6 +375,7 @@ export function Select({
   }, [close]);
 
   useDialogFocus(isMobileSheetOpen, menuRef, {
+    initialFocusRef: activeOptionRef,
     onEscape: handleMobileSheetEscape,
   });
 
@@ -313,100 +450,33 @@ export function Select({
     row?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
 
+  const focusOption = useCallback((index: number) => {
+    const row = menuRef.current?.querySelector<HTMLElement>(
+      `[data-index="${index}"]`,
+    );
+    row?.focus({ preventScroll: true });
+  }, []);
+
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (disabled) return;
-    if (!open) {
-      if (["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
-        event.preventDefault();
-        openMenu();
-      }
-      return;
-    }
-    const isFilterFocused = document.activeElement === filterInputRef.current;
-    const isCloseFocused = document.activeElement === closeButtonRef.current;
-    switch (event.key) {
-      case "Escape":
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
-          break;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        close(true);
-        break;
-      case "Tab":
-        if (rect?.mobileSheet) break;
-        if (
-          !event.shiftKey &&
-          showFilter &&
-          document.activeElement === buttonRef.current
-        ) {
-          event.preventDefault();
-          filterInputRef.current?.focus();
-          break;
-        }
-        if (event.shiftKey && isFilterFocused) {
-          event.preventDefault();
-          buttonRef.current?.focus();
-          break;
-        }
-        close(false);
-        break;
-      case "ArrowDown":
-      case "ArrowUp": {
-        event.preventDefault();
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        if (enabledOriginalIndexes.length === 0) break;
-        const current = enabledOriginalIndexes.indexOf(activeIndex);
-        const next =
-          current === -1
-            ? enabledOriginalIndexes[
-                step === 1 ? 0 : enabledOriginalIndexes.length - 1
-              ]
-            : enabledOriginalIndexes[
-                (current + step + enabledOriginalIndexes.length) %
-                  enabledOriginalIndexes.length
-              ];
-        setActiveIndex(next ?? -1);
-        break;
-      }
-      case "Home":
-        if (!isFilterFocused) {
-          event.preventDefault();
-          setActiveIndex(enabledOriginalIndexes[0] ?? -1);
-        }
-        break;
-      case "End":
-        if (!isFilterFocused) {
-          event.preventDefault();
-          setActiveIndex(
-            enabledOriginalIndexes[enabledOriginalIndexes.length - 1] ?? -1,
-          );
-        }
-        break;
-      case " ":
-        if (!isFilterFocused && !isCloseFocused) {
-          event.preventDefault();
-          commit(activeIndex);
-        }
-        break;
-      case "Enter":
-        if (
-          event.nativeEvent.isComposing ||
-          event.keyCode === 229 ||
-          isCloseFocused
-        ) {
-          break;
-        }
-        event.preventDefault();
-        if (activeIndex >= 0) {
-          commit(activeIndex);
-        } else if (enabledOriginalIndexes.length > 0) {
-          commit(enabledOriginalIndexes[0]!);
-        }
-        break;
-      default:
-        break;
-    }
+    handleSelectKeyDown(event, {
+      disabled,
+      open,
+      mobileSheet: Boolean(rect?.mobileSheet),
+      showFilter,
+      activeIndex,
+      enabledOriginalIndexes,
+      activeElement: document.activeElement,
+      triggerElement: buttonRef.current,
+      filterInputElement: filterInputRef.current,
+      closeButtonElement: closeButtonRef.current,
+      openMenu,
+      close,
+      setActiveIndex,
+      focusTrigger: () => buttonRef.current?.focus(),
+      focusFilterInput: () => filterInputRef.current?.focus(),
+      focusOption,
+      commit,
+    });
   };
 
   const empty = options.length === 0;
@@ -541,6 +611,11 @@ export function Select({
                   const isSelected = originalIndex === selectedIndex;
                   return (
                     <button
+                      ref={
+                        originalIndex === activeIndex
+                          ? activeOptionRef
+                          : undefined
+                      }
                       type="button"
                       id={`${listId}-opt-${originalIndex}`}
                       key={`${option.value}-${originalIndex}`}

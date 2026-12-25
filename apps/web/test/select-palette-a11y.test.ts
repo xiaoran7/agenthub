@@ -3,7 +3,11 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { Select } from "../src/components/Select";
+import {
+  Select,
+  handleSelectKeyDown,
+  type SelectKeyDownEvent,
+} from "../src/components/Select";
 import { RemoteCommandPalette } from "../src/components/remote/RemoteCommandPalette";
 import {
   activateDialogFocus,
@@ -331,4 +335,196 @@ test("Select mobile sheet backdrop is excluded from inert and nested modal prese
 
   cleanupSettings();
   assert.equal(root.inert, false);
+});
+
+function createKeyEvent(
+  key: string,
+  opts?: { shiftKey?: boolean; isComposing?: boolean; keyCode?: number },
+): SelectKeyDownEvent & {
+  defaultPrevented: boolean;
+  propagationStopped: boolean;
+} {
+  return {
+    key,
+    shiftKey: opts?.shiftKey ?? false,
+    keyCode: opts?.keyCode ?? 0,
+    nativeEvent: { isComposing: opts?.isComposing ?? false },
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.propagationStopped = true;
+    },
+  };
+}
+
+test("Select mobile sheet initial open -> ArrowDown -> Enter commits highlighted option", () => {
+  const doc = createFakeDom();
+  const root = doc.body.appendChild(doc.create("div"));
+  const trigger = root.appendChild(doc.create("button", { focusable: true }));
+  const mobileSheet = doc.body.appendChild(
+    doc.create("div", {
+      attrs: { role: "dialog", "aria-modal": "true" },
+    }),
+  );
+  const closeBtn = mobileSheet.appendChild(
+    doc.create("button", { focusable: true }),
+  );
+  const opt0 = mobileSheet.appendChild(
+    doc.create("button", { focusable: true, attrs: { "data-index": "0" } }),
+  );
+  const opt1 = mobileSheet.appendChild(
+    doc.create("button", { focusable: true, attrs: { "data-index": "1" } }),
+  );
+  const opt2 = mobileSheet.appendChild(
+    doc.create("button", { focusable: true, attrs: { "data-index": "2" } }),
+  );
+  const optionEls = [opt0, opt1, opt2];
+
+  trigger.focus();
+  let open = true;
+  let activeIndex = 0;
+  let committedIndex: number | null = null;
+  let cleanupSheet: (() => void) | null = null;
+
+  const close = (restoreFocus: boolean) => {
+    open = false;
+    activeIndex = -1;
+    cleanupSheet?.();
+    cleanupSheet = null;
+    if (restoreFocus) trigger.focus();
+  };
+
+  cleanupSheet = activateDialogFocus(mobileSheet as unknown as HTMLElement, {
+    initialFocus: optionEls[activeIndex] as unknown as HTMLElement,
+    onEscape: () => close(true),
+    doc: doc as unknown as Document,
+  });
+
+  // Initial focus lands on the active option rather than the header close button.
+  assert.equal(doc.activeElement, opt0);
+
+  const dispatch = (key: string) => {
+    const ev = createKeyEvent(key);
+    handleSelectKeyDown(ev, {
+      disabled: false,
+      open,
+      mobileSheet: true,
+      showFilter: false,
+      activeIndex,
+      enabledOriginalIndexes: [0, 1, 2],
+      activeElement: doc.activeElement as unknown as EventTarget | null,
+      triggerElement: trigger as unknown as EventTarget,
+      filterInputElement: null,
+      closeButtonElement: closeBtn as unknown as EventTarget,
+      openMenu: () => {},
+      close,
+      setActiveIndex: (idx) => {
+        activeIndex = idx;
+      },
+      focusTrigger: () => trigger.focus(),
+      focusFilterInput: () => {},
+      focusOption: (idx) => {
+        optionEls[idx]?.focus();
+      },
+      commit: (idx) => {
+        committedIndex = idx;
+        close(true);
+      },
+    });
+    return ev;
+  };
+
+  const downEv = dispatch("ArrowDown");
+  assert.equal(downEv.defaultPrevented, true);
+  assert.equal(activeIndex, 1);
+  assert.equal(doc.activeElement, opt1);
+
+  const enterEv = dispatch("Enter");
+  assert.equal(enterEv.defaultPrevented, true);
+  assert.equal(committedIndex, 1);
+  assert.equal(open, false);
+  assert.equal(doc.activeElement, trigger);
+  assert.equal(root.inert, false);
+});
+
+test("Select mobile sheet keeps close button Enter/Space intact and syncs focus on Arrow keys", () => {
+  const doc = createFakeDom();
+  const root = doc.body.appendChild(doc.create("div"));
+  const trigger = root.appendChild(doc.create("button", { focusable: true }));
+  const mobileSheet = doc.body.appendChild(
+    doc.create("div", {
+      attrs: { role: "dialog", "aria-modal": "true" },
+    }),
+  );
+  const closeBtn = mobileSheet.appendChild(
+    doc.create("button", { focusable: true }),
+  );
+  const filterInput = mobileSheet.appendChild(
+    doc.create("input", { focusable: true }),
+  );
+  const opt0 = mobileSheet.appendChild(
+    doc.create("button", { focusable: true, attrs: { "data-index": "0" } }),
+  );
+  const opt1 = mobileSheet.appendChild(
+    doc.create("button", { focusable: true, attrs: { "data-index": "1" } }),
+  );
+  const optionEls = [opt0, opt1];
+
+  let activeIndex = 0;
+  let committedIndex: number | null = null;
+  const dispatch = (key: string) => {
+    const ev = createKeyEvent(key);
+    handleSelectKeyDown(ev, {
+      disabled: false,
+      open: true,
+      mobileSheet: true,
+      showFilter: true,
+      activeIndex,
+      enabledOriginalIndexes: [0, 1],
+      activeElement: doc.activeElement as unknown as EventTarget | null,
+      triggerElement: trigger as unknown as EventTarget,
+      filterInputElement: filterInput as unknown as EventTarget,
+      closeButtonElement: closeBtn as unknown as EventTarget,
+      openMenu: () => {},
+      close: () => {},
+      setActiveIndex: (idx) => {
+        activeIndex = idx;
+      },
+      focusTrigger: () => trigger.focus(),
+      focusFilterInput: () => filterInput.focus(),
+      focusOption: (idx) => {
+        optionEls[idx]?.focus();
+      },
+      commit: (idx) => {
+        committedIndex = idx;
+      },
+    });
+    return ev;
+  };
+
+  // Focus explicitly on close button: Enter and Space should NOT commit an option.
+  closeBtn.focus();
+  assert.equal(dispatch("Enter").defaultPrevented, false);
+  assert.equal(dispatch(" ").defaultPrevented, false);
+  assert.equal(committedIndex, null);
+
+  // Pressing ArrowDown from close button moves both activeIndex and DOM focus to option 1.
+  assert.equal(dispatch("ArrowDown").defaultPrevented, true);
+  assert.equal(activeIndex, 1);
+  assert.equal(doc.activeElement, opt1);
+  assert.equal(dispatch(" ").defaultPrevented, true);
+  assert.equal(committedIndex, 1);
+
+  // When filter input is focused, ArrowUp updates activeIndex without stealing input focus,
+  // and Enter still commits the highlighted option.
+  committedIndex = null;
+  filterInput.focus();
+  assert.equal(dispatch("ArrowUp").defaultPrevented, true);
+  assert.equal(activeIndex, 0);
+  assert.equal(doc.activeElement, filterInput);
+  assert.equal(dispatch("Enter").defaultPrevented, true);
+  assert.equal(committedIndex, 0);
 });
