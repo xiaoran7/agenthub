@@ -305,6 +305,8 @@ function createSidebarProps(
       onKeyDown: () => {},
       onDoubleClick: () => {},
     },
+    onNarrowSidebar: () => {},
+    onWidenSidebar: () => {},
     searchOpen: false,
     setSearchOpen: () => {},
     sessionSearchQuery: "",
@@ -410,6 +412,69 @@ test("RemoteSidebar unifies aria-hidden, inert, and disclosure attributes across
   );
   assert.doesNotMatch(mobileOpen, /<aside[^>]*aria-hidden=/);
   assert.doesNotMatch(mobileOpen, /<aside[^>]*\binert\b/);
+  assert.doesNotMatch(mobileOpen, /remote-sidebar-resizer-wrap/);
+  assert.doesNotMatch(mobileOpen, /remote-sidebar-resize-btn/);
+});
+
+test("RemoteSidebar renders desktop single-pointer resize step buttons outside separator with bound disabled states", () => {
+  const defaultHtml = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ sidebarCollapsed: false, sidebarWidth: 280 }),
+    ),
+  );
+  assert.match(defaultHtml, /class="remote-sidebar-resizer-wrap"/);
+  assert.match(
+    defaultHtml,
+    /<div class="remote-sidebar-resizer" role="separator"[^>]*><\/div><div class="remote-sidebar-resize-controls" role="group" aria-label="调整侧边栏宽度">/,
+  );
+  assert.match(
+    defaultHtml,
+    /<button type="button" class="remote-sidebar-resize-btn" aria-label="调窄侧边栏" title="调窄侧边栏">/,
+  );
+  assert.match(
+    defaultHtml,
+    /<button type="button" class="remote-sidebar-resize-btn" aria-label="加宽侧边栏" title="加宽侧边栏">/,
+  );
+
+  const minHtml = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ sidebarCollapsed: false, sidebarWidth: 180 }),
+    ),
+  );
+  assert.match(
+    minHtml,
+    /<button type="button" class="remote-sidebar-resize-btn" aria-label="调窄侧边栏" title="调窄侧边栏" disabled="">/,
+  );
+  assert.match(
+    minHtml,
+    /<button type="button" class="remote-sidebar-resize-btn" aria-label="加宽侧边栏" title="加宽侧边栏">/,
+  );
+
+  const maxHtml = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ sidebarCollapsed: false, sidebarWidth: 520 }),
+    ),
+  );
+  assert.match(
+    maxHtml,
+    /<button type="button" class="remote-sidebar-resize-btn" aria-label="调窄侧边栏" title="调窄侧边栏">/,
+  );
+  assert.match(
+    maxHtml,
+    /<button type="button" class="remote-sidebar-resize-btn" aria-label="加宽侧边栏" title="加宽侧边栏" disabled="">/,
+  );
+
+  const collapsedHtml = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ sidebarCollapsed: true, sidebarWidth: 280 }),
+    ),
+  );
+  assert.doesNotMatch(collapsedHtml, /remote-sidebar-resizer-wrap/);
+  assert.doesNotMatch(collapsedHtml, /remote-sidebar-resize-btn/);
 });
 
 test("RemoteHeader exposes aria-controls and aria-expanded on the desktop expand button", () => {

@@ -11,6 +11,7 @@ import {
   SIDEBAR_WIDTH_STEP,
   clampSidebarWidth,
   nextSidebarWidthForKey,
+  stepSidebarWidth,
 } from "../src/lib/sidebar-resizer";
 import {
   nextListboxIndex,
@@ -50,6 +51,26 @@ test("sidebar resizer clamps widths and handles keyboard navigation keys", () =>
   assert.equal(nextSidebarWidthForKey(200, "End"), SIDEBAR_WIDTH_MAX);
   assert.equal(nextSidebarWidthForKey(420, "Enter"), SIDEBAR_WIDTH_DEFAULT);
   assert.equal(nextSidebarWidthForKey(280, "Escape"), null);
+
+  assert.equal(stepSidebarWidth(280, "narrow"), 280 - SIDEBAR_WIDTH_STEP);
+  assert.equal(stepSidebarWidth(280, "widen"), 280 + SIDEBAR_WIDTH_STEP);
+  assert.equal(
+    stepSidebarWidth(SIDEBAR_WIDTH_MIN, "narrow"),
+    SIDEBAR_WIDTH_MIN,
+  );
+  assert.equal(stepSidebarWidth(SIDEBAR_WIDTH_MAX, "widen"), SIDEBAR_WIDTH_MAX);
+  assert.equal(
+    stepSidebarWidth(SIDEBAR_WIDTH_MIN + 4, "narrow"),
+    SIDEBAR_WIDTH_MIN,
+  );
+  assert.equal(
+    stepSidebarWidth(SIDEBAR_WIDTH_MAX - 4, "widen"),
+    SIDEBAR_WIDTH_MAX,
+  );
+  assert.equal(
+    stepSidebarWidth(Number.NaN, "widen"),
+    SIDEBAR_WIDTH_DEFAULT + SIDEBAR_WIDTH_STEP,
+  );
 });
 
 test("useMenuKeyboard helpers wrap navigation keys and detect IME composition", () => {

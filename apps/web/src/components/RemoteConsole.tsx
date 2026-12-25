@@ -445,6 +445,8 @@ export function RemoteConsole({
         onCloseMobileDrawer={mobile.closeMobileDrawer}
         onToggleSidebar={sidebar.toggleSidebar}
         resizerProps={sidebar.resizerProps}
+        onNarrowSidebar={sidebar.narrowSidebar}
+        onWidenSidebar={sidebar.widenSidebar}
         searchOpen={sidebar.searchOpen}
         setSearchOpen={sidebar.setSearchOpen}
         sessionSearchQuery={sidebar.sessionSearchQuery}
