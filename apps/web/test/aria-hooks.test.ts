@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { pasteFromLaunchClipboard } from "../src/components/remote/RemoteLaunchComposer";
 import {
   SIDEBAR_WIDTH_DEFAULT,
   SIDEBAR_WIDTH_MAX,
@@ -304,6 +305,10 @@ test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA k
     "components/remote/RemoteLaunchComposer.tsx",
   );
   assert.match(launchComposerSrc, /useMenuKeyboard\(/);
+  assert.match(
+    launchComposerSrc,
+    /closeAndRestoreFocus:\s*closeAttachMenuAndRestoreFocus/,
+  );
   assert.match(launchComposerSrc, /aria-haspopup="menu"/);
   assert.match(launchComposerSrc, /role="menu"/);
   assert.match(launchComposerSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
@@ -317,6 +322,12 @@ test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA k
     launchComposerSrc,
     /document\.addEventListener\("keydown"/,
     "RemoteLaunchComposer should delegate Escape handling to useMenuKeyboard",
+  );
+  const closeRestoreCalls =
+    launchComposerSrc.match(/closeAttachMenuAndRestoreFocus\b/g) ?? [];
+  assert.ok(
+    closeRestoreCalls.length >= 4,
+    "RemoteLaunchComposer should use closeAttachMenuAndRestoreFocus across all three attach menu actions",
   );
 
   const capacitySrc = readSrc("components/RemoteContextCapacity.tsx");
@@ -334,4 +345,187 @@ test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA k
 
   const desktopCss = readSrc("components/remote/styles/desktop-content.css");
   assert.match(desktopCss, /\.remote-context-popover:focus-visible\s*\{/);
+});
+
+test("pasteFromLaunchClipboard restores trigger focus on close and focuses textarea on Ctrl+V fallback or text paste", async () => {
+  // 1. Clipboard read() rejected after keyboard-opening the attach menu:
+  // menu closes immediately, trigger regains focus before menuitem unmounts,
+  // error prompts Ctrl+V, and focus lands in the enabled textarea.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" | "body" = "menuitem";
+    const focusHistory: string[] = [];
+    const errors: string[] = [];
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => {
+          // While awaiting permission/read, focus must already be off the unmounted menuitem.
+          assert.equal(menuOpen, false);
+          assert.equal(active, "trigger");
+          throw new DOMException("Permission denied", "NotAllowedError");
+        },
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+        focusHistory.push("trigger");
+      },
+      focusTextarea: () => {
+        active = "textarea";
+        focusHistory.push("textarea");
+      },
+      onFilesSelected: () => {
+        assert.fail("should not select files on rejected clipboard read");
+      },
+      onInitialPromptChange: () => {
+        assert.fail("should not change prompt on rejected clipboard read");
+      },
+      onError: (msg) => {
+        errors.push(msg);
+      },
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(active, "textarea");
+    assert.deepEqual(focusHistory, ["trigger", "textarea"]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0]!, /Ctrl\+V/);
+  }
+
+  // 2. Clipboard read() rejected while textarea is disabled:
+  // focus stays cleanly restored on trigger rather than falling back to body.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    const errors: string[] = [];
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => {
+          throw new Error("denied");
+        },
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        // Simulate disabled textarea guard in focusLaunchTextarea.
+      },
+      onFilesSelected: () => {},
+      onInitialPromptChange: () => {},
+      onError: (msg) => errors.push(msg),
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(active, "trigger");
+    assert.equal(errors.length, 1);
+  }
+
+  // 3. Empty clipboard: closes menu, restores trigger focus, prompts Ctrl+V, focuses textarea.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    const errors: string[] = [];
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => [],
+        readText: async () => "",
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        active = "textarea";
+      },
+      onFilesSelected: () => {},
+      onInitialPromptChange: () => {},
+      onError: (msg) => errors.push(msg),
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(active, "textarea");
+    assert.equal(errors.length, 1);
+    assert.match(errors[0]!, /Ctrl\+V/);
+  }
+
+  // 4. Image clipboard item: closes menu, attaches file, and keeps focus cleanly on trigger.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    let selectedCount = 0;
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => [
+          {
+            types: ["image/png"],
+            getType: async () => new Blob(["png-bytes"], { type: "image/png" }),
+          } as unknown as ClipboardItem,
+        ],
+      },
+      initialPrompt: "",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        active = "textarea";
+      },
+      onFilesSelected: (files) => {
+        selectedCount = Array.isArray(files) ? files.length : files.length;
+      },
+      onInitialPromptChange: () => {
+        assert.fail("should not change prompt when image is pasted");
+      },
+      onError: (msg) => {
+        assert.fail(`unexpected error: ${msg}`);
+      },
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(selectedCount, 1);
+    assert.equal(active, "trigger");
+  }
+
+  // 5. Text clipboard item: closes menu, updates prompt, and focuses textarea.
+  {
+    let menuOpen = true;
+    let active: "menuitem" | "trigger" | "textarea" = "menuitem";
+    let updatedPrompt = "";
+
+    await pasteFromLaunchClipboard({
+      clipboard: {
+        read: async () => [],
+        readText: async () => "hello",
+      },
+      initialPrompt: "prefix ",
+      closeAndRestoreFocus: () => {
+        menuOpen = false;
+        active = "trigger";
+      },
+      focusTextarea: () => {
+        active = "textarea";
+      },
+      onFilesSelected: () => {
+        assert.fail("should not select files on text paste");
+      },
+      onInitialPromptChange: (value) => {
+        updatedPrompt = value;
+      },
+      onError: (msg) => {
+        assert.fail(`unexpected error: ${msg}`);
+      },
+    });
+
+    assert.equal(menuOpen, false);
+    assert.equal(updatedPrompt, "prefix hello");
+    assert.equal(active, "textarea");
+  }
 });

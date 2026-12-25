@@ -54,6 +54,7 @@ export interface UseMenuKeyboardOptions {
 
 export interface UseMenuKeyboardResult {
   onMenuKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
+  closeAndRestoreFocus: () => void;
 }
 
 function getFocusableMenuItems(
@@ -188,5 +189,5 @@ export function useMenuKeyboard({
     [closeAndRestoreFocus, menuRef, moveFocus],
   );
 
-  return { onMenuKeyDown };
+  return { onMenuKeyDown, closeAndRestoreFocus };
 }
