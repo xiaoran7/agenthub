@@ -41,6 +41,14 @@ impl<T: NativeTransport> DurableHost<T> {
         Ok(result)
     }
 
+    fn host_lost_payload(&self, code: &str) -> Value {
+        json!({
+            "type": "host_lost",
+            "code": code,
+            "host_generation": self.host.generation(),
+        })
+    }
+
     pub fn handle_inbound_command(
         &mut self,
         seq: i64,
@@ -55,11 +63,26 @@ impl<T: NativeTransport> DurableHost<T> {
             }
             BeginInboundCommand::New => {
                 let hub_id = command.hub_session_id.clone();
+                let was_alive = self.host.is_alive();
                 let receipt = self.host.handle_command(command);
-                let affected: Vec<SessionBinding> =
-                    self.host.session_binding(&hub_id).into_iter().collect();
-                self.journal
-                    .finish_inbound_command(seq, &receipt, &affected)?;
+                if was_alive && !self.host.is_alive() {
+                    let code = receipt.code.as_deref().unwrap_or("native_host_lost");
+                    let payload = self.host_lost_payload(code);
+                    let sessions = self.host.sessions();
+                    let batch = [BatchedAppend {
+                        local: &payload,
+                        remote: Some(&payload),
+                        remote_json: None,
+                        bindings: &[],
+                    }];
+                    self.journal
+                        .finish_inbound_command_with_events(seq, &receipt, &sessions, &batch)?;
+                } else {
+                    let affected: Vec<SessionBinding> =
+                        self.host.session_binding(&hub_id).into_iter().collect();
+                    self.journal
+                        .finish_inbound_command(seq, &receipt, &affected)?;
+                }
                 Ok(receipt)
             }
         }
@@ -84,17 +107,37 @@ impl<T: NativeTransport> DurableHost<T> {
             }
             BeginInboundCommand::New => {
                 let hub_id = command.hub_session_id.clone();
+                let was_alive = self.host.is_alive();
                 let receipt = self.host.handle_command(command);
-                let affected: Vec<SessionBinding> =
-                    self.host.session_binding(&hub_id).into_iter().collect();
-                let polled = self.host.poll().unwrap_or_default();
-                if polled.is_empty() {
+                let mut host_lost_code = (was_alive && !self.host.is_alive()).then(|| {
+                    receipt
+                        .code
+                        .as_deref()
+                        .unwrap_or("native_host_lost")
+                        .to_owned()
+                });
+                let polled = match self.host.poll() {
+                    Ok(events) => events,
+                    Err(error) => {
+                        if host_lost_code.is_none() {
+                            host_lost_code = Some(error.code);
+                        }
+                        Vec::new()
+                    }
+                };
+                let affected: Vec<SessionBinding> = if host_lost_code.is_some() {
+                    self.host.sessions()
+                } else {
+                    self.host.session_binding(&hub_id).into_iter().collect()
+                };
+                if polled.is_empty() && host_lost_code.is_none() {
                     self.journal
                         .finish_inbound_command(seq, &receipt, &affected)?;
                 } else {
-                    let mut local_payloads = Vec::with_capacity(polled.len());
-                    let mut remote_payloads = Vec::with_capacity(polled.len());
-                    let mut binding_refs = Vec::with_capacity(polled.len());
+                    let capacity = polled.len() + usize::from(host_lost_code.is_some());
+                    let mut local_payloads = Vec::with_capacity(capacity);
+                    let mut remote_payloads = Vec::with_capacity(capacity);
+                    let mut binding_refs = Vec::with_capacity(capacity);
                     for event in &polled {
                         let bindings: Vec<SessionBinding> = event.binding.iter().cloned().collect();
                         local_payloads.push(json!({"type":"event","event":event}));
@@ -104,6 +147,18 @@ impl<T: NativeTransport> DurableHost<T> {
                             None
                         });
                         binding_refs.push(bindings);
+                    }
+                    if let Some(code) = host_lost_code.as_deref() {
+                        let payload = self.host_lost_payload(code);
+                        let remote = if remote_enabled {
+                            let encoded = serde_json::to_string(&payload)?;
+                            Some((payload.clone(), encoded))
+                        } else {
+                            None
+                        };
+                        local_payloads.push(payload);
+                        remote_payloads.push(remote);
+                        binding_refs.push(Vec::new());
                     }
                     let batch: Vec<BatchedAppend<'_>> = local_payloads
                         .iter()
@@ -124,7 +179,11 @@ impl<T: NativeTransport> DurableHost<T> {
         }
     }
 
-    pub fn handle_local_command(&mut self, command: RemoteCommand) -> Result<CommandReceipt> {
+    pub fn handle_local_command(
+        &mut self,
+        command: RemoteCommand,
+        remote_enabled: bool,
+    ) -> Result<CommandReceipt> {
         match self.journal.begin_command(&command)? {
             BeginCommand::Existing(receipt) => {
                 self.journal
@@ -133,10 +192,24 @@ impl<T: NativeTransport> DurableHost<T> {
             }
             BeginCommand::New => {
                 let hub_id = command.hub_session_id.clone();
+                let was_alive = self.host.is_alive();
                 let receipt = self.host.handle_command(command);
-                let affected: Vec<SessionBinding> =
-                    self.host.session_binding(&hub_id).into_iter().collect();
+                let host_lost_now = was_alive && !self.host.is_alive();
+                let affected: Vec<SessionBinding> = if host_lost_now {
+                    self.host.sessions()
+                } else {
+                    self.host.session_binding(&hub_id).into_iter().collect()
+                };
                 self.journal.finish_local_command(&receipt, &affected)?;
+                if host_lost_now {
+                    let code = receipt.code.as_deref().unwrap_or("native_host_lost");
+                    let payload = self.host_lost_payload(code);
+                    if remote_enabled {
+                        self.journal.append(&payload, &[])?;
+                    } else {
+                        self.journal.append_local(&payload, &[])?;
+                    }
+                }
                 Ok(receipt)
             }
         }
@@ -178,11 +251,7 @@ impl<T: NativeTransport> DurableHost<T> {
                 Ok(events)
             }
             Err(error) => {
-                let payload = json!({
-                    "type": "host_lost",
-                    "code": error.code,
-                    "host_generation": self.host.generation(),
-                });
+                let payload = self.host_lost_payload(&error.code);
                 if remote_enabled {
                     self.journal.append(&payload, &self.host.sessions())?;
                 } else {
