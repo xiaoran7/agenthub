@@ -47,6 +47,7 @@
     "test:proxy": "bash scripts/test-web-proxy.sh",
     "typecheck": "npm run build:remote-core && npm run typecheck --workspaces --if-present",
     "lint:lines": "python3 scripts/check-line-limits.py",
+    "lint:hygiene": "python3 scripts/check-repo-hygiene.py",
     "build:remote-core": "npm run build --workspace @xiaoran7/agenthub-remote-core",
     "setup:hooks": "git config core.hooksPath .githooks"
   },

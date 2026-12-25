@@ -49,6 +49,9 @@ jobs:
       - name: Check Architecture Line Limits
         run: python3 scripts/check-line-limits.py
 
+      - name: Check Repo Hygiene
+        run: python3 scripts/check-repo-hygiene.py
+
       - name: Run Workspace Tests
         run: cargo test --workspace
 
@@ -71,6 +74,9 @@ jobs:
 
       - name: Check Architecture Line Limits
         run: npm run lint:lines
+
+      - name: Check Repo Hygiene
+        run: npm run lint:hygiene
 
       - name: Check Formatting
         run: npm run format:check

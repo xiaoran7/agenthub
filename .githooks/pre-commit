@@ -3,18 +3,21 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-staged_files="$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR)"
-if [ -z "$staged_files" ]; then
+staged_file_list=()
+while IFS= read -r -d '' path; do
+  [ -n "$path" ] && staged_file_list+=("$path")
+done < <(git -c core.quotepath=false diff --cached --name-only -z --diff-filter=ACMR)
+
+if [ "${#staged_file_list[@]}" -eq 0 ]; then
   exit 0
 fi
 
 run_line_limits=0
 run_format_check=0
 run_cargo_fmt=0
+run_version_sync=0
 
-while IFS= read -r path; do
-  [ -z "$path" ] && continue
-
+for path in "${staged_file_list[@]}"; do
   case "$path" in
     crates/runner/build.rs)
       run_line_limits=1
@@ -39,9 +42,13 @@ while IFS= read -r path; do
       run_cargo_fmt=1
       ;;
   esac
-done <<EOF
-$staged_files
-EOF
+
+  case "$path" in
+    package.json|packages/contracts/package.json|packages/remote-core/package.json|services/api/package.json|apps/web/package.json|Cargo.toml|apps/android/app/build.gradle.kts|CITATION.cff)
+      run_version_sync=1
+      ;;
+  esac
+done
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -63,6 +70,12 @@ run_python3() {
     exit 1
   fi
 }
+
+run_python3 scripts/check-repo-hygiene.py --encoding --files "${staged_file_list[@]}"
+
+if [ "$run_version_sync" -eq 1 ]; then
+  run_python3 scripts/check-repo-hygiene.py --versions
+fi
 
 if [ "$run_line_limits" -eq 1 ]; then
   run_python3 scripts/check-line-limits.py
