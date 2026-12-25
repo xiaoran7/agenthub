@@ -191,3 +191,97 @@ jobs:
 
       - name: Run Android Unit Tests
         run: ./gradlew testDebugUnitTest --no-daemon
+
+  docker-checks:
+    name: Docker Image Builds & Smoke Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build API Image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/api.Dockerfile
+          push: false
+          load: true
+          tags: agenthub-api:ci
+          cache-from: type=gha,scope=api-image
+          cache-to: type=gha,mode=max,scope=api-image
+
+      - name: Build Web Image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/web.Dockerfile
+          push: false
+          load: true
+          tags: agenthub-web:ci
+          cache-from: type=gha,scope=web-image
+          cache-to: type=gha,mode=max,scope=web-image
+
+      - name: Smoke Check API Image
+        run: |
+          set -euo pipefail
+          CID="agenthub-api-smoke-$$"
+          cleanup() {
+            docker rm -f "$CID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          SECRET="$(openssl rand -hex 32)"
+          docker run -d --name "$CID" \
+            -p 127.0.0.1:13001:3001 \
+            -e HOST=0.0.0.0 \
+            -e PORT=3001 \
+            -e AGENTHUB_GATEWAY_DATABASE=/app/data/gateway.db \
+            -e AGENTHUB_REMOTE_DATABASE=/app/data/remote.db \
+            -e AGENT_PULSE_LOGIN_RATE_LIMIT_SECRET="$SECRET" \
+            -e AGENT_PULSE_COOKIE_SECURE=false \
+            agenthub-api:ci >/dev/null
+          for _ in $(seq 1 30); do
+            STATUS="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13001/health || true)"
+            if [ "$STATUS" = "200" ]; then
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CID" 2>/dev/null || echo false)" != "true" ]; then
+              echo "API container exited unexpectedly:" >&2
+              docker logs "$CID" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "API /health smoke check timed out:" >&2
+          docker logs "$CID" >&2 || true
+          exit 1
+
+      - name: Smoke Check Web Image
+        run: |
+          set -euo pipefail
+          CID="agenthub-web-smoke-$$"
+          cleanup() {
+            docker rm -f "$CID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d --name "$CID" \
+            -p 127.0.0.1:13100:3100 \
+            agenthub-web:ci >/dev/null
+          for _ in $(seq 1 30); do
+            STATUS="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13100/manifest.webmanifest || true)"
+            if [ "$STATUS" = "200" ]; then
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CID" 2>/dev/null || echo false)" != "true" ]; then
+              echo "Web container exited unexpectedly:" >&2
+              docker logs "$CID" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "Web /manifest.webmanifest smoke check timed out:" >&2
+          docker logs "$CID" >&2 || true
+          exit 1
