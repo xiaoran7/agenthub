@@ -213,8 +213,8 @@ export function RemoteCommandPalette({
             id={inputId}
             type="search"
             role="combobox"
-            aria-expanded={open}
-            aria-controls={listboxId}
+            aria-expanded={open && grouped.length > 0}
+            aria-controls={open && grouped.length > 0 ? listboxId : undefined}
             aria-autocomplete="list"
             aria-activedescendant={activeDescendantId}
             className="remote-palette-input"
@@ -255,63 +255,81 @@ export function RemoteCommandPalette({
           </button>
         </div>
 
-        <div
-          id={listboxId}
-          className="remote-palette-results"
-          role="listbox"
-          aria-label="会话与快捷操作结果"
-        >
-          {grouped.length === 0 ? (
-            <div className="remote-palette-empty">未找到匹配的会话或操作</div>
-          ) : (
-            grouped.map((group) => (
-              <div className="remote-palette-section" key={group.section}>
-                <div className="remote-palette-section-title">
-                  {group.label}
+        {grouped.length === 0 ? (
+          <div
+            className="remote-palette-empty"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            未找到匹配的会话或操作
+          </div>
+        ) : (
+          <div
+            id={listboxId}
+            className="remote-palette-results"
+            role="listbox"
+            aria-label="会话与快捷操作结果"
+          >
+            {grouped.map((group) => {
+              const sectionTitleId = `${listboxId}-section-${group.section}`;
+              return (
+                <div
+                  className="remote-palette-section"
+                  role="group"
+                  aria-labelledby={sectionTitleId}
+                  key={group.section}
+                >
+                  <div
+                    id={sectionTitleId}
+                    className="remote-palette-section-title"
+                  >
+                    {group.label}
+                  </div>
+                  {group.entries.map(({ item, flatIndex }) => {
+                    const selected = flatIndex === clampedActiveIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        id={`${listboxId}-opt-${flatIndex}`}
+                        type="button"
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={selected}
+                        className={`remote-palette-row ${selected ? "selected" : ""}`}
+                        onMouseEnter={() => setActiveIndex(flatIndex)}
+                        onClick={() => executeItem(item)}
+                      >
+                        <span className="remote-palette-row-main">
+                          <span className="remote-palette-row-title">
+                            {item.title}
+                          </span>
+                          <span className="remote-palette-row-sub">
+                            {item.subtitle}
+                          </span>
+                        </span>
+                        <span className="remote-palette-row-right">
+                          {item.isCurrent && (
+                            <span className="remote-palette-tag current">
+                              当前
+                            </span>
+                          )}
+                          {item.badge && (
+                            <span
+                              className={`remote-palette-tag ${item.badgeTone ?? "neutral"}`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-                {group.entries.map(({ item, flatIndex }) => {
-                  const selected = flatIndex === clampedActiveIndex;
-                  return (
-                    <button
-                      key={item.id}
-                      id={`${listboxId}-opt-${flatIndex}`}
-                      type="button"
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={selected}
-                      className={`remote-palette-row ${selected ? "selected" : ""}`}
-                      onMouseEnter={() => setActiveIndex(flatIndex)}
-                      onClick={() => executeItem(item)}
-                    >
-                      <span className="remote-palette-row-main">
-                        <span className="remote-palette-row-title">
-                          {item.title}
-                        </span>
-                        <span className="remote-palette-row-sub">
-                          {item.subtitle}
-                        </span>
-                      </span>
-                      <span className="remote-palette-row-right">
-                        {item.isCurrent && (
-                          <span className="remote-palette-tag current">
-                            当前
-                          </span>
-                        )}
-                        {item.badge && (
-                          <span
-                            className={`remote-palette-tag ${item.badgeTone ?? "neutral"}`}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </dialog>
   );

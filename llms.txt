@@ -17,8 +17,14 @@
 
 ## Quick Start
 
+Download the Windows x64 Runner and Android APK from https://github.com/xiaoran7/agenthub/releases and verify the published SHA-256 manifest. For remote access, deploy the gateway, bind the workstation with a one-time code, and open the same gateway in Web or Android. The local console does not require a gateway.
+
 ```bash
-agenthub-runner web && agenthub-runner daemon --codex-shared
+# Local workstation console (choose one; web already runs the daemon).
+agenthub-runner web
+# Optional shared Codex app-server: agenthub-runner web --codex-shared
+
+# On the gateway host, after downloading the repository and setting the login-rate-limit secret:
 cp deploy/docker.env.selfhost.example deploy/docker.env && chmod 600 deploy/docker.env
 docker compose --env-file deploy/docker.env -f deploy/docker-compose.selfhost.yml up -d --build
 ```

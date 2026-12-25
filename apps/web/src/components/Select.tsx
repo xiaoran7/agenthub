@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useDialogFocus } from "../lib/dialog-focus";
 
 /** The widest the desktop menu may get, before the viewport clamps it. */
 const MAX_MENU_WIDTH = 560;
@@ -73,6 +74,145 @@ interface Rect {
   mobileSheet: boolean;
 }
 
+export interface SelectKeyDownEvent {
+  key: string;
+  shiftKey?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean };
+  isComposing?: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+export interface SelectKeyDownContext {
+  disabled: boolean;
+  open: boolean;
+  mobileSheet: boolean;
+  showFilter: boolean;
+  activeIndex: number;
+  enabledOriginalIndexes: readonly number[];
+  activeElement: EventTarget | null;
+  triggerElement: EventTarget | null;
+  filterInputElement: EventTarget | null;
+  closeButtonElement: EventTarget | null;
+  openMenu: () => void;
+  close: (restoreFocus: boolean) => void;
+  setActiveIndex: (index: number) => void;
+  focusTrigger: () => void;
+  focusFilterInput: () => void;
+  focusOption: (index: number) => void;
+  commit: (index: number) => void;
+}
+
+export function handleSelectKeyDown(
+  event: SelectKeyDownEvent,
+  ctx: SelectKeyDownContext,
+): void {
+  if (ctx.disabled) return;
+  if (!ctx.open) {
+    if (["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      ctx.openMenu();
+    }
+    return;
+  }
+  const isComposing =
+    Boolean(event.nativeEvent?.isComposing) ||
+    Boolean(event.isComposing) ||
+    event.keyCode === 229;
+  const isFilterFocused =
+    ctx.filterInputElement !== null &&
+    ctx.activeElement === ctx.filterInputElement;
+  const isCloseFocused =
+    ctx.closeButtonElement !== null &&
+    ctx.activeElement === ctx.closeButtonElement;
+  const moveActive = (next: number) => {
+    ctx.setActiveIndex(next);
+    if (ctx.mobileSheet && !isFilterFocused && next >= 0) {
+      ctx.focusOption(next);
+    }
+  };
+  switch (event.key) {
+    case "Escape":
+      if (isComposing) break;
+      event.preventDefault();
+      event.stopPropagation();
+      ctx.close(true);
+      break;
+    case "Tab":
+      if (ctx.mobileSheet) break;
+      if (
+        !event.shiftKey &&
+        ctx.showFilter &&
+        ctx.triggerElement !== null &&
+        ctx.activeElement === ctx.triggerElement
+      ) {
+        event.preventDefault();
+        ctx.focusFilterInput();
+        break;
+      }
+      if (event.shiftKey && isFilterFocused) {
+        event.preventDefault();
+        ctx.focusTrigger();
+        break;
+      }
+      ctx.close(false);
+      break;
+    case "ArrowDown":
+    case "ArrowUp": {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      if (ctx.enabledOriginalIndexes.length === 0) break;
+      const current = ctx.enabledOriginalIndexes.indexOf(ctx.activeIndex);
+      const next =
+        current === -1
+          ? ctx.enabledOriginalIndexes[
+              step === 1 ? 0 : ctx.enabledOriginalIndexes.length - 1
+            ]
+          : ctx.enabledOriginalIndexes[
+              (current + step + ctx.enabledOriginalIndexes.length) %
+                ctx.enabledOriginalIndexes.length
+            ];
+      moveActive(next ?? -1);
+      break;
+    }
+    case "Home":
+      if (!isFilterFocused) {
+        event.preventDefault();
+        moveActive(ctx.enabledOriginalIndexes[0] ?? -1);
+      }
+      break;
+    case "End":
+      if (!isFilterFocused) {
+        event.preventDefault();
+        moveActive(
+          ctx.enabledOriginalIndexes[ctx.enabledOriginalIndexes.length - 1] ??
+            -1,
+        );
+      }
+      break;
+    case " ":
+      if (!isFilterFocused && !isCloseFocused) {
+        event.preventDefault();
+        ctx.commit(ctx.activeIndex);
+      }
+      break;
+    case "Enter":
+      if (isComposing || isCloseFocused) {
+        break;
+      }
+      event.preventDefault();
+      if (ctx.activeIndex >= 0) {
+        ctx.commit(ctx.activeIndex);
+      } else if (ctx.enabledOriginalIndexes.length > 0) {
+        ctx.commit(ctx.enabledOriginalIndexes[0]!);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
 export function Select({
   value,
   options,
@@ -92,7 +232,10 @@ export function Select({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const listId = useId();
+  const sheetTitleId = `${listId}-title`;
 
   const selectedIndex = useMemo(
     () => options.findIndex((option) => option.value === value),
@@ -195,16 +338,12 @@ export function Select({
     setFilterText("");
     measure();
     setOpen(true);
-    setActiveIndex(
-      selectedIndex >= 0 ? selectedIndex : (enabledOriginalIndexes[0] ?? -1),
-    );
-  }, [
-    disabled,
-    options.length,
-    measure,
-    selectedIndex,
-    enabledOriginalIndexes,
-  ]);
+    const initialActive =
+      selectedIndex >= 0 && !options[selectedIndex]?.disabled
+        ? selectedIndex
+        : options.findIndex((option) => !option.disabled);
+    setActiveIndex(initialActive);
+  }, [disabled, options, measure, selectedIndex]);
 
   const commit = useCallback(
     (index: number) => {
@@ -229,8 +368,19 @@ export function Select({
     };
   }, [open, measure]);
 
+  const isMobileSheetOpen = open && Boolean(rect?.mobileSheet);
+
+  const handleMobileSheetEscape = useCallback(() => {
+    close(true);
+  }, [close]);
+
+  useDialogFocus(isMobileSheetOpen, menuRef, {
+    initialFocusRef: activeOptionRef,
+    onEscape: handleMobileSheetEscape,
+  });
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || isMobileSheetOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (
@@ -242,6 +392,7 @@ export function Select({
       close(false);
     };
     const onWindowEscape = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -254,7 +405,7 @@ export function Select({
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onWindowEscape, true);
     };
-  }, [open, close]);
+  }, [open, isMobileSheetOpen, close]);
 
   useLayoutEffect(() => {
     if (!open || rect === null || rect.mobileSheet) return;
@@ -299,91 +450,33 @@ export function Select({
     row?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
 
+  const focusOption = useCallback((index: number) => {
+    const row = menuRef.current?.querySelector<HTMLElement>(
+      `[data-index="${index}"]`,
+    );
+    row?.focus({ preventScroll: true });
+  }, []);
+
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (disabled) return;
-    if (!open) {
-      if (["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
-        event.preventDefault();
-        openMenu();
-      }
-      return;
-    }
-    const isFilterFocused = document.activeElement === filterInputRef.current;
-    switch (event.key) {
-      case "Escape":
-        event.preventDefault();
-        event.stopPropagation();
-        close(true);
-        break;
-      case "Tab":
-        if (
-          !event.shiftKey &&
-          showFilter &&
-          document.activeElement === buttonRef.current
-        ) {
-          event.preventDefault();
-          filterInputRef.current?.focus();
-          break;
-        }
-        if (event.shiftKey && isFilterFocused) {
-          event.preventDefault();
-          buttonRef.current?.focus();
-          break;
-        }
-        if (!rect?.mobileSheet) close(false);
-        break;
-      case "ArrowDown":
-      case "ArrowUp": {
-        event.preventDefault();
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        if (enabledOriginalIndexes.length === 0) break;
-        const current = enabledOriginalIndexes.indexOf(activeIndex);
-        const next =
-          current === -1
-            ? enabledOriginalIndexes[
-                step === 1 ? 0 : enabledOriginalIndexes.length - 1
-              ]
-            : enabledOriginalIndexes[
-                (current + step + enabledOriginalIndexes.length) %
-                  enabledOriginalIndexes.length
-              ];
-        setActiveIndex(next ?? -1);
-        break;
-      }
-      case "Home":
-        if (!isFilterFocused) {
-          event.preventDefault();
-          setActiveIndex(enabledOriginalIndexes[0] ?? -1);
-        }
-        break;
-      case "End":
-        if (!isFilterFocused) {
-          event.preventDefault();
-          setActiveIndex(
-            enabledOriginalIndexes[enabledOriginalIndexes.length - 1] ?? -1,
-          );
-        }
-        break;
-      case " ":
-        if (!isFilterFocused) {
-          event.preventDefault();
-          commit(activeIndex);
-        }
-        break;
-      case "Enter":
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
-          break;
-        }
-        event.preventDefault();
-        if (activeIndex >= 0) {
-          commit(activeIndex);
-        } else if (enabledOriginalIndexes.length > 0) {
-          commit(enabledOriginalIndexes[0]!);
-        }
-        break;
-      default:
-        break;
-    }
+    handleSelectKeyDown(event, {
+      disabled,
+      open,
+      mobileSheet: Boolean(rect?.mobileSheet),
+      showFilter,
+      activeIndex,
+      enabledOriginalIndexes,
+      activeElement: document.activeElement,
+      triggerElement: buttonRef.current,
+      filterInputElement: filterInputRef.current,
+      closeButtonElement: closeButtonRef.current,
+      openMenu,
+      close,
+      setActiveIndex,
+      focusTrigger: () => buttonRef.current?.focus(),
+      focusFilterInput: () => filterInputRef.current?.focus(),
+      focusOption,
+      commit,
+    });
   };
 
   const empty = options.length === 0;
@@ -433,17 +526,17 @@ export function Select({
             {rect.mobileSheet && (
               <div
                 className="cds-select-sheet-backdrop"
+                data-dialog-inert-ignore="true"
                 aria-hidden="true"
                 onClick={() => close(true)}
               />
             )}
             <div
               ref={menuRef}
-              id={listId}
               className={`cds-select-menu ${rect.above ? "above" : ""} ${rect.mobileSheet ? "mobile-sheet" : ""}`}
-              role="listbox"
-              aria-label={label}
-              aria-activedescendant={activeDescendantId}
+              role={rect.mobileSheet ? "dialog" : undefined}
+              aria-modal={rect.mobileSheet ? true : undefined}
+              aria-labelledby={rect.mobileSheet ? sheetTitleId : undefined}
               tabIndex={-1}
               style={
                 rect.mobileSheet
@@ -463,8 +556,11 @@ export function Select({
                 <div className="cds-select-sheet-header">
                   <span className="cds-select-sheet-pill" aria-hidden="true" />
                   <div className="cds-select-sheet-title-row">
-                    <span className="cds-select-sheet-title">{label}</span>
+                    <span id={sheetTitleId} className="cds-select-sheet-title">
+                      {label}
+                    </span>
                     <button
+                      ref={closeButtonRef}
                       type="button"
                       className="cds-select-sheet-close"
                       aria-label="完成，关闭选项列表"
@@ -494,70 +590,90 @@ export function Select({
                   />
                 </div>
               )}
-              <div className="cds-select-options-scroll">
-                {filteredEntries.length === 0 ? (
-                  <div className="cds-select-empty">无匹配选项</div>
-                ) : (
-                  filteredEntries.map(({ option, originalIndex }) => {
-                    const isSelected = originalIndex === selectedIndex;
-                    return (
-                      <button
-                        type="button"
-                        id={`${listId}-opt-${originalIndex}`}
-                        key={`${option.value}-${originalIndex}`}
-                        data-index={originalIndex}
-                        role="option"
-                        aria-selected={isSelected}
-                        disabled={option.disabled}
-                        className={`cds-select-option ${
-                          isSelected ? "selected" : ""
-                        } ${originalIndex === activeIndex ? "active" : ""}`}
-                        onMouseEnter={() => {
-                          if (!option.disabled) setActiveIndex(originalIndex);
-                        }}
-                        onClick={() => commit(originalIndex)}
+              {filteredEntries.length === 0 && (
+                <div
+                  className="cds-select-empty"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  无匹配选项
+                </div>
+              )}
+              <div
+                id={listId}
+                className="cds-select-options-scroll"
+                role="listbox"
+                aria-label={label}
+                aria-activedescendant={activeDescendantId}
+              >
+                {filteredEntries.map(({ option, originalIndex }) => {
+                  const isSelected = originalIndex === selectedIndex;
+                  return (
+                    <button
+                      ref={
+                        originalIndex === activeIndex
+                          ? activeOptionRef
+                          : undefined
+                      }
+                      type="button"
+                      id={`${listId}-opt-${originalIndex}`}
+                      key={`${option.value}-${originalIndex}`}
+                      data-index={originalIndex}
+                      role="option"
+                      aria-selected={isSelected}
+                      disabled={option.disabled}
+                      className={`cds-select-option ${
+                        isSelected ? "selected" : ""
+                      } ${originalIndex === activeIndex ? "active" : ""}`}
+                      onMouseEnter={() => {
+                        if (!option.disabled) setActiveIndex(originalIndex);
+                      }}
+                      onFocus={() => {
+                        if (!option.disabled) setActiveIndex(originalIndex);
+                      }}
+                      onClick={() => commit(originalIndex)}
+                    >
+                      <span
+                        className="cds-select-option-text"
+                        title={option.title ?? option.label}
                       >
-                        <span
-                          className="cds-select-option-text"
-                          title={option.title ?? option.label}
-                        >
-                          <span className="cds-select-option-label">
-                            {option.label}
-                          </span>
-                          {option.description !== undefined && (
-                            <span className="cds-select-option-desc">
-                              {option.description}
-                            </span>
-                          )}
+                        <span className="cds-select-option-label">
+                          {option.label}
                         </span>
-                        {option.tag !== undefined && (
-                          <span
-                            className="cds-select-tag"
-                            data-tone={option.tagTone ?? "other"}
-                          >
-                            {option.tag}
+                        {option.description !== undefined && (
+                          <span className="cds-select-option-desc">
+                            {option.description}
                           </span>
                         )}
-                        {isSelected && (
-                          <svg
-                            className="cds-select-check"
-                            width="14"
-                            height="14"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                        )}
-                      </button>
-                    );
-                  })
-                )}
+                      </span>
+                      {option.tag !== undefined && (
+                        <span
+                          className="cds-select-tag"
+                          data-tone={option.tagTone ?? "other"}
+                        >
+                          {option.tag}
+                        </span>
+                      )}
+                      {isSelected && (
+                        <svg
+                          className="cds-select-check"
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </>,
