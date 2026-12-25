@@ -200,17 +200,22 @@ export function syncPrivilegedBindingsInSqlite(
   const rows = stmt(
     "SELECT hub, native FROM remote_privileged_sessions WHERE owner=? AND runner=?",
   ).all(owner, runner) as Array<{ hub: string; native: string | null }>;
-  const hubs = new Set<string>();
-  const natives = new Set<string>();
+  if (rows.length === 0) return;
+  const hubToNative = new Map<string, string | null>();
+  const nativeCounts = new Map<string, number>();
   for (const row of rows) {
-    hubs.add(String(row.hub));
-    if (row.native) natives.add(String(row.native));
+    const hub = String(row.hub);
+    const native = row.native ? String(row.native) : null;
+    hubToNative.set(hub, native);
+    if (native) {
+      nativeCounts.set(native, (nativeCounts.get(native) ?? 0) + 1);
+    }
   }
-  if (hubs.size === 0 && natives.size === 0) return;
   for (const b of bindings) {
+    const nextNative = b.provider_session_id ? b.provider_session_id : null;
     if (
-      hubs.has(b.hub_session_id) ||
-      (Boolean(b.provider_session_id) && natives.has(b.provider_session_id))
+      hubToNative.has(b.hub_session_id) ||
+      (nextNative !== null && nativeCounts.has(nextNative))
     ) {
       stmt(
         `INSERT INTO remote_privileged_sessions(owner, runner, hub, native)
@@ -222,10 +227,21 @@ export function syncPrivilegedBindingsInSqlite(
       stmt(
         "UPDATE remote_sessions SET privileged=1 WHERE owner=? AND runner=? AND hub=?",
       ).run(owner, runner, b.hub_session_id);
-      hubs.add(b.hub_session_id);
-      if (b.provider_session_id) {
-        natives.add(b.provider_session_id);
+      const prevNative = hubToNative.get(b.hub_session_id) ?? null;
+      if (prevNative !== nextNative) {
+        if (prevNative) {
+          const remaining = (nativeCounts.get(prevNative) ?? 0) - 1;
+          if (remaining > 0) {
+            nativeCounts.set(prevNative, remaining);
+          } else {
+            nativeCounts.delete(prevNative);
+          }
+        }
+        if (nextNative) {
+          nativeCounts.set(nextNative, (nativeCounts.get(nextNative) ?? 0) + 1);
+        }
       }
+      hubToNative.set(b.hub_session_id, nextNative);
     }
   }
 }
