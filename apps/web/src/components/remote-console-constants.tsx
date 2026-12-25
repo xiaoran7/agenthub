@@ -197,9 +197,11 @@ export function ToolIcon({ kind }: { kind: ToolKind }) {
 export function ChevronDownIcon({
   size = 12,
   className = "",
+  "aria-hidden": ariaHidden = "true",
 }: {
   size?: number;
   className?: string;
+  "aria-hidden"?: boolean | "true" | "false" | undefined;
 }) {
   return (
     <svg
@@ -212,7 +214,7 @@ export function ChevronDownIcon({
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className}
-      aria-hidden="true"
+      aria-hidden={ariaHidden}
     >
       <polyline points="6 9 12 15 18 9" />
     </svg>

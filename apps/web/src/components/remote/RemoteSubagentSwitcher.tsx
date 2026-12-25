@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   buildSubagentIndex,
   resolveSessionFamily,
@@ -10,6 +17,10 @@ import type {
   RemoteRunner,
   RemoteSession,
 } from "@xiaoran7/agenthub-remote-core/fold";
+import {
+  getCurrentItemAriaProps,
+  getDisclosureAriaProps,
+} from "../../lib/aria-state";
 import { sanitizeSessionTitle } from "../../lib/session-tree";
 import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { sessionKey } from "./remote-model-options";
@@ -349,6 +360,8 @@ export function SidebarSubagentBranch({
     runningCount > 0 || hasSelectedChild,
   );
 
+  const subagentsListId = useId();
+
   useEffect(() => {
     if (runningCount > 0 || hasSelectedChild) setExpanded(true);
   }, [runningCount, hasSelectedChild]);
@@ -358,7 +371,7 @@ export function SidebarSubagentBranch({
       <button
         type="button"
         className="remote-sidebar-subagents-toggle"
-        aria-expanded={expanded}
+        {...getDisclosureAriaProps(expanded, subagentsListId)}
         onClick={() => setExpanded((v) => !v)}
       >
         <SubagentGraphIcon size={12} />
@@ -371,7 +384,7 @@ export function SidebarSubagentBranch({
         </span>
       </button>
       {expanded && (
-        <div className="remote-sidebar-subagents-list">
+        <div id={subagentsListId} className="remote-sidebar-subagents-list">
           {subagents.map((link) => {
             const existing = sessions.find(
               (s) =>
@@ -385,6 +398,7 @@ export function SidebarSubagentBranch({
                 type="button"
                 key={link.previewSessionId}
                 className={`remote-sidebar-subagent-row${isActive ? " active" : ""}`}
+                {...getCurrentItemAriaProps(isActive)}
                 style={{
                   paddingLeft: `${12 + Math.min(link.depth - 1, 3) * 10}px`,
                 }}
