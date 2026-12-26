@@ -86,6 +86,14 @@ impl ClaudeProcessSession {
         };
 
         command.args(&base_args);
+        if crate::agent_binary::probe_cli_output(binary_path, "--help", Duration::from_secs(2))
+            .is_some_and(|help| {
+                help.lines()
+                    .any(|line| line.trim_start().starts_with("--prompt-suggestions "))
+            })
+        {
+            command.args(["--prompt-suggestions", "true"]);
+        }
 
         // Apply client-appropriate Gateway configuration if present
         let mut effective_model = options
@@ -335,15 +343,15 @@ impl ClaudeProcessSession {
     /// Drains raw stdout messages collected so far.
     pub fn drain_messages(&mut self) -> Result<Vec<Value>, CollectorError> {
         let mut messages = Vec::new();
-        while let Some(msg) = self.pending_messages.pop_front() {
-            self.track_turn_state(&msg);
+        while let Some(mut msg) = self.pending_messages.pop_front() {
+            self.track_turn_state(&mut msg);
             messages.push(msg);
         }
 
         loop {
             match self.receiver.try_recv() {
-                Ok(ProtocolRead::Message(msg)) => {
-                    self.track_turn_state(&msg);
+                Ok(ProtocolRead::Message(mut msg)) => {
+                    self.track_turn_state(&mut msg);
                     messages.push(msg);
                 }
                 Ok(ProtocolRead::InvalidJson(source)) => {
@@ -395,7 +403,7 @@ impl ClaudeProcessSession {
         Ok(messages)
     }
 
-    fn track_turn_state(&mut self, msg: &Value) {
+    fn track_turn_state(&mut self, msg: &mut Value) {
         if let Some(msg_type) = msg.get("type").and_then(Value::as_str) {
             if msg_type == "system"
                 && msg.get("subtype").and_then(Value::as_str) == Some("init")
@@ -409,8 +417,12 @@ impl ClaudeProcessSession {
                 {
                     self.session_id = sid.to_string();
                 }
-                self.is_turn_in_progress = false;
             }
+            track_suggestion_source(
+                msg,
+                &mut self.is_turn_in_progress,
+                &mut self.current_turn_id,
+            );
         }
     }
 
@@ -429,5 +441,47 @@ impl Drop for ClaudeProcessSession {
         drop(self.job.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn track_suggestion_source(msg: &mut Value, running: &mut bool, turn: &mut Option<String>) {
+    match msg["type"].as_str() {
+        Some("result") => {
+            *running = false;
+            if msg["is_error"] == true || msg["subtype"] != "success" {
+                *turn = None;
+            }
+        }
+        Some("prompt_suggestion") => {
+            msg["sourceTurnId"] = if *running {
+                Value::Null
+            } else {
+                json!(turn.take())
+            };
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod prompt_suggestion_tests {
+    use super::*;
+
+    #[test]
+    fn claude_prompt_suggestion_follows_one_successful_result() {
+        let mut running = true;
+        let mut turn = Some("turn-a".into());
+        let mut suggestion = json!({"type": "prompt_suggestion", "suggestion": "继续"});
+        track_suggestion_source(&mut suggestion, &mut running, &mut turn);
+        assert!(suggestion["sourceTurnId"].is_null());
+        track_suggestion_source(
+            &mut json!({"type": "result", "subtype": "success"}),
+            &mut running,
+            &mut turn,
+        );
+        track_suggestion_source(&mut suggestion, &mut running, &mut turn);
+        assert_eq!(suggestion["sourceTurnId"], "turn-a");
+        track_suggestion_source(&mut suggestion, &mut running, &mut turn);
+        assert!(suggestion["sourceTurnId"].is_null());
     }
 }

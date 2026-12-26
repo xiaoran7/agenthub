@@ -349,6 +349,11 @@ pub(crate) fn projected_event_raw(event: &crate::remote_host::HostEvent) -> Opti
         "thread/availableCommands/updated" => params
             .get("commands")
             .map(|commands| json!({"params": {"commands": commands}})),
+        crate::remote_host::prompt_suggestion::KIND => {
+            event.hub_session_id.as_ref()?;
+            let (turn_id, text) = crate::remote_host::prompt_suggestion::fields(params)?;
+            Some(json!({"params":{"turnId": turn_id, "text": text}}))
+        }
         "turn/completed" => params
             .pointer("/turn/id")
             .and_then(Value::as_str)
