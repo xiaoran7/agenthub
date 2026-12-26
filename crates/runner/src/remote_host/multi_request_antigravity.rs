@@ -35,6 +35,37 @@ fn map_antigravity_prepare_error(err: crate::collectors::CollectorError) -> Nati
 }
 
 impl MultiProviderTransport {
+    fn ensure_antigravity_daemon(
+        &mut self,
+    ) -> Result<crate::collectors::AntigravityDaemonEndpoint, NativeError> {
+        #[cfg(test)]
+        if self.skip_antigravity_daemon {
+            return Err(NativeError::rejected("antigravity_not_available"));
+        }
+        #[cfg(windows)]
+        if let Some(server) = &mut self.antigravity_desktop {
+            if server
+                .is_running()
+                .map_err(|_| NativeError::rejected("antigravity_daemon_unreachable"))?
+            {
+                return Ok(server.endpoint.clone());
+            }
+            self.antigravity_desktop = None;
+        }
+        if let Some(endpoint) = crate::collectors::discover_live_antigravity_daemon_fresh() {
+            return Ok(endpoint);
+        }
+        #[cfg(windows)]
+        if let Some(root) = crate::collectors::antigravity_desktop_dir() {
+            let server = crate::collectors::antigravity::desktop::DesktopServer::start(&root)
+                .map_err(|_| NativeError::rejected("antigravity_start_failed"))?;
+            let endpoint = server.endpoint.clone();
+            self.antigravity_desktop = Some(server);
+            return Ok(endpoint);
+        }
+        Err(NativeError::rejected("antigravity_not_available"))
+    }
+
     fn resolve_antigravity_cwd_with_detail(
         &mut self,
         session_id: &str,
@@ -156,9 +187,7 @@ impl MultiProviderTransport {
             if crate::collectors::is_antigravity_cli_available(&self.antigravity_binary) {
                 format!("antigravity_{}", uuid::Uuid::new_v4())
             } else {
-                let daemon = self
-                    .antigravity_daemon_fresh()
-                    .ok_or_else(|| NativeError::rejected("antigravity_not_available"))?;
+                let daemon = self.ensure_antigravity_daemon()?;
                 let raw_id = crate::collectors::antigravity::start_daemon_cascade(
                     &daemon,
                     Some(Path::new(cwd)),
@@ -212,10 +241,8 @@ impl MultiProviderTransport {
                 }))
             }
             "thread/resume" => {
-                if !crate::collectors::is_antigravity_cli_available(&self.antigravity_binary)
-                    && self.antigravity_daemon_fresh().is_none()
-                {
-                    return Err(NativeError::rejected("antigravity_not_available"));
+                if !crate::collectors::is_antigravity_cli_available(&self.antigravity_binary) {
+                    self.ensure_antigravity_daemon()?;
                 }
                 let session_id = params["threadId"].as_str().unwrap_or("");
                 let raw_id = session_id
@@ -250,10 +277,7 @@ impl MultiProviderTransport {
                 let daemon = if cli_available {
                     None
                 } else {
-                    Some(
-                        self.antigravity_daemon_fresh()
-                            .ok_or_else(|| NativeError::rejected("antigravity_not_available"))?,
-                    )
+                    Some(self.ensure_antigravity_daemon()?)
                 };
                 let session_id = params["threadId"].as_str().unwrap_or("").to_string();
                 let raw_id = session_id

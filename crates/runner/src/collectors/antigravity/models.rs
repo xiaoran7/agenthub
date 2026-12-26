@@ -370,9 +370,9 @@ pub(crate) fn read_daemon_endpoints(ag_home: &Path) -> Vec<AntigravityDaemonEndp
             .and_then(|v| u32::try_from(v).ok())
             .filter(|&p| p > 0)
         {
-            Some(pid) if is_daemon_pid_alive(pid) => 2,
-            None => 1,
-            Some(_) => 0,
+            Some(pid) if is_daemon_pid_alive(pid) => 1,
+            None => 0,
+            Some(_) => continue,
         };
         let mtime = file_modified_millis(&path).unwrap_or(0);
         ranked.push((
@@ -420,6 +420,24 @@ pub fn query_daemon_models_from_url(
     let body: Value = resp.body_mut().read_json().ok()?;
     let parsed = parse_cascade_model_configs(&body);
     (!parsed.models.is_empty()).then_some(parsed)
+}
+
+/// A desktop cold start can take longer than a catalog refresh. Wait for the
+/// user's models before resolving the default and creating a conversation.
+#[cfg(windows)]
+pub(super) fn load_started_server_models(
+    endpoint: &AntigravityDaemonEndpoint,
+) -> std::io::Result<()> {
+    let catalog = query_daemon_models_from_url(
+        &endpoint.base_url(),
+        &endpoint.csrf_token,
+        super::DAEMON_RPC_TIMEOUT,
+    )
+    .ok_or_else(|| std::io::Error::other("Antigravity models unavailable"))?;
+    if let Ok(mut guard) = live_models_cache().write() {
+        *guard = Some((Instant::now(), Some(catalog)));
+    }
+    Ok(())
 }
 
 /// Queries the local running Antigravity daemon for real available models, cached briefly
@@ -588,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn read_daemon_endpoints_prioritizes_live_pid_over_stale_hub_files() {
+    fn read_daemon_endpoints_skips_dead_pids_before_probing_ports() {
         let dir = tempfile::tempdir().expect("tempdir");
         let daemon_dir = dir.path().join("daemon");
         std::fs::create_dir_all(&daemon_dir).expect("mkdir daemon");
@@ -603,8 +621,11 @@ mod tests {
             .to_string(),
         )
         .expect("write live hub");
-        // Write a stale hub descriptor slightly after so it has >= mtime.
-        std::thread::sleep(Duration::from_millis(15));
+        std::fs::write(
+            daemon_dir.join("hub_legacy.json"),
+            json!({"httpPort": 50002, "csrfToken": "legacy-token"}).to_string(),
+        )
+        .unwrap();
         std::fs::write(
             daemon_dir.join("hub_stale.json"),
             json!({
@@ -620,5 +641,6 @@ mod tests {
         assert_eq!(endpoints.len(), 2);
         assert_eq!(endpoints[0].http_port, 60147);
         assert_eq!(endpoints[0].csrf_token, "live-token");
+        assert_eq!(endpoints[1].http_port, 50002);
     }
 }
