@@ -105,7 +105,14 @@ pub fn antigravity_binary_candidates() -> Vec<crate::agent_binary::BinaryCandida
             crate::agent_binary::CandidateOrigin::PathLookup,
         );
     }
-    set.into_ranked(BINARY_PROBE_TIMEOUT)
+    // A version probe of the Electron launcher would open the user's desktop.
+    let candidates = set
+        .candidates()
+        .iter()
+        .filter(|candidate| !is_electron_antigravity_gui_binary(&candidate.path))
+        .cloned()
+        .collect();
+    crate::agent_binary::rank_candidates(candidates, BINARY_PROBE_TIMEOUT)
 }
 
 /// Pure non-spawning check whether any non-GUI Antigravity CLI executable exists.
@@ -130,6 +137,10 @@ fn is_electron_antigravity_gui_binary(path: &Path) -> bool {
         if p_lower.contains("programs/antigravity") {
             return true;
         }
+        #[cfg(windows)]
+        return path
+            .parent()
+            .is_some_and(antigravity::desktop::is_installed);
     }
     false
 }
@@ -162,10 +173,30 @@ pub fn is_antigravity_cli_available(binary: &Path) -> bool {
     })
 }
 
-/// True when Antigravity turns can be executed via either the standalone `agy` CLI
-/// or a live Antigravity 2.0 Desktop `language_server` daemon.
+/// Only count a desktop installation if it contains the runnable Hub backend.
+pub(crate) fn antigravity_desktop_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let local = env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home_dir().map(|home| home.join("AppData/Local")));
+        let programs = env::var_os("ProgramFiles").map(PathBuf::from);
+        [local.map(|dir| dir.join("Programs")), programs]
+            .into_iter()
+            .flatten()
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("Antigravity"))
+            .find(|dir| antigravity::desktop::is_installed(dir))
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Session discovery must not start the engine.
 pub fn is_antigravity_runtime_available(binary: &Path) -> bool {
     is_antigravity_cli_available(binary)
+        || antigravity_desktop_dir().is_some()
         || crate::collectors::antigravity::discover_live_antigravity_daemon().is_some()
 }
 
