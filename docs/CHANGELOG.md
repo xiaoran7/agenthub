@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复 Web 端代际重置恢复窗口内迟到旧 SSE 帧污染新时间线并锁死实时流的问题：在 `apps/web/src/components/remote/useRemoteSync.ts` 的游标回退/`replay_epoch` 变更重置、`409 cursor_epoch_changed` 捕获、`onTruncatedReset` 及代际替换完成路径同步清空 `preSeedEvents` 并加锁 `epochRecovering`；在 `followContentStream` `onChange` 中将 `epochRecovering` 与首次冷启动 `!seeded` 预缓冲分离，恢复期内丢弃未核验代际的 SSE 事件与绑定更新并合并为单次新代际增量 HTTP `poll` 对账，保留冷启动预缓冲与恢复后零额外 HTTP 轮询的 `liveBatcher` 实时渲染，并新增 `apps/web/test/remote-epoch-recovery.test.ts` 回归单测。
+- 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。
 - 统一 Web 控制台全局快捷键注册表与面向用户的中文文案：新增 `apps/web/src/lib/console-shortcuts.ts` 集中定义并校验 `Ctrl+K`（快速切换命令面板）、`Ctrl+Shift+F`（展开侧边栏/抽屉并聚焦会话搜索）与 `Ctrl+B`（桌面收起/展开侧边栏），移除 `useRemoteSidebarState.ts` 中 `Ctrl+K` 内不可达的侧边栏搜索兜底，并在 `RemoteHeader.tsx`、`RemoteSidebar.tsx` 与 `remote-ux-helpers.ts` 统一从注册表渲染提示与 `<kbd>`；将 `PluginSettingsSection.tsx`、`DevicesSettingsSection.tsx`、`RemoteSidebarSelectors.tsx` 与 `RunnerInsightsUsageTab.tsx` 的未命名设备回退文案收敛至共享 `getDeviceLabel`（统一为 `电脑 · <shortId>`）；清理插件、设备、用量、连接设置、连接状态检测弹窗及退出远程托管确认对话框中的 `Runner`、`ACP`、`CLI`、`Cookie`、`/v1`、`/v3`、`x-user-id`、`Gateway 网关` 与 `历史候选` 等内部工程术语（连接状态检测异常仍保留 `HTTP ${res.status}` 诊断状态码），更新 `destructive-confirm.test.ts` 与 `plugin-settings-offline-recovery.test.ts` 并补齐 `console-shortcuts-and-copy.test.ts` 回归单测。
