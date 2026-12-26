@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 Claude Desktop 网关发现（`discover_claude_desktop_gateway_uncached`）与上游模型目录发现（`discover_active_upstream`）的回退优先级：将显式 `~/.claude/settings.json` 置于只读 Magpie 回退之前，避免隐式 Magpie 配置遮蔽用户显式配置；抽取内部 `DesktopDiscoveryContext`、`discover_claude_desktop_gateway_with` 与路径注入辅助函数并保留既有公开签名，补齐隔离临时目录单测（`crates/runner/src/claude_gateway/{discovery,tests}.rs`, `crates/runner/src/model_catalog/{discovery,tests}.rs`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
