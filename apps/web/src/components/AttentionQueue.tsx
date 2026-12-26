@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
+import { getDisclosureAriaProps } from "../lib/aria-state";
 import type { AttentionEntry, WorkingSessionEntry } from "../lib/session-tree";
 
 /**
@@ -84,6 +85,7 @@ export function AttentionQueue({
   onOpenWorking,
   onResolve,
 }: AttentionQueueProps) {
+  const listId = useId();
   const [expanded, setExpanded] = useState(false);
 
   const totalCount = entries.length + workingSessions.length;
@@ -125,6 +127,7 @@ export function AttentionQueue({
           <button
             type="button"
             className="remote-attention-toggle"
+            {...getDisclosureAriaProps(expanded, listId)}
             onClick={() => setExpanded((prev) => !prev)}
           >
             {expanded ? "收起" : "全部"}
@@ -132,7 +135,7 @@ export function AttentionQueue({
         )}
       </header>
 
-      <ul className="remote-attention-list">
+      <ul id={listId} className="remote-attention-list">
         {visibleWaiting.map((entry) => {
           const approvals = approvalsBySession.get(entry.sessionKey) ?? [];
           return (

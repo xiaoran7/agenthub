@@ -178,11 +178,13 @@
   gap: 18px;
   margin-top: 18px;
 }
-.account-form label {
+.account-form label,
+.account-form .account-field {
   display: grid;
   gap: 8px;
 }
-.account-form label > span {
+.account-form label > span,
+.account-form .account-field > label {
   font-size: 13px;
   font-weight: 600;
 }

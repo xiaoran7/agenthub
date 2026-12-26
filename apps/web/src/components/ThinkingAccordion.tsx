@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { getDisclosureAriaProps } from "../lib/aria-state";
 import { copyTextToClipboard } from "../lib/clipboard";
 
 /**
@@ -68,6 +69,7 @@ export function ThinkingAccordion({
   elapsedMs = 0,
   className = "",
 }: ThinkingAccordionProps) {
+  const bodyId = useId();
   const [userExpanded, setUserExpanded] = useState(false);
   const [didCopy, setDidCopy] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -119,7 +121,7 @@ export function ThinkingAccordion({
           {...(!embedded && {
             type: "button",
             onClick: handleToggle,
-            "aria-expanded": isOpen,
+            ...getDisclosureAriaProps(isOpen, bodyId),
             disabled: isThinking,
           })}
         >
@@ -189,7 +191,10 @@ export function ThinkingAccordion({
 
       {/* 内容区域：纯 CSS Grid 0fr -> 1fr 弹性展开容器 */}
       <div
+        id={bodyId}
         className="cds-thinking-body"
+        aria-hidden={!isOpen}
+        inert={!isOpen}
         style={{
           gridTemplateRows: isOpen ? "1fr" : "0fr",
         }}

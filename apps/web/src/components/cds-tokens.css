@@ -352,6 +352,13 @@
 .cds-thinking-body-inner {
   min-height: 0;
   overflow: hidden;
+  visibility: visible;
+  transition: visibility 0s linear 0s;
+}
+
+.cds-thinking-body[aria-hidden="true"] .cds-thinking-body-inner {
+  visibility: hidden;
+  transition: visibility 0s linear 0.2s;
 }
 
 .cds-thinking-text {
