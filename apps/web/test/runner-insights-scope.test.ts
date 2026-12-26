@@ -15,7 +15,10 @@ import {
 } from "../src/components/settings/plugin-settings-helpers";
 import { SettingsPage } from "../src/components/SettingsPage";
 import { RunnerInsightsCapabilitiesTab } from "../src/components/remote/RunnerInsightsCapabilitiesTab";
-import { RunnerInsightsPanel } from "../src/components/remote/RunnerInsightsPanel";
+import {
+  RunnerInsightsPanel,
+  reconcileInsightsRunnerScope,
+} from "../src/components/remote/RunnerInsightsPanel";
 import type { PanelConfig } from "../src/lib/config";
 import type { DeviceRecord } from "../src/lib/types";
 
@@ -304,4 +307,127 @@ test("resolvePreferredPluginRunnerSync applies preferredRunnerId only on change 
   });
   assert.equal(onPreferredClear.nextRunnerId, undefined);
   assert.equal(onPreferredClear.nextLastAppliedPreferredId, undefined);
+});
+
+test("reconcileInsightsRunnerScope reconciles stale explicit selection on list removal while preserving explicit all", () => {
+  const runnerC: RemoteRunner = {
+    ...ONLINE_RUNNER,
+    runner_id: "runner_online_2",
+    hello: {
+      ...ONLINE_RUNNER.hello!,
+      device_name: "Linux Box",
+    },
+  };
+
+  // Explicit selection A remains unchanged while still present in active runners.
+  assert.equal(
+    reconcileInsightsRunnerScope("runner_online", [
+      ONLINE_RUNNER,
+      OFFLINE_RUNNER,
+    ]),
+    "runner_online",
+  );
+
+  // Explicit selection A removed ([A, B] -> [B]): reconciles to remaining B so usage/capabilities/plugins stay consistent.
+  assert.equal(
+    reconcileInsightsRunnerScope("runner_online", [OFFLINE_RUNNER]),
+    "runner_offline",
+  );
+
+  // Explicit selection A removed with multiple remaining runners: prefers online runner (matching effectiveSingleRunner).
+  assert.equal(
+    reconcileInsightsRunnerScope("runner_online", [OFFLINE_RUNNER, runnerC]),
+    "runner_online_2",
+  );
+
+  // Explicit selection A removed leaving no active runners: falls back to "all" so usage tab stays valid.
+  assert.equal(reconcileInsightsRunnerScope("runner_online", []), "all");
+
+  // User-chosen "all" is preserved regardless of runner list shrinkage or emptiness.
+  assert.equal(reconcileInsightsRunnerScope("all", [OFFLINE_RUNNER]), "all");
+  assert.equal(reconcileInsightsRunnerScope("all", []), "all");
+});
+
+test("RunnerInsightsPanel keeps header selector consistent across tabs after selected runner is removed or revoked", () => {
+  const revokedA: RemoteRunner = { ...ONLINE_RUNNER, revoked: true };
+
+  // When explicit runner A was revoked/removed leaving only B, usage tab reconciles to B (within [all, B]).
+  const usageAfterRemoval = renderToStaticMarkup(
+    createElement(RunnerInsightsPanel, {
+      open: true,
+      initialTab: "usage",
+      initialRunnerId: "runner_online",
+      runners: [revokedA, OFFLINE_RUNNER],
+      requestWithIdentity: noopRequest,
+      panelConfig: SAMPLE_CONFIG,
+      identity: SAMPLE_IDENTITY,
+      onClose: () => {},
+    }),
+  );
+  assert.match(
+    usageAfterRemoval,
+    /<option value="all">全部电脑汇总 \(1\)<\/option>/,
+  );
+  assert.match(
+    usageAfterRemoval,
+    /<option value="runner_offline" selected="">Studio Windows · 离线<\/option>/,
+  );
+  assert.doesNotMatch(usageAfterRemoval, /value="runner_online"/);
+
+  // Capabilities and plugins tabs also show B consistently.
+  const capAfterRemoval = renderToStaticMarkup(
+    createElement(RunnerInsightsPanel, {
+      open: true,
+      initialTab: "capabilities",
+      initialRunnerId: "runner_online",
+      runners: [revokedA, OFFLINE_RUNNER],
+      requestWithIdentity: noopRequest,
+      panelConfig: SAMPLE_CONFIG,
+      identity: SAMPLE_IDENTITY,
+      onClose: () => {},
+    }),
+  );
+  assert.match(
+    capAfterRemoval,
+    /<option value="runner_offline" selected="">Studio Windows · 离线<\/option>/,
+  );
+  assert.match(
+    capAfterRemoval,
+    /<span class="ri-pill ri-pill-muted" aria-label="当前电脑">Studio Windows · 离线<\/span>/,
+  );
+
+  // When all runners disappear after an explicit selection, usage tab falls back to "all".
+  const usageAfterEmpty = renderToStaticMarkup(
+    createElement(RunnerInsightsPanel, {
+      open: true,
+      initialTab: "usage",
+      initialRunnerId: "runner_online",
+      runners: [],
+      requestWithIdentity: noopRequest,
+      panelConfig: SAMPLE_CONFIG,
+      identity: SAMPLE_IDENTITY,
+      onClose: () => {},
+    }),
+  );
+  assert.match(
+    usageAfterEmpty,
+    /<option value="all" selected="">全部电脑汇总 \(0\)<\/option>/,
+  );
+
+  // Explicit "all" stays selected on usage tab when list shrinks from [A, B] to [B].
+  const usageAllPreserved = renderToStaticMarkup(
+    createElement(RunnerInsightsPanel, {
+      open: true,
+      initialTab: "usage",
+      runners: [OFFLINE_RUNNER],
+      requestWithIdentity: noopRequest,
+      panelConfig: SAMPLE_CONFIG,
+      identity: SAMPLE_IDENTITY,
+      onClose: () => {},
+    }),
+  );
+  assert.match(
+    usageAllPreserved,
+    /<option value="all" selected="">全部电脑汇总 \(1\)<\/option>/,
+  );
 });
