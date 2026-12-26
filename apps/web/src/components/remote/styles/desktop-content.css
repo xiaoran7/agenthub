@@ -229,35 +229,45 @@
   font-size: 14.5px;
   font-weight: 600;
 }
-.remote-option-btn {
+.remote-option-card {
   background: var(--cds-surface-1, var(--remote-surface));
   border: 1px solid var(--cds-border, var(--remote-line));
-  color: var(--cds-text-primary, var(--remote-ink));
   border-radius: 12px;
-  padding: 12px 16px;
-  min-height: 44px;
-  font-size: 13.5px;
   transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.remote-option-btn:hover {
+.remote-option-card:has(.remote-option-btn:hover:not(:disabled)) {
   background: var(--cds-surface-2, #ffffff);
   border-color: var(--remote-blue);
   transform: translateY(-1px);
   box-shadow: var(--cds-shadow-sm);
 }
-.remote-option-btn:active {
+.remote-option-card:has(.remote-option-btn:active:not(:disabled)) {
   transform: scale(0.99);
 }
-.remote-option-btn.selected {
+.remote-option-card.selected {
   background: rgba(37, 99, 235, 0.08);
   border-color: var(--remote-blue);
-  color: var(--remote-blue);
   box-shadow: 0 0 0 1px var(--remote-blue);
 }
-[data-theme="dark"] .remote-option-btn.selected,
-:root[data-theme="dark"] .remote-option-btn.selected {
+[data-theme="dark"] .remote-option-card.selected,
+:root[data-theme="dark"] .remote-option-card.selected {
   background: rgba(37, 99, 235, 0.2);
   border-color: #60a5fa;
+}
+.remote-option-btn {
+  background: transparent;
+  border: 0;
+  color: var(--cds-text-primary, var(--remote-ink));
+  border-radius: inherit;
+  padding: 12px 16px;
+  min-height: 44px;
+  font-size: 13.5px;
+}
+.remote-option-card.selected .remote-option-btn {
+  color: var(--remote-blue);
+}
+[data-theme="dark"] .remote-option-card.selected .remote-option-btn,
+:root[data-theme="dark"] .remote-option-card.selected .remote-option-btn {
   color: #93c5fd;
 }
 .remote-question-input {

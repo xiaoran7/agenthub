@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import type { RemotePendingQuestion } from "@agent-pulse/contracts/remote";
 import { CheckIcon } from "../RemoteMessageCard";
+import { ScrollableCodeRegion } from "./ScrollableCodeRegion";
 
 export interface RemoteQuestionCardProps {
   question: RemotePendingQuestion;
@@ -97,46 +98,60 @@ export function RemoteQuestionCard({
           {q.options.map((opt, idx) => {
             const isOptionSelected = selectedOptions.includes(opt.label);
             return (
-              <button
+              <div
                 key={idx}
-                type="button"
-                className={`remote-option-btn ${
-                  isOptionSelected ? "selected" : ""
+                className={`remote-option-card${
+                  isOptionSelected ? " selected" : ""
                 }`}
-                aria-pressed={isMulti ? isOptionSelected : undefined}
-                disabled={!connected || busy || isSubmitting}
-                onClick={() => {
-                  if (isMulti) {
-                    setSelectedOptions((prev) =>
-                      prev.includes(opt.label)
-                        ? prev.filter((item) => item !== opt.label)
-                        : [...prev, opt.label],
-                    );
-                  } else {
-                    onAnswer(q.question_id, opt.label);
-                  }
-                }}
               >
-                <div className="remote-option-top-row">
-                  {isMulti && (
-                    <span
-                      className={`remote-option-check ${
-                        isOptionSelected ? "checked" : ""
-                      }`}
-                      aria-hidden="true"
-                    >
-                      {isOptionSelected ? <CheckIcon size={12} /> : null}
+                <button
+                  type="button"
+                  className={`remote-option-btn${
+                    isOptionSelected ? " selected" : ""
+                  }`}
+                  aria-pressed={isMulti ? isOptionSelected : undefined}
+                  disabled={!connected || busy || isSubmitting}
+                  onClick={() => {
+                    if (isMulti) {
+                      setSelectedOptions((prev) =>
+                        prev.includes(opt.label)
+                          ? prev.filter((item) => item !== opt.label)
+                          : [...prev, opt.label],
+                      );
+                    } else {
+                      onAnswer(q.question_id, opt.label);
+                    }
+                  }}
+                >
+                  <div className="remote-option-top-row">
+                    {isMulti && (
+                      <span
+                        className={`remote-option-check ${
+                          isOptionSelected ? "checked" : ""
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {isOptionSelected ? <CheckIcon size={12} /> : null}
+                      </span>
+                    )}
+                    <strong>{opt.label}</strong>
+                  </div>
+                  {opt.description && (
+                    <span className="remote-option-desc">
+                      {opt.description}
                     </span>
                   )}
-                  <strong>{opt.label}</strong>
-                </div>
-                {opt.description && (
-                  <span className="remote-option-desc">{opt.description}</span>
-                )}
+                </button>
                 {opt.preview && (
-                  <pre className="remote-option-preview">{opt.preview}</pre>
+                  <ScrollableCodeRegion
+                    as="pre"
+                    className="remote-option-preview"
+                    label="选项预览"
+                  >
+                    {opt.preview}
+                  </ScrollableCodeRegion>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>

@@ -213,8 +213,10 @@ export function AccountGate({
               />
             </label>
 
-            <label htmlFor="account-password">
-              <span>{needsSetup ? "设置密码（至少 10 位）" : "密码"}</span>
+            <div className="account-field">
+              <label htmlFor="account-password">
+                {needsSetup ? "设置密码（至少 10 位）" : "密码"}
+              </label>
               <div className="account-password-wrap">
                 <input
                   id="account-password"
@@ -275,7 +277,7 @@ export function AccountGate({
                   )}
                 </button>
               </div>
-            </label>
+            </div>
 
             {needsSetup && (
               <label>

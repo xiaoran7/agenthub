@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import { getCurrentItemAriaProps } from "../../lib/aria-state";
 import {
   GLOBAL_SHORTCUTS,
   formatShortcutTooltip,
@@ -279,6 +280,7 @@ export function RemoteHeader({
                         type="button"
                         className="remote-main-breadcrumb-crumb"
                         data-current={isLast}
+                        {...getCurrentItemAriaProps(isLast, "page")}
                         onClick={() => {
                           if (isLast) return;
                           if (isMobile) onCloseMobileDrawer();

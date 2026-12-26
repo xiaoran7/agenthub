@@ -14,7 +14,9 @@ import {
   getCurrentItemAriaProps,
   getDisclosureAriaProps,
 } from "../src/lib/aria-state";
-import type { TreeSessionItem } from "../src/lib/session-tree";
+import type { AttentionEntry, TreeSessionItem } from "../src/lib/session-tree";
+import { AttentionQueue } from "../src/components/AttentionQueue";
+import { ThinkingAccordion } from "../src/components/ThinkingAccordion";
 import {
   FormFieldError,
   getFormFieldAriaProps,
@@ -796,4 +798,263 @@ test("RemoteApprovalCard exposes disclosure aria-expanded, aria-controls, and ar
     markup,
     /<svg[^>]*class="remote-diff-chevron open"[^>]*aria-hidden="true"/,
   );
+});
+
+test("ThinkingAccordion binds disclosure aria-controls, aria-hidden, inert, and collapsed visibility rules", () => {
+  const collapsed = renderToStaticMarkup(
+    createElement(ThinkingAccordion, {
+      thoughtText: "先检查边界条件",
+      isThinking: false,
+    }),
+  );
+  assert.match(
+    collapsed,
+    /<button class="cds-thinking-toggle" type="button" aria-expanded="false">/,
+  );
+  assert.doesNotMatch(collapsed, /aria-controls=/);
+  assert.match(
+    collapsed,
+    /<div id="[^"]+" class="cds-thinking-body" aria-hidden="true" inert="" style="grid-template-rows:0fr">/,
+  );
+
+  const thinking = renderToStaticMarkup(
+    createElement(ThinkingAccordion, {
+      thoughtText: "正在分析",
+      isThinking: true,
+    }),
+  );
+  const toggleMatch = thinking.match(
+    /<button class="cds-thinking-toggle" type="button" aria-expanded="true" aria-controls="([^"]+)" disabled="">/,
+  );
+  assert.ok(
+    toggleMatch?.[1],
+    "Expanded ThinkingAccordion toggle should expose aria-expanded=true and aria-controls",
+  );
+  assert.match(
+    thinking,
+    new RegExp(
+      `<div id="${toggleMatch[1]}" class="cds-thinking-body" aria-hidden="false" style="grid-template-rows:1fr">`,
+    ),
+  );
+  assert.doesNotMatch(thinking, /class="cds-thinking-body"[^>]*\binert\b/);
+
+  const embedded = renderToStaticMarkup(
+    createElement(ThinkingAccordion, {
+      thoughtText: "摘要内容",
+      embedded: true,
+    }),
+  );
+  assert.match(embedded, /<span class="cds-thinking-toggle is-embedded">/);
+  assert.doesNotMatch(embedded, /aria-expanded=/);
+  assert.match(
+    embedded,
+    /<div id="[^"]+" class="cds-thinking-body" aria-hidden="false" style="grid-template-rows:1fr">/,
+  );
+
+  const tokensCss = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/cds-tokens.css"),
+    "utf8",
+  );
+  assert.match(
+    tokensCss,
+    /\.cds-thinking-body\[aria-hidden="true"\]\s+\.cds-thinking-body-inner\s*\{[^}]*visibility:\s*hidden;/,
+  );
+});
+
+test("AccountGate renders password label as a sibling outside .account-password-wrap with matching CSS selectors", () => {
+  const source = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/AccountGate.tsx"),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /<div className="account-field">\s*<label htmlFor="account-password">[\s\S]*?<\/label>\s*<div className="account-password-wrap">/,
+  );
+  const labelBlocks = source.match(/<label\b[\s\S]*?<\/label>/g) ?? [];
+  assert.ok(labelBlocks.length > 0, "Expected form labels in AccountGate.tsx");
+  for (const block of labelBlocks) {
+    assert.doesNotMatch(
+      block,
+      /<button\b/,
+      "AccountGate <label> must not wrap an interactive <button>",
+    );
+  }
+
+  const accountCss = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "styles/account.css"),
+    "utf8",
+  );
+  assert.match(accountCss, /\.account-form \.account-field\s*\{/);
+  assert.match(accountCss, /\.account-form \.account-field > label\s*\{/);
+
+  const desktopCss = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/account-desktop.css"),
+    "utf8",
+  );
+  assert.match(desktopCss, /\.account-form \.account-field > label\s*\{/);
+});
+
+test("AttentionQueue exposes disclosure aria-expanded on toggle and stable id on attention list", () => {
+  const entries: AttentionEntry[] = [1, 2, 3, 4].map((idx) => ({
+    sessionKey: `runner-1/hub-${idx}`,
+    runnerId: "runner-1",
+    hubSessionId: `hub-${idx}`,
+    deviceLabel: "MacBook",
+    agentLabel: "Codex",
+    title: `会话 ${idx}`,
+    executionState: "awaiting_permission",
+    pendingApprovals: 0,
+    activityMs: 1_700_000_000_000 + idx,
+  }));
+  const markup = renderToStaticMarkup(
+    createElement(AttentionQueue, {
+      entries,
+      approvalsBySession: new Map(),
+      submitting: null,
+      onOpen: () => {},
+      onResolve: () => {},
+    }),
+  );
+  assert.match(
+    markup,
+    /<button type="button" class="remote-attention-toggle" aria-expanded="false">全部<\/button>/,
+  );
+  assert.doesNotMatch(markup, /aria-controls=/);
+  assert.match(markup, /<ul id="[^"]+" class="remote-attention-list">/);
+
+  const source = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/AttentionQueue.tsx"),
+    "utf8",
+  );
+  assert.match(source, /getDisclosureAriaProps\(expanded,\s*listId\)/);
+});
+
+test("RemoteSidebar binds search disclosure aria-expanded/aria-controls with static accessible name", () => {
+  const closedMarkup = renderToStaticMarkup(
+    createElement(
+      RemoteSidebar,
+      createSidebarProps({ searchOpen: false, sessionSearchQuery: "" }),
+    ),
+  );
+  assert.match(
+    closedMarkup,
+    /<button type="button" class="remote-header-icon-btn "[^>]*aria-label="搜索会话" aria-expanded="false">/,
+  );
+  assert.doesNotMatch(closedMarkup, /aria-label="搜索会话"[^>]*aria-controls=/);
+  assert.doesNotMatch(closedMarkup, /remote-sidebar-search-compact/);
+
+  for (const overrides of [
+    { searchOpen: true, sessionSearchQuery: "" },
+    { searchOpen: false, sessionSearchQuery: "auth" },
+  ]) {
+    const openMarkup = renderToStaticMarkup(
+      createElement(RemoteSidebar, createSidebarProps(overrides)),
+    );
+    const searchToggle = openMarkup.match(
+      /<button type="button" class="remote-header-icon-btn active"[^>]*aria-label="搜索会话" aria-expanded="true" aria-controls="([^"]+)">/,
+    );
+    assert.ok(
+      searchToggle?.[1],
+      "Expanded sidebar search toggle should expose aria-expanded=true and aria-controls",
+    );
+    assert.match(
+      openMarkup,
+      new RegExp(
+        `<div id="${searchToggle[1]}" class="remote-sidebar-search-compact">`,
+      ),
+    );
+  }
+});
+
+test("RemoteFolderBrowserModal adopts aria-current=location on directory pills and disclosure ARIA on mkdir toggle", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RemoteFolderBrowserModal, {
+      open: true,
+      runnerId: "runner-1",
+      runnerLabel: "Dev Workstation",
+      requestWithIdentity: async () => ({ ok: true }) as never,
+      onClose: () => {},
+      onAuthorized: () => {},
+    }),
+  );
+  assert.match(
+    markup,
+    /<button type="button" class="remote-fs-btn" aria-expanded="false" disabled="">新建文件夹<\/button>/,
+  );
+  assert.doesNotMatch(markup, /aria-controls=/);
+
+  const source = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/remote/RemoteFolderBrowserModal.tsx"),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /getCurrentItemAriaProps\(\s*currentPath === homePath,\s*"location",\s*\)/,
+  );
+  assert.match(
+    source,
+    /getCurrentItemAriaProps\(\s*currentPath === rootPath,\s*"location",\s*\)/,
+  );
+  assert.match(source, /getDisclosureAriaProps\(mkdirOpen,\s*mkdirFormId\)/);
+  assert.match(source, /id=\{mkdirFormId\}\s+className="remote-fs-mkdir"/);
+});
+
+test("RemoteHeader sets aria-current=page only on the active breadcrumb segment", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RemoteHeader, {
+      isMobile: false,
+      mobileDrawerOpen: false,
+      sidebarCollapsed: false,
+      mobileMenuBtnRef: { current: null },
+      expandSidebarBtnRef: { current: null },
+      attention: [],
+      selected: "runner-1/hub-1",
+      selectedSessionPath: [
+        {
+          key: "runner-1",
+          label: "Dev Mac",
+          runnerId: "runner-1",
+        },
+        {
+          key: "runner-1/hub-1",
+          label: "agenthub",
+          runnerId: "runner-1",
+          sessionKey: "runner-1/hub-1",
+        },
+      ],
+      discovered: new Map(),
+      releasingControl: false,
+      sessionLoading: false,
+      itemsCount: 0,
+      connected: true,
+      codexSession: false,
+      canTakeControl: false,
+      isReadOnlyExternal: false,
+      canReleaseControl: false,
+      canDetachSession: false,
+      busy: false,
+      copiedSessionId: null,
+      onOpenMobileDrawer: () => {},
+      onToggleSidebar: () => {},
+      onSelectSession: () => {},
+      onSelectRunnerAndProvider: () => {},
+      onCloseMobileDrawer: () => {},
+      onCopySessionId: () => {},
+      onNewSession: () => {},
+      onOpenAttentionSingle: () => {},
+      onOpenCommandPalette: () => {},
+      onReconnect: () => {},
+      onReleaseControl: () => {},
+      onDetachSession: () => {},
+    }),
+  );
+  assert.match(
+    markup,
+    /<button type="button" class="remote-main-breadcrumb-crumb" data-current="false">Dev Mac<\/button>/,
+  );
+  assert.match(
+    markup,
+    /<button type="button" class="remote-main-breadcrumb-crumb" data-current="true" aria-current="page">agenthub<\/button>/,
+  );
+  assert.equal((markup.match(/aria-current="page"/g) ?? []).length, 1);
 });

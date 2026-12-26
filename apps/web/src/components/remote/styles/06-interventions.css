@@ -352,39 +352,49 @@
   gap: 10px;
   margin-bottom: 14px;
 }
-.remote-option-btn {
+.remote-option-card {
   background: var(--cds-surface-0, rgba(0, 0, 0, 0.03));
   border: 1px solid var(--cds-border, rgba(0, 0, 0, 0.12));
-  color: var(--cds-text-primary, #111827);
-  padding: 10px 14px;
   border-radius: var(--radius-lg, 10px);
-  font-size: 13.5px;
-  cursor: pointer;
   transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   display: inline-flex;
   flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
+  align-items: stretch;
   max-width: 100%;
 }
-.remote-option-btn:hover:not(:disabled) {
+.remote-option-card:has(.remote-option-btn:hover:not(:disabled)) {
   background: var(--cds-alpha-1, rgba(59, 130, 246, 0.08));
   border-color: rgba(59, 130, 246, 0.5);
   transform: translateY(-1px);
 }
-.remote-option-btn:active:not(:disabled) {
+.remote-option-card:has(.remote-option-btn:active:not(:disabled)) {
   transform: scale(0.98);
 }
-.remote-option-btn.selected {
+.remote-option-card.selected {
   background: rgba(59, 130, 246, 0.1);
   border-color: var(--remote-blue);
   box-shadow: 0 0 0 1.5px #2563eb;
 }
-[data-theme="dark"] .remote-option-btn.selected,
-:root[data-theme="dark"] .remote-option-btn.selected {
+[data-theme="dark"] .remote-option-card.selected,
+:root[data-theme="dark"] .remote-option-card.selected {
   background: rgba(59, 130, 246, 0.2);
   border-color: #60a5fa;
   box-shadow: 0 0 0 1.5px #60a5fa;
+}
+.remote-option-btn {
+  background: transparent;
+  border: 0;
+  color: var(--cds-text-primary, #111827);
+  padding: 10px 14px;
+  border-radius: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+  max-width: 100%;
 }
 .remote-option-top-row {
   display: flex;
@@ -435,6 +445,10 @@
   max-height: 140px;
   overflow-y: auto;
   width: 100%;
+}
+.remote-option-card > .remote-option-preview {
+  margin: 0 12px 10px;
+  width: auto;
 }
 .remote-question-multi-actions {
   margin: 10px 0 14px;
