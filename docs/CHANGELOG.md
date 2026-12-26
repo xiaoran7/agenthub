@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 新增 `npm run test:hygiene` 脚本（`python3 -m unittest scripts/test_check_repo_hygiene.py`），在 CI `node-checks` 中于 `Check Repo Hygiene` 后自动运行仓库卫生检查脚本的 16 项单元测试，并同步更新 `AGENTS.md` 门禁清单（`package.json`, `.github/workflows/ci.yml`, `AGENTS.md`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
