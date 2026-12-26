@@ -62,14 +62,14 @@ pub fn resolve_runtime_command(
     }
 }
 
-pub fn spawn_plugin_server(
-    record: &InstalledPluginRecord,
+fn spawn_plugin_server_at(
+    plugin_id: &str,
+    manifest: &PluginManifest,
+    install_dir: &Path,
     timeout: Duration,
 ) -> Result<AcpAppServer, String> {
-    let install_dir = Path::new(&record.install_dir);
-    let (program, args) = resolve_runtime_command(&record.manifest, install_dir)?;
-    let safe_env: std::collections::BTreeMap<String, String> = record
-        .manifest
+    let (program, args) = resolve_runtime_command(manifest, install_dir)?;
+    let safe_env: std::collections::BTreeMap<String, String> = manifest
         .runtime
         .env
         .iter()
@@ -78,19 +78,25 @@ pub fn spawn_plugin_server(
         .collect();
     // Avoid holding an open CWD directory handle on Windows while running Node scripts,
     // which would otherwise block uninstall/reinstall with OS error 32 sharing violations.
-    let working_dir = if record
-        .manifest
-        .runtime
-        .command
-        .trim()
-        .eq_ignore_ascii_case("node")
-    {
+    let working_dir = if manifest.runtime.command.trim().eq_ignore_ascii_case("node") {
         None
     } else {
         Some(install_dir)
     };
     AcpAppServer::start_with_options(&program, &args, working_dir, &safe_env, false, timeout)
-        .map_err(|e| format!("plugin_start_failed:{}: {e}", record.id))
+        .map_err(|e| format!("plugin_start_failed:{plugin_id}: {e}"))
+}
+
+pub fn spawn_plugin_server(
+    record: &InstalledPluginRecord,
+    timeout: Duration,
+) -> Result<AcpAppServer, String> {
+    spawn_plugin_server_at(
+        &record.id,
+        &record.manifest,
+        Path::new(&record.install_dir),
+        timeout,
+    )
 }
 
 pub fn cached_plugin_metadata(record: &InstalledPluginRecord) -> Option<PluginMetadataSnapshot> {
@@ -111,67 +117,50 @@ fn is_method_not_found(err: &crate::collectors::CollectorError) -> bool {
     )
 }
 
-pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
-    let cache_key_version = format!("{}:{}", record.version, record.install_dir);
-    if let Ok(guard) = metadata_cache().lock()
-        && let Some((ver, snap)) = guard.get(&record.id)
-        && *ver == cache_key_version
-    {
-        let ttl = if snap.available == Some(false) && snap.error.is_some() {
-            NEGATIVE_METADATA_CACHE_TTL
-        } else {
-            METADATA_CACHE_TTL
-        };
-        if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
-            return snap.clone();
-        }
+fn run_probe_rpc(
+    server: &mut AcpAppServer,
+    manifest: &PluginManifest,
+    snapshot: &mut PluginMetadataSnapshot,
+) -> Result<(), String> {
+    if !(manifest.capabilities.discover || manifest.capabilities.launch) {
+        return Ok(());
     }
-
-    let mut snapshot = PluginMetadataSnapshot {
-        fetched_at: Some(Instant::now()),
-        ..Default::default()
-    };
-
-    let mut server = match spawn_plugin_server(record, PLUGIN_RPC_TIMEOUT) {
-        Ok(srv) => srv,
+    match server.request_raw("agenthub/probe", json!({})) {
+        Ok(val) => {
+            snapshot.available = val.get("available").and_then(Value::as_bool);
+            snapshot.binary_path = val
+                .get("binary_path")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            snapshot.version = val
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            snapshot.error = val
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            Ok(())
+        }
+        Err(err) if is_method_not_found(&err) => {
+            snapshot.available = Some(true);
+            Ok(())
+        }
         Err(err) => {
+            let msg = err.to_string();
             snapshot.available = Some(false);
-            snapshot.error = Some(err);
-            if let Ok(mut guard) = metadata_cache().lock() {
-                guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
-            }
-            return snapshot;
-        }
-    };
-
-    if record.manifest.capabilities.discover || record.manifest.capabilities.launch {
-        match server.request_raw("agenthub/probe", json!({})) {
-            Ok(val) => {
-                snapshot.available = val.get("available").and_then(Value::as_bool);
-                snapshot.binary_path = val
-                    .get("binary_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                snapshot.version = val
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                snapshot.error = val
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string);
-            }
-            Err(err) if is_method_not_found(&err) => {
-                snapshot.available = Some(true);
-            }
-            Err(err) => {
-                snapshot.available = Some(false);
-                snapshot.error = Some(err.to_string());
-            }
+            snapshot.error = Some(msg.clone());
+            Err(format!("plugin_probe_failed:{}: {msg}", manifest.id))
         }
     }
+}
 
+fn collect_secondary_metadata(
+    server: &mut AcpAppServer,
+    record: &InstalledPluginRecord,
+    snapshot: &mut PluginMetadataSnapshot,
+) {
     if record.manifest.capabilities.discover {
         match server.request_raw("agenthub/discover", json!({})) {
             Ok(val) => {
@@ -223,7 +212,78 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
             Err(_) => {}
         }
     }
+}
 
+/// Probes a staged plugin directory using ACP `initialize` + `agenthub/probe`
+/// without touching `metadata_cache`.
+pub(crate) fn probe_staged_plugin(
+    manifest: &PluginManifest,
+    staged_dir: &Path,
+) -> Result<(), String> {
+    let mut server = spawn_plugin_server_at(&manifest.id, manifest, staged_dir, PLUGIN_RPC_TIMEOUT)
+        .map_err(|err| format!("plugin_probe_failed:{}: {err}", manifest.id))?;
+    let mut snapshot = PluginMetadataSnapshot::default();
+    let res = run_probe_rpc(&mut server, manifest, &mut snapshot);
+    drop(server);
+    res
+}
+
+/// Probes an activated plugin at its final `install_dir`, caching metadata on
+/// success and returning an explicit error on failure.
+pub(crate) fn probe_installed_plugin(
+    record: &InstalledPluginRecord,
+) -> Result<PluginMetadataSnapshot, String> {
+    let cache_key_version = format!("{}:{}", record.version, record.install_dir);
+    let mut snapshot = PluginMetadataSnapshot {
+        fetched_at: Some(Instant::now()),
+        ..Default::default()
+    };
+    let mut server = spawn_plugin_server(record, PLUGIN_RPC_TIMEOUT)
+        .map_err(|err| format!("plugin_probe_failed:{}: {err}", record.id))?;
+    run_probe_rpc(&mut server, &record.manifest, &mut snapshot)?;
+    collect_secondary_metadata(&mut server, record, &mut snapshot);
+    drop(server);
+    if let Ok(mut guard) = metadata_cache().lock() {
+        guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
+    }
+    Ok(snapshot)
+}
+
+pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
+    let cache_key_version = format!("{}:{}", record.version, record.install_dir);
+    if let Ok(guard) = metadata_cache().lock()
+        && let Some((ver, snap)) = guard.get(&record.id)
+        && *ver == cache_key_version
+    {
+        let ttl = if snap.available == Some(false) && snap.error.is_some() {
+            NEGATIVE_METADATA_CACHE_TTL
+        } else {
+            METADATA_CACHE_TTL
+        };
+        if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
+            return snap.clone();
+        }
+    }
+
+    let mut snapshot = PluginMetadataSnapshot {
+        fetched_at: Some(Instant::now()),
+        ..Default::default()
+    };
+
+    let mut server = match spawn_plugin_server(record, PLUGIN_RPC_TIMEOUT) {
+        Ok(srv) => srv,
+        Err(err) => {
+            snapshot.available = Some(false);
+            snapshot.error = Some(err);
+            if let Ok(mut guard) = metadata_cache().lock() {
+                guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
+            }
+            return snapshot;
+        }
+    };
+
+    let _ = run_probe_rpc(&mut server, &record.manifest, &mut snapshot);
+    collect_secondary_metadata(&mut server, record, &mut snapshot);
     drop(server);
 
     if let Ok(mut guard) = metadata_cache().lock() {

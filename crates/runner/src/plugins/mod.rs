@@ -2,6 +2,7 @@ pub mod installer;
 pub mod runtime;
 pub mod security;
 pub mod store;
+pub(crate) mod transaction;
 pub mod types;
 
 #[cfg(test)]
@@ -25,15 +26,16 @@ pub use types::{
 
 use self::{
     installer::{
-        commit_staged_dir, fetch_registry_document, fetch_remote_registry_document,
-        has_scheme_prefix, install_from_local_directory, remove_installed_dir,
-        stage_from_registry_with_policy, validate_trusted_remote_registry_url,
+        fetch_registry_document, fetch_remote_registry_document, has_scheme_prefix,
+        remove_installed_dir, stage_from_local_directory, stage_from_registry_with_policy,
+        validate_trusted_remote_registry_url,
     },
     runtime::{
         cached_plugin_metadata, invalidate_runtime_cache, query_plugin_history,
         query_plugin_metadata, spawn_plugin_server,
     },
     store::{PluginStore, bump_state_generation, current_state_generation},
+    transaction::commit_staged_plugin_transaction,
 };
 
 const REGISTRY_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
@@ -368,30 +370,21 @@ impl PluginManager {
         enable_after: bool,
         enforce_remote_policy: bool,
     ) -> Result<InstalledPluginRecord, String> {
-        let _mutation_guard = plugin_mutation_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         if let Some(src) = source_url.map(str::trim).filter(|s| !s.is_empty()) {
             if enforce_remote_policy {
                 return Err("remote_source_url_unsupported".into());
             }
             let expected_id = (!plugin_id.trim().is_empty()).then_some(plugin_id.trim());
-            let record = {
-                let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-                let mut state = self.store.load_state_for_write()?;
-                let record =
-                    install_from_local_directory(&self.store, src, expected_id, enable_after)?;
-                state.installed.insert(record.id.clone(), record.clone());
-                self.store.save_state(&state)?;
-                invalidate_runtime_cache(Some(&record.id));
-                record
-            };
-            drop(_mutation_guard);
-            if enable_after {
-                let _ = query_plugin_metadata(&record);
-            }
-            bump_state_generation();
-            return Ok(record);
+            let (staging, manifest) = stage_from_local_directory(&self.store, src, expected_id)?;
+            return commit_staged_plugin_transaction(
+                &self.store,
+                &self.lock,
+                plugin_mutation_lock(),
+                staging,
+                manifest,
+                Some(src),
+                enable_after,
+            );
         }
 
         validate_plugin_id(plugin_id)?;
@@ -413,27 +406,15 @@ impl PluginManager {
         let (staging, manifest) =
             stage_from_registry_with_policy(&self.store, &reg_url, entry, enforce_remote_policy)?;
 
-        let record = {
-            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut state = self.store.load_state_for_write()?;
-            let record = commit_staged_dir(
-                &self.store,
-                staging.keep(),
-                &manifest,
-                Some(&reg_url),
-                enable_after,
-            )?;
-            state.installed.insert(record.id.clone(), record.clone());
-            self.store.save_state(&state)?;
-            invalidate_runtime_cache(Some(&record.id));
-            record
-        };
-        drop(_mutation_guard);
-        if enable_after {
-            let _ = query_plugin_metadata(&record);
-        }
-        bump_state_generation();
-        Ok(record)
+        commit_staged_plugin_transaction(
+            &self.store,
+            &self.lock,
+            plugin_mutation_lock(),
+            staging,
+            manifest,
+            Some(&reg_url),
+            enable_after,
+        )
     }
 
     pub fn toggle_plugin(

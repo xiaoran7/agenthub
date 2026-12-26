@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Runner 插件升级覆盖可用旧版及状态持久化失败无法回滚的问题：在 `stage_from_registry_with_policy` 增加 `manifest.version` 与 `entry.version` 一致性校验，抽取 `crates/runner/src/plugins/transaction.rs` 将 `commit_staged_dir` 改造为持有唯一命名旧版备份目录的事务句柄（复用 `is_retryable_remove_err` 重试策略，仅在 `save_state` 与运行时探测成功后清理备份，失败时自动恢复旧版目录与 `state.json` 并失效缓存），并在本地与仓库两条升级路径中于目录切换前执行不污染 `metadata_cache` 的 ACP `initialize` + `agenthub/probe` 探测，同时补齐正常升级、崩溃回滚、切换后探测失败回滚、版本失配拒绝与 `save_state` 失败回滚回归单测（`crates/runner/src/plugins/{mod,installer,runtime,transaction,tests}.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
