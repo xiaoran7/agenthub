@@ -164,6 +164,9 @@ pub(crate) fn probe_available_agents(
         if !plugin.installed || !plugin.enabled {
             continue;
         }
+        if plugin.category.eq_ignore_ascii_case("gateway") {
+            continue;
+        }
         if !crate::domain::AgentType::is_valid_slug(&plugin.id)
             || !seen_ids.insert(plugin.id.clone())
         {

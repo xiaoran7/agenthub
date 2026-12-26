@@ -5,7 +5,13 @@
  * Author: Tanner
  */
 
-import { isValidAgentType } from "./protocol.js";
+import {
+  PLUGIN_CAPABILITY_KEYS,
+  PLUGIN_CATEGORIES,
+  isValidAgentType,
+  type PluginCapabilities,
+  type PluginCategory,
+} from "./protocol.js";
 
 export const ACP_SCHEMA_VERSION = 1 as const;
 
@@ -18,6 +24,7 @@ export const ACP_STANDARD_METHODS = [
 ] as const;
 
 export const ACP_EXTENSION_METHODS = [
+  "agenthub/probe",
   "agenthub/discover",
   "agenthub/history",
   "agenthub/models",
@@ -37,6 +44,8 @@ export interface AcpPluginManifest {
   id: string;
   name: string;
   version: string;
+  category?: PluginCategory | undefined;
+  capabilities?: Partial<PluginCapabilities> | undefined;
   author?: string | undefined;
   session_prefix?: string | undefined;
   description?: string | undefined;
@@ -70,6 +79,9 @@ export interface AcpValidationResult {
   errors: string[];
 }
 
+const VALID_PLUGIN_CATEGORIES = new Set<string>(PLUGIN_CATEGORIES);
+const VALID_PLUGIN_CAPABILITY_KEYS = new Set<string>(PLUGIN_CAPABILITY_KEYS);
+
 export function validateAcpPluginManifest(input: unknown): AcpValidationResult {
   const errors: string[] = [];
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -87,6 +99,30 @@ export function validateAcpPluginManifest(input: unknown): AcpValidationResult {
   }
   if (typeof m.version !== "string" || !m.version.trim()) {
     errors.push("version must be a non-empty string");
+  }
+  if (m.category !== undefined) {
+    if (
+      typeof m.category !== "string" ||
+      !VALID_PLUGIN_CATEGORIES.has(m.category)
+    ) {
+      errors.push(`category must be one of: ${PLUGIN_CATEGORIES.join(", ")}`);
+    }
+  }
+  if (m.capabilities !== undefined) {
+    const caps = m.capabilities;
+    if (!caps || typeof caps !== "object" || Array.isArray(caps)) {
+      errors.push("capabilities must be an object when present");
+    } else {
+      for (const [key, value] of Object.entries(
+        caps as Record<string, unknown>,
+      )) {
+        if (!VALID_PLUGIN_CAPABILITY_KEYS.has(key)) {
+          errors.push(`capabilities contains unknown key "${key}"`);
+        } else if (typeof value !== "boolean") {
+          errors.push(`capabilities.${key} must be a boolean`);
+        }
+      }
+    }
   }
   const rt = m.runtime;
   if (!rt || typeof rt !== "object" || Array.isArray(rt)) {

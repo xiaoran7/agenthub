@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 补齐跨 TypeScript（`@xiaoran7/agenthub-remote-core`、`@agent-pulse/contracts`）、Rust Runner、Web 与 Android 的 A1 插件兼容性隔离夹具与契约校验：在共享契约新增 `PluginCategory` 编译等价断言、`ACP_EXTENSION_METHODS` 收录 `"agenthub/probe"`、`validateAcpPluginManifest` 与 `validateRemotePluginsPayload` 校验合法分类与未知能力键；在 Rust Runner 为 `PluginCapabilities` 启用 `deny_unknown_fields`、允许 `gateway` 插件探测并从 `probe_available_agents` 排除、将 `resume: false` 的只读 `tool` 发现会话标记为不可续接并拒绝 `turn/start` 懒恢复，并在单测与本地回环 HTTP 注册表集成测试中覆盖遗留 ACP、只读 `tool`、非会话 `gateway` 与未知能力拒绝场景；在 Web（抽离 `resolveAvailableLaunchAgents` 纯函数并新增 `apps/web/test/remote-launch-plugins.test.ts`）与 Android（`ModelCatalog.kt` 与 `ModelCatalogTest.kt`）确保 `gateway` 与 `launch: false` `tool` 插件不会出现在新建会话选择器中。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

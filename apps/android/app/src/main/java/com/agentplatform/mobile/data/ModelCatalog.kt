@@ -156,6 +156,13 @@ enum class EngineKind(
             }
         }
 
+        private fun isLaunchablePlugin(plugin: AgentPlugin): Boolean =
+            plugin.enabled &&
+                plugin.installed &&
+                (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
+                !plugin.category.equals("gateway", ignoreCase = true) &&
+                plugin.capabilities.launch
+
         /**
          * Full launch options combining the 3 launchable native engines with
          * installed, enabled, and launch-capable ACP plugins reported by the Runner.
@@ -169,12 +176,7 @@ enum class EngineKind(
                 )
             val pluginOptions =
                 plugins
-                    .filter { plugin ->
-                        plugin.enabled &&
-                            plugin.installed &&
-                            (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
-                            (plugin.capabilities.launch || !plugin.capabilities.discover)
-                    }
+                    .filter(::isLaunchablePlugin)
                     .sortedBy { it.id }
                     .map { plugin ->
                         LaunchAgentOption(
@@ -222,12 +224,7 @@ enum class EngineKind(
                 }
                 // Only supplement with this exact host's reported plugins (never cross-host union).
                 for (plugin in host?.hello?.plugins.orEmpty()) {
-                    if (
-                        plugin.enabled &&
-                        plugin.installed &&
-                        (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
-                        (plugin.capabilities.launch || !plugin.capabilities.discover)
-                    ) {
+                    if (isLaunchablePlugin(plugin)) {
                         out.putIfAbsent(
                             plugin.id,
                             LaunchAgentOption(
@@ -270,12 +267,7 @@ enum class EngineKind(
                 inferred["acp"] = LaunchAgentOption("acp", "ACP", PLUGIN, isPlugin = false)
             }
             for (plugin in plugins) {
-                if (
-                    plugin.enabled &&
-                    plugin.installed &&
-                    (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
-                    (plugin.capabilities.launch || !plugin.capabilities.discover)
-                ) {
+                if (isLaunchablePlugin(plugin)) {
                     inferred[plugin.id] =
                         LaunchAgentOption(
                             wire = plugin.id,

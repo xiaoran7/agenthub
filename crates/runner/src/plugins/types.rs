@@ -87,6 +87,7 @@ fn default_schema_version() -> u32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PluginCapabilities {
     #[serde(default = "default_true")]
     pub discover: bool,

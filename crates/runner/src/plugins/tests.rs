@@ -36,6 +36,40 @@ impl Drop for EnvVarGuard {
 }
 
 fn write_test_plugin_bundle(root: &std::path::Path, plugin_id: &str, prefix: &str) -> String {
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "id": plugin_id,
+        "name": "Test ACP",
+        "display_name": "Test ACP Agent",
+        "version": "1.2.3",
+        "category": "agent",
+        "description": "Test ACP plugin",
+        "session_prefix": prefix,
+        "icon": "icon.svg",
+        "aliases": ["test_alias"],
+        "runtime": {
+            "protocol": "acp",
+            "command": "node",
+            "args": ["adapter.mjs"]
+        },
+        "capabilities": {
+            "discover": true,
+            "launch": true,
+            "resume": true,
+            "models": true,
+            "history": true,
+            "approvals": false
+        }
+    });
+    write_test_plugin_bundle_with_manifest(root, plugin_id, prefix, manifest)
+}
+
+fn write_test_plugin_bundle_with_manifest(
+    root: &std::path::Path,
+    plugin_id: &str,
+    prefix: &str,
+    manifest: serde_json::Value,
+) -> String {
     let dir = root.join("repo").join("plugins").join(plugin_id);
     fs::create_dir_all(&dir).unwrap();
 
@@ -69,31 +103,6 @@ rl.on("line", (line) => {
 });
 "#;
     let icon = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#;
-    let manifest = serde_json::json!({
-        "schema_version": 1,
-        "id": plugin_id,
-        "name": "Test ACP",
-        "display_name": "Test ACP Agent",
-        "version": "1.2.3",
-        "category": "agent",
-        "description": "Test ACP plugin",
-        "session_prefix": prefix,
-        "icon": "icon.svg",
-        "aliases": ["test_alias"],
-        "runtime": {
-            "protocol": "acp",
-            "command": "node",
-            "args": ["adapter.mjs"]
-        },
-        "capabilities": {
-            "discover": true,
-            "launch": true,
-            "resume": true,
-            "models": true,
-            "history": true,
-            "approvals": false
-        }
-    });
 
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
     let adapter_bytes = adapter.as_bytes().to_vec();
@@ -103,15 +112,19 @@ rl.on("line", (line) => {
     fs::write(dir.join("icon.svg"), &icon_bytes).unwrap();
 
     let sha = |b: &[u8]| hex::encode(Sha256::digest(b));
+    let category = manifest
+        .get("category")
+        .and_then(|v| v.as_str())
+        .unwrap_or("agent");
     let registry = serde_json::json!({
         "schema_version": 1,
         "plugins": [{
             "id": plugin_id,
-            "name": "Test ACP",
-            "display_name": "Test ACP Agent",
-            "version": "1.2.3",
-            "category": "agent",
-            "description": "Test ACP plugin",
+            "name": manifest.get("name").and_then(|v| v.as_str()).unwrap_or("Test ACP"),
+            "display_name": manifest.get("display_name").and_then(|v| v.as_str()).unwrap_or("Test ACP Agent"),
+            "version": manifest.get("version").and_then(|v| v.as_str()).unwrap_or("1.2.3"),
+            "category": category,
+            "description": manifest.get("description").and_then(|v| v.as_str()).unwrap_or("Test ACP plugin"),
             "session_prefix": prefix,
             "icon": "icon.svg",
             "aliases": ["test_alias"],
@@ -1033,4 +1046,193 @@ fn concurrent_plugin_mutations_serialize_without_lost_updates() {
     assert!(verify.get_installed("plug_two").is_some());
     assert!(verify.is_plugin_enabled("plug_one"));
     assert!(verify.is_plugin_enabled("plug_two"));
+}
+
+#[test]
+fn legacy_acp_manifest_defaults_to_agent_and_runs_discovery_and_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg_path = write_test_plugin_bundle_with_manifest(
+        dir.path(),
+        "legacy_acp_unit",
+        "leg_",
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "legacy_acp_unit",
+            "name": "Legacy ACP",
+            "version": "1.0.0",
+            "session_prefix": "leg_",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+    );
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    manager.set_registry_url(Some(&reg_path)).unwrap();
+    let installed = manager
+        .install_plugin("legacy_acp_unit", None, true)
+        .unwrap();
+    assert_eq!(installed.manifest.category, "agent");
+    assert_eq!(
+        installed.manifest.capabilities,
+        PluginCapabilities::default()
+    );
+
+    let sessions = manager.discover_all_sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], "leg_sess_demo");
+    assert_eq!(sessions[0]["resumable"], true);
+
+    let models = manager.collect_all_models();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].0, "legacy_acp_unit");
+}
+
+#[test]
+fn read_only_tool_plugin_marks_sessions_non_resumable_and_skips_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg_path = write_test_plugin_bundle_with_manifest(
+        dir.path(),
+        "ro_tool_unit",
+        "rot_",
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "ro_tool_unit",
+            "name": "Read-Only Tool",
+            "version": "1.0.0",
+            "category": "tool",
+            "session_prefix": "rot_",
+            "capabilities": {
+                "discover": true,
+                "history": true,
+                "launch": false,
+                "resume": false,
+                "models": false,
+                "approvals": false
+            },
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+    );
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    manager.set_registry_url(Some(&reg_path)).unwrap();
+    let installed = manager.install_plugin("ro_tool_unit", None, true).unwrap();
+    assert_eq!(installed.manifest.category, "tool");
+    assert!(!installed.manifest.capabilities.launch);
+    assert!(!installed.manifest.capabilities.resume);
+
+    let sessions = manager.discover_all_sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], "rot_sess_demo");
+    assert_eq!(sessions[0]["resumable"], false);
+
+    assert!(manager.collect_all_models().is_empty());
+    let history = manager.load_conversation("ro_tool_unit", "rot_sess_demo", None);
+    assert_eq!(history.len(), 2);
+
+    let (views, _) = manager.list_local_plugins_view();
+    let probed = crate::remote_network::agent_probe::probe_available_agents(None, &views);
+    let tool_entry = probed
+        .iter()
+        .find(|entry| entry["id"] == "ro_tool_unit")
+        .expect("read-only tool reported with launchable=false");
+    assert_eq!(tool_entry["launchable"], false);
+}
+
+#[test]
+fn non_session_gateway_plugin_probes_successfully_and_is_excluded_from_available_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg_path = write_test_plugin_bundle_with_manifest(
+        dir.path(),
+        "gw_bridge_unit",
+        "gwb_",
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "gw_bridge_unit",
+            "name": "Gateway Bridge",
+            "version": "1.0.0",
+            "category": "gateway",
+            "session_prefix": "gwb_",
+            "capabilities": {
+                "discover": false,
+                "history": false,
+                "launch": false,
+                "resume": false,
+                "models": false,
+                "approvals": false
+            },
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+    );
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    manager.set_registry_url(Some(&reg_path)).unwrap();
+    let installed = manager
+        .install_plugin("gw_bridge_unit", None, true)
+        .unwrap();
+    assert_eq!(installed.manifest.category, "gateway");
+
+    let (views, _) = manager.list_local_plugins_view();
+    let gw_view = views
+        .iter()
+        .find(|v| v.id == "gw_bridge_unit")
+        .expect("gateway view present");
+    assert_eq!(gw_view.runtime_status, "ready");
+    assert_eq!(gw_view.available, Some(true));
+    assert!(manager.discover_all_sessions().is_empty());
+    assert!(manager.collect_all_models().is_empty());
+
+    let probed = crate::remote_network::agent_probe::probe_available_agents(None, &views);
+    assert!(
+        probed.iter().all(|entry| entry["id"] != "gw_bridge_unit"),
+        "gateway plugin must be excluded from probe_available_agents: {probed:?}"
+    );
+}
+
+#[test]
+fn rejects_unknown_capability_key_with_invalid_plugin_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg_path = write_test_plugin_bundle_with_manifest(
+        dir.path(),
+        "unknown_cap_unit",
+        "ucap_",
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "unknown_cap_unit",
+            "name": "Unknown Cap",
+            "version": "1.0.0",
+            "category": "agent",
+            "session_prefix": "ucap_",
+            "capabilities": {
+                "discover": true,
+                "unknown_cap": true
+            },
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+    );
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    manager.set_registry_url(Some(&reg_path)).unwrap();
+    let err = manager
+        .install_plugin("unknown_cap_unit", None, true)
+        .unwrap_err();
+    assert!(
+        err.contains("invalid_plugin_manifest"),
+        "expected invalid_plugin_manifest, got: {err}"
+    );
+    assert!(manager.get_installed("unknown_cap_unit").is_none());
 }

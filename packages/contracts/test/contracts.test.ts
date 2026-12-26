@@ -18,6 +18,7 @@ import {
   parseSyncBatch,
   unsignedAuthSyncBatchJson,
   unsignedDeviceHeartbeatJson,
+  validateRemotePluginsPayload,
   verifyAuthSyncBatch,
   verifySyncBatch,
   type AuthSyncBatch,
@@ -1004,4 +1005,79 @@ test("connect accepts atomic initial_prompt on create/resume and rejects on prev
       }),
     ContractError,
   );
+});
+
+test("validateRemotePluginsPayload enforces A1 plugin categories and capability keys", () => {
+  assert.doesNotThrow(() =>
+    validateRemotePluginsPayload([
+      {
+        id: "legacy_acp",
+        name: "Legacy ACP",
+      },
+      {
+        id: "agent_plugin",
+        name: "Agent Plugin",
+        category: "agent",
+        capabilities: {
+          discover: true,
+          launch: true,
+          resume: true,
+          models: true,
+          history: true,
+          approvals: false,
+        },
+      },
+      {
+        id: "ro_tool",
+        name: "Read-only Tool",
+        category: "tool",
+        capabilities: {
+          discover: true,
+          history: true,
+          launch: false,
+          resume: false,
+          models: false,
+          approvals: false,
+        },
+      },
+      {
+        id: "gw_bridge",
+        name: "Gateway Bridge",
+        category: "gateway",
+        capabilities: {
+          discover: false,
+          history: false,
+          launch: false,
+          resume: false,
+          models: false,
+          approvals: false,
+        },
+      },
+    ]),
+  );
+
+  for (const invalid of [
+    [{ id: "bad_cat", category: "invalid_category" }],
+    [
+      {
+        id: "bad_cap_key",
+        category: "agent",
+        capabilities: { unknown_cap: true },
+      },
+    ],
+    [
+      {
+        id: "bad_cap_val",
+        category: "tool",
+        capabilities: { launch: "false" },
+      },
+    ],
+    [{ id: "bad_cap_shape", category: "gateway", capabilities: ["launch"] }],
+  ]) {
+    assert.throws(
+      () => validateRemotePluginsPayload(invalid),
+      (error: unknown) =>
+        error instanceof ContractError && error.code === "invalid_field",
+    );
+  }
 });

@@ -242,6 +242,16 @@ const PLUGIN_SHORT_STRING_KEYS: Record<string, number> = {
   error: 2048,
 };
 
+const VALID_PLUGIN_CATEGORIES = new Set<string>(["agent", "tool", "gateway"]);
+const VALID_PLUGIN_CAPABILITY_KEYS = new Set<string>([
+  "discover",
+  "launch",
+  "resume",
+  "models",
+  "history",
+  "approvals",
+]);
+
 export function validateRemotePluginsPayload(plugins: unknown): void {
   if (plugins === undefined || plugins === null) return;
   if (!Array.isArray(plugins) || plugins.length > MAX_REMOTE_PLUGINS) {
@@ -252,6 +262,25 @@ export function validateRemotePluginsPayload(plugins: unknown): void {
     assertBoundedString(item.id, 128, false);
     for (const [key, maxLen] of Object.entries(PLUGIN_SHORT_STRING_KEYS)) {
       if (key in item) assertOptionalString(item[key], maxLen);
+    }
+    if (item.category !== undefined && item.category !== null) {
+      if (
+        typeof item.category !== "string" ||
+        !VALID_PLUGIN_CATEGORIES.has(item.category)
+      ) {
+        invalidBounds();
+      }
+    }
+    if (item.capabilities !== undefined && item.capabilities !== null) {
+      if (!isPlainObject(item.capabilities)) invalidBounds();
+      for (const [capKey, capVal] of Object.entries(item.capabilities)) {
+        if (
+          !VALID_PLUGIN_CAPABILITY_KEYS.has(capKey) ||
+          typeof capVal !== "boolean"
+        ) {
+          invalidBounds();
+        }
+      }
     }
     for (const arrKey of ["aliases", "sessionPrefixes", "session_prefixes"]) {
       const val = item[arrKey];

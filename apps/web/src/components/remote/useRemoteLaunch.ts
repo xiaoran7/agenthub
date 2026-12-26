@@ -52,6 +52,76 @@ function mapProviderFilterToAgent(
   return "codex";
 }
 
+export interface AvailableLaunchAgent {
+  value: string;
+  label: string;
+  catalog: readonly string[];
+}
+
+export function resolveAvailableLaunchAgents(
+  runnerInfo: RemoteRunner | undefined,
+  plugins: AgentPlugin[],
+): AvailableLaunchAgent[] {
+  const probed = runnerInfo?.hello?.available_agents;
+  const coreByValue = new Map<string, (typeof CORE_LAUNCH_AGENTS)[number]>(
+    CORE_LAUNCH_AGENTS.map((item) => [item.value, item]),
+  );
+  const pluginById = new Map<string, AgentPlugin>(
+    plugins.map((plugin) => [plugin.id, plugin]),
+  );
+  if (Array.isArray(probed) && probed.length > 0) {
+    const list: AvailableLaunchAgent[] = [];
+    const seen = new Set<string>();
+    for (const agent of probed) {
+      if (!agent.launchable || !agent.id || seen.has(agent.id)) continue;
+      const core = coreByValue.get(agent.id);
+      const plugin = pluginById.get(agent.id);
+      if (
+        plugin &&
+        (plugin.category === "gateway" || plugin.capabilities?.launch === false)
+      ) {
+        continue;
+      }
+      seen.add(agent.id);
+      list.push({
+        value: agent.id,
+        label:
+          agent.label ||
+          core?.label ||
+          plugin?.displayName ||
+          plugin?.name ||
+          agent.id,
+        catalog: core
+          ? core.catalog
+          : plugin
+            ? [plugin.id, ...(plugin.aliases ?? [])]
+            : [agent.id],
+      });
+    }
+    if (list.length > 0) return list;
+  }
+  const list: AvailableLaunchAgent[] = [...CORE_LAUNCH_AGENTS];
+  const seen = new Set<string>(list.map((item) => item.value));
+  for (const plugin of plugins) {
+    if (
+      plugin.installed !== false &&
+      plugin.enabled &&
+      plugin.available !== false &&
+      plugin.category !== "gateway" &&
+      plugin.capabilities?.launch !== false &&
+      !seen.has(plugin.id)
+    ) {
+      seen.add(plugin.id);
+      list.push({
+        value: plugin.id,
+        label: plugin.displayName || plugin.name || plugin.id,
+        catalog: [plugin.id, ...(plugin.aliases ?? [])],
+      });
+    }
+  }
+  return list;
+}
+
 export interface UseRemoteLaunchParams {
   snapshot: RemoteSnapshot;
   runners: RemoteRunner[];
@@ -150,67 +220,10 @@ export function useRemoteLaunch({
 
   const runnerInfo = runners.find((item) => item.runner_id === runner);
 
-  const availableLaunchAgents = useMemo(() => {
-    const probed = runnerInfo?.hello?.available_agents;
-    const coreByValue = new Map<string, (typeof CORE_LAUNCH_AGENTS)[number]>(
-      CORE_LAUNCH_AGENTS.map((item) => [item.value, item]),
-    );
-    const pluginById = new Map<string, AgentPlugin>(
-      plugins.map((plugin) => [plugin.id, plugin]),
-    );
-    if (Array.isArray(probed) && probed.length > 0) {
-      const list: Array<{
-        value: string;
-        label: string;
-        catalog: readonly string[];
-      }> = [];
-      const seen = new Set<string>();
-      for (const agent of probed) {
-        if (!agent.launchable || !agent.id || seen.has(agent.id)) continue;
-        seen.add(agent.id);
-        const core = coreByValue.get(agent.id);
-        const plugin = pluginById.get(agent.id);
-        list.push({
-          value: agent.id,
-          label:
-            agent.label ||
-            core?.label ||
-            plugin?.displayName ||
-            plugin?.name ||
-            agent.id,
-          catalog: core
-            ? core.catalog
-            : plugin
-              ? [plugin.id, ...(plugin.aliases ?? [])]
-              : [agent.id],
-        });
-      }
-      if (list.length > 0) return list;
-    }
-    const list: Array<{
-      value: string;
-      label: string;
-      catalog: readonly string[];
-    }> = [...CORE_LAUNCH_AGENTS];
-    const seen = new Set<string>(list.map((item) => item.value));
-    for (const plugin of plugins) {
-      if (
-        plugin.installed !== false &&
-        plugin.enabled &&
-        plugin.available !== false &&
-        plugin.capabilities?.launch !== false &&
-        !seen.has(plugin.id)
-      ) {
-        seen.add(plugin.id);
-        list.push({
-          value: plugin.id,
-          label: plugin.displayName || plugin.name || plugin.id,
-          catalog: [plugin.id, ...(plugin.aliases ?? [])],
-        });
-      }
-    }
-    return list;
-  }, [runnerInfo, plugins]);
+  const availableLaunchAgents = useMemo(
+    () => resolveAvailableLaunchAgents(runnerInfo, plugins),
+    [runnerInfo, plugins],
+  );
 
   const launchAgentOptions = useMemo(
     () => availableLaunchAgents.map(({ value, label }) => ({ value, label })),

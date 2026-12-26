@@ -16,6 +16,19 @@ export function expectAgentType(value: unknown, field: string): string {
   return value;
 }
 
+export const PLUGIN_CATEGORIES = ["agent", "tool", "gateway"] as const;
+
+export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
+
+export const PLUGIN_CAPABILITY_KEYS = [
+  "discover",
+  "launch",
+  "resume",
+  "models",
+  "history",
+  "approvals",
+] as const;
+
 export interface PluginCapabilities {
   discover: boolean;
   launch: boolean;

@@ -151,6 +151,9 @@ impl MultiProviderTransport {
                     .strip_prefix(&prefix)
                     .unwrap_or(session_id_param);
                 if !self.acp_servers.contains_key(session_id_param) {
+                    if !rec.manifest.capabilities.resume {
+                        return Err(NativeError::rejected("plugin_resume_unsupported"));
+                    }
                     let (_, mut server) = crate::plugins::global_manager()
                         .spawn_acp_server(&rec.id, Duration::from_secs(20))
                         .map_err(|err| {
