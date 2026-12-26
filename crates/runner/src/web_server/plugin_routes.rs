@@ -110,7 +110,7 @@ pub(crate) fn handle_plugin_route(
             match crate::plugins::install_plugin(
                 &req.plugin_id,
                 req.source_url.as_deref(),
-                req.enable_after.unwrap_or(true),
+                req.enable_after.unwrap_or(false),
             ) {
                 Ok(record) => {
                     refresh_after_plugin_mutation();

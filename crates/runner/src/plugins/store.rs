@@ -290,15 +290,22 @@ impl PluginStore {
     pub fn read_icon(&self, record: &InstalledPluginRecord) -> Option<(Vec<u8>, &'static str)> {
         let icon_rel = record.manifest.icon.as_deref()?;
         let rel_path = validate_relative_path(icon_rel).ok()?;
-        let full = Path::new(&record.install_dir).join(&rel_path);
-        if !full.is_file() {
+        let install_dir = Path::new(&record.install_dir);
+        let full = install_dir.join(&rel_path);
+        let meta = fs::symlink_metadata(&full).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 512 * 1024 {
             return None;
         }
-        let bytes = fs::read(&full).ok()?;
+        let canonical_root = fs::canonicalize(install_dir).ok()?;
+        let canonical_icon = fs::canonicalize(&full).ok()?;
+        if !canonical_icon.starts_with(&canonical_root) {
+            return None;
+        }
+        let bytes = fs::read(&canonical_icon).ok()?;
         if bytes.len() > 512 * 1024 {
             return None;
         }
-        let ext = full
+        let ext = canonical_icon
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")

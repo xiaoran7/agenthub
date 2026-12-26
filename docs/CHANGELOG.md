@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 加固 Runner 本机插件信任默认策略与图标路径隔离：`PluginManager::set_registry_url_internal` 对本机调用默认通过 `validate_trusted_remote_registry_url` 仅允许受信任 HTTPS 插件源，仅在显式开启 `AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY=1` 时放行 `http://`、`file://` 与本地路径；`POST /api/plugins/install` 将 `enable_after` 默认值改为 `false`（未显式传 `enable_after: true` 时不立即拉起 Node 探测）；`PluginStore::read_icon` 补充 `fs::symlink_metadata` 符号链接拒收与两端 `fs::canonicalize` 根目录包含校验，`PluginManager::read_icon` 校验 `plugin_id` 并改为仅通过 `get_enabled_plugin` 为已启用插件提供图标，同步补齐单元与 HTTP 路由回归测试（`crates/runner/src/plugins/{mod,store,tests}.rs`, `crates/runner/src/web_server/{plugin_routes,tests}.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

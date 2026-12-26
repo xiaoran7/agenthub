@@ -5,7 +5,7 @@ pub mod store;
 pub mod types;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -88,7 +88,7 @@ impl PluginManager {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         if let Some(u) = cleaned.take() {
-            if enforce_remote_policy {
+            if enforce_remote_policy || !security::allow_insecure_plugin_urls() {
                 let normalized = validate_trusted_remote_registry_url(&u)?;
                 cleaned = Some(normalized.to_string());
             } else if has_scheme_prefix(&u, "https://") || has_scheme_prefix(&u, "http://") {
@@ -615,7 +615,8 @@ impl PluginManager {
     }
 
     pub fn read_icon(&self, plugin_id: &str) -> Option<(Vec<u8>, &'static str)> {
-        let rec = self.get_installed(plugin_id)?;
+        validate_plugin_id(plugin_id).ok()?;
+        let rec = self.get_enabled_plugin(plugin_id)?;
         self.store.read_icon(&rec)
     }
 
