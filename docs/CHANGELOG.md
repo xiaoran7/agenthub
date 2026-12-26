@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 为 Web 与 Android 高风险或含代码变更的审批请求补齐会话内完整审查门禁：新增共享判定规则（`apps/web/src/lib/approval-review.ts`、`apps/android/app/src/main/java/com/agentplatform/mobile/data/ApprovalReviewPolicy.kt`），当 `risk_level`/`riskLevel === "high"`、`diff` 非空或后台推送缺失风险元数据时要求进入会话审查；Web 端 `AttentionQueue.tsx` 为每条待审批项展示与 `RemoteApprovalCard.tsx` 一致的风险徽章，对需完整审查项将行内 "批准" 替换为跳转会话的 "查看详情" 按钮并保留 "拒绝" 与低风险无差异项的一键批准；Android 端 `AttentionQueueCard`（覆盖 `ActiveSessionsScreen`、`AgentHubScreens` 与 `QuickSessionSwitcherSheet`）同时展示 `toolName` 与风险徽章并对需完整审查项路由至会话详情；会话内 `ApprovalCard` 并排展示 `toolName` 与风险徽章、对高风险或含差异项默认展开详情与 `DiffPreview` 并为高风险批准增加两步确认；`AgentNotifications.postApproval` 接收 `riskLevel`/`hasDiff`（由 `SessionNotificationMonitor` 透传，`FcmPushManager` 在缺失风险元数据时按 fail-closed 处理），在需完整审查时于标题标注高风险、移除通知栏行内 "批准放行" 并提供跳转会话的 "查看详情" 动作，补齐 Web 与 Android 回归单测。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.Snapshot
+import com.agentplatform.mobile.data.requiresFullReview
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -330,7 +331,7 @@ internal fun QuickSessionSwitcherSheet(
                                 },
                                 onApprove =
                                     if (onResolveApproval != null) {
-                                        item.approval?.takeIf { it.canApprove }?.let { approval ->
+                                        item.approval?.takeIf { it.canApprove && !it.requiresFullReview() }?.let { approval ->
                                             { onResolveApproval(item.entry, approval, true) }
                                         }
                                     } else {

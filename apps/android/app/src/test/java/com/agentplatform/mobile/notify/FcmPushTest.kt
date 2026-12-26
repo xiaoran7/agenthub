@@ -1,5 +1,7 @@
 package com.agentplatform.mobile.notify
 
+import com.agentplatform.mobile.data.ApprovalNotificationPrimaryAction
+import com.agentplatform.mobile.data.buildApprovalNotificationPlan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -94,6 +96,18 @@ class FcmPushTest {
         assertTrue(dispatch(appr))
         assertFalse(dispatch(appr))
         assertEquals(listOf("appr:a1"), posted)
+
+        // FCM approval payloads omit risk metadata and must fail closed to in-session review.
+        val fcmPlan =
+            buildApprovalNotificationPlan(
+                title = appr.title,
+                canApprove = appr.canApprove,
+                canDecline = appr.canDecline,
+                riskLevel = null,
+                hasDiff = false,
+            )
+        assertEquals(ApprovalNotificationPrimaryAction.REVIEW_IN_SESSION, fcmPlan.primaryAction)
+        assertTrue(fcmPlan.showDeclineAction)
 
         // Cancel always runs even during quiet hours or when disabled
         assertTrue(dispatch(FcmMessagePayload.CancelApproval("a1"), quiet = true))

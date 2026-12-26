@@ -43,6 +43,7 @@ import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.EngineKind
 import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.Snapshot
+import com.agentplatform.mobile.data.requiresFullReview
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -224,7 +225,7 @@ fun SessionsScreen(
                         item = item,
                         resolving = resolvingApprovalId != null && resolvingApprovalId == item.approval?.approvalId,
                         onOpen = { onOpenEntry(item.entry) },
-                        onApprove = item.approval?.takeIf { it.canApprove }
+                        onApprove = item.approval?.takeIf { it.canApprove && !it.requiresFullReview() }
                             ?.let { approval -> { onResolveApproval(item.entry, approval, true) } },
                         onDecline = item.approval?.takeIf { it.canDecline }
                             ?.let { approval -> { onResolveApproval(item.entry, approval, false) } },
