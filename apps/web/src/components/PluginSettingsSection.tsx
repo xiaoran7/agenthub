@@ -22,120 +22,29 @@ import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { PluginsIcon } from "./settings-constants";
 import { Confirm } from "./Confirm";
 import { SectionErrorBanner } from "./settings/SectionErrorBanner";
+import {
+  OFFLINE_ACTION_TOOLTIP,
+  OFFLINE_RUNNER_NOTICE,
+  createPendingPluginUninstall,
+  getPluginActionBlockReason,
+  getPluginBadgeState,
+  getPluginUninstallConfirmCopy,
+  isPendingPluginUninstallValid,
+  resolveInitialPluginRunner,
+  resolvePreferredPluginRunnerSync,
+  type PendingPluginUninstall,
+} from "./settings/plugin-settings-helpers";
 
-export const OFFLINE_ACTION_TOOLTIP = "目标电脑当前离线，请上线后再操作";
-export const OFFLINE_RUNNER_NOTICE =
-  "目标电脑当前离线，刷新目录、保存仓库、安装、启用/停用与卸载等插件管理操作均需电脑上线后执行。";
-
-export function getPluginActionBlockReason(
-  targetRunner: string,
-  activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[],
-): string | undefined {
-  if (!targetRunner) {
-    return "请先选择一台在线电脑。";
-  }
-  const dev = activeDevices.find((d) => d.device_id === targetRunner);
-  if (dev !== undefined && !dev.online) {
-    return OFFLINE_RUNNER_NOTICE;
-  }
-  return undefined;
-}
-
-export function getPluginBadgeState(
-  plugin: Pick<
-    AgentPlugin,
-    "enabled" | "runtimeStatus" | "available" | "error"
-  >,
-): {
-  tone: "disabled" | "downloading" | "error" | "ready";
-  label: string;
-} {
-  if (!plugin.enabled) {
-    return { tone: "disabled", label: "已停用" };
-  }
-  if (plugin.runtimeStatus === "downloading") {
-    return { tone: "downloading", label: "下载校验中…" };
-  }
-  if (plugin.available === false) {
-    return { tone: "error", label: "已启用 · 缺少本机运行程序" };
-  }
-  if (plugin.runtimeStatus === "error" || Boolean(plugin.error)) {
-    return { tone: "error", label: "已启用 · 异常" };
-  }
-  if (plugin.runtimeStatus === "ready") {
-    return { tone: "ready", label: "就绪 · 已启用" };
-  }
-  return { tone: "ready", label: "已启用" };
-}
-
-export interface PendingPluginUninstall {
-  runnerId: string;
-  runnerLabel: string;
-  pluginId: string;
-  pluginName: string;
-}
-
-export function createPendingPluginUninstall(
-  runnerId: string,
-  plugin: Pick<AgentPlugin, "id" | "displayName" | "name">,
-  activeDevices: readonly Pick<
-    DeviceRecord,
-    "device_id" | "display_name" | "online"
-  >[],
-): PendingPluginUninstall | undefined {
-  if (!runnerId) return undefined;
-  const dev = activeDevices.find((d) => d.device_id === runnerId);
-  if (dev && !dev.online) return undefined;
-  return {
-    runnerId,
-    runnerLabel: getDeviceLabel(
-      runnerId,
-      dev ? { device_name: dev.display_name } : null,
-    ),
-    pluginId: plugin.id,
-    pluginName: plugin.displayName || plugin.name,
-  };
-}
-
-export function isPendingPluginUninstallValid(
-  pending: PendingPluginUninstall,
-  state: {
-    selectedRunner: string;
-    runnerIds: readonly string[];
-    activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[];
-    installedPluginIds: readonly string[];
-  },
-): boolean {
-  if (!pending.runnerId || state.selectedRunner !== pending.runnerId) {
-    return false;
-  }
-  if (!state.runnerIds.includes(pending.runnerId)) {
-    return false;
-  }
-  const dev = state.activeDevices.find((d) => d.device_id === pending.runnerId);
-  if (dev && !dev.online) {
-    return false;
-  }
-  return state.installedPluginIds.includes(pending.pluginId);
-}
-
-export function getPluginUninstallConfirmCopy(
-  target: Pick<PendingPluginUninstall, "pluginName" | "runnerLabel">,
-  busy: boolean,
-): {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  cancelLabel: string;
-} {
-  const runner = target.runnerLabel || "当前电脑";
-  return {
-    title: `卸载插件 "${target.pluginName}"？`,
-    description: `将从 ${runner} 卸载 "${target.pluginName}"，之后无法通过该插件发起或恢复会话；如需继续使用可从可用目录重新安装。`,
-    confirmLabel: busy ? "卸载中…" : "确认卸载",
-    cancelLabel: "取消",
-  };
-}
+export {
+  OFFLINE_ACTION_TOOLTIP,
+  OFFLINE_RUNNER_NOTICE,
+  createPendingPluginUninstall,
+  getPluginActionBlockReason,
+  getPluginBadgeState,
+  getPluginUninstallConfirmCopy,
+  isPendingPluginUninstallValid,
+  type PendingPluginUninstall,
+};
 
 export interface PluginSettingsSectionProps {
   config: PanelConfig;
@@ -145,6 +54,8 @@ export interface PluginSettingsSectionProps {
   devicesLoading?: boolean | undefined;
   onEnsureDevices: () => void;
   preferredRunnerId?: string | undefined;
+  controlledRunnerId?: string | undefined;
+  hideRunnerPicker?: boolean | undefined;
 }
 
 const CAP_LABELS: ReadonlyArray<
@@ -246,26 +157,25 @@ export function PluginSettingsSection({
   devicesLoading,
   onEnsureDevices,
   preferredRunnerId,
+  controlledRunnerId,
+  hideRunnerPicker = false,
 }: PluginSettingsSectionProps) {
+  const isControlled = controlledRunnerId !== undefined;
   const [response, setResponse] = useState<RemotePluginsResponse | undefined>(
     undefined,
   );
-  const [selectedRunner, setSelectedRunner] = useState<string>(() => {
-    const initialActive = (devices ?? []).filter((d) => !d.revoked);
-    if (
-      preferredRunnerId &&
-      initialActive.some((d) => d.device_id === preferredRunnerId)
-    ) {
-      return preferredRunnerId;
-    }
-    if (initialActive.length > 0) {
-      return (
-        initialActive.find((d) => d.online)?.device_id ??
-        initialActive[0]!.device_id
-      );
-    }
-    return "";
-  });
+  const [uncontrolledRunner, setUncontrolledRunner] = useState<string>(() =>
+    resolveInitialPluginRunner(devices, preferredRunnerId),
+  );
+  const selectedRunner = isControlled ? controlledRunnerId : uncontrolledRunner;
+  const lastAppliedPreferredRef = useRef<string | undefined>(
+    preferredRunnerId &&
+      (devices ?? []).some(
+        (d) => !d.revoked && d.device_id === preferredRunnerId,
+      )
+      ? preferredRunnerId
+      : undefined,
+  );
   const [registryInput, setRegistryInput] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -328,15 +238,23 @@ export function PluginSettingsSection({
   );
 
   useEffect(() => {
-    if (preferredRunnerId && runnerIds.includes(preferredRunnerId)) {
-      setSelectedRunner(preferredRunnerId);
-      return;
+    if (isControlled) return;
+    const sync = resolvePreferredPluginRunnerSync({
+      preferredRunnerId,
+      lastAppliedPreferredId: lastAppliedPreferredRef.current,
+      runnerIds,
+    });
+    lastAppliedPreferredRef.current = sync.nextLastAppliedPreferredId;
+    if (sync.nextRunnerId !== undefined) {
+      setUncontrolledRunner(sync.nextRunnerId);
     }
-    if (!selectedRunner && runnerIds.length > 0) {
-      const online = activeDevices.find((d) => d.online);
-      setSelectedRunner(online?.device_id ?? runnerIds[0]!);
-    }
-  }, [preferredRunnerId, selectedRunner, runnerIds, activeDevices]);
+  }, [isControlled, preferredRunnerId, runnerIds]);
+
+  useEffect(() => {
+    if (isControlled || uncontrolledRunner || runnerIds.length === 0) return;
+    const online = activeDevices.find((d) => d.online);
+    setUncontrolledRunner(online?.device_id ?? runnerIds[0]!);
+  }, [isControlled, uncontrolledRunner, runnerIds, activeDevices]);
 
   const currentRunnerSnap = response?.runners.find(
     (r) => r.runner === selectedRunner,
@@ -521,39 +439,47 @@ export function PluginSettingsSection({
       </div>
 
       <div className="settings-toggle" style={{ gap: 10, flexWrap: "wrap" }}>
-        <span>目标电脑</span>
-        {runnerIds.length === 0 ? (
-          devices === undefined &&
-          devicesError !== undefined ? null : devices === undefined &&
-            devicesLoading ? (
-            <span className="settings-hint" style={{ margin: 0 }}>
-              正在读取已配对电脑…
-            </span>
-          ) : (
-            <span className="settings-hint" style={{ margin: 0 }}>
-              暂无已配对电脑，请先在"设备"页完成配对
-            </span>
-          )
-        ) : (
-          <select
-            value={selectedRunner}
-            onChange={(e) => setSelectedRunner(e.target.value)}
-            aria-label="选择目标电脑"
-          >
-            {runnerIds.map((id) => {
-              const dev = activeDevices.find((d) => d.device_id === id);
-              const label = getDeviceLabel(
-                id,
-                dev ? { device_name: dev.display_name } : null,
-              );
-              const status = dev ? (dev.online ? "在线" : "离线") : "已同步";
-              return (
-                <option key={id} value={id}>
-                  {label} · {status}
-                </option>
-              );
-            })}
-          </select>
+        {!hideRunnerPicker && (
+          <>
+            <span>目标电脑</span>
+            {runnerIds.length === 0 ? (
+              devices === undefined &&
+              devicesError !== undefined ? null : devices === undefined &&
+                devicesLoading ? (
+                <span className="settings-hint" style={{ margin: 0 }}>
+                  正在读取已配对电脑…
+                </span>
+              ) : (
+                <span className="settings-hint" style={{ margin: 0 }}>
+                  暂无已配对电脑，请先在"设备"页完成配对
+                </span>
+              )
+            ) : (
+              <select
+                value={selectedRunner}
+                onChange={(e) => setUncontrolledRunner(e.target.value)}
+                aria-label="选择目标电脑"
+              >
+                {runnerIds.map((id) => {
+                  const dev = activeDevices.find((d) => d.device_id === id);
+                  const label = getDeviceLabel(
+                    id,
+                    dev ? { device_name: dev.display_name } : null,
+                  );
+                  const status = dev
+                    ? dev.online
+                      ? "在线"
+                      : "离线"
+                    : "已同步";
+                  return (
+                    <option key={id} value={id}>
+                      {label} · {status}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+          </>
         )}
         <button
           type="button"
