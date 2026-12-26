@@ -2,13 +2,30 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
+
+static ECOSYSTEM_TEST_LOCK: Mutex<()> = Mutex::new(());
+static SHARED_PLUGINS_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+
+fn ensure_global_plugins_env() -> PathBuf {
+    let dir = SHARED_PLUGINS_DIR.get_or_init(|| {
+        let tmp = tempfile::tempdir().expect("create shared plugins tempdir");
+        let plugins_dir = tmp.path().join("runner-plugins");
+        unsafe {
+            std::env::set_var("AGENTHUB_PLUGINS_DIR", &plugins_dir);
+            std::env::set_var("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", "1");
+        }
+        tmp
+    });
+    dir.path().join("runner-plugins")
+}
 
 use agenthub_runner::{
     plugins,
@@ -234,8 +251,11 @@ fn spawn_mock_http_registry(
 
 #[test]
 fn runner_plugin_ecosystem_end_to_end() {
+    let _test_guard = ECOSYSTEM_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
-    let plugins_dir = tmp.path().join("runner-plugins");
+    let plugins_dir = ensure_global_plugins_env();
     let workspace_dir = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
@@ -247,12 +267,6 @@ fn runner_plugin_ecosystem_end_to_end() {
         ),
         "arbitrary raw.githubusercontent.com repo must be rejected"
     );
-
-    // Must be set before first access to plugins::global_manager().
-    unsafe {
-        std::env::set_var("AGENTHUB_PLUGINS_DIR", &plugins_dir);
-        std::env::set_var("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", "1");
-    }
 
     let mut routes = HashMap::new();
     let demo_entry = add_plugin_routes(&mut routes, "demo_acp", "demo_", false);
@@ -397,6 +411,112 @@ fn runner_plugin_ecosystem_end_to_end() {
         .expect("demo_acp still visible in cached registry view");
     assert!(!after_demo.installed);
     assert!(!plugins_dir.join("installed").join("demo_acp").exists());
+
+    stop.store(true, Ordering::Release);
+    let _ = TcpStream::connect(base_url.trim_start_matches("http://"));
+    let _ = server_thread.join();
+}
+
+#[test]
+fn hot_install_disabled_then_enable_without_host_restart() {
+    let _test_guard = ECOSYSTEM_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let _plugins_dir = ensure_global_plugins_env();
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let mut routes = HashMap::new();
+    let hot_entry = add_plugin_routes(&mut routes, "hot_acp", "hot_", false);
+    let registry_doc = json!({
+        "schema_version": 1,
+        "plugins": [hot_entry]
+    });
+    routes.insert(
+        "/registry.json".to_string(),
+        serde_json::to_vec_pretty(&registry_doc).unwrap(),
+    );
+
+    let (base_url, stop, server_thread) = spawn_mock_http_registry(routes);
+    let registry_url = format!("{base_url}/registry.json");
+    plugins::set_registry_url(Some(&registry_url)).unwrap();
+
+    // Start host transport BEFORE installing the plugin to prove hot lifecycle without restart.
+    let mut transport = MultiProviderTransport::new(None);
+    let cwd = workspace_dir.to_string_lossy().to_string();
+
+    // 1. Hot-install with enable_after = false: hidden, no models registered, cannot launch.
+    let installed = plugins::install_plugin("hot_acp", None, false).unwrap();
+    assert!(!installed.enabled);
+    assert_eq!(installed.runtime_status, "disabled");
+    assert!(
+        plugins::discover_all_plugin_sessions()
+            .iter()
+            .all(|s| s["provider"] != "hot_acp"),
+        "disabled plugin must not expose discovered sessions"
+    );
+    assert!(
+        plugins::collect_plugin_models()
+            .iter()
+            .all(|(agent, _)| agent != "hot_acp"),
+        "disabled plugin must not register models"
+    );
+    let launch_err = transport
+        .request(
+            "thread/start",
+            json!({ "agentType": "hot_acp", "cwd": cwd }),
+        )
+        .unwrap_err();
+    assert_eq!(launch_err.code, "plugin_disabled");
+
+    // 2. Reinstall with enable_after = None preserves disabled state.
+    let reinstalled = plugins::install_plugin_with_option("hot_acp", None, None).unwrap();
+    assert!(!reinstalled.enabled);
+    assert_eq!(reinstalled.runtime_status, "disabled");
+    let still_disabled_err = transport
+        .request(
+            "thread/start",
+            json!({ "agentType": "hot_acp", "cwd": cwd }),
+        )
+        .unwrap_err();
+    assert_eq!(still_disabled_err.code, "plugin_disabled");
+
+    // 3. Explicitly enable without restarting the host transport: immediately discoverable & launchable.
+    let enabled = plugins::toggle_plugin("hot_acp", Some(true)).unwrap();
+    assert!(enabled.enabled);
+    assert_eq!(enabled.runtime_status, "ready");
+
+    let sessions = plugins::discover_all_plugin_sessions();
+    assert!(
+        sessions
+            .iter()
+            .any(|s| s["id"] == "hot_sess_1" && s["provider"] == "hot_acp"),
+        "expected hot_acp session immediately after enable, got: {sessions:?}"
+    );
+    let models = plugins::collect_plugin_models();
+    assert!(
+        models.iter().any(|(agent, list)| {
+            agent == "hot_acp" && list.iter().any(|m| m["id"] == "demo-model-1")
+        }),
+        "expected demo-model-1 under hot_acp immediately after enable, got: {models:?}"
+    );
+
+    let started = transport
+        .request(
+            "thread/start",
+            json!({ "agentType": "hot_acp", "cwd": cwd }),
+        )
+        .unwrap();
+    let thread_id = started["thread"]["id"].as_str().unwrap();
+    assert!(
+        thread_id.starts_with("hot_"),
+        "unexpected thread id: {thread_id}"
+    );
+    assert_eq!(started["thread"]["provider"], "hot_acp");
+
+    plugins::uninstall_plugin("hot_acp").unwrap();
+    let _ = transport.drain();
 
     stop.store(true, Ordering::Release);
     let _ = TcpStream::connect(base_url.trim_start_matches("http://"));

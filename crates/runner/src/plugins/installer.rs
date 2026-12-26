@@ -347,12 +347,23 @@ pub fn install_from_registry(
     )
 }
 
-pub fn install_from_local_directory(
+pub(crate) fn resolve_effective_enabled(
+    existing: Option<&InstalledPluginRecord>,
+    enable_after: Option<bool>,
+    default_on_first_install: bool,
+) -> bool {
+    enable_after.unwrap_or_else(|| {
+        existing
+            .map(|rec| rec.enabled)
+            .unwrap_or(default_on_first_install)
+    })
+}
+
+pub(crate) fn stage_from_local_directory(
     store: &PluginStore,
     source_dir: &str,
     expected_id: Option<&str>,
-    enable_after: bool,
-) -> Result<InstalledPluginRecord, String> {
+) -> Result<(tempfile::TempDir, PluginManifest), String> {
     let dir_path = file_url_to_path(source_dir)?;
     if !dir_path.is_dir() {
         return Err(format!("plugin_source_not_dir:{}", dir_path.display()));
@@ -365,6 +376,16 @@ pub fn install_from_local_directory(
     let mut total_bytes = 0usize;
     copy_dir_safe(&dir_path, staging.path(), &mut file_count, &mut total_bytes)?;
     let manifest = validate_staged_manifest(staging.path(), expected_id)?;
+    Ok((staging, manifest))
+}
+
+pub fn install_from_local_directory(
+    store: &PluginStore,
+    source_dir: &str,
+    expected_id: Option<&str>,
+    enable_after: bool,
+) -> Result<InstalledPluginRecord, String> {
+    let (staging, manifest) = stage_from_local_directory(store, source_dir, expected_id)?;
     commit_staged_dir(
         store,
         staging.keep(),

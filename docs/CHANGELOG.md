@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Runner 远程插件 `install` 命令忽略 `cmd.enabled` 且重装覆写既有停用状态的问题：`handle_remote_command` 的 `install` 分支改为透传 `cmd.enabled`（远程首次安装默认停用），仅在最终记录 `enabled == true` 时触发实时探测与 `query_plugin_metadata`；`install_plugin_internal` 与 `/api/plugins/install` 支持 `enable_after: Option<bool>`，显式 `Some(v)` 按值写入，重装缺省时保留既有启用/停用状态，本地 HTTP 路由首次安装仍默认启用并保持控制台兼容，补齐单元测试与不重启宿主的端到端热生命周期测试（`crates/runner/src/plugins/{mod,installer,tests}.rs`, `crates/runner/src/web_server/plugin_routes.rs`, `crates/runner/tests/plugin_ecosystem.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
