@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 抽取 `crates/runner/src/collectors/stdio_transport.rs` 无状态 `pub(crate)` 协议读取错误映射与同步 JSON-RPC 响应等待辅助函数（`map_protocol_read`、`recv_protocol_message`、`drain_protocol_messages`、`wait_for_jsonrpc_response`，支持 EOF 时按需附加 `StderrCapture::last_stderr()` 脱敏输出），重构 `AcpAppServer`（`acp_app_server/server.rs`）与 `CodexAppServer`（`codex_app_server.rs`）消除重复的请求等待循环与 `ProtocolRead` 匹配分支；保持 `"jsonrpc": "2.0"` 线缆帧差异、`AcpAppServer::drain_messages` 延迟终态错误语义、`CodexAppServer::drain_messages_into` EOF 前写入调用方缓冲区语义及所有公开签名不变，并补齐单元测试。
+- Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
