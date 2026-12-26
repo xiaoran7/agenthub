@@ -376,6 +376,7 @@ export function registerRemoteRoutes(
               // rejecting every replayed command as already-seen.
               command_seq: marks.command_seq,
               available_commands: true,
+              prompt_suggestions: true,
               ...(supportsReceiptReplay ? { receipt_replay: true } : {}),
             });
             pump(nextConnection);

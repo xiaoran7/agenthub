@@ -376,15 +376,9 @@ pub fn discover_live_antigravity_daemon() -> Option<AntigravityDaemonEndpoint> {
     probe_live_antigravity_daemon()
 }
 
-/// Discovers a live Antigravity daemon for interactive user commands, bypassing stale
-/// negative caches and retrying once after a short pause to absorb transient RPC stalls.
+/// Probe again before an interactive command, even after a recent success. The
+/// desktop may have exited since the last discovery, leaving a stale endpoint.
 pub fn discover_live_antigravity_daemon_fresh() -> Option<AntigravityDaemonEndpoint> {
-    if let Ok(guard) = daemon_endpoint_cache().read()
-        && let Some((ts, Some(ref cached))) = *guard
-        && ts.elapsed() < ENDPOINT_CACHE_TTL
-    {
-        return Some(cached.clone());
-    }
     if let Some(ep) = probe_live_antigravity_daemon() {
         return Some(ep);
     }
