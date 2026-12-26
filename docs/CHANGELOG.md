@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复 `DurableHost` 命令路径吞掉宿主失活事件且残留旧会话状态的问题：在 `crates/runner/src/remote_journal/durable_host.rs` 抽取共享 `host_lost` 载荷构造（含 `code` 与 `host_generation`），为 `handle_inbound_command`、`handle_inbound_command_and_poll` 与 `handle_local_command`（新增 `remote_enabled` 参数）补齐宿主由存活转为失活边沿触发时的全量 `self.host.sessions()` 收敛持久化与 `host_lost` 帧写入；将 `handle_inbound_command_and_poll` 中 `self.host.poll().unwrap_or_default()` 改为显式错误分支并在同一事务内原子落盘 `receipt` 与 `host_lost`；同步更新 `remote_runner.rs` 与 `remote_host.rs` 调用方并在 `crates/runner/src/remote_journal/tests.rs` 补齐双会话宿主失活回归单测。
+- Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
