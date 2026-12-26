@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复 Web 端代际重置恢复窗口内迟到旧 SSE 帧污染新时间线并锁死实时流的问题：在 `apps/web/src/components/remote/useRemoteSync.ts` 的游标回退/`replay_epoch` 变更重置、`409 cursor_epoch_changed` 捕获、`onTruncatedReset` 及代际替换完成路径同步清空 `preSeedEvents` 并加锁 `epochRecovering`；在 `followContentStream` `onChange` 中将 `epochRecovering` 与首次冷启动 `!seeded` 预缓冲分离，恢复期内丢弃未核验代际的 SSE 事件与绑定更新并合并为单次新代际增量 HTTP `poll` 对账，保留冷启动预缓冲与恢复后零额外 HTTP 轮询的 `liveBatcher` 实时渲染，并新增 `apps/web/test/remote-epoch-recovery.test.ts` 回归单测。
+- Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。

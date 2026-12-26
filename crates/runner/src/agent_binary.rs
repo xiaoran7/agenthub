@@ -150,9 +150,13 @@ impl BinaryCandidate {
 /// block forever on a wedged binary, and discovery runs on the daemon startup
 /// path, so the wait is bounded explicitly.
 pub fn probe_version(binary: &Path, timeout: Duration) -> Option<AgentCliVersion> {
+    AgentCliVersion::parse(&probe_cli_output(binary, "--version", timeout)?)
+}
+
+pub(crate) fn probe_cli_output(binary: &Path, arg: &str, timeout: Duration) -> Option<String> {
     let mut command = crate::collectors::command_for_binary(binary);
     command
-        .arg("--version")
+        .arg(arg)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -194,7 +198,7 @@ pub fn probe_version(binary: &Path, timeout: Duration) -> Option<AgentCliVersion
         return None;
     }
     let stdout = stdout_reader.join().ok()?;
-    AgentCliVersion::parse(&String::from_utf8_lossy(&stdout))
+    Some(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 /// Probes every candidate, drops duplicates, and orders them best-first.
