@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 统一洞察面板（`RunnerInsightsPanel`）电脑范围选择器并消除嵌入插件页重复下拉框与回弹缺陷：在 `capabilities` 与 `plugins` 单电脑标签页隐藏顶栏 `全部电脑汇总` 选项并将 `<select>` 绑定到实际展示的 `effectiveSingleRunner`（无可用电脑时禁用并提示 `暂无可用电脑`），切回 `usage` 标签页自动恢复 `全部电脑汇总` 且已选定的单台电脑在标签页间保持同步；新增 `reconcileInsightsRunnerScope` 在电脑列表变化时仅协调已失效的显式选择（保留用户主动选择的 `all`，空列表时回退至 `all`），避免移除/吊销已选电脑后跨页选择与用量取数不一致；在 `RunnerInsightsCapabilitiesTab` 顶栏展示当前查看电脑名称与在线/离线状态（无电脑时展示 `未选择电脑`）；为 `PluginSettingsSection` 补充受控模式（`controlledRunnerId` / `hideRunnerPicker`）隐藏嵌入态重复的 `目标电脑` 下拉框并保留 `刷新目录` 与离线禁用提示，同时修复非受控模式下 `preferredRunnerId` 同步逻辑避免用户切换电脑时被强行弹回，保持独立 `SettingsPage` 体验不变；抽离 `apps/web/src/components/settings/plugin-settings-helpers.ts` 保持单文件低于 800 行，并补齐 `apps/web/test/runner-insights-scope.test.ts` 回归单测。
+- Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。
