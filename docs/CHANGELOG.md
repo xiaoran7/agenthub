@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复宿主失活（`host_lost`）或离线断连后时间线活动组仍停留在运行中状态的问题：从 `packages/remote-core/src/remote-transcript-events.ts` 拆出 `remote-transcript-settle.ts` 收口辅助模块，在 `foldEventsInto` 处理顶层 `host_lost` 帧以清空当前轮次、闭合未结束 `<thinking>` 并将全部运行中工具（含后台命令）收敛为 `failed` 与中断说明（保留普通 `turn/completed` 对后台任务的延续语义）；在 `RemoteTimeline.tsx` 中结合 `session.online` 与 `connected || isReadOnlyExternal` 门控活跃思考、流式消息及活动组/工具卡片运行态（保留只读外部实时观看），在 `RemoteActivityGroup.tsx` 与 `RemoteToolCard.tsx` 新增 `allowLiveRunning` 属性并统一将离线未结算运行态及未闭合思考项展示为 `state-unknown`（"状态未知"）以区分已确认完成（不修改原始工具或思考状态，`05-tool-cards.css` 补充 `.remote-tool-status.unknown` 样式），同步补齐 `remote-core` 与 `apps/web` 折叠/展开及 `RemoteTimeline` 调用侧回归单测。
+- Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。

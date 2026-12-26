@@ -341,6 +341,10 @@ export function remoteError(error: unknown): string {
     claude_session_not_found: "本机找不到这个 Claude 会话。",
     acp_session_not_found: "本机找不到这个 ACP 会话。",
     antigravity_not_available: "本机没有可用的 Antigravity 客户端或后台服务。",
+    antigravity_start_failed:
+      "Antigravity 后台服务启动失败，请检查桌面版安装、登录状态和网络。",
+    antigravity_daemon_unreachable:
+      "Antigravity 后台服务暂时无法连接，请稍后重试。",
     antigravity_session_not_found: "本机找不到这个 Antigravity 会话。",
     fs_action_timeout: "读取电脑目录超时，请稍后重试。",
     invalid_fs_path: "目录路径格式无效。",
