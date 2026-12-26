@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 
 use crate::collectors::AcpAppServer;
 
-use super::types::{InstalledPluginRecord, PluginManifest, validate_relative_path};
+use super::{
+    store::current_state_generation,
+    types::{InstalledPluginRecord, PluginManifest, validate_relative_path},
+};
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(10);
 const NEGATIVE_METADATA_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -112,6 +115,7 @@ fn is_method_not_found(err: &crate::collectors::CollectorError) -> bool {
 }
 
 pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
+    let generation = current_state_generation();
     let cache_key_version = format!("{}:{}", record.version, record.install_dir);
     if let Ok(guard) = metadata_cache().lock()
         && let Some((ver, snap)) = guard.get(&record.id)
@@ -137,7 +141,9 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
         Err(err) => {
             snapshot.available = Some(false);
             snapshot.error = Some(err);
-            if let Ok(mut guard) = metadata_cache().lock() {
+            if let Ok(mut guard) = metadata_cache().lock()
+                && current_state_generation() == generation
+            {
                 guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
             }
             return snapshot;
@@ -226,7 +232,9 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
 
     drop(server);
 
-    if let Ok(mut guard) = metadata_cache().lock() {
+    if let Ok(mut guard) = metadata_cache().lock()
+        && current_state_generation() == generation
+    {
         guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
     }
     snapshot

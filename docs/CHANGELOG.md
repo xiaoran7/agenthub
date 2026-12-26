@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复插件停用/卸载时的并发元数据缓存回填竞态与自定义前缀会话的工具回收遗漏：`query_plugin_metadata` 在探测前捕获 `current_state_generation()` 并在失败与成功两条写入分支加锁校验代际一致后才写入 `metadata_cache()`；`toggle_plugin` 与 `uninstall_plugin` 在保存状态后立即递增状态代际再失效运行时缓存，阻断在途旧探测回填；`MultiProviderTransport::handle_drain` 回收死 ACP 会话时不再硬编码剥离 `acp_` 前缀，直接全量刷出 `dead_server.active_tools`（不依赖已卸载插件的磁盘查询）、统一重写 `params.threadId` 并准确更新 `had_acp_bg`，同时补齐并发缓存守卫、双插件隔离与卸载后重启不复活回归测试（`crates/runner/src/plugins/{runtime,mod,tests}.rs`, `crates/runner/src/remote_host/multi_drain.rs`, `crates/runner/tests/plugin_ecosystem.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
