@@ -3,7 +3,7 @@ use std::{
     io::BufWriter,
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
+    sync::mpsc::{self, Receiver},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -11,13 +11,16 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    ChildJob, CollectorError, DEFAULT_COLLECTOR_TIMEOUT, MAX_PROTOCOL_LINE_BYTES, ProtocolRead,
+    ChildJob, CollectorError, DEFAULT_COLLECTOR_TIMEOUT, ProtocolRead,
     codex_shared::{
         ManagedHubGuard, SharedCodexTarget, WsFrameWriter, build_unix_proxy_command,
         connect_loopback_ws_channel, connect_or_spawn_managed_hub, resolve_shared_target,
     },
-    configure_process_group, resolve_codex_app_server_binary, sanitize_protocol_message,
-    stdio_transport::{spawn_json_line_reader, write_json_line},
+    configure_process_group, resolve_codex_app_server_binary,
+    stdio_transport::{
+        drain_protocol_messages, recv_protocol_message, spawn_json_line_reader,
+        wait_for_jsonrpc_response, write_json_line,
+    },
 };
 
 enum CodexTransport {
@@ -286,40 +289,14 @@ impl CodexAppServer {
             "id": request_id,
             "params": params
         }))?;
-
-        let deadline = Instant::now() + self.response_timeout;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(CollectorError::Timeout {
-                    program: self.program.clone(),
-                    timeout_ms: self.response_timeout.as_millis(),
-                });
-            }
-            let message = self.read_message(request_id, remaining)?;
-            if message.get("method").is_some()
-                || message.get("id").and_then(Value::as_u64) != Some(request_id)
-            {
-                self.pending_messages.push_back(message);
-                continue;
-            }
-            if let Some(error) = message.get("error") {
-                return Err(CollectorError::Protocol {
-                    program: self.program.clone(),
-                    code: error
-                        .get("code")
-                        .map(Value::to_string)
-                        .unwrap_or_else(|| "unknown".into()),
-                    message: sanitize_protocol_message(
-                        error
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("error"),
-                    ),
-                });
-            }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
-        }
+        wait_for_jsonrpc_response(
+            &self.receiver,
+            &mut self.pending_messages,
+            &self.program,
+            request_id,
+            self.response_timeout,
+            None,
+        )
     }
 
     /// Wait for a server notification while preserving unrelated messages for
@@ -395,41 +372,12 @@ impl CodexAppServer {
         messages: &mut Vec<Value>,
     ) -> Result<(), CollectorError> {
         messages.extend(self.pending_messages.drain(..));
-        loop {
-            match self.receiver.try_recv() {
-                Ok(ProtocolRead::Message(message)) => messages.push(message),
-                Ok(ProtocolRead::InvalidJson(source)) => {
-                    return Err(CollectorError::InvalidJson {
-                        program: self.program.clone(),
-                        source,
-                    });
-                }
-                Ok(ProtocolRead::LineTooLarge) => {
-                    return Err(CollectorError::ProtocolLineTooLarge {
-                        program: self.program.clone(),
-                        limit: MAX_PROTOCOL_LINE_BYTES,
-                    });
-                }
-                Ok(ProtocolRead::Io(source)) => {
-                    return Err(CollectorError::Io {
-                        program: self.program.clone(),
-                        source,
-                    });
-                }
-                Ok(ProtocolRead::Eof) => {
-                    return Err(CollectorError::UnexpectedEof {
-                        program: self.program.clone(),
-                        request_id: self.next_request_id,
-                    });
-                }
-                Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => {
-                    return Err(CollectorError::ReaderStopped {
-                        program: self.program.clone(),
-                    });
-                }
-            }
-        }
+        drain_protocol_messages(
+            &self.receiver,
+            &self.program,
+            self.next_request_id,
+            messages,
+        )
     }
 
     fn read_message(
@@ -437,32 +385,7 @@ impl CodexAppServer {
         request_id: u64,
         timeout: Duration,
     ) -> Result<Value, CollectorError> {
-        match self.receiver.recv_timeout(timeout) {
-            Ok(ProtocolRead::Message(message)) => Ok(message),
-            Ok(ProtocolRead::InvalidJson(source)) => Err(CollectorError::InvalidJson {
-                program: self.program.clone(),
-                source,
-            }),
-            Ok(ProtocolRead::LineTooLarge) => Err(CollectorError::ProtocolLineTooLarge {
-                program: self.program.clone(),
-                limit: MAX_PROTOCOL_LINE_BYTES,
-            }),
-            Ok(ProtocolRead::Io(source)) => Err(CollectorError::Io {
-                program: self.program.clone(),
-                source,
-            }),
-            Ok(ProtocolRead::Eof) => Err(CollectorError::UnexpectedEof {
-                program: self.program.clone(),
-                request_id,
-            }),
-            Err(RecvTimeoutError::Timeout) => Err(CollectorError::Timeout {
-                program: self.program.clone(),
-                timeout_ms: timeout.as_millis(),
-            }),
-            Err(RecvTimeoutError::Disconnected) => Err(CollectorError::ReaderStopped {
-                program: self.program.clone(),
-            }),
-        }
+        recv_protocol_message(&self.receiver, &self.program, request_id, timeout, None)
     }
 }
 

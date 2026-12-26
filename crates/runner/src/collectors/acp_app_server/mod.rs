@@ -3,7 +3,7 @@ use std::{
     io::BufWriter,
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError},
+    sync::mpsc::Receiver,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 
 use super::{
     ChildJob, CollectorError, ProtocolRead, configure_process_group, sanitize_protocol_message,
-    stdio_transport::{StderrCapture, spawn_json_line_reader, write_json_line},
+    stdio_transport::{
+        StderrCapture, drain_protocol_messages, spawn_json_line_reader, wait_for_jsonrpc_response,
+        write_json_line,
+    },
 };
 
 pub mod types;
