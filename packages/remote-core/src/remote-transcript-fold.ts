@@ -14,7 +14,8 @@ import type {
   RemoteEvent,
 } from "./remote-types.js";
 import {
-  extractCommandAttachmentImages,
+  findAndClaimSnapshotUser,
+  formatCommandPromptContent,
   parseWireMessageImages,
   userMessageDedupKey,
 } from "./message-images.js";
@@ -322,6 +323,17 @@ function buildConversationItems(
   activeTurnId: string | null,
 ): ConversationFold {
   const lastHistoryIndex = lastHistoryIndexIn(events);
+  const historyBinding =
+    lastHistoryIndex >= 0
+      ? events[lastHistoryIndex]!.payload.event?.binding
+      : undefined;
+  const historyTurnId =
+    historyBinding === undefined
+      ? undefined
+      : typeof historyBinding.current_turn_id === "string" &&
+          historyBinding.current_turn_id.length > 0
+        ? historyBinding.current_turn_id
+        : null;
   const fold: ConversationFold = {
     items: [],
     byId: new Map(),
@@ -348,6 +360,8 @@ function buildConversationItems(
           >)
         : undefined,
     historyItemCount: 0,
+    historyTurnId,
+    claimedSnapshotUserIndices: new Set(),
   };
   if (fold.history) foldHistoryInto(fold, fold.history, scope);
   foldEventsInto(fold, events, lastHistoryIndex + 1);
@@ -414,6 +428,8 @@ function continueFold(
     historyIndex: previous.historyIndex,
     history: previous.history,
     historyItemCount: previous.historyItemCount,
+    historyTurnId: previous.historyTurnId,
+    claimedSnapshotUserIndices: previous.claimedSnapshotUserIndices,
     dirtyFrom: previous.items.length,
   };
   for (const id of previous.trailingPromptIds) {
@@ -661,6 +677,7 @@ function appendUnansweredPrompts(
         unclaimedLiveUsers.set(key, (unclaimedLiveUsers.get(key) ?? 0) + 1);
     }
   }
+  const claimedSnapshotUsers = new Set<number>(fold.claimedSnapshotUserIndices);
   for (const command of commands) {
     const prompt = commandPromptPayload(command);
     if (prompt === null) continue;
@@ -673,13 +690,7 @@ function appendUnansweredPrompts(
         fold.byId.has(`user:${acceptedTurnId}`)) &&
       !fold.renderedPromptCmdIds.has(command.command.client_cmd_id)
     ) {
-      const { images, nonImageLabels } = extractCommandAttachmentImages(
-        prompt.attachments,
-      );
-      const attNames = nonImageLabels.join(" ");
-      const fullText = [attNames, prompt.text]
-        .filter((part) => part && part.trim().length > 0)
-        .join("\n");
+      const { text: fullText, images } = formatCommandPromptContent(prompt);
       const key = userMessageDedupKey(fullText, images);
       const cur = key ? (unclaimedLiveUsers.get(key) ?? 0) : 0;
       if (cur > 0) unclaimedLiveUsers.set(key, cur - 1);
@@ -696,18 +707,24 @@ function appendUnansweredPrompts(
       ) &&
       !fold.renderedPromptCmdIds.has(command.command.client_cmd_id)
     ) {
-      const { images, nonImageLabels } = extractCommandAttachmentImages(
-        prompt.attachments,
-      );
-      const attNames = nonImageLabels.join(" ");
-      const fullText = [attNames, prompt.text]
-        .filter((part) => part && part.trim().length > 0)
-        .join("\n");
+      const { text: fullText, images } = formatCommandPromptContent(prompt);
       if (fullText || images) {
         const key = userMessageDedupKey(fullText, images);
         const liveMatches = key ? (unclaimedLiveUsers.get(key) ?? 0) : 0;
         if (liveMatches > 0) {
           unclaimedLiveUsers.set(key, liveMatches - 1);
+          continue;
+        }
+        if (
+          acceptedTurnId !== undefined &&
+          findAndClaimSnapshotUser(
+            fold,
+            acceptedTurnId,
+            fullText,
+            images,
+            claimedSnapshotUsers,
+          ) >= 0
+        ) {
           continue;
         }
         const id = command.command.client_cmd_id;

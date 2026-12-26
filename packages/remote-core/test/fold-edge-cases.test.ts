@@ -14,6 +14,10 @@ import {
   type RemoteCommandRecord,
   type RemoteEvent,
 } from "../src/fold.js";
+import {
+  collectCurrentTurnToolsFromItems,
+  resolveLiveActivityLabelFromItems,
+} from "../src/live-progress.js";
 import { parseDirectSseBatch } from "../src/remote-sse-sync.js";
 
 test("image previews keep file order and stop at the byte budget", () => {
@@ -582,4 +586,216 @@ test("parseDirectSseBatch scopes session_detached reconcile by hub_session_id", 
   assert.equal(missingIdBatch.relevant, false);
   assert.equal(missingIdBatch.needsDetailReconcile, false);
   assert.deepEqual(missingIdBatch.events, []);
+});
+
+test("active-turn reconnect deduplicates snapshot user prompt and preserves live tool progress", () => {
+  const cmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-a-init-1",
+      hub_session_id: "hub-a",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "运行测试并检查状态" },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-a-1" } } },
+  };
+  const snapshot: RemoteEvent = {
+    cursor: 10,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "history/snapshot",
+        binding: {
+          hub_session_id: "hub-a",
+          provider_session_id: "prov-a",
+          workspace_path: "/ws/demo",
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "running",
+          current_turn_id: "turn-a-1",
+        },
+        raw: {
+          params: {
+            items: [
+              { role: "user", kind: "message", text: "运行测试并检查状态" },
+              {
+                role: "assistant",
+                kind: "tool",
+                label: "命令执行",
+                text: "bash -lc 'npm test'\n\n〔结果〕\nrunning...",
+                status: "running",
+              },
+              { role: "assistant", kind: "message", text: "正在执行测试" },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const delta1: RemoteEvent = {
+    cursor: 11,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/agentMessage/delta",
+        raw: { params: { itemId: "msg-live-1", delta: "，请稍候" } },
+      },
+    },
+  };
+  const delta2: RemoteEvent = {
+    cursor: 12,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/agentMessage/delta",
+        raw: { params: { itemId: "msg-live-1", delta: "。" } },
+      },
+    },
+  };
+
+  const scope = "r1/hub-reconnect-dedup/";
+  const pass1 = conversationItems([snapshot, delta1], [cmd], scope, "turn-a-1");
+  assert.equal(pass1.filter((item) => item.kind === "user").length, 1);
+  const tools1 = collectCurrentTurnToolsFromItems(pass1);
+  assert.equal(tools1.length, 1);
+  assert.equal(tools1[0]?.status, "running");
+  const label1 = resolveLiveActivityLabelFromItems(pass1, null);
+  assert.notEqual(label1, "Thinking");
+
+  // Incremental continueFold with another turnId-less delta keeps single user item.
+  const pass2 = conversationItems(
+    [snapshot, delta1, delta2],
+    [cmd],
+    scope,
+    "turn-a-1",
+  );
+  assert.equal(pass2.filter((item) => item.kind === "user").length, 1);
+  assert.equal(collectCurrentTurnToolsFromItems(pass2).length, 1);
+  assert.notEqual(resolveLiveActivityLabelFromItems(pass2, null), "Thinking");
+});
+
+test("overlapping turn/started after history/snapshot deduplicates snapshot user prompt", () => {
+  const cmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-overlap-1",
+      hub_session_id: "hub-b",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "检查构建日志" },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-b-1" } } },
+  };
+  const snapshot: RemoteEvent = {
+    cursor: 20,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "history/snapshot",
+        binding: {
+          hub_session_id: "hub-b",
+          provider_session_id: "prov-b",
+          workspace_path: "/ws/demo",
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "running",
+          current_turn_id: "turn-b-1",
+        },
+        raw: {
+          params: {
+            items: [{ role: "user", kind: "message", text: "检查构建日志" }],
+          },
+        },
+      },
+    },
+  };
+  const turnStarted: RemoteEvent = {
+    cursor: 21,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turn: { id: "turn-b-1" } } },
+      },
+    },
+  };
+  const scope = "r1/hub-overlap-turn-started/";
+  const beforeStart = conversationItems([snapshot], [cmd], scope, "turn-b-1");
+  assert.equal(beforeStart.filter((item) => item.kind === "user").length, 1);
+  const afterStart = conversationItems(
+    [snapshot, turnStarted],
+    [cmd],
+    scope,
+    "turn-b-1",
+  );
+  assert.equal(afterStart.filter((item) => item.kind === "user").length, 1);
+});
+
+test("idle snapshot and post-turn/completed new turns keep identical user prompt text", () => {
+  const newCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-idle-repeat-2",
+      hub_session_id: "hub-c",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "继续" },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-c-2" } } },
+  };
+  const idleSnapshot: RemoteEvent = {
+    cursor: 30,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "history/snapshot",
+        binding: {
+          hub_session_id: "hub-c",
+          provider_session_id: "prov-c",
+          workspace_path: "/ws/demo",
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "idle",
+          current_turn_id: null,
+        },
+        raw: {
+          params: {
+            items: [
+              { role: "user", kind: "message", text: "继续" },
+              { role: "assistant", kind: "message", text: "上一轮已完成" },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const turnStarted2: RemoteEvent = {
+    cursor: 31,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turn: { id: "turn-c-2" } } },
+      },
+    },
+  };
+
+  const scope = "r1/hub-idle-repeat/";
+  const awaiting = conversationItems(
+    [idleSnapshot],
+    [newCmd],
+    scope,
+    "turn-c-2",
+  );
+  assert.equal(awaiting.filter((item) => item.kind === "user").length, 2);
+
+  const started = conversationItems(
+    [idleSnapshot, turnStarted2],
+    [newCmd],
+    scope,
+    "turn-c-2",
+  );
+  assert.equal(started.filter((item) => item.kind === "user").length, 2);
 });
