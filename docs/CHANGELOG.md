@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 在 Runner 插件安装器中实现零依赖 SemVer 2.0.0 `min_runner_version` 最低版本门禁：在 `crates/runner/src/plugins/types.rs` 新增确定性 SemVer 解析器与 `validate_min_runner_version`（支持 `MAJOR.MINOR.PATCH`、预发布优先级与 `+build` 语法校验，拒绝非法格式返回 `invalid_min_runner_version:<raw>`、版本不足返回 `runner_version_too_old: requires >= <required>, current <current>`、非法当前版本按 `invalid_runner_version:<current>` fail-closed 拦截）；在 `crates/runner/src/plugins/installer.rs` 的 `stage_from_registry_with_policy`（暂存下载前 fail-fast）与 `validate_staged_manifest`（覆盖仓库与本地目录安装）接入校验，并在 `crates/runner/src/plugins/tests.rs` 与 `crates/runner/tests/plugin_ecosystem.rs` 补齐单元测试与端到端回归测试。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

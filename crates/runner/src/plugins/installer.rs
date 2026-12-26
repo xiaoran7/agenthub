@@ -24,7 +24,8 @@ use super::{
     store::PluginStore,
     types::{
         InstalledPluginRecord, MAX_PLUGIN_FILE_BYTES, MAX_REGISTRY_BYTES, PluginManifest,
-        RegistryDocument, RegistryPluginEntry, validate_plugin_id, validate_relative_path,
+        RegistryDocument, RegistryPluginEntry, validate_min_runner_version, validate_plugin_id,
+        validate_relative_path,
     },
 };
 
@@ -220,6 +221,10 @@ pub(crate) fn stage_from_registry_with_policy(
     enforce_remote_trust: bool,
 ) -> Result<(tempfile::TempDir, PluginManifest), String> {
     validate_plugin_id(&entry.id)?;
+    validate_min_runner_version(
+        entry.min_runner_version.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )?;
     if entry.files.is_empty() {
         return Err(format!("plugin_registry_missing_files:{}", entry.id));
     }
@@ -446,6 +451,10 @@ fn validate_staged_manifest(
         ));
     }
     validate_manifest_identifiers(&manifest)?;
+    validate_min_runner_version(
+        manifest.min_runner_version.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )?;
     validate_runtime_spec(&manifest.runtime, dir)?;
     Ok(manifest)
 }

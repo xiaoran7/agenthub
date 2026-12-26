@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{cmp::Ordering, collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,146 @@ pub fn validate_relative_path(rel: &str) -> Result<PathBuf, String> {
         out.push(part);
     }
     Ok(out)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PreReleaseIdent<'a> {
+    Numeric(u64),
+    AlphaNumeric(&'a str),
+}
+
+impl Ord for PreReleaseIdent<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreReleaseIdent<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SemVer<'a> {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<PreReleaseIdent<'a>>,
+}
+
+impl Ord for SemVer<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for SemVer<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver_u64(part: &str) -> Option<u64> {
+    if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    if !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+fn is_valid_semver_ident_chars(ident: &str) -> bool {
+    !ident.is_empty()
+        && ident
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn parse_semver(input: &str) -> Option<SemVer<'_>> {
+    let (before_build, build) = match input.split_once('+') {
+        Some((head, meta)) => (head, Some(meta)),
+        None => (input, None),
+    };
+    if let Some(meta) = build {
+        if meta.is_empty() || !meta.split('.').all(is_valid_semver_ident_chars) {
+            return None;
+        }
+    }
+
+    let (core, pre_raw) = match before_build.split_once('-') {
+        Some((head, pre)) => (head, Some(pre)),
+        None => (before_build, None),
+    };
+
+    let mut core_parts = core.split('.');
+    let major = parse_semver_u64(core_parts.next()?)?;
+    let minor = parse_semver_u64(core_parts.next()?)?;
+    let patch = parse_semver_u64(core_parts.next()?)?;
+    if core_parts.next().is_some() {
+        return None;
+    }
+
+    let mut pre = Vec::new();
+    if let Some(pre_str) = pre_raw {
+        if pre_str.is_empty() {
+            return None;
+        }
+        for ident in pre_str.split('.') {
+            if !is_valid_semver_ident_chars(ident) {
+                return None;
+            }
+            if ident.bytes().all(|b| b.is_ascii_digit()) {
+                pre.push(PreReleaseIdent::Numeric(parse_semver_u64(ident)?));
+            } else {
+                pre.push(PreReleaseIdent::AlphaNumeric(ident));
+            }
+        }
+    }
+
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+pub fn validate_min_runner_version(
+    min_version: Option<&str>,
+    current_version: &str,
+) -> Result<(), String> {
+    let Some(raw_min) = min_version else {
+        return Ok(());
+    };
+    let required_str = raw_min.trim();
+    if required_str.is_empty() {
+        return Ok(());
+    }
+    let required = parse_semver(required_str)
+        .ok_or_else(|| format!("invalid_min_runner_version:{raw_min}"))?;
+    let current_str = current_version.trim();
+    let current = parse_semver(current_str)
+        .ok_or_else(|| format!("invalid_runner_version:{current_version}"))?;
+    if current < required {
+        return Err(format!(
+            "runner_version_too_old: requires >= {required_str}, current {current_str}"
+        ));
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
