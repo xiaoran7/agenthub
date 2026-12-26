@@ -7,6 +7,7 @@ import {
   computeFrozenVisibleCount,
   ensureAnchorVisibleCount,
   getGroupAnchorKey,
+  hasGroupAnchorKey,
   type AnchorNodeLike,
   type ScrollContainerLike,
 } from "../src/lib/timeline-anchor";
@@ -142,5 +143,84 @@ describe("timeline-anchor helpers", () => {
     // Re-capturing after compensation yields the exact same anchor and offsetTop
     const after = captureFirstVisibleAnchor(expandedContainer);
     assert.deepEqual(after, captured);
+  });
+
+  it("preserves anchor visibility and compensates scrollTop when same-epoch snapshot shrinks 100 -> 95 groups", () => {
+    // Before snapshot: 100 groups (m-1..m-100), visibleCount=80 -> hiddenGroupCount=20 (m-21..m-100 rendered)
+    const beforeGroups = Array.from({ length: 100 }, (_, i) =>
+      singleGroup(`m-${i + 1}`),
+    );
+    const beforeNodes = beforeGroups.slice(20).map((g, i) => ({
+      key: getGroupAnchorKey(g),
+      docTop: i * 100,
+      height: 80,
+    }));
+    // m-47 is at rendered index 26 (docTop=2600). At scrollTop=2638, offsetTop=-38.
+    const beforeContainer = makeFakeContainer(2638, 60, beforeNodes);
+    const savedAnchor = captureFirstVisibleAnchor(beforeContainer);
+    assert.deepEqual(savedAnchor, { anchorItemKey: "m-47", offsetTop: -38 });
+
+    // Same-epoch snapshot shrinks to 95 groups (m-1..m-95).
+    // computeFrozenVisibleCount keeps visibleCount=80 -> hiddenGroupCount shrinks from 20 to 15,
+    // prepending 5 older groups (m-16..m-20) at the top of the rendered list.
+    const afterGroups = Array.from({ length: 95 }, (_, i) =>
+      singleGroup(`m-${i + 1}`),
+    );
+    const nextVisible = computeFrozenVisibleCount(100, 95, 80, false);
+    assert.equal(nextVisible, 80);
+    assert.equal(
+      ensureAnchorVisibleCount(
+        afterGroups,
+        nextVisible,
+        savedAnchor!.anchorItemKey,
+      ),
+      80,
+    );
+    assert.equal(
+      hasGroupAnchorKey(afterGroups, savedAnchor!.anchorItemKey),
+      true,
+    );
+
+    const afterHidden = Math.max(0, afterGroups.length - nextVisible);
+    assert.equal(afterHidden, 15);
+    const afterNodes = afterGroups.slice(afterHidden).map((g, i) => ({
+      key: getGroupAnchorKey(g),
+      docTop: i * 100,
+      height: 80,
+    }));
+    // Before alignment, scrollTop is still 2638, so m-47 shifted down by 500px (index 31 -> docTop=3100).
+    const afterContainer = makeFakeContainer(2638, 60, afterNodes);
+    const aligned = alignContainerToAnchor(
+      afterContainer,
+      savedAnchor!.anchorItemKey,
+      savedAnchor!.offsetTop,
+    );
+    assert.equal(aligned, true);
+    assert.equal(afterContainer.scrollTop, 3138);
+
+    // Re-capturing after compensation preserves exact anchor and offsetTop
+    const recapped = captureFirstVisibleAnchor(afterContainer);
+    assert.deepEqual(recapped, savedAnchor);
+  });
+
+  it("detects removed anchor keys so stale pending anchors can be cleared and re-captured", () => {
+    const shrunkGroups = Array.from({ length: 95 }, (_, i) =>
+      singleGroup(`m-${i + 1}`),
+    ).filter((g) => getGroupAnchorKey(g) !== "m-47");
+
+    assert.equal(hasGroupAnchorKey(shrunkGroups, "m-47"), false);
+    assert.equal(hasGroupAnchorKey(shrunkGroups, "m-48"), true);
+    assert.equal(hasGroupAnchorKey(shrunkGroups, ""), false);
+
+    const nodes = shrunkGroups.slice(15).map((g, i) => ({
+      key: getGroupAnchorKey(g),
+      docTop: i * 100,
+      height: 80,
+    }));
+    const container = makeFakeContainer(2638, 60, nodes);
+    assert.equal(alignContainerToAnchor(container, "m-47", -38), false);
+    // Fallback re-capture picks the current first visible item instead of leaving a stale anchor
+    const fallback = captureFirstVisibleAnchor(container);
+    assert.ok(fallback !== null && fallback.anchorItemKey !== "m-47");
   });
 });
