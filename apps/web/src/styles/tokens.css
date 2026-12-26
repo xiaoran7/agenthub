@@ -81,6 +81,29 @@
   --remote-user-msg-bg: #e6f4ee;
   --remote-user-msg-border: #cbe4da;
   --remote-code-bg: #eff5f2;
+  --remote-code-header-bg: var(--remote-raised);
+  --remote-code-header-border: var(--remote-line);
+  --remote-code-copy-bg: var(--remote-raised);
+  --remote-code-copy-fg: var(--remote-secondary);
+  --remote-code-copy-border: var(--remote-control-border);
+  --remote-code-copy-hover-bg: var(--remote-surface-strong);
+  --remote-code-copy-hover-fg: var(--remote-ink);
+  --remote-code-copy-hover-border: var(--remote-muted);
+  --remote-code-copy-copied-bg: var(--cds-clay-light);
+  --remote-code-copy-copied-fg: var(--remote-green);
+  --remote-code-copy-copied-border: var(--remote-green);
+  --remote-diff-badge-bg: var(--remote-surface-strong);
+  --remote-badge-neutral-bg: var(--remote-surface-strong);
+  --remote-badge-neutral-fg: var(--remote-secondary);
+  --remote-badge-warn-bg: #f7eee4;
+  --remote-badge-warn-fg: var(--remote-amber);
+  --remote-badge-live-bg: #e6f5ee;
+  --remote-badge-live-fg: var(--remote-green);
+  --remote-badge-current-bg: var(--cds-clay-light);
+  --remote-badge-current-fg: var(--cds-clay-ink);
+  --remote-tool-running-bg: var(--cds-clay-light);
+  --remote-tool-running-fg: var(--cds-clay-ink);
+  --remote-tool-running-border: var(--remote-line-strong);
   --remote-modal-shadow: 0 20px 60px rgba(22, 34, 28, 0.14);
 }
 /* Dark Theme: Qoder Obsidian-Forest Dark */
@@ -127,5 +150,28 @@
   --remote-user-msg-bg: #1a2b22;
   --remote-user-msg-border: #2c4637;
   --remote-code-bg: #141816;
+  --remote-code-header-bg: var(--remote-raised);
+  --remote-code-header-border: var(--remote-line);
+  --remote-code-copy-bg: var(--remote-raised);
+  --remote-code-copy-fg: var(--remote-secondary);
+  --remote-code-copy-border: var(--remote-control-border);
+  --remote-code-copy-hover-bg: var(--remote-surface-strong);
+  --remote-code-copy-hover-fg: var(--remote-ink);
+  --remote-code-copy-hover-border: var(--remote-muted);
+  --remote-code-copy-copied-bg: var(--cds-clay-light);
+  --remote-code-copy-copied-fg: var(--remote-green);
+  --remote-code-copy-copied-border: var(--remote-green);
+  --remote-diff-badge-bg: var(--remote-surface);
+  --remote-badge-neutral-bg: var(--remote-surface-strong);
+  --remote-badge-neutral-fg: var(--remote-secondary);
+  --remote-badge-warn-bg: #2b2116;
+  --remote-badge-warn-fg: var(--remote-amber);
+  --remote-badge-live-bg: #13261b;
+  --remote-badge-live-fg: var(--remote-green);
+  --remote-badge-current-bg: var(--cds-clay-light);
+  --remote-badge-current-fg: var(--cds-clay-ink);
+  --remote-tool-running-bg: var(--cds-clay-light);
+  --remote-tool-running-fg: var(--cds-clay-ink);
+  --remote-tool-running-border: var(--remote-line-strong);
   --remote-modal-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
 }

@@ -8,6 +8,8 @@ import {
   collectStyleRules,
   extractTopLevelBlocks,
   stripCssComments,
+  stripImportant,
+  type StyleRuleBlock,
 } from "./css-parse-helpers";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -334,6 +336,31 @@ const TEXT_CHECKS: ContrastCheck[] = [
     bgToken: "--cds-surface-2",
     minRatio: 4.5,
   },
+  // Paired code-copy button, diff badge, select tag, palette tag, and running tool tokens
+  ...[
+    ["--remote-code-copy-fg", "--remote-code-copy-bg"],
+    ["--remote-code-copy-hover-fg", "--remote-code-copy-hover-bg"],
+    ["--remote-code-copy-copied-fg", "--remote-code-copy-copied-bg"],
+    ["--remote-muted", "--remote-code-header-bg"],
+    ["--remote-red", "--remote-diff-badge-bg"],
+    ["--remote-green", "--remote-diff-badge-bg"],
+    ["--cds-tag-fg", "--cds-tag-bg"],
+    ["--cds-tag-claude-fg", "--cds-tag-claude-bg"],
+    ["--cds-tag-claude-desktop-fg", "--cds-tag-claude-desktop-bg"],
+    ["--cds-tag-codex-fg", "--cds-tag-codex-bg"],
+    ["--cds-tag-zcode-fg", "--cds-tag-zcode-bg"],
+    ["--cds-tag-antigravity-fg", "--cds-tag-antigravity-bg"],
+    ["--remote-badge-neutral-fg", "--remote-badge-neutral-bg"],
+    ["--remote-badge-warn-fg", "--remote-badge-warn-bg"],
+    ["--remote-badge-live-fg", "--remote-badge-live-bg"],
+    ["--remote-badge-current-fg", "--remote-badge-current-bg"],
+    ["--remote-tool-running-fg", "--remote-tool-running-bg"],
+  ].map(([fg, bg]) => ({
+    label: `${fg} on ${bg}`,
+    fgToken: fg!,
+    bgToken: bg!,
+    minRatio: 4.5,
+  })),
 ];
 
 const BORDER_CHECKS: ContrastCheck[] = [
@@ -347,6 +374,16 @@ const BORDER_CHECKS: ContrastCheck[] = [
     label: `--remote-control-border against ${bg}`,
     fgToken: "--remote-control-border",
     bgToken: bg,
+    minRatio: 3.0,
+  })),
+  ...[
+    "--remote-code-copy-border",
+    "--remote-code-copy-hover-border",
+    "--remote-code-copy-copied-border",
+  ].map((fg) => ({
+    label: `${fg} against --remote-code-header-bg`,
+    fgToken: fg,
+    bgToken: "--remote-code-header-bg",
     minRatio: 3.0,
   })),
 ];
@@ -488,6 +525,10 @@ test("desktop-sidebar.css and 01-sidebar-shell.css exclude .remote-sidebar-resiz
         selector.includes(".remote-sidebar-resize-btn"),
         `${relPath} generic button rule must exclude .remote-sidebar-resize-btn: ${selector}`,
       );
+      assert.ok(
+        selector.includes(".remote-code-copy-btn"),
+        `${relPath} generic button rule must exclude .remote-code-copy-btn: ${selector}`,
+      );
     }
   }
 
@@ -526,4 +567,303 @@ test("desktop-sidebar.css and 01-sidebar-shell.css exclude .remote-sidebar-resiz
     ),
     "Expected .remote-sidebar-resize-btn hover background to use opaque --cds-surface-2",
   );
+});
+
+interface SourcedRule extends StyleRuleBlock {
+  sourceFile: string;
+}
+
+function loadCssCascade(entryFile: string): SourcedRule[] {
+  const rules: SourcedRule[] = [];
+  const visit = (filePath: string) => {
+    const css = stripCssComments(fs.readFileSync(filePath, "utf8"));
+    const dir = path.dirname(filePath);
+    for (const m of css.matchAll(/@import\s+["']([^"']+)["']\s*;/g)) {
+      const target = m[1]!;
+      if (target.startsWith(".")) {
+        visit(path.resolve(dir, target));
+      }
+    }
+    const rel = path.relative(WEB_SRC, filePath).split(path.sep).join("/");
+    for (const rule of collectStyleRules(css)) {
+      rules.push({ ...rule, sourceFile: rel });
+    }
+  };
+  visit(entryFile);
+  return rules;
+}
+
+function resolveCssColorExpr(
+  tokens: Map<string, string>,
+  rawValue: string,
+  context: string,
+): { color: Rgba; error?: string } {
+  const cleaned = stripImportant(rawValue);
+  if (/#[0-9a-fA-F]{3,8}\b/.test(cleaned)) {
+    return {
+      color: { r: 0, g: 0, b: 0, a: 1 },
+      error: `${context} uses unapproved hardcoded hex literal: ${rawValue}`,
+    };
+  }
+  if (cleaned === "transparent") {
+    return { color: { r: 0, g: 0, b: 0, a: 0 } };
+  }
+  const varMatch = cleaned.match(
+    /var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)/,
+  );
+  if (varMatch) {
+    const resolved = resolveTokenValue(tokens, varMatch[1]!);
+    return { color: parseColor(resolved) };
+  }
+  return { color: parseColor(cleaned) };
+}
+
+function resolveRuleChain(
+  rules: SourcedRule[],
+  selectors: string[],
+  theme: ThemeName,
+): {
+  props: Map<string, { value: string; sourceFile: string }>;
+  importantErrors: string[];
+} {
+  const props = new Map<string, { value: string; sourceFile: string }>();
+  const importantErrors: string[] = [];
+  const matchSet = new Set(selectors);
+  const darkPrefixes = ['[data-theme="dark"] ', ':root[data-theme="dark"] '];
+
+  for (const rule of rules) {
+    const matched = rule.selectors.some((sel) => {
+      if (matchSet.has(sel)) return true;
+      if (theme === "dark") {
+        return darkPrefixes.some(
+          (prefix) =>
+            sel.startsWith(prefix) && matchSet.has(sel.slice(prefix.length)),
+        );
+      }
+      return false;
+    });
+    if (!matched) continue;
+
+    for (const [prop, value] of rule.declarations) {
+      if (
+        (prop === "color" ||
+          prop === "background" ||
+          prop === "background-color" ||
+          prop === "border" ||
+          prop === "border-color") &&
+        /!important/i.test(value)
+      ) {
+        importantErrors.push(
+          `[${theme}] ${selectors[selectors.length - 1]} in ${rule.sourceFile} uses !important on ${prop}: ${value}`,
+        );
+      }
+      props.set(prop, { value, sourceFile: rule.sourceFile });
+    }
+  }
+  return { props, importantErrors };
+}
+
+function compositeStack(
+  tokens: Map<string, string>,
+  layers: Array<string | Rgba>,
+): Rgba {
+  let acc: Rgba = { r: 255, g: 255, b: 255, a: 1 };
+  for (const layer of layers) {
+    const c =
+      typeof layer === "string"
+        ? parseColor(resolveTokenValue(tokens, layer))
+        : layer;
+    acc = c.a < 1 ? compositeOver(c, acc) : c;
+  }
+  return acc;
+}
+
+test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contrast without hardcoded hex overrides", () => {
+  const cascadeRules = loadCssCascade(
+    path.join(WEB_SRC, "components/remote.css"),
+  );
+  const standaloneMarkdownRules = loadCssCascade(
+    path.join(WEB_SRC, "components/remote/styles/09-markdown.css"),
+  );
+  const failures: string[] = [];
+
+  for (const theme of ["light", "dark"] as ThemeName[]) {
+    const tokens = themes[theme];
+    const checkRule = (
+      rules: SourcedRule[],
+      scope: string,
+      selectors: string[],
+      baseLayers: Array<string | Rgba>,
+      opts?: { checkBorderAgainst?: Rgba; fgSelector?: string[] },
+    ) => {
+      const { props, importantErrors } = resolveRuleChain(
+        rules,
+        selectors,
+        theme,
+      );
+      failures.push(...importantErrors);
+      const bgEntry = props.get("background-color") ?? props.get("background");
+      assert.ok(bgEntry, `[${theme}] ${scope} missing background declaration`);
+      const bgRes = resolveCssColorExpr(
+        tokens,
+        bgEntry.value,
+        `[${theme}] ${scope} (${bgEntry.sourceFile})`,
+      );
+      if (bgRes.error) failures.push(bgRes.error);
+      const effectiveBg = compositeStack(tokens, [...baseLayers, bgRes.color]);
+
+      const fgSource = opts?.fgSelector
+        ? resolveRuleChain(rules, opts.fgSelector, theme)
+        : { props, importantErrors: [] };
+      failures.push(...fgSource.importantErrors);
+      const fgEntry = fgSource.props.get("color");
+      assert.ok(fgEntry, `[${theme}] ${scope} missing color declaration`);
+      const fgRes = resolveCssColorExpr(
+        tokens,
+        fgEntry.value,
+        `[${theme}] ${scope} (${fgEntry.sourceFile})`,
+      );
+      if (fgRes.error) failures.push(fgRes.error);
+      const ratio = contrastRatio(fgRes.color, effectiveBg);
+      if (ratio < 4.5) {
+        failures.push(
+          `[${theme}] ${scope} text contrast ${ratio.toFixed(2)}:1 < 4.5:1`,
+        );
+      }
+
+      if (opts?.checkBorderAgainst) {
+        const borderEntry = props.get("border-color") ?? props.get("border");
+        assert.ok(
+          borderEntry,
+          `[${theme}] ${scope} missing border declaration`,
+        );
+        const borderRes = resolveCssColorExpr(
+          tokens,
+          borderEntry.value,
+          `[${theme}] ${scope} border (${borderEntry.sourceFile})`,
+        );
+        if (borderRes.error) failures.push(borderRes.error);
+        const borderRatio = contrastRatio(
+          borderRes.color,
+          opts.checkBorderAgainst,
+        );
+        if (borderRatio < 3.0) {
+          failures.push(
+            `[${theme}] ${scope} border contrast ${borderRatio.toFixed(2)}:1 < 3.0:1`,
+          );
+        }
+      }
+    };
+
+    // 1. Code header + copy button (full remote.css cascade AND standalone 09-markdown.css)
+    for (const [label, rules] of [
+      ["remote.css", cascadeRules],
+      ["09-markdown.css", standaloneMarkdownRules],
+    ] as const) {
+      const hdr = resolveRuleChain(rules, [".remote-code-header"], theme);
+      failures.push(...hdr.importantErrors);
+      const hdrBgEntry = hdr.props.get("background");
+      assert.ok(
+        hdrBgEntry,
+        `[${theme}] ${label} .remote-code-header missing bg`,
+      );
+      const hdrBg = resolveCssColorExpr(
+        tokens,
+        hdrBgEntry.value,
+        `[${theme}] ${label} .remote-code-header`,
+      );
+      if (hdrBg.error) failures.push(hdrBg.error);
+
+      for (const state of [
+        [".remote-code-copy-btn"],
+        [".remote-code-copy-btn", ".remote-code-copy-btn:hover"],
+        [".remote-code-copy-btn", ".remote-code-copy-btn.copied"],
+      ]) {
+        checkRule(
+          rules,
+          `${label} ${state[state.length - 1]}`,
+          state,
+          [hdrBg.color],
+          { checkBorderAgainst: hdrBg.color },
+        );
+      }
+    }
+
+    // 2. Approval diff badge + .remote-diff-stat-del / .remote-diff-stat-add
+    for (const statSel of [".remote-diff-stat-del", ".remote-diff-stat-add"]) {
+      checkRule(
+        cascadeRules,
+        `${statSel} on .remote-approval-diff-badge`,
+        [".remote-approval-diff-badge"],
+        ["--cds-surface-1"],
+        { fgSelector: [statSel] },
+      );
+    }
+    const delRule = resolveRuleChain(
+      cascadeRules,
+      [".remote-diff-stat-del"],
+      theme,
+    );
+    assert.equal(
+      delRule.props.get("color")?.value,
+      "var(--remote-red)",
+      `[${theme}] .remote-diff-stat-del must use var(--remote-red)`,
+    );
+
+    // 3. .cds-select-tag tones across rest, .active, and .selected.active rows
+    const selectTones = [
+      "default",
+      "claude",
+      "claude-desktop",
+      "codex",
+      "zcode",
+      "antigravity",
+    ];
+    for (const tone of selectTones) {
+      const sels =
+        tone === "default"
+          ? [".cds-select-tag"]
+          : [".cds-select-tag", `.cds-select-tag[data-tone="${tone}"]`];
+      for (const [rowName, layers] of [
+        ["rest", ["--cds-surface-popover"]],
+        [".active", ["--cds-surface-popover", "--cds-alpha-1"]],
+        [".selected.active", ["--cds-surface-popover", "--cds-clay-soft"]],
+      ] as const) {
+        checkRule(cascadeRules, `.cds-select-tag[${tone}] (${rowName})`, sels, [
+          ...layers,
+        ]);
+      }
+    }
+
+    // 4. .remote-palette-tag variants across rest and .selected/:hover rows
+    for (const variant of ["default", "warn", "live", "current"]) {
+      const sels =
+        variant === "default"
+          ? [".remote-palette-tag"]
+          : [".remote-palette-tag", `.remote-palette-tag.${variant}`];
+      for (const [rowName, layers] of [
+        ["rest", ["--cds-surface-popover"]],
+        [".selected/:hover", ["--cds-surface-popover", "--cds-alpha-1"]],
+      ] as const) {
+        checkRule(
+          cascadeRules,
+          `.remote-palette-tag.${variant} (${rowName})`,
+          sels,
+          [...layers],
+        );
+      }
+    }
+
+    // 5. .remote-tool-status.running over --remote-raised and --remote-bg
+    for (const surface of ["--remote-raised", "--remote-bg"]) {
+      checkRule(
+        cascadeRules,
+        `.remote-tool-status.running on ${surface}`,
+        [".remote-tool-status.running"],
+        [surface],
+      );
+    }
+  }
+
+  assert.deepEqual(failures, []);
 });

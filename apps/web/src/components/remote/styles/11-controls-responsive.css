@@ -488,33 +488,28 @@
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
-  background: var(--cds-alpha-1, rgba(0, 0, 0, 0.05));
-  color: var(--cds-text-muted, var(--remote-muted));
+  background: var(--cds-tag-bg);
+  color: var(--cds-tag-fg);
 }
 .cds-select-tag[data-tone="claude"] {
-  background: var(--cds-clay-soft, rgba(217, 119, 87, 0.12));
-  color: var(--cds-clay, #d97757);
+  background: var(--cds-tag-claude-bg);
+  color: var(--cds-tag-claude-fg);
 }
 .cds-select-tag[data-tone="claude-desktop"] {
-  background: rgba(180, 130, 90, 0.14);
-  color: #9a6a3f;
-}
-[data-theme="dark"] .cds-select-tag[data-tone="claude-desktop"],
-:root[data-theme="dark"] .cds-select-tag[data-tone="claude-desktop"] {
-  background: rgba(200, 160, 120, 0.16);
-  color: #d8b28c;
+  background: var(--cds-tag-claude-desktop-bg);
+  color: var(--cds-tag-claude-desktop-fg);
 }
 .cds-select-tag[data-tone="codex"] {
-  background: rgba(59, 138, 90, 0.13);
-  color: var(--remote-green, #3b8a5a);
+  background: var(--cds-tag-codex-bg);
+  color: var(--cds-tag-codex-fg);
 }
 .cds-select-tag[data-tone="zcode"] {
-  background: rgba(62, 121, 214, 0.13);
-  color: var(--remote-blue, #3e79d6);
+  background: var(--cds-tag-zcode-bg);
+  color: var(--cds-tag-zcode-fg);
 }
 .cds-select-tag[data-tone="antigravity"] {
-  background: rgba(139, 92, 246, 0.13);
-  color: #8b5cf6;
+  background: var(--cds-tag-antigravity-bg);
+  color: var(--cds-tag-antigravity-fg);
 }
 /* ================= CDS Confirm (replaces window.confirm) ================= */
 .cds-confirm-backdrop {
