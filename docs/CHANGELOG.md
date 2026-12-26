@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 在 Runner、Android 与 Web 三端强制执行插件分类（`category`）与能力（`capabilities`）门禁，消除非会话类 `gateway` 插件与只读 `tool` 插件的泄漏面：Runner `probe_available_agents`（`crates/runner/src/remote_network/agent_probe.rs`）与本地仪表盘汇总（`crates/runner/src/web_server/dashboard_summary.rs`）排除 `category == "gateway"` 插件并为插件条目输出 `category` 字段；`query_plugin_metadata`（`crates/runner/src/plugins/runtime.rs`）对所有已启用插件无条件执行 `agenthub/probe`（含 `discover: false` 且 `launch: false` 的网关插件）并将 `resumable_default` 收紧为 `snapshot.available.unwrap_or(true) && record.manifest.capabilities.resume`；`handle_plugin_request`（`crates/runner/src/remote_host/multi_request_plugin.rs`）在 `thread/start`、`thread/resume` 与 `turn/start` 拒绝 `gateway` 插件，并在 `turn/start` 拒绝同时缺少 `launch`/`resume` 或对非活跃会话缺少 `resume` 的插件；Android `ModelCatalog.kt`（`launchableAgents` 与 `resolveAvailableAgents`）与 Web `useRemoteLaunch.ts` 同步排除 `gateway` 插件并严格校验 `launch` 能力，同时保持 `PluginCapabilities::default()` 不变以兼容既有 `agent` 插件，并补齐三端隔离夹具单测。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

@@ -144,31 +144,29 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
         }
     };
 
-    if record.manifest.capabilities.discover || record.manifest.capabilities.launch {
-        match server.request_raw("agenthub/probe", json!({})) {
-            Ok(val) => {
-                snapshot.available = val.get("available").and_then(Value::as_bool);
-                snapshot.binary_path = val
-                    .get("binary_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                snapshot.version = val
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                snapshot.error = val
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string);
-            }
-            Err(err) if is_method_not_found(&err) => {
-                snapshot.available = Some(true);
-            }
-            Err(err) => {
-                snapshot.available = Some(false);
-                snapshot.error = Some(err.to_string());
-            }
+    match server.request_raw("agenthub/probe", json!({})) {
+        Ok(val) => {
+            snapshot.available = val.get("available").and_then(Value::as_bool);
+            snapshot.binary_path = val
+                .get("binary_path")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            snapshot.version = val
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            snapshot.error = val
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+        }
+        Err(err) if is_method_not_found(&err) => {
+            snapshot.available = Some(true);
+        }
+        Err(err) => {
+            snapshot.available = Some(false);
+            snapshot.error = Some(err.to_string());
         }
     }
 
@@ -177,7 +175,8 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
             Ok(val) => {
                 if let Some(arr) = val.get("sessions").and_then(Value::as_array) {
                     let prefix = record.manifest.effective_session_prefix();
-                    let resumable_default = snapshot.available.unwrap_or(true);
+                    let resumable_default =
+                        snapshot.available.unwrap_or(true) && record.manifest.capabilities.resume;
                     snapshot.sessions = arr
                         .iter()
                         .filter_map(|raw| {

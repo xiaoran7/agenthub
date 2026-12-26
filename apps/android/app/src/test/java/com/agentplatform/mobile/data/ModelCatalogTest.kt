@@ -378,6 +378,115 @@ class ModelCatalogTest {
         assertTrue(fallback.any { it.wire == "opencode" })
     }
 
+    @Test
+    fun `launchableAgents and resolveAvailableAgents exclude gateway and read-only tool plugins`() {
+        val legacyAgent =
+            AgentPlugin(
+                id = "legacy_acp",
+                name = "Legacy ACP",
+                version = "1.0.0",
+                description = "",
+                category = "agent",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities = PluginCapabilities.Default,
+            )
+        val readonlyTool =
+            AgentPlugin(
+                id = "readonly_tool",
+                name = "Read-Only Tool",
+                version = "1.0.0",
+                description = "",
+                category = "tool",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities =
+                    PluginCapabilities(
+                        discover = true,
+                        launch = false,
+                        resume = false,
+                        models = false,
+                        history = true,
+                        approvals = false,
+                    ),
+            )
+        val gatewayPlugin =
+            AgentPlugin(
+                id = "feishu_gateway",
+                name = "Feishu Gateway",
+                version = "1.0.0",
+                description = "",
+                category = "gateway",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities =
+                    PluginCapabilities(
+                        discover = false,
+                        launch = false,
+                        resume = false,
+                        models = false,
+                        history = false,
+                        approvals = false,
+                    ),
+            )
+        val fixtures = listOf(legacyAgent, readonlyTool, gatewayPlugin)
+
+        // Direct launchableAgents check
+        val directWires = EngineKind.launchableAgents(fixtures).map { it.wire }
+        assertTrue("legacy_acp" in directWires)
+        assertFalse("readonly_tool" in directWires)
+        assertFalse("feishu_gateway" in directWires)
+
+        // Probed host with availableAgents present and host.hello.plugins containing gateway with discover=false
+        val probedHost =
+            HostDevice(
+                runnerId = "runner-probed",
+                online = true,
+                revoked = false,
+                hello =
+                    HostHello.Empty.copy(
+                        hostGeneration = "gen-1",
+                        availableAgents =
+                            listOf(
+                                AvailableAgent("codex", "Codex", "native", available = true, launchable = true),
+                                AvailableAgent("legacy_acp", "Legacy ACP", "plugin", available = true, launchable = true),
+                                AvailableAgent("readonly_tool", "Read-Only Tool", "plugin", available = true, launchable = false),
+                            ),
+                        plugins = fixtures,
+                    ),
+            )
+        val probedWires = EngineKind.resolveAvailableAgents(probedHost, plugins = fixtures).map { it.wire }
+        assertEquals(listOf("codex", "legacy_acp"), probedWires)
+
+        // Fallback host without availableAgents but with model catalog
+        val fallbackHost =
+            HostDevice(
+                runnerId = "runner-fallback",
+                online = true,
+                revoked = false,
+                hello =
+                    HostHello.Empty.copy(
+                        hostGeneration = "gen-1",
+                        models =
+                            ModelCatalog(
+                                flat = emptyList(),
+                                agents = mapOf("codex" to listOf(CatalogModel("gpt-5-codex", "GPT-5 Codex"))),
+                            ),
+                    ),
+            )
+        val fallbackWires = EngineKind.resolveAvailableAgents(fallbackHost, plugins = fixtures).map { it.wire }
+        assertEquals(listOf("codex", "legacy_acp"), fallbackWires)
+    }
+
     // ------------------------------------------------------------ matching ids
 
     @Test

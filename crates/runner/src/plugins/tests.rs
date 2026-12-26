@@ -1034,3 +1034,171 @@ fn concurrent_plugin_mutations_serialize_without_lost_updates() {
     assert!(verify.is_plugin_enabled("plug_one"));
     assert!(verify.is_plugin_enabled("plug_two"));
 }
+
+#[test]
+fn gateway_plugin_probes_health_and_readonly_tool_marks_sessions_non_resumable() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+
+    let write_fixture = |id: &str,
+                         category: &str,
+                         capabilities: serde_json::Value,
+                         probe_available: bool,
+                         probe_error: Option<&str>|
+     -> String {
+        let src = dir.path().join("fixtures").join(id);
+        fs::create_dir_all(&src).unwrap();
+        let probe_result = match probe_error {
+            Some(err) => serde_json::json!({
+                "available": probe_available,
+                "error": err,
+                "version": "1.0.0"
+            }),
+            None => serde_json::json!({
+                "available": probe_available,
+                "binary_path": "node",
+                "version": "1.0.0"
+            }),
+        };
+        let adapter = format!(
+            r#"
+import readline from "node:readline";
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+function out(obj) {{ process.stdout.write(JSON.stringify(obj) + "\n"); }}
+rl.on("line", (line) => {{
+  const t = line.trim();
+  if (!t.startsWith("{{")) return;
+  const msg = JSON.parse(t);
+  const {{ id, method }} = msg;
+  if (method === "initialize") {{
+    out({{ jsonrpc: "2.0", id, result: {{ protocolVersion: "1.0", agentInfo: {{ name: "{id}", version: "1.0.0" }} }} }});
+  }} else if (method === "agenthub/probe") {{
+    out({{ jsonrpc: "2.0", id, result: {probe_result} }});
+  }} else if (method === "agenthub/discover") {{
+    out({{ jsonrpc: "2.0", id, result: {{ sessions: [{{ id: "sess_1", cwd: "/tmp/work", title: "Session 1" }}] }} }});
+  }} else if (id !== undefined) {{
+    out({{ jsonrpc: "2.0", id, error: {{ code: -32601, message: "Method not found" }} }});
+  }}
+}});
+"#
+        );
+        fs::write(src.join("adapter.mjs"), adapter).unwrap();
+        let mut manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": id,
+            "name": id,
+            "version": "1.0.0",
+            "category": category,
+            "session_prefix": format!("{id}_"),
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        });
+        if !capabilities.is_null() {
+            manifest["capabilities"] = capabilities;
+        }
+        fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        src.to_string_lossy().to_string()
+    };
+
+    let legacy_src = write_fixture(
+        "legacy_acp_fix",
+        "agent",
+        serde_json::Value::Null,
+        true,
+        None,
+    );
+    let tool_src = write_fixture(
+        "readonly_tool_fix",
+        "tool",
+        serde_json::json!({
+            "discover": true,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": true,
+            "approvals": false
+        }),
+        true,
+        None,
+    );
+    let gateway_ok_src = write_fixture(
+        "gateway_ok_fix",
+        "gateway",
+        serde_json::json!({
+            "discover": false,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": false,
+            "approvals": false
+        }),
+        true,
+        None,
+    );
+    let gateway_down_src = write_fixture(
+        "gateway_down_fix",
+        "gateway",
+        serde_json::json!({
+            "discover": false,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": false,
+            "approvals": false
+        }),
+        false,
+        Some("gateway_offline"),
+    );
+
+    let manager = PluginManager::with_dir(state_dir);
+    let legacy_rec = manager
+        .install_plugin("legacy_acp_fix", Some(&legacy_src), true)
+        .unwrap();
+    let tool_rec = manager
+        .install_plugin("readonly_tool_fix", Some(&tool_src), true)
+        .unwrap();
+    let gw_ok_rec = manager
+        .install_plugin("gateway_ok_fix", Some(&gateway_ok_src), true)
+        .unwrap();
+    let gw_down_rec = manager
+        .install_plugin("gateway_down_fix", Some(&gateway_down_src), true)
+        .unwrap();
+
+    // 1. Legacy agent keeps default capabilities and marks discovered sessions resumable=true
+    assert_eq!(
+        legacy_rec.manifest.capabilities,
+        PluginCapabilities::default()
+    );
+    let legacy_meta = runtime::query_plugin_metadata(&legacy_rec);
+    assert_eq!(legacy_meta.available, Some(true));
+    assert_eq!(legacy_meta.sessions.len(), 1);
+    assert_eq!(legacy_meta.sessions[0]["resumable"], true);
+
+    // 2. Read-only tool discovers sessions and marks resumable=false
+    let tool_meta = runtime::query_plugin_metadata(&tool_rec);
+    assert_eq!(tool_meta.available, Some(true));
+    assert_eq!(tool_meta.sessions.len(), 1);
+    assert_eq!(tool_meta.sessions[0]["resumable"], false);
+
+    // 3. Gateway plugins with discover=false and launch=false still run agenthub/probe
+    let gw_ok_meta = runtime::query_plugin_metadata(&gw_ok_rec);
+    assert_eq!(gw_ok_meta.available, Some(true));
+    assert!(gw_ok_meta.sessions.is_empty());
+
+    let gw_down_meta = runtime::query_plugin_metadata(&gw_down_rec);
+    assert_eq!(gw_down_meta.available, Some(false));
+    assert_eq!(gw_down_meta.error.as_deref(), Some("gateway_offline"));
+
+    let (views, _) = manager.list_local_plugins_view();
+    let by_id: HashMap<&str, &PluginView> = views.iter().map(|v| (v.id.as_str(), v)).collect();
+    assert_eq!(by_id["gateway_ok_fix"].available, Some(true));
+    assert_eq!(by_id["gateway_ok_fix"].runtime_status, "ready");
+    assert_eq!(by_id["gateway_down_fix"].available, Some(false));
+    assert_eq!(
+        by_id["gateway_down_fix"].error.as_deref(),
+        Some("gateway_offline")
+    );
+}
