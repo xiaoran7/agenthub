@@ -156,6 +156,7 @@ pub(crate) fn network_loop(
                 .filter(|&seq| seq >= 0)
                 .ok_or_else(|| anyhow::anyhow!("invalid_remote_ack"))?;
             let supports_available_commands = ack["available_commands"] == true;
+            let supports_prompt_suggestions = ack["prompt_suggestions"] == true;
             let server_command_seq = match ack.get("command_seq") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(
@@ -264,9 +265,11 @@ pub(crate) fn network_loop(
                         if !supports_receipt_replay && let Some(payload) = payload.as_object_mut() {
                             payload.remove("receipt_replay");
                         }
-                        if !supports_available_commands
-                            && payload.pointer("/event/kind").and_then(Value::as_str)
-                                == Some("thread/availableCommands/updated")
+                        let event_kind = payload.pointer("/event/kind").and_then(Value::as_str);
+                        if ((!supports_available_commands
+                            && event_kind == Some("thread/availableCommands/updated"))
+                            || (!supports_prompt_suggestions
+                                && event_kind == Some(crate::remote_host::prompt_suggestion::KIND)))
                             && let Some(event) =
                                 payload.get_mut("event").and_then(Value::as_object_mut)
                         {
