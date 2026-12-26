@@ -4,6 +4,10 @@ import {
   parseWireMessageImages,
   stripRedundantDehydratedImageLabels,
 } from "./message-images.js";
+import {
+  closeOpenThinkingAndToolsOnHostLost,
+  closeOpenThinkingAndToolsOnTurnComplete,
+} from "./remote-transcript-settle.js";
 import type {
   ConversationItem,
   PlanStepEntry,
@@ -221,32 +225,6 @@ function extractFileChangeDetails(item: LiveEventItem | undefined): {
   return { title, diff: undefined };
 }
 
-function closeOpenThinkingAndToolsOnTurnComplete(fold: ConversationFold): void {
-  for (let idx = 0; idx < fold.items.length; idx++) {
-    const current = fold.items[idx]!;
-    if (
-      current.kind === "assistant" &&
-      current.text.includes("<thinking>") &&
-      !current.text.includes("</thinking>")
-    ) {
-      mutableItem(fold, current).text = `${current.text}</thinking>`;
-    } else if (current.kind === "tool" && current.status === "running") {
-      if (
-        current.background === true ||
-        (current.background !== false &&
-          looksLikeBackgroundTaskOutput(current.output ?? current.text))
-      ) {
-        continue;
-      }
-      const copy = mutableItem(fold, current);
-      copy.status = "completed";
-      copy.text = "工具执行已完成";
-    }
-  }
-  fold.runningToolsByTurn.clear();
-  fold.runningToolsByCmd.clear();
-}
-
 function parseBareCommandJson(
   raw: string,
 ): { command: string; description: string | undefined } | null {
@@ -297,7 +275,14 @@ export function foldEventsInto(
   };
 
   for (let eventIndex = start; eventIndex < events.length; eventIndex++) {
-    const native = events[eventIndex]!.payload.event;
+    const payload = events[eventIndex]!.payload;
+    if (payload.type === "host_lost") {
+      fold.currentTurnId = null;
+      fold.lastCompletedTurnId = null;
+      closeOpenThinkingAndToolsOnHostLost(fold);
+      continue;
+    }
+    const native = payload.event;
     if (!native) continue;
     const p = native.raw?.params ?? {};
     const evtTurnId = extractEventTurnId(p);

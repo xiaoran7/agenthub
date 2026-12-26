@@ -9,6 +9,8 @@ import { RemoteTurnDiffRollup } from "./RemoteTurnDiffRollup";
 interface RemoteActivityGroupProps {
   entries: ConversationActivityEntry[];
   activeThinkingId?: string | undefined;
+  allowLiveRunning?: boolean | undefined;
+  defaultOpen?: boolean | undefined;
   anchorKey?: string | undefined;
 }
 
@@ -19,6 +21,8 @@ function sameActivityGroup(
   return (
     prev.anchorKey === next.anchorKey &&
     prev.activeThinkingId === next.activeThinkingId &&
+    (prev.allowLiveRunning ?? true) === (next.allowLiveRunning ?? true) &&
+    (prev.defaultOpen ?? false) === (next.defaultOpen ?? false) &&
     prev.entries.length === next.entries.length &&
     prev.entries.every((entry, index) => {
       const other = next.entries[index];
@@ -38,22 +42,30 @@ function sameActivityGroup(
 export const RemoteActivityGroup = memo(function RemoteActivityGroup({
   entries,
   activeThinkingId,
+  allowLiveRunning = true,
+  defaultOpen = false,
   anchorKey,
 }: RemoteActivityGroupProps) {
   // Always default collapsed — even while running — so multi-tool turns stay calm and scannable.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const tools = entries.flatMap((entry) =>
     entry.type === "tool" ? [entry.item] : [],
   );
   const hasThinking = entries.length > tools.length;
-  const isRunning =
+  const lastEntry = entries.at(-1);
+  const hasUnclosedThinking =
+    lastEntry?.type === "thinking" && lastEntry.unclosed;
+  const hasUnsettledRunning =
     activeThinkingId !== undefined ||
     tools.some((tool) => tool.status === "running");
+  const isRunning = allowLiveRunning && hasUnsettledRunning;
   const status = isRunning
     ? "running"
     : tools.some((tool) => tool.status === "failed")
       ? "failed"
-      : "completed";
+      : hasUnsettledRunning || hasUnclosedThinking
+        ? "unknown"
+        : "completed";
   const runningTool = tools.find((tool) => tool.status === "running");
   const sentence = summarizeWebActivitySentence(tools, hasThinking);
   const liveHint =
@@ -98,7 +110,9 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
                 ? "进行中"
                 : status === "failed"
                   ? "异常"
-                  : "已完成"}
+                  : status === "unknown"
+                    ? "状态未知"
+                    : "已完成"}
             </span>
           </span>
         </summary>
@@ -106,12 +120,16 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
           <div className="remote-activity-group-body">
             {entries.map((entry) =>
               entry.type === "tool" ? (
-                <RemoteToolCard key={entry.item.id} item={entry.item} />
+                <RemoteToolCard
+                  key={entry.item.id}
+                  item={entry.item}
+                  allowLiveRunning={allowLiveRunning}
+                />
               ) : (
                 <ThinkingAccordion
                   key={entry.id}
                   thoughtText={readableRemoteText(entry.text)}
-                  isThinking={entry.id === activeThinkingId}
+                  isThinking={allowLiveRunning && entry.id === activeThinkingId}
                   embedded
                 />
               ),

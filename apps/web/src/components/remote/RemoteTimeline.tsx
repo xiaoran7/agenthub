@@ -386,12 +386,25 @@ export function RemoteTimeline({
     persistAnchor(timelineRef.current, true);
   }, [viewportStage, persistAnchor, timelineRef]);
 
+  const canObserveLiveSession = Boolean(
+    session?.online && (connected || isReadOnlyExternal),
+  );
+  const hasLiveTurn = Boolean(
+    canObserveLiveSession && session?.binding.current_turn_id,
+  );
+  const canShowLiveRunning = Boolean(
+    canObserveLiveSession &&
+    (session?.binding.current_turn_id ||
+      session?.binding.execution_state === "running" ||
+      isTurnExecuting),
+  );
+
   const renderGroupNode = (group: ConversationGroup) => {
     const anchorKey = getGroupAnchorKey(group);
     if (group.type === "activity_group") {
       const last = group.entries.at(-1);
       const activeThinkingId =
-        session?.binding.current_turn_id &&
+        hasLiveTurn &&
         last?.type === "thinking" &&
         last.unclosed &&
         group === lastGroup
@@ -402,6 +415,7 @@ export function RemoteTimeline({
           <RemoteActivityGroup
             entries={group.entries}
             activeThinkingId={activeThinkingId}
+            allowLiveRunning={canShowLiveRunning}
             anchorKey={anchorKey}
           />
         </ErrorBoundary>
@@ -411,15 +425,17 @@ export function RemoteTimeline({
     if (item.kind === "tool") {
       return (
         <ErrorBoundary key={anchorKey} scope="item" resetKey={anchorKey}>
-          <RemoteToolCard item={item} anchorKey={anchorKey} />
+          <RemoteToolCard
+            item={item}
+            allowLiveRunning={canShowLiveRunning}
+            anchorKey={anchorKey}
+          />
         </ErrorBoundary>
       );
     }
 
     const isStreamingThis = Boolean(
-      item.kind === "assistant" &&
-      session?.binding.current_turn_id &&
-      item === lastVisibleItem,
+      item.kind === "assistant" && hasLiveTurn && item === lastVisibleItem,
     );
     const providerName = item.kind !== "user" ? sessionProviderName : undefined;
 
@@ -457,8 +473,7 @@ export function RemoteTimeline({
         })}
         hasPendingInterventions={hasPendingInterventions}
         isStreamingAssistant={Boolean(
-          lastVisibleItem?.kind === "assistant" &&
-          session?.binding.current_turn_id,
+          lastVisibleItem?.kind === "assistant" && hasLiveTurn,
         )}
         retryingText={retryingText}
         activeTurnKey={`${sessionKey}:${session?.binding.current_turn_id ?? latestUserTurnIndex}`}

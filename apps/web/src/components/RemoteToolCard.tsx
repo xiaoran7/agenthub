@@ -162,12 +162,16 @@ export function parseQuestionData(content?: string): QuestionItem[] | null {
 
 export const RemoteToolCard = memo(function RemoteToolCard({
   item,
+  allowLiveRunning = true,
   anchorKey,
 }: {
   item: ConversationItem;
+  allowLiveRunning?: boolean | undefined;
   anchorKey?: string | undefined;
 }) {
-  const status = item.status ?? "completed";
+  const rawStatus = item.status ?? "completed";
+  const status =
+    !allowLiveRunning && rawStatus === "running" ? "unknown" : rawStatus;
   const kind = toolKind(item);
   const diffStats = useMemo(() => parseDiffStats(item.command), [item.command]);
   const questionItems = useMemo(
@@ -253,6 +257,8 @@ export const RemoteToolCard = memo(function RemoteToolCard({
             <span className="status-label">执行中…</span>
           ) : status === "failed" ? (
             <span className="status-label">执行失败</span>
+          ) : status === "unknown" ? (
+            <span className="status-label">状态未知</span>
           ) : (
             <span className="status-label">已完成</span>
           )}
