@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复 Web 端非贴底阅读时同代际 `history/snapshot` 条目缩减导致首个可见消息跳锚的问题：`useRemoteSync.ts` 新增非空 `history/snapshot` 游标跟踪并在 `poll`、`preSeedEvents` 与 `liveBatcher` 三条合并路径收到新的同代际非空快照时递增 `snapshotEpoch`；`RemoteTimeline.tsx` 与 `timeline-anchor.ts` 抽离锚点装配逻辑并在 `snapshotEpoch` 变化或非贴底存在折叠历史且分组数缩减时通过 `useLayoutEffect` 对齐 `scrollTop`，同时在原锚点键被快照移除时安全清理并重采当前可见锚点（保持贴底自动跟随不变），补齐回归单测（`apps/web/src/components/remote/{useRemoteSync.ts,RemoteTimeline.tsx}`, `apps/web/src/lib/timeline-anchor.ts`, `apps/web/test/{timeline-anchor,remote-snapshot-epoch}.test.ts`）。
+- 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。
 
