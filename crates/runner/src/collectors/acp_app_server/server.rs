@@ -258,19 +258,18 @@ impl AcpAppServer {
             "sessionId": session_id,
             "prompt": prompt_blocks
         });
-        if model.is_some() || permission_mode.is_some() || effort.is_some() {
-            let mut meta = serde_json::Map::new();
-            if let Some(m) = model {
-                meta.insert("model".into(), json!(m));
-            }
-            if let Some(pm) = permission_mode {
-                meta.insert("permissionMode".into(), json!(pm));
-            }
-            if let Some(ef) = effort {
-                meta.insert("effort".into(), json!(ef));
-            }
-            params["_meta"] = Value::Object(meta);
+        let mut meta = serde_json::Map::new();
+        meta.insert("osmat/turnId".into(), json!(turn_id));
+        if let Some(m) = model {
+            meta.insert("model".into(), json!(m));
         }
+        if let Some(pm) = permission_mode {
+            meta.insert("permissionMode".into(), json!(pm));
+        }
+        if let Some(ef) = effort {
+            meta.insert("effort".into(), json!(ef));
+        }
+        params["_meta"] = Value::Object(meta);
         self.send_json(&json!({
             "jsonrpc": "2.0",
             "method": "session/prompt",
