@@ -8,10 +8,13 @@ const MAX_PROJECTED_HISTORY_IMAGE_BYTES: usize = 900 * 1024;
 const MAX_PROJECTED_USER_CONTENT_BYTES: usize = 65_536;
 pub(crate) const MAX_PROJECTED_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
-fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()> {
-    if serde_json::to_vec(frame)?.len() <= max_bytes {
-        return Ok(());
+pub(crate) fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<String> {
+    let mut serialized = serde_json::to_string(frame)?;
+    let mut current_bytes = serialized.len();
+    if current_bytes <= max_bytes {
+        return Ok(serialized);
     }
+    let mut dirty = false;
     let is_history =
         frame.pointer("/event/kind").and_then(Value::as_str) == Some("history/snapshot");
     // Strip oldest inline image previews first so frames shrink cleanly without
@@ -26,20 +29,41 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
             .and_then(Value::as_array_mut)
             .and_then(|arr| arr.get_mut(idx))
             .and_then(Value::as_object_mut)
-            .is_some_and(|obj| obj.remove("images").is_some());
-        if removed && serde_json::to_vec(frame)?.len() <= max_bytes {
-            return Ok(());
+            .and_then(|obj| obj.remove("images"));
+        if let Some(removed_images) = removed {
+            dirty = true;
+            // `"images":` (9 bytes) + at most 1 comma (10 bytes total).
+            let est_removed = serde_json::to_vec(&removed_images)?.len() + 10;
+            current_bytes = current_bytes.saturating_sub(est_removed);
+            if current_bytes <= max_bytes {
+                serialized = serde_json::to_string(frame)?;
+                current_bytes = serialized.len();
+                dirty = false;
+                if current_bytes <= max_bytes {
+                    return Ok(serialized);
+                }
+            }
         }
     }
     let removed_live = frame
         .pointer_mut("/event/raw/params/item")
         .and_then(Value::as_object_mut)
-        .is_some_and(|obj| obj.remove("images").is_some());
-    if removed_live && serde_json::to_vec(frame)?.len() <= max_bytes {
-        return Ok(());
+        .and_then(|obj| obj.remove("images"));
+    if let Some(removed_images) = removed_live {
+        dirty = true;
+        let est_removed = serde_json::to_vec(&removed_images)?.len() + 10;
+        current_bytes = current_bytes.saturating_sub(est_removed);
+    }
+    if dirty && current_bytes <= max_bytes {
+        serialized = serde_json::to_string(frame)?;
+        current_bytes = serialized.len();
+        dirty = false;
+        if current_bytes <= max_bytes {
+            return Ok(serialized);
+        }
     }
     let mut trimmed_items = false;
-    while serde_json::to_vec(frame)?.len() > max_bytes {
+    while current_bytes > max_bytes {
         let Some(items) = frame
             .pointer_mut("/event/raw/params/items")
             .and_then(Value::as_array_mut)
@@ -50,8 +74,18 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
             break;
         }
         let drop_count = (items.len() / 4).max(1);
-        items.drain(..drop_count);
+        let mut dropped_bytes = 0usize;
+        for dropped in items.drain(..drop_count) {
+            dropped_bytes = dropped_bytes.saturating_add(serde_json::to_vec(&dropped)?.len() + 1);
+        }
+        current_bytes = current_bytes.saturating_sub(dropped_bytes);
         trimmed_items = true;
+        dirty = true;
+        if current_bytes <= max_bytes {
+            serialized = serde_json::to_string(frame)?;
+            current_bytes = serialized.len();
+            dirty = false;
+        }
     }
     if trimmed_items
         && is_history
@@ -60,11 +94,17 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
             .and_then(Value::as_object_mut)
     {
         obj.insert("truncated".into(), json!(true));
+        dirty = true;
     }
     let mut budget = max_bytes / 2;
     for _ in 0..8 {
-        if serde_json::to_vec(frame)?.len() <= max_bytes {
-            return Ok(());
+        if dirty {
+            serialized = serde_json::to_string(frame)?;
+            current_bytes = serialized.len();
+            dirty = false;
+        }
+        if current_bytes <= max_bytes {
+            return Ok(serialized);
         }
         if let Some(raw) = frame.pointer_mut("/event/raw") {
             let mut remaining = budget;
@@ -74,12 +114,17 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
             {
                 params_obj.insert("truncated".into(), json!(true));
             }
+            dirty = true;
         } else {
             break;
         }
         budget /= 2;
     }
-    if serde_json::to_vec(frame)?.len() > max_bytes
+    if dirty {
+        serialized = serde_json::to_string(frame)?;
+        current_bytes = serialized.len();
+    }
+    if current_bytes > max_bytes
         && let Some(event_obj) = frame.get_mut("event").and_then(Value::as_object_mut)
     {
         if is_history {
@@ -90,8 +135,9 @@ fn enforce_projected_frame_cap(frame: &mut Value, max_bytes: usize) -> Result<()
         } else {
             event_obj.remove("raw");
         }
+        serialized = serde_json::to_string(frame)?;
     }
-    Ok(())
+    Ok(serialized)
 }
 
 pub(crate) fn projected_remote_receipt(receipt: &CommandReceipt) -> Value {
@@ -130,7 +176,9 @@ pub(crate) fn projected_remote_receipt(receipt: &CommandReceipt) -> Value {
     projected
 }
 
-pub(crate) fn projected_remote_event(event: &crate::remote_host::HostEvent) -> Result<Value> {
+pub(crate) fn projected_remote_event_with_json(
+    event: &crate::remote_host::HostEvent,
+) -> Result<(Value, String)> {
     let mut projected = serde_json::to_value(event)?;
     if let Some(object) = projected.as_object_mut() {
         object.remove("raw");
@@ -140,8 +188,13 @@ pub(crate) fn projected_remote_event(event: &crate::remote_host::HostEvent) -> R
     }
     crate::privacy::sanitize_workspace_paths_in_json(&mut projected);
     let mut frame = json!({"type":"event","event":projected});
-    enforce_projected_frame_cap(&mut frame, MAX_PROJECTED_FRAME_BYTES)?;
-    Ok(frame)
+    let serialized = enforce_projected_frame_cap(&mut frame, MAX_PROJECTED_FRAME_BYTES)?;
+    Ok((frame, serialized))
+}
+
+#[cfg(test)]
+pub(crate) fn projected_remote_event(event: &crate::remote_host::HostEvent) -> Result<Value> {
+    Ok(projected_remote_event_with_json(event)?.0)
 }
 
 /// One-line summary of a `codexErrorInfo` kind object, e.g.

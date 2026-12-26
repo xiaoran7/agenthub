@@ -449,6 +449,17 @@
   max-height: 360px;
   overflow-y: auto;
 }
+.remote-scrollable-region:focus-visible {
+  outline: var(--cds-focus-ring-width, 2px) solid
+    var(--cds-focus-ring-color, var(--cds-clay));
+  outline-offset: calc(-1 * var(--cds-focus-ring-offset, 2px));
+}
+@media (forced-colors: active) {
+  .remote-scrollable-region:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
 
 /* 7. Launch Modal Atomic Prompt + Single Host Header */
 .remote-launch-header-title {

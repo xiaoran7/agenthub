@@ -402,6 +402,7 @@ export function registerRemoteRoutes(
             )
               throw new RemoteStoreError("invalid_payload");
             const prevSeq = content.watermarks(connection.runner).received;
+            const prevCursor = content.cursor(connection.owner);
             const framePayload = frame.payload as Record<string, unknown>;
             let ackSeq: number;
             try {
@@ -416,17 +417,16 @@ export function registerRemoteRoutes(
               if (
                 err instanceof RemoteStoreError &&
                 err.code === "sequence_pruned"
-              ) {
+              )
                 ackSeq = content.watermarks(connection.runner).received;
-              } else {
-                throw err;
-              }
+              else throw err;
             }
             transmit(connection, { type: "ack", seq: ackSeq });
-            if (ackSeq > prevSeq) {
+            const committed =
+              ackSeq > prevSeq && content.cursor(connection.owner) > prevCursor;
+            if (committed) {
               advanceQueue(connection, framePayload);
-              const fcmOwner = connection.owner;
-              const fcmRunner = connection.runner;
+              const { owner: fcmOwner, runner: fcmRunner } = connection;
               void fcm
                 .onRunnerFrame(fcmOwner, fcmRunner, framePayload, (hubId) => {
                   const s = content.session(fcmOwner, fcmRunner, hubId);

@@ -290,9 +290,16 @@ impl RemoteJournal {
                     persist_binding(&transaction, binding)?;
                 }
                 if let Some(remote) = item.remote {
-                    let json_str = serde_json::to_string(remote)?;
+                    let owned;
+                    let json_str = match item.remote_json {
+                        Some(pre) => pre,
+                        None => {
+                            owned = serde_json::to_string(remote)?;
+                            owned.as_str()
+                        }
+                    };
                     let len = json_str.len();
-                    ins_outbox.execute([json_str.as_str()])?;
+                    ins_outbox.execute([json_str])?;
                     let ev_seq = transaction.last_insert_rowid();
                     cached_pushes.push((ev_seq, remote.clone(), len));
                 }
@@ -427,9 +434,16 @@ impl RemoteJournal {
                     persist_binding(&transaction, binding)?;
                 }
                 if let Some(remote) = item.remote {
-                    let encoded = serde_json::to_string(remote)?;
+                    let owned;
+                    let encoded = match item.remote_json {
+                        Some(pre) => pre,
+                        None => {
+                            owned = serde_json::to_string(remote)?;
+                            owned.as_str()
+                        }
+                    };
                     let byte_len = encoded.len();
-                    ins_outbox.execute([encoded.as_str()])?;
+                    ins_outbox.execute([encoded])?;
                     let ev_seq = transaction.last_insert_rowid();
                     pushed_remote.push((ev_seq, remote.clone(), byte_len));
                 }

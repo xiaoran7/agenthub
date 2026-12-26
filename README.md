@@ -30,6 +30,8 @@
 
 ## Why AgentHub?
 
+Use AgentHub when you want to monitor a coding session running on your computer from a phone or another browser, review supported tool approvals and diffs, and continue the conversation without starting a separate agent session.
+
 Single-binary Rust daemon (`agenthub-runner`, `~1–4 MB` Windows WorkingSet / `~13.5 MB` Linux RSS) speaks official CLI protocols directly and dials outbound over **Tailnet, LAN, or self-hosted HTTPS Relay** — replacing vendor-locked cloud relays and 120-column mobile SSH/`tmux`.
 
 <table>
@@ -63,16 +65,41 @@ Gateway (@agent-pulse/api, Node 22 SQLite / PG, Ed25519, 20k-Event Replay, SWR I
 
 ## Quick Start
 
+### 1. Run on a workstation
+
+Download the Windows x64 Runner and, if needed, the Android APK from [GitHub Releases](https://github.com/xiaoran7/agenthub/releases). Check the published SHA-256 manifest for the release assets.
+
+From the directory you want to work in, launch the Runner console:
+
 ```bash
-agenthub-runner web && agenthub-runner daemon --codex-shared
+agenthub-runner web
+# Optional: use a shared local Codex app-server
+agenthub-runner web --codex-shared
+```
 
-# Self-hosted Docker Compose (Node 22 SQLite; set AGENT_PULSE_LOGIN_RATE_LIMIT_SECRET)
-cp deploy/docker.env.selfhost.example deploy/docker.env && chmod 600 deploy/docker.env
+The `web` command starts the local control plane and embedded console on port 4200. Choose one command above, not both. A remote gateway is not required for this local mode. The standalone `daemon` subcommand is for advanced CLI use with an explicit Codex binary, workspace and device identity (see `agenthub-runner daemon --help`).
+
+### 2. Connect remotely from a phone or browser
+
+On your gateway host, deploy the self-hosted gateway and Web PWA (Node 22 SQLite), then bind each workstation to that gateway with a one-time binding code. Use the same gateway in the remote Web or Android client.
+
+```bash
+git clone https://github.com/xiaoran7/agenthub.git
+cd agenthub
+cp deploy/docker.env.selfhost.example deploy/docker.env
+chmod 600 deploy/docker.env
+# Set AGENT_PULSE_LOGIN_RATE_LIMIT_SECRET with a random secret before starting.
 docker compose --env-file deploy/docker.env -f deploy/docker-compose.selfhost.yml up -d --build
+```
 
-# Optional Tailscale Serve + multi-path failover
+See [Deployment](docs/DEPLOYMENT.md) for the HTTPS/private-network setup and access controls. Do not expose the API or database directly to the internet.
+
+For an optional private Tailnet route, configure Tailscale Serve on the gateway host and select that gateway as a preferred route on the bound workstation:
+
+```bash
 tailscale serve --https=3443 http://127.0.0.1:3000
-agenthub-runner daemon --preferred-server https://your-gateway.ts.net:3443 --codex-shared
+# On the bound workstation:
+agenthub-runner web --preferred-server https://your-gateway.ts.net:3443 --codex-shared
 ```
 
 Verification (1,350 passing tests: 579 Rust + 386 Node/TS + 385 Android):

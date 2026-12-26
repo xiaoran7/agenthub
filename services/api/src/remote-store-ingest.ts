@@ -16,6 +16,7 @@ import {
 import {
   applyAuthorizedWorkspaceToHello,
   applyDynamicWorkspaceOverlay,
+  loadExistingRunnerHello,
   mergeBootstrapReadyHello,
   recordDynamicWorkspaceOverlay,
   syncRunnerHelloApprovals,
@@ -71,6 +72,7 @@ export interface RemoteIngestContext {
   readonly retentionBytes: number;
   readonly maxReceiptedCommands?: number;
   readonly runnerEventSizes: Map<string, RunnerEventSize>;
+  readonly runnerReceiptedCounts?: Map<string, number>;
   readonly runnerHelloCache: Map<string, CachedRunnerHello>;
   readonly dynamicWorkspaces?: Map<string, DynamicWorkspaceOverlay>;
   stmt(sql: string): StatementSync;
@@ -157,6 +159,7 @@ export function receiveRemoteFrame(
 ): number {
   ctx.register(owner, runner);
   let committedSize: RunnerEventSize | undefined;
+  let committedReceiptedCount: number | undefined;
   let commitNotification: FrameCommitNotification | undefined;
   let helloMutated = false;
   let storedHello: Record<string, unknown> | null = null;
@@ -438,7 +441,7 @@ export function receiveRemoteFrame(
             }
           }
           const dehydrated = dehydrateRemoteCommandBody(rawBody);
-          ctx
+          const updateResult = ctx
             .stmt(
               "UPDATE remote_commands SET receipt=?, body=? WHERE runner=? AND cmd_id=? AND receipt IS NULL",
             )
@@ -450,11 +453,15 @@ export function receiveRemoteFrame(
             );
           receiptCommandId = receipt.client_cmd_id;
           receiptValue = receipt;
-          pruneReceiptedRunnerCommands(
-            (sql) => ctx.stmt(sql),
-            runner,
-            ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
-          );
+          if (Number(updateResult.changes) > 0) {
+            const prev = ctx.runnerReceiptedCounts?.get(runner);
+            committedReceiptedCount = pruneReceiptedRunnerCommands(
+              (sql) => ctx.stmt(sql),
+              runner,
+              ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
+              prev !== undefined ? prev + 1 : undefined,
+            );
+          }
         }
       } else if (payload.type === "ready") {
         let ready: RemoteReady;
@@ -526,6 +533,8 @@ export function receiveRemoteFrame(
             pluginsMutated = true;
           }
           helloMutated = true;
+        } else {
+          dropFrame = true;
         }
       } else if (payload.type === "plugin_status") {
         validateRemoteMetaFrame(payload);
@@ -549,6 +558,23 @@ export function receiveRemoteFrame(
         }
       } else {
         validateRemoteMetaFrame(payload);
+        if (payload.type === "host_lost") {
+          const lostGen =
+            typeof payload.host_generation === "string"
+              ? payload.host_generation
+              : undefined;
+          if (
+            activeGeneration !== undefined &&
+            lostGen !== undefined &&
+            lostGen !== activeGeneration
+          )
+            dropFrame = true;
+          else
+            helloApprovalUpdate = {
+              kind: "clear_all",
+              hostGeneration: lostGen,
+            };
+        }
       }
       if (dropFrame) {
         ctx
@@ -570,29 +596,17 @@ export function receiveRemoteFrame(
       }
       if (detachHub) ctx.deleteBinding(owner, runner, detachHub);
       else if (binding) ctx.saveBinding(owner, runner, binding);
-      if (
-        payload.type === "host_lost" &&
-        (activeGeneration === undefined ||
-          payload.host_generation === activeGeneration)
-      ) {
-        const existing = ctx.runnerBindings(owner, runner);
+      if (payload.type === "host_lost") {
         ctx.writeBindings(
           owner,
           runner,
-          [...existing.values()].map((binding) => ({
+          [...ctx.runnerBindings(owner, runner).values()].map((binding) => ({
             ...binding,
             control_connected: false,
             execution_state: "unknown",
             current_turn_id: null,
           })),
         );
-        helloApprovalUpdate = {
-          kind: "clear_all",
-          hostGeneration:
-            typeof payload.host_generation === "string"
-              ? payload.host_generation
-              : undefined,
-        };
       }
       if (helloApprovalUpdate !== undefined && !helloMutated) {
         const existingHello = loadExistingRunnerHello(ctx, owner, runner);
@@ -666,6 +680,9 @@ export function receiveRemoteFrame(
     if (committedSize !== undefined) {
       ctx.runnerEventSizes.set(runner, committedSize);
     }
+    if (committedReceiptedCount !== undefined) {
+      ctx.runnerReceiptedCounts?.set(runner, committedReceiptedCount);
+    }
     if (commitNotification !== undefined) {
       ctx.onFrameCommitted?.(commitNotification);
     }
@@ -684,6 +701,7 @@ export function receiveRemoteFrame(
     return receivedWatermark;
   } catch (error) {
     ctx.runnerEventSizes.delete(runner);
+    ctx.runnerReceiptedCounts?.delete(runner);
     if (helloMutated) ctx.runnerHelloCache.delete(runner);
     throw error;
   }
@@ -732,39 +750,16 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
     );
   }
   db.exec(
-    `CREATE TABLE IF NOT EXISTS remote_privileged_sessions (
-       owner TEXT NOT NULL,
-       runner TEXT NOT NULL,
-       hub TEXT NOT NULL,
-       native TEXT,
-       PRIMARY KEY(runner,hub)
-     );
+    `CREATE TABLE IF NOT EXISTS remote_privileged_sessions (owner TEXT NOT NULL, runner TEXT NOT NULL, hub TEXT NOT NULL, native TEXT, PRIMARY KEY(runner,hub));
      CREATE INDEX IF NOT EXISTS remote_priv_native ON remote_privileged_sessions(owner,runner,native);
      CREATE INDEX IF NOT EXISTS remote_command_session ON remote_commands(runner,hub,seq);
+     CREATE INDEX IF NOT EXISTS remote_commands_runner_receipt_seq ON remote_commands(runner, seq) WHERE receipt IS NOT NULL;
      CREATE INDEX IF NOT EXISTS remote_event_owner_runner_id ON remote_events(owner,runner,id);
      CREATE INDEX IF NOT EXISTS remote_event_owner_runner_hub_id ON remote_events(owner,runner,hub,id);
-     CREATE TABLE IF NOT EXISTS remote_resume_points (
-       owner TEXT NOT NULL,
-       runner TEXT NOT NULL,
-       hub TEXT NOT NULL,
-       transcript_cursor INTEGER,
-       PRIMARY KEY(owner,runner,hub)
-     );
+     CREATE TABLE IF NOT EXISTS remote_resume_points (owner TEXT NOT NULL, runner TEXT NOT NULL, hub TEXT NOT NULL, transcript_cursor INTEGER, PRIMARY KEY(owner,runner,hub));
      CREATE INDEX IF NOT EXISTS remote_resume_points_runner ON remote_resume_points(runner);
-     CREATE TABLE IF NOT EXISTS remote_runner_resume (
-       owner TEXT NOT NULL,
-       runner TEXT NOT NULL,
-       approvals_cursor INTEGER,
-       PRIMARY KEY(owner,runner)
-     );
-     CREATE TABLE IF NOT EXISTS remote_superseded_commands (
-       runner TEXT NOT NULL,
-       cmd_id TEXT NOT NULL,
-       hub TEXT NOT NULL,
-       host_generation TEXT,
-       superseded_at INTEGER NOT NULL,
-       PRIMARY KEY(runner,cmd_id)
-     );
+     CREATE TABLE IF NOT EXISTS remote_runner_resume (owner TEXT NOT NULL, runner TEXT NOT NULL, approvals_cursor INTEGER, PRIMARY KEY(owner,runner));
+     CREATE TABLE IF NOT EXISTS remote_superseded_commands (runner TEXT NOT NULL, cmd_id TEXT NOT NULL, hub TEXT NOT NULL, host_generation TEXT, superseded_at INTEGER NOT NULL, PRIMARY KEY(runner,cmd_id));
      CREATE INDEX IF NOT EXISTS remote_superseded_runner_at ON remote_superseded_commands(runner,superseded_at);`,
   );
   const eventColumns = db
@@ -776,25 +771,4 @@ export function migrateRemoteStoreSchema(db: DatabaseSync): void {
   db.exec(
     "CREATE INDEX IF NOT EXISTS remote_event_runner_bytes ON remote_events(runner,id,payload_bytes);",
   );
-}
-
-function loadExistingRunnerHello(
-  ctx: RemoteIngestContext,
-  owner: string,
-  runner: string,
-): Record<string, unknown> | null {
-  const cached = ctx.runnerHelloCache.get(runner);
-  if (cached && cached.owner === owner) return cached.full;
-  const row = ctx
-    .stmt("SELECT hello FROM remote_runners WHERE runner=? AND owner=?")
-    .get(runner, owner) as { hello: string | null } | undefined;
-  if (!row?.hello) return null;
-  try {
-    const parsed = JSON.parse(String(row.hello)) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
 }

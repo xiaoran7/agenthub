@@ -150,34 +150,33 @@ export function ConnectionSettingsSection({
           <h3 id="connection-settings">连接</h3>
           <p>
             {account !== undefined
-              ? "当前通过已登录的同源安全会话访问网关。"
-              : "配置面板读取数据时使用的网关。"}
+              ? "当前通过已登录账号自动保持安全连接。"
+              : "配置控制台连接的服务地址。"}
           </p>
         </div>
       </div>
       {account !== undefined ? (
         <p className="settings-hint">
-          当前处于加密会话 Cookie 模式，所有 API 与实时流请求均通过当前源
-          /v1、/v3 自动鉴权，无需手动修改网关地址。
+          已通过当前登录会话自动认证并同步数据，无需手动修改服务地址。
         </p>
       ) : (
         <>
           <label>
-            网关地址
+            服务地址
             <input
               value={gatewayBase}
               onChange={(event) => onGatewayBaseChange(event.target.value)}
-              placeholder="留空使用当前源（开发代理）"
+              placeholder="留空使用当前网站默认连接"
               autoComplete="off"
               spellCheck={false}
               {...inputAriaProps}
             />
           </label>
           <p className="settings-hint">
-            留空时请求经当前源的 /v1 代理转发；非回环直连地址必须使用 https。
+            留空时自动通过当前站点连接；如填写外部直连地址，请使用 https。
           </p>
           <label>
-            用户标识（x-user-id）
+            开发用户标识
             <input
               value={userId}
               onChange={(event) => onUserIdChange(event.target.value)}
@@ -187,7 +186,7 @@ export function ConnectionSettingsSection({
             />
           </label>
           <p className="settings-hint">
-            仅供显式开启的本地开发模式使用；部署访问令牌只保留在 Web 服务端。
+            仅在本地开发模式下使用；正式环境的访问凭据由服务端自动托管。
           </p>
           <div className="settings-actions">
             <button type="submit">保存</button>
