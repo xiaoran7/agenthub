@@ -52,6 +52,9 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
     entry.type === "tool" ? [entry.item] : [],
   );
   const hasThinking = entries.length > tools.length;
+  const lastEntry = entries.at(-1);
+  const hasUnclosedThinking =
+    lastEntry?.type === "thinking" && lastEntry.unclosed;
   const hasUnsettledRunning =
     activeThinkingId !== undefined ||
     tools.some((tool) => tool.status === "running");
@@ -60,7 +63,7 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
     ? "running"
     : tools.some((tool) => tool.status === "failed")
       ? "failed"
-      : hasUnsettledRunning
+      : hasUnsettledRunning || hasUnclosedThinking
         ? "unknown"
         : "completed";
   const runningTool = tools.find((tool) => tool.status === "running");
