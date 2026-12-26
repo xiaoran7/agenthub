@@ -189,6 +189,8 @@ pub struct MultiProviderTransport {
         HashMap<String, Vec<super::claude_tool_normalize::ClaudeBgTask>>,
     pub(crate) claude_sessions: HashMap<String, ClaudeProcessSession>,
     pub(crate) antigravity_binary: PathBuf,
+    #[cfg(windows)]
+    pub(crate) antigravity_desktop: Option<crate::collectors::antigravity::desktop::DesktopServer>,
     pub(crate) antigravity_active_turns: HashMap<String, String>,
     pub(crate) antigravity_cancels: HashMap<String, Arc<AtomicBool>>,
     pub(crate) antigravity_buffered_events: Arc<Mutex<VecDeque<Value>>>,
@@ -282,6 +284,8 @@ impl MultiProviderTransport {
             claude_active_bg_tools: HashMap::new(),
             claude_sessions: HashMap::new(),
             antigravity_binary,
+            #[cfg(windows)]
+            antigravity_desktop: None,
             antigravity_active_turns: HashMap::new(),
             antigravity_cancels: HashMap::new(),
             antigravity_buffered_events: Arc::new(Mutex::new(VecDeque::new())),
@@ -347,16 +351,6 @@ impl MultiProviderTransport {
             return None;
         }
         crate::collectors::antigravity::discover_live_antigravity_daemon()
-    }
-
-    pub(crate) fn antigravity_daemon_fresh(
-        &self,
-    ) -> Option<crate::collectors::antigravity::AntigravityDaemonEndpoint> {
-        #[cfg(test)]
-        if self.skip_antigravity_daemon {
-            return None;
-        }
-        crate::collectors::antigravity::discover_live_antigravity_daemon_fresh()
     }
 
     pub fn add_acp_server(
