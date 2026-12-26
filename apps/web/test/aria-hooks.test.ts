@@ -774,6 +774,97 @@ test("pasteFromRemoteClipboard strips image MIME + suffixes, converts long text 
     assert.deepEqual(errors, ["clipboard unsupported"]);
     assert.equal(emptyCalled, false);
   }
+
+  // 4. Partial Clipboard API with only writeText (no read / readText) reports readErrorMessage.
+  {
+    const errors: string[] = [];
+    let readErrorCalls = 0;
+    let emptyCalled = false;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        writeText: async () => {},
+      },
+      onFilesSelected: () => {},
+      onTextPaste: () => {},
+      onEmpty: () => {
+        emptyCalled = true;
+      },
+      onReadError: () => {
+        readErrorCalls += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      unsupportedErrorMessage: "clipboard unsupported",
+      readErrorMessage: "read failed",
+    });
+
+    assert.deepEqual(errors, ["read failed"]);
+    assert.equal(readErrorCalls, 1);
+    assert.equal(emptyCalled, false);
+  }
+
+  // 5. Partial Clipboard API where read() returns text/plain without image and readText is missing reports readErrorMessage.
+  {
+    const errors: string[] = [];
+    let readErrorCalls = 0;
+    let emptyCalled = false;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        read: async () => [
+          {
+            types: ["text/plain"],
+            getType: async () => new Blob(["hello"], { type: "text/plain" }),
+          } as unknown as ClipboardItem,
+        ],
+      },
+      onFilesSelected: () => {
+        assert.fail("should not select files when no image is present");
+      },
+      onTextPaste: () => {
+        assert.fail("should not paste text when readText is missing");
+      },
+      onEmpty: () => {
+        emptyCalled = true;
+      },
+      onReadError: () => {
+        readErrorCalls += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      unsupportedErrorMessage: "clipboard unsupported",
+      readErrorMessage: "read failed",
+    });
+
+    assert.deepEqual(errors, ["read failed"]);
+    assert.equal(readErrorCalls, 1);
+    assert.equal(emptyCalled, false);
+  }
+
+  // 6. Truly empty clipboard (readText returns "") preserves silent empty behavior when emptyErrorMessage is omitted.
+  {
+    const errors: string[] = [];
+    let readErrorCalls = 0;
+    let emptyCalls = 0;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        read: async () => [],
+        readText: async () => "",
+      },
+      onFilesSelected: () => {},
+      onTextPaste: () => {},
+      onEmpty: () => {
+        emptyCalls += 1;
+      },
+      onReadError: () => {
+        readErrorCalls += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      unsupportedErrorMessage: "clipboard unsupported",
+      readErrorMessage: "read failed",
+    });
+
+    assert.deepEqual(errors, []);
+    assert.equal(readErrorCalls, 0);
+    assert.equal(emptyCalls, 1);
+  }
 });
 
 test("useMenuKeyboard closes on Tab/focusout without restoring trigger focus and stops consuming external Escape", () => {

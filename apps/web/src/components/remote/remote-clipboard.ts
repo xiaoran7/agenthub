@@ -62,23 +62,26 @@ export async function pasteFromRemoteClipboard({
         return;
       }
     }
-    if (clipboard && typeof clipboard.readText === "function") {
-      const clipText = await clipboard.readText();
-      if (clipText) {
-        if (
-          longTextFileThreshold !== undefined &&
-          clipText.length > longTextFileThreshold
-        ) {
-          const textFile = new File([clipText], `clipboard-${Date.now()}.txt`, {
-            type: "text/plain",
-          });
-          await onFilesSelected([textFile]);
-        } else {
-          onTextPaste(clipText);
-        }
-        onAfterTextPaste?.();
-        return;
+    if (!clipboard || typeof clipboard.readText !== "function") {
+      onError(readErrorMessage);
+      onReadError?.();
+      return;
+    }
+    const clipText = await clipboard.readText();
+    if (clipText) {
+      if (
+        longTextFileThreshold !== undefined &&
+        clipText.length > longTextFileThreshold
+      ) {
+        const textFile = new File([clipText], `clipboard-${Date.now()}.txt`, {
+          type: "text/plain",
+        });
+        await onFilesSelected([textFile]);
+      } else {
+        onTextPaste(clipText);
       }
+      onAfterTextPaste?.();
+      return;
     }
     if (emptyErrorMessage) {
       onError(emptyErrorMessage);
