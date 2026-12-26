@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 抽取 `crates/runner` 共享 ACP 请求辅助模块 `crates/runner/src/remote_host/multi_request_acp_shared.rs`：保留 `handle_acp_request` 与 `handle_plugin_request` 独立路由，在 `MultiProviderTransport` 上统一 `turn/start` 提示参数解析、回合派发与失败清理/`turn/started` 缓冲（按原生 ACP 与插件参数化 `set_session_model`/`set_session_mode` 与错误前缀）、过期回合中断守卫与 `session_cancel`（保留原生 ACP 无 `interrupted` 与插件含 `interrupted` 响应形态）、`thread/unsubscribe` 四表清理以及 `thread/read`/`thread/resume` 线程载荷构建，并补齐单元测试（`crates/runner/src/remote_host/{mod,multi_request_acp,multi_request_acp_shared,multi_request_plugin}.rs`）。
+- Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。

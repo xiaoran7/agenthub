@@ -318,6 +318,19 @@ export function validateRemoteEventRaw(
   const optPhase = (value: unknown): boolean =>
     value === undefined || value === "commentary" || value === "final_answer";
   const kind = event.kind;
+  if (kind === "turn/promptSuggestion/updated") {
+    if (
+      typeof event.hub_session_id === "string" &&
+      only(["turnId", "text"]) &&
+      typeof params.turnId === "string" &&
+      params.turnId.trim() &&
+      params.turnId.length <= 256 &&
+      withinUtf8Bytes(params.text, 1024) &&
+      (params.text as string).trim()
+    )
+      return;
+    throw new RemoteStoreError("unsafe_provider_event");
+  }
   if (kind === "thread/availableCommands/updated") {
     const commands = params.commands;
     if (

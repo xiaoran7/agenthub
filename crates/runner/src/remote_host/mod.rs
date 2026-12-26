@@ -44,6 +44,7 @@ pub mod session_host;
 pub use session_host::*;
 mod native_slash;
 mod prompt_attachments;
+pub(crate) mod prompt_suggestion;
 mod session_control;
 pub mod session_host_exec;
 pub mod session_host_poll;
