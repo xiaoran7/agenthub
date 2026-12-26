@@ -1,5 +1,64 @@
 use super::*;
 
+/// Environment variable that disables built-in Magpie gateway discovery when set
+/// to a truthy value (`1`, `true`, `yes`, `on`). Defaults to enabled when unset.
+pub const DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV: &str = "AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY";
+
+/// Static, read-only migration hint surfaced when built-in Magpie discovery is
+/// explicitly disabled and no other gateway resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MagpieMigrationNotice {
+    pub code: &'static str,
+    pub env_var: &'static str,
+    pub summary: &'static str,
+    pub action: &'static str,
+}
+
+const BUILTIN_MAGPIE_MIGRATION_NOTICE: MagpieMigrationNotice = MagpieMigrationNotice {
+    code: "builtin_magpie_discovery_disabled",
+    env_var: DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+    summary: "Built-in Magpie gateway discovery is disabled and no active Claude gateway was resolved.",
+    action: "Configure an external gateway plugin or another supported gateway (environment variables, configLibrary, cc-switch, or ~/.claude/settings.json), or unset AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY to re-enable built-in fallback.",
+};
+
+#[cfg(test)]
+pub(crate) static GATEWAY_TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn is_disable_toggle_active(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v.eq_ignore_ascii_case("1")
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+            || v.eq_ignore_ascii_case("on")
+    })
+}
+
+/// Returns `true` when built-in Magpie gateway discovery has been explicitly
+/// disabled via `AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY`. Defaults to `false`
+/// (enabled) when unset.
+pub fn is_builtin_magpie_discovery_disabled() -> bool {
+    let raw = env::var(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV).ok();
+    is_disable_toggle_active(raw.as_deref())
+}
+
+pub(crate) fn magpie_migration_notice_for(
+    magpie_disabled: bool,
+    gateway_resolved: bool,
+) -> Option<MagpieMigrationNotice> {
+    if magpie_disabled && !gateway_resolved {
+        Some(BUILTIN_MAGPIE_MIGRATION_NOTICE)
+    } else {
+        None
+    }
+}
+
+/// Returns a static, read-only migration notice when built-in Magpie discovery
+/// is disabled and no active gateway resolved. Never opens Magpie config files
+/// or accesses API keys.
+pub fn magpie_migration_notice(gateway_resolved: bool) -> Option<MagpieMigrationNotice> {
+    magpie_migration_notice_for(is_builtin_magpie_discovery_disabled(), gateway_resolved)
+}
+
 /// Discovers active Claude gateway configuration for a specific client (`desktop == true` for Claude Desktop,
 /// `desktop == false` for Claude Code CLI).
 /// For Claude Desktop sessions, if desktop-specific profile discovery yields no viable endpoint,
@@ -414,7 +473,8 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
     }
 
     // 5. Magpie or Claude settings fallback
-    if let Some((base_url, auth_token, models, source_name)) = discover_magpie_provider()
+    if !is_builtin_magpie_discovery_disabled()
+        && let Some((base_url, auth_token, models, source_name)) = discover_magpie_provider()
         && is_gateway_url_reachable(&base_url)
     {
         return Some(ClaudeGatewayProfile::new(
@@ -478,6 +538,10 @@ pub fn discover_claude_settings_env() -> Option<(String, String, Vec<ClaudeGatew
 
 /// Discovers active gateway from magpie configuration (`~/.config/magpie/providers.json` or `%APPDATA%/magpie/providers.json`).
 pub fn discover_magpie_provider() -> Option<(String, String, Vec<ClaudeGatewayModel>, String)> {
+    if is_builtin_magpie_discovery_disabled() {
+        return None;
+    }
+
     let mut candidate_paths = Vec::new();
     #[cfg(windows)]
     {

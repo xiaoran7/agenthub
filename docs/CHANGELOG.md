@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 为内置 Magpie 网关发现新增显式关闭开关 `AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY`（未设置时保持默认启用）与只读静态迁移提示 `MagpieMigrationNotice`：开启关闭门禁后，`discover_claude_desktop_gateway_uncached` 与 `discover_magpie_provider` 立即返回 `None`，不扫描 `~/.config/magpie/providers.json` 或 `%APPDATA%/magpie/providers.json`、不探测 `http://127.0.0.1:3425/v1`，也不读取或代管任何 API Key；环境变量、`configLibrary`、`host-creds`、`cc-switch`、`~/.claude/settings.json` 与原生会话保持不变；当关闭内置发现且未解析到其他网关时，`model_catalog` 在 `discover_active_upstream` 与 `agent_model_catalogs` 仅记录一次静态迁移提示，并补齐隔离临时目录单测（`crates/runner/src/claude_gateway/{discovery,mod,magpie_gate_tests}.rs`, `crates/runner/src/model_catalog/{discovery,static_catalogs,tests}.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
