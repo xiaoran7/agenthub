@@ -191,3 +191,128 @@ jobs:
 
       - name: Run Android Unit Tests
         run: ./gradlew testDebugUnitTest --no-daemon
+
+  docker-checks:
+    name: Docker Image Builds & Smoke Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Cache API Image Layers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/.buildx-cache-api
+          key: buildx-api-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            buildx-api-${{ runner.os }}-
+
+      - name: Cache Web Image Layers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/.buildx-cache-web
+          key: buildx-web-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            buildx-web-${{ runner.os }}-
+
+      - name: Set up Docker Buildx
+        run: |
+          set -euo pipefail
+          docker buildx create --name agenthub-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Build API Image
+        run: |
+          set -euo pipefail
+          CACHE_FROM_ARGS=()
+          if [ -f /tmp/.buildx-cache-api/index.json ]; then
+            CACHE_FROM_ARGS+=(--cache-from "type=local,src=/tmp/.buildx-cache-api")
+          fi
+          docker buildx build \
+            --file deploy/api.Dockerfile \
+            --tag agenthub-api:ci \
+            --load \
+            "${CACHE_FROM_ARGS[@]}" \
+            --cache-to "type=local,dest=/tmp/.buildx-cache-api-new,mode=max" \
+            .
+          rm -rf /tmp/.buildx-cache-api
+          mv /tmp/.buildx-cache-api-new /tmp/.buildx-cache-api
+
+      - name: Build Web Image
+        run: |
+          set -euo pipefail
+          CACHE_FROM_ARGS=()
+          if [ -f /tmp/.buildx-cache-web/index.json ]; then
+            CACHE_FROM_ARGS+=(--cache-from "type=local,src=/tmp/.buildx-cache-web")
+          fi
+          docker buildx build \
+            --file deploy/web.Dockerfile \
+            --tag agenthub-web:ci \
+            --load \
+            "${CACHE_FROM_ARGS[@]}" \
+            --cache-to "type=local,dest=/tmp/.buildx-cache-web-new,mode=max" \
+            .
+          rm -rf /tmp/.buildx-cache-web
+          mv /tmp/.buildx-cache-web-new /tmp/.buildx-cache-web
+
+      - name: Smoke Check API Image
+        run: |
+          set -euo pipefail
+          CID="agenthub-api-smoke-$$"
+          cleanup() {
+            docker rm -f "$CID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          SECRET="$(openssl rand -hex 32)"
+          docker run -d --name "$CID" \
+            -p 127.0.0.1:13001:3001 \
+            -e HOST=0.0.0.0 \
+            -e PORT=3001 \
+            -e AGENTHUB_GATEWAY_DATABASE=/app/data/gateway.db \
+            -e AGENTHUB_REMOTE_DATABASE=/app/data/remote.db \
+            -e AGENT_PULSE_LOGIN_RATE_LIMIT_SECRET="$SECRET" \
+            -e AGENT_PULSE_COOKIE_SECURE=false \
+            agenthub-api:ci >/dev/null
+          for _ in $(seq 1 30); do
+            STATUS="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13001/health || true)"
+            if [ "$STATUS" = "200" ]; then
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CID" 2>/dev/null || echo false)" != "true" ]; then
+              echo "API container exited unexpectedly:" >&2
+              docker logs "$CID" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "API /health smoke check timed out:" >&2
+          docker logs "$CID" >&2 || true
+          exit 1
+
+      - name: Smoke Check Web Image
+        run: |
+          set -euo pipefail
+          CID="agenthub-web-smoke-$$"
+          cleanup() {
+            docker rm -f "$CID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d --name "$CID" \
+            -p 127.0.0.1:13100:3100 \
+            agenthub-web:ci >/dev/null
+          for _ in $(seq 1 30); do
+            STATUS="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13100/manifest.webmanifest || true)"
+            if [ "$STATUS" = "200" ]; then
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CID" 2>/dev/null || echo false)" != "true" ]; then
+              echo "Web container exited unexpectedly:" >&2
+              docker logs "$CID" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "Web /manifest.webmanifest smoke check timed out:" >&2
+          docker logs "$CID" >&2 || true
+          exit 1
