@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 扩展 CI `android-checks` 任务（`.github/workflows/ci.yml`）在单元测试基础上同步执行 `assembleDebug` 与 `lintDebug`，并在失败时通过 SHA 锁定的 `actions/upload-artifact` 上传 `lint-results-debug.*` 报告；同步更新 `AGENTS.md` 中的 Android 本地门禁命令。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
