@@ -425,7 +425,11 @@ export function RemoteTimeline({
     if (item.kind === "tool") {
       return (
         <ErrorBoundary key={anchorKey} scope="item" resetKey={anchorKey}>
-          <RemoteToolCard item={item} anchorKey={anchorKey} />
+          <RemoteToolCard
+            item={item}
+            allowLiveRunning={canShowLiveRunning}
+            anchorKey={anchorKey}
+          />
         </ErrorBoundary>
       );
     }

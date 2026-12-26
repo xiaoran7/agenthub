@@ -3,8 +3,12 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { RemoteToolCard } from "../src/components/RemoteToolCard";
 import { RemoteActivityGroup } from "../src/components/remote/RemoteActivityGroup";
-import type { ConversationActivityEntry } from "@xiaoran7/agenthub-remote-core/fold";
+import type {
+  ConversationActivityEntry,
+  ConversationItem,
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 test("RemoteActivityGroup omits body, tool cards, and thinking blocks while collapsed but keeps summary and diff rollup", () => {
   const entries: ConversationActivityEntry[] = [
@@ -145,7 +149,23 @@ test("RemoteActivityGroup keeps running and failed groups collapsed while surfac
   assert.doesNotMatch(failedMarkup, /remote-activity-group-preview/);
 });
 
-test("RemoteActivityGroup settles running tool groups to non-running UI when allowLiveRunning is false", () => {
+test("RemoteActivityGroup distinguishes offline unknown status from completed in both collapsed and expanded views without mutating item status", () => {
+  const runningToolItem: ConversationItem = {
+    id: "tool-stale-1",
+    kind: "tool",
+    title: "命令执行",
+    command: "sleep 30",
+    text: "running...",
+    status: "running",
+  };
+  const completedToolItem: ConversationItem = {
+    id: "tool-done-1",
+    kind: "tool",
+    title: "Read README.md",
+    command: "README.md",
+    text: "# AgentHub",
+    status: "completed",
+  };
   const staleRunningEntries: ConversationActivityEntry[] = [
     {
       type: "thinking",
@@ -155,18 +175,15 @@ test("RemoteActivityGroup settles running tool groups to non-running UI when all
     },
     {
       type: "tool",
-      item: {
-        id: "tool-stale-1",
-        kind: "tool",
-        title: "命令执行",
-        command: "sleep 30",
-        text: "running...",
-        status: "running",
-      },
+      item: completedToolItem,
+    },
+    {
+      type: "tool",
+      item: runningToolItem,
     },
   ];
 
-  const settledMarkup = renderToStaticMarkup(
+  const collapsedMarkup = renderToStaticMarkup(
     createElement(RemoteActivityGroup, {
       entries: staleRunningEntries,
       activeThinkingId: "think-stale",
@@ -175,10 +192,67 @@ test("RemoteActivityGroup settles running tool groups to non-running UI when all
     }),
   );
 
-  assert.doesNotMatch(settledMarkup, /state-running/);
-  assert.match(settledMarkup, /state-completed/);
-  assert.doesNotMatch(settledMarkup, /remote-tool-pulse-dots/);
-  assert.doesNotMatch(settledMarkup, /remote-activity-group-preview/);
-  assert.doesNotMatch(settledMarkup, /进行中/);
-  assert.match(settledMarkup, /<span class="status-label">已完成<\/span>/);
+  assert.doesNotMatch(collapsedMarkup, /state-running/);
+  assert.doesNotMatch(collapsedMarkup, /state-completed/);
+  assert.match(collapsedMarkup, /state-unknown/);
+  assert.doesNotMatch(collapsedMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(collapsedMarkup, /remote-activity-group-preview/);
+  assert.doesNotMatch(collapsedMarkup, /进行中/);
+  assert.doesNotMatch(collapsedMarkup, /已完成/);
+  assert.match(collapsedMarkup, /<span class="status-label">状态未知<\/span>/);
+
+  const expandedMarkup = renderToStaticMarkup(
+    createElement(RemoteActivityGroup, {
+      entries: staleRunningEntries,
+      activeThinkingId: "think-stale",
+      allowLiveRunning: false,
+      defaultOpen: true,
+      anchorKey: "group-stale-offline-open",
+    }),
+  );
+
+  assert.match(expandedMarkup, /remote-activity-group-body/);
+  assert.doesNotMatch(expandedMarkup, /state-running/);
+  assert.doesNotMatch(expandedMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(expandedMarkup, /进行中/);
+  assert.doesNotMatch(expandedMarkup, /执行中…/);
+  assert.doesNotMatch(expandedMarkup, /正在思考…/);
+  assert.match(expandedMarkup, /思考摘要/);
+  assert.match(
+    expandedMarkup,
+    /<details class="remote-activity-group remote-activity-quiet state-unknown" open="">/,
+  );
+  // Both the group header and the unsettled running child card render unknown,
+  // while the already-completed child card stays completed.
+  assert.match(
+    expandedMarkup,
+    /<details class="remote-tool mcp-tool-decision-card state-unknown"[^>]*>[\s\S]*?<span class="remote-tool-title">命令执行<\/span>[\s\S]*?<span class="remote-tool-status unknown"><span class="status-label">状态未知<\/span><\/span>/,
+  );
+  assert.match(
+    expandedMarkup,
+    /<details class="remote-tool mcp-tool-decision-card state-completed"[^>]*>[\s\S]*?<span class="remote-tool-title">Read README\.md<\/span>[\s\S]*?<span class="remote-tool-status completed"><span class="status-label">已完成<\/span><\/span>/,
+  );
+
+  // Presentation-only: underlying tool status must remain untouched.
+  assert.equal(runningToolItem.status, "running");
+  assert.equal(completedToolItem.status, "completed");
+
+  // Direct standalone RemoteToolCard follows the same offline unknown semantics.
+  const standaloneOfflineMarkup = renderToStaticMarkup(
+    createElement(RemoteToolCard, {
+      item: runningToolItem,
+      allowLiveRunning: false,
+      anchorKey: "tool-standalone-offline",
+    }),
+  );
+  assert.match(standaloneOfflineMarkup, /state-unknown/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /state-running/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /执行中…/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /已完成/);
+  assert.match(
+    standaloneOfflineMarkup,
+    /<span class="status-label">状态未知<\/span>/,
+  );
+  assert.equal(runningToolItem.status, "running");
 });
