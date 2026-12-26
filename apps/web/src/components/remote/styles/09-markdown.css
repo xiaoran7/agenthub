@@ -171,13 +171,13 @@
   align-items: center;
   justify-content: space-between;
   padding: 6px 12px;
-  background: #181a20;
-  border-bottom: 1px solid #22252d;
+  background: var(--remote-code-header-bg);
+  border-bottom: 1px solid var(--remote-code-header-border);
 }
 .remote-code-lang {
   font-size: 11px;
   font-family: ui-monospace, monospace;
-  color: #94a3b8;
+  color: var(--remote-muted);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   font-weight: 600;
@@ -186,24 +186,27 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: transparent !important;
-  border: 1px solid #333842 !important;
-  border-radius: 4px !important;
-  padding: 2px 7px !important;
-  font-size: 11px !important;
-  color: #94a3b8 !important;
+  background: var(--remote-code-copy-bg);
+  border: 1px solid var(--remote-code-copy-border);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  color: var(--remote-code-copy-fg);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
 }
 .remote-code-copy-btn:hover {
-  background: #252832 !important;
-  color: #f1f5f9 !important;
-  border-color: #4b5262 !important;
+  background: var(--remote-code-copy-hover-bg);
+  color: var(--remote-code-copy-hover-fg);
+  border-color: var(--remote-code-copy-hover-border);
 }
 .remote-code-copy-btn.copied {
-  color: var(--remote-green, #7ed5a0) !important;
-  border-color: rgba(126, 213, 160, 0.4) !important;
-  background: rgba(126, 213, 160, 0.1) !important;
+  color: var(--remote-code-copy-copied-fg);
+  border-color: var(--remote-code-copy-copied-border);
+  background: var(--remote-code-copy-copied-bg);
 }
 .remote-code-pre {
   margin: 0;
