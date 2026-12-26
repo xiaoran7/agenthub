@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - CI 新增并行 `docker-checks` 任务（`.github/workflows/ci.yml`）：以锁定完整 40 位 SHA 的 `actions/checkout` 与 `actions/cache` 配合原生 `docker buildx` 从仓库根目录构建 `deploy/api.Dockerfile` 与 `deploy/web.Dockerfile`（`--load` 不推送仓库，按镜像独立缓存构建层），符合仓库 GitHub Actions 允许列表策略；启动临时容器对 API `/health` 与 Web `/manifest.webmanifest` 执行 HTTP 200 冒烟探测并在退出时强制清理容器；同步在 `AGENTS.md` 门禁清单补齐两个 Dockerfile 的本地构建命令。
+- 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。
 - 统一 Web 控制台全局快捷键注册表与面向用户的中文文案：新增 `apps/web/src/lib/console-shortcuts.ts` 集中定义并校验 `Ctrl+K`（快速切换命令面板）、`Ctrl+Shift+F`（展开侧边栏/抽屉并聚焦会话搜索）与 `Ctrl+B`（桌面收起/展开侧边栏），移除 `useRemoteSidebarState.ts` 中 `Ctrl+K` 内不可达的侧边栏搜索兜底，并在 `RemoteHeader.tsx`、`RemoteSidebar.tsx` 与 `remote-ux-helpers.ts` 统一从注册表渲染提示与 `<kbd>`；将 `PluginSettingsSection.tsx`、`DevicesSettingsSection.tsx`、`RemoteSidebarSelectors.tsx` 与 `RunnerInsightsUsageTab.tsx` 的未命名设备回退文案收敛至共享 `getDeviceLabel`（统一为 `电脑 · <shortId>`）；清理插件、设备、用量、连接设置、连接状态检测弹窗及退出远程托管确认对话框中的 `Runner`、`ACP`、`CLI`、`Cookie`、`/v1`、`/v3`、`x-user-id`、`Gateway 网关` 与 `历史候选` 等内部工程术语（连接状态检测异常仍保留 `HTTP ${res.status}` 诊断状态码），更新 `destructive-confirm.test.ts` 与 `plugin-settings-offline-recovery.test.ts` 并补齐 `console-shortcuts-and-copy.test.ts` 回归单测。
