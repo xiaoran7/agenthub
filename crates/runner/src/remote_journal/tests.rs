@@ -1764,4 +1764,387 @@ mod inbound_journal_tests {
             EventsAfter::SnapshotRequired { .. } => panic!("expected local host_lost event"),
         }
     }
+
+    struct DualSessionHostLossTransport {
+        next_thread: usize,
+        next_turn: usize,
+        fail_interrupt_code: Option<String>,
+        fail_drain_after_interrupt_code: Option<String>,
+        drain_armed: bool,
+    }
+
+    impl DualSessionHostLossTransport {
+        fn new(
+            fail_interrupt_code: Option<&str>,
+            fail_drain_after_interrupt_code: Option<&str>,
+        ) -> Self {
+            Self {
+                next_thread: 0,
+                next_turn: 0,
+                fail_interrupt_code: fail_interrupt_code.map(str::to_owned),
+                fail_drain_after_interrupt_code: fail_drain_after_interrupt_code.map(str::to_owned),
+                drain_armed: false,
+            }
+        }
+    }
+
+    impl NativeTransport for DualSessionHostLossTransport {
+        fn request(
+            &mut self,
+            method: &str,
+            _params: Value,
+        ) -> std::result::Result<Value, NativeError> {
+            match method {
+                "thread/start" => {
+                    self.next_thread += 1;
+                    Ok(json!({
+                        "thread": {
+                            "id": format!("claude_dual-{}", self.next_thread),
+                            "status": {"type": "idle"}
+                        }
+                    }))
+                }
+                "turn/start" => {
+                    self.next_turn += 1;
+                    Ok(json!({
+                        "turn": {
+                            "id": format!("turn-{}", self.next_turn),
+                            "status": {"type": "inProgress"}
+                        }
+                    }))
+                }
+                "turn/interrupt" => {
+                    if let Some(code) = self.fail_interrupt_code.clone() {
+                        return Err(NativeError::uncertain(code));
+                    }
+                    if self.fail_drain_after_interrupt_code.is_some() {
+                        self.drain_armed = true;
+                    }
+                    Ok(json!({}))
+                }
+                other => panic!("unexpected transport method: {other}"),
+            }
+        }
+
+        fn respond(&mut self, _: Value, _: Value) -> std::result::Result<(), NativeError> {
+            unreachable!()
+        }
+
+        fn drain(&mut self) -> std::result::Result<Vec<Value>, NativeError> {
+            if self.drain_armed
+                && let Some(code) = self.fail_drain_after_interrupt_code.clone()
+            {
+                return Err(NativeError::uncertain(code));
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    fn setup_dual_running_sessions(
+        fail_interrupt_code: Option<&str>,
+        fail_drain_after_interrupt_code: Option<&str>,
+    ) -> (
+        tempfile::TempDir,
+        DurableHost<DualSessionHostLossTransport>,
+        String,
+        i64,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap();
+        let workspace_id =
+            crate::privacy::workspace_id_for_path(&workspace.to_string_lossy()).to_string();
+        let journal_path = workspace.join("dual_host_lost.db");
+        let transport =
+            DualSessionHostLossTransport::new(fail_interrupt_code, fail_drain_after_interrupt_code);
+        let host = NativeSessionHost::new(transport, vec![workspace.clone()]).unwrap();
+        let generation = host.generation().to_string();
+        let journal = RemoteJournal::open(&journal_path).unwrap();
+        let mut durable = DurableHost::new(host, journal).unwrap();
+
+        let mut seq = 0i64;
+        for hub_id in ["hub-a", "hub-b"] {
+            seq += 1;
+            let connect_cmd = RemoteCommand {
+                client_cmd_id: format!("connect-{hub_id}"),
+                hub_session_id: hub_id.into(),
+                host_generation: Some(generation.clone()),
+                command: RemoteAction::Connect {
+                    mode: ConnectMode::Create,
+                    workspace_path: workspace_id.clone().into(),
+                    provider_session_id: None,
+                    model: None,
+                    sandbox: crate::remote_host::CodexSandbox::ReadOnly,
+                    approval_policy: crate::remote_host::CodexApprovalPolicy::Untrusted,
+                    agent_type: Some("claude_code".into()),
+                    permission_mode: None,
+                    initial_prompt: None,
+                },
+            };
+            assert_eq!(
+                durable
+                    .handle_inbound_command(seq, connect_cmd)
+                    .unwrap()
+                    .status,
+                "accepted"
+            );
+
+            seq += 1;
+            let prompt_cmd = RemoteCommand {
+                client_cmd_id: format!("prompt-{hub_id}"),
+                hub_session_id: hub_id.into(),
+                host_generation: Some(generation.clone()),
+                command: RemoteAction::SendPrompt {
+                    text: "run task".into(),
+                    expected_turn_id: None,
+                    acquire_control: false,
+                    effort: None,
+                    model: None,
+                    permission_mode: None,
+                    attachments: Vec::new(),
+                },
+            };
+            assert_eq!(
+                durable
+                    .handle_inbound_command(seq, prompt_cmd)
+                    .unwrap()
+                    .status,
+                "accepted"
+            );
+        }
+
+        let initial_bindings = durable.journal.stored_bindings(false).unwrap();
+        assert_eq!(initial_bindings.len(), 2);
+        for binding in &initial_bindings {
+            assert!(binding.control_connected);
+            assert_eq!(
+                binding.execution_state,
+                crate::remote_host::ExecutionState::Running
+            );
+        }
+        (dir, durable, generation, seq)
+    }
+
+    fn interrupt_cmd(id: &str, hub_id: &str, generation: &str) -> RemoteCommand {
+        RemoteCommand {
+            client_cmd_id: id.into(),
+            hub_session_id: hub_id.into(),
+            host_generation: Some(generation.into()),
+            command: RemoteAction::Interrupt,
+        }
+    }
+
+    fn collect_host_lost_outbox(journal: &RemoteJournal) -> Vec<Value> {
+        journal
+            .pending(0, 64)
+            .unwrap()
+            .into_iter()
+            .map(|(_, payload)| payload)
+            .filter(|payload| payload["type"] == "host_lost")
+            .collect()
+    }
+
+    fn collect_host_lost_local(journal: &RemoteJournal) -> Vec<Value> {
+        match journal.events_after(0, 64).unwrap() {
+            EventsAfter::Events { events, .. } => events
+                .into_iter()
+                .map(|event| event.payload)
+                .filter(|payload| payload["type"] == "host_lost")
+                .collect(),
+            EventsAfter::SnapshotRequired { .. } => panic!("expected local events"),
+        }
+    }
+
+    fn assert_both_sessions_converged(journal: &RemoteJournal) {
+        let bindings = journal.stored_bindings(false).unwrap();
+        assert_eq!(bindings.len(), 2);
+        for hub_id in ["hub-a", "hub-b"] {
+            let binding = bindings
+                .iter()
+                .find(|b| b.hub_session_id == hub_id)
+                .expect("expected persisted session binding");
+            assert!(
+                !binding.control_connected,
+                "{hub_id} should have control_connected = false"
+            );
+            assert_eq!(
+                binding.execution_state,
+                crate::remote_host::ExecutionState::Unknown,
+                "{hub_id} should have execution_state = Unknown"
+            );
+        }
+    }
+
+    #[test]
+    fn handle_inbound_command_and_poll_persists_host_lost_and_converges_sessions_on_command_loss() {
+        let (_dir, mut durable, generation, seq) =
+            setup_dual_running_sessions(Some("native_write_failed"), None);
+
+        let receipt = durable
+            .handle_inbound_command_and_poll(
+                seq + 1,
+                interrupt_cmd("interrupt-loss", "hub-a", &generation),
+                true,
+            )
+            .unwrap();
+        assert_eq!(receipt.status, "indeterminate");
+        assert_eq!(receipt.code.as_deref(), Some("native_write_failed"));
+        assert!(!durable.host.is_alive());
+        assert_eq!(durable.journal.received_command_seq().unwrap(), seq + 1);
+
+        let outbox_lost = collect_host_lost_outbox(&durable.journal);
+        assert_eq!(outbox_lost.len(), 1);
+        assert_eq!(outbox_lost[0]["code"], "native_write_failed");
+        assert_eq!(outbox_lost[0]["host_generation"], generation);
+
+        let local_lost = collect_host_lost_local(&durable.journal);
+        assert_eq!(local_lost.len(), 1);
+        assert_eq!(local_lost[0]["code"], "native_write_failed");
+        assert_eq!(local_lost[0]["host_generation"], generation);
+
+        assert_both_sessions_converged(&durable.journal);
+    }
+
+    #[test]
+    fn handle_inbound_command_and_poll_persists_host_lost_and_converges_sessions_on_poll_loss() {
+        let (_dir, mut durable, generation, seq) =
+            setup_dual_running_sessions(None, Some("native_host_lost"));
+
+        let receipt = durable
+            .handle_inbound_command_and_poll(
+                seq + 1,
+                interrupt_cmd("interrupt-poll-loss", "hub-a", &generation),
+                true,
+            )
+            .unwrap();
+        assert_eq!(receipt.status, "accepted");
+        assert!(!durable.host.is_alive());
+        assert_eq!(durable.journal.received_command_seq().unwrap(), seq + 1);
+
+        let outbox_lost = collect_host_lost_outbox(&durable.journal);
+        assert_eq!(outbox_lost.len(), 1);
+        assert_eq!(outbox_lost[0]["code"], "native_host_lost");
+        assert_eq!(outbox_lost[0]["host_generation"], generation);
+
+        let local_lost = collect_host_lost_local(&durable.journal);
+        assert_eq!(local_lost.len(), 1);
+        assert_eq!(local_lost[0]["code"], "native_host_lost");
+        assert_eq!(local_lost[0]["host_generation"], generation);
+
+        assert_both_sessions_converged(&durable.journal);
+    }
+
+    #[test]
+    fn handle_inbound_and_local_commands_persist_host_lost_and_respect_remote_enabled() {
+        // 1. handle_inbound_command writes host_lost to both outbox and local_events.
+        let (_dir1, mut durable1, gen1, seq1) =
+            setup_dual_running_sessions(Some("native_host_lost"), None);
+        let receipt1 = durable1
+            .handle_inbound_command(seq1 + 1, interrupt_cmd("inbound-loss", "hub-a", &gen1))
+            .unwrap();
+        assert_eq!(receipt1.status, "indeterminate");
+        assert!(!durable1.host.is_alive());
+        let outbox1 = collect_host_lost_outbox(&durable1.journal);
+        let local1 = collect_host_lost_local(&durable1.journal);
+        assert_eq!(outbox1.len(), 1);
+        assert_eq!(local1.len(), 1);
+        assert_eq!(outbox1[0]["host_generation"], gen1);
+        assert_eq!(local1[0]["host_generation"], gen1);
+        assert_both_sessions_converged(&durable1.journal);
+
+        // 2. handle_local_command(..., true) writes host_lost to both outbox and local_events.
+        let (_dir2, mut durable2, gen2, _) =
+            setup_dual_running_sessions(Some("native_host_lost"), None);
+        let receipt2 = durable2
+            .handle_local_command(interrupt_cmd("local-remote-on", "hub-a", &gen2), true)
+            .unwrap();
+        assert_eq!(receipt2.status, "indeterminate");
+        assert!(!durable2.host.is_alive());
+        let outbox2 = collect_host_lost_outbox(&durable2.journal);
+        let local2 = collect_host_lost_local(&durable2.journal);
+        assert_eq!(outbox2.len(), 1);
+        assert_eq!(local2.len(), 1);
+        assert_eq!(outbox2[0]["code"], "native_host_lost");
+        assert_eq!(outbox2[0]["host_generation"], gen2);
+        assert_eq!(local2[0]["code"], "native_host_lost");
+        assert_eq!(local2[0]["host_generation"], gen2);
+        assert_both_sessions_converged(&durable2.journal);
+
+        // 3. handle_local_command(..., false) writes host_lost only to local_events.
+        let (_dir3, mut durable3, gen3, _) =
+            setup_dual_running_sessions(Some("native_host_lost"), None);
+        let receipt3 = durable3
+            .handle_local_command(interrupt_cmd("local-remote-off", "hub-a", &gen3), false)
+            .unwrap();
+        assert_eq!(receipt3.status, "indeterminate");
+        assert!(!durable3.host.is_alive());
+        let outbox3 = collect_host_lost_outbox(&durable3.journal);
+        let local3 = collect_host_lost_local(&durable3.journal);
+        assert!(
+            outbox3.is_empty(),
+            "remote_enabled=false must not append host_lost to remote_outbox"
+        );
+        assert_eq!(local3.len(), 1);
+        assert_eq!(local3[0]["code"], "native_host_lost");
+        assert_eq!(local3[0]["host_generation"], gen3);
+        assert_both_sessions_converged(&durable3.journal);
+    }
+
+    #[test]
+    fn subsequent_commands_after_host_lost_do_not_emit_duplicate_host_lost() {
+        let (_dir, mut durable, generation, seq) =
+            setup_dual_running_sessions(Some("native_host_lost"), None);
+
+        let first = durable
+            .handle_inbound_command_and_poll(
+                seq + 1,
+                interrupt_cmd("first-loss", "hub-a", &generation),
+                true,
+            )
+            .unwrap();
+        assert_eq!(first.status, "indeterminate");
+        assert!(!durable.host.is_alive());
+        assert_eq!(collect_host_lost_outbox(&durable.journal).len(), 1);
+        assert_eq!(collect_host_lost_local(&durable.journal).len(), 1);
+
+        // Second inbound command via handle_inbound_command_and_poll when already !is_alive().
+        let second = durable
+            .handle_inbound_command_and_poll(
+                seq + 2,
+                interrupt_cmd("second-after-loss", "hub-b", &generation),
+                true,
+            )
+            .unwrap();
+        assert_eq!(second.status, "rejected");
+        assert_eq!(second.code.as_deref(), Some("host_lost"));
+
+        // Third via handle_inbound_command and fourth via handle_local_command.
+        let third = durable
+            .handle_inbound_command(
+                seq + 3,
+                interrupt_cmd("third-after-loss", "hub-b", &generation),
+            )
+            .unwrap();
+        assert_eq!(third.status, "rejected");
+        assert_eq!(third.code.as_deref(), Some("host_lost"));
+
+        let fourth = durable
+            .handle_local_command(
+                interrupt_cmd("fourth-after-loss", "hub-b", &generation),
+                true,
+            )
+            .unwrap();
+        assert_eq!(fourth.status, "rejected");
+        assert_eq!(fourth.code.as_deref(), Some("host_lost"));
+
+        assert_eq!(
+            collect_host_lost_outbox(&durable.journal).len(),
+            1,
+            "must not emit duplicate host_lost in remote_outbox"
+        );
+        assert_eq!(
+            collect_host_lost_local(&durable.journal).len(),
+            1,
+            "must not emit duplicate host_lost in local_events"
+        );
+    }
 }
