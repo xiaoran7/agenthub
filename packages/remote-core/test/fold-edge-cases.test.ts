@@ -15,6 +15,11 @@ import {
   type RemoteEvent,
 } from "../src/fold.js";
 import { parseDirectSseBatch } from "../src/remote-sse-sync.js";
+import {
+  mutableItem,
+  type ConversationFold,
+} from "../src/remote-transcript-events.js";
+import type { ConversationItem } from "../src/remote-types.js";
 
 test("image previews keep file order and stop at the byte budget", () => {
   const files = Array.from({ length: 24 }, (_, index) => ({
@@ -582,4 +587,244 @@ test("parseDirectSseBatch scopes session_detached reconcile by hub_session_id", 
   assert.equal(missingIdBatch.relevant, false);
   assert.equal(missingIdBatch.needsDetailReconcile, false);
   assert.deepEqual(missingIdBatch.events, []);
+});
+
+function makeToolEvent(
+  cursor: number,
+  kind: string,
+  params: Record<string, unknown>,
+): RemoteEvent {
+  return {
+    cursor,
+    runner_id: "r1",
+    payload: { type: "event", event: { kind, raw: { params } } },
+  };
+}
+
+test("streaming commandExecution and fileChange outputDelta updates frozen tool items incrementally", () => {
+  const scope = "stream-tool-deltas-";
+  const ev1 = [
+    makeToolEvent(1, "item/commandExecution/outputDelta", {
+      turnId: "t-1",
+      itemId: "cmd-1",
+      delta: "line 1\n",
+    }),
+  ];
+  let items = conversationItems(ev1, [], scope, "t-1");
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.output, "line 1\n");
+
+  const ev2 = [
+    ...ev1,
+    makeToolEvent(2, "item/commandExecution/outputDelta", {
+      turnId: "t-1",
+      itemId: "cmd-1",
+      delta: "line 2\n",
+    }),
+    makeToolEvent(3, "item/fileChange/outputDelta", {
+      turnId: "t-1",
+      itemId: "file-1",
+      delta: "+hello\n",
+    }),
+  ];
+  items = conversationItems(ev2, [], scope, "t-1");
+  assert.equal(items.length, 2);
+  assert.equal(items[0]?.output, "line 1\nline 2\n");
+  assert.equal(items[1]?.output, "+hello\n");
+
+  const ev3 = [
+    ...ev2,
+    makeToolEvent(4, "item/fileChange/outputDelta", {
+      turnId: "t-1",
+      itemId: "file-1",
+      delta: "+world\n",
+    }),
+  ];
+  items = conversationItems(ev3, [], scope, "t-1");
+  assert.equal(items.length, 2);
+  assert.equal(items[1]?.output, "+hello\n+world\n");
+});
+
+test("aliased tool IDs matched via runningToolsByTurn and runningToolsByCmd stay linked across frozen clones", () => {
+  const scope = "tool-aliases-fold-";
+  let events: RemoteEvent[] = [];
+  const step = (
+    cursor: number,
+    kind: string,
+    params: Record<string, unknown>,
+    activeTurn: string,
+  ) => {
+    events = [...events, makeToolEvent(cursor, kind, params)];
+    return conversationItems(events, [], scope, activeTurn);
+  };
+
+  // 1. Bind via runningToolsByTurn and alternate alias/primary deltas across frozen clones.
+  step(
+    1,
+    "item/commandExecution/outputDelta",
+    { turnId: "turn-a1", itemId: "turn-primary", delta: "a" },
+    "turn-a1",
+  );
+  let items = step(
+    2,
+    "item/started",
+    {
+      turnId: "turn-a1",
+      item: { id: "turn-alias", type: "commandExecution", command: "echo hi" },
+    },
+    "turn-a1",
+  );
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.id, "turn-primary");
+
+  items = step(
+    3,
+    "item/commandExecution/outputDelta",
+    { turnId: "turn-a1", itemId: "turn-alias", delta: "b" },
+    "turn-a1",
+  );
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.output, "ab");
+
+  items = step(
+    4,
+    "item/commandExecution/outputDelta",
+    { turnId: "turn-a1", itemId: "turn-primary", delta: "c" },
+    "turn-a1",
+  );
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.output, "abc");
+
+  items = step(
+    5,
+    "item/completed",
+    {
+      turnId: "turn-a1",
+      item: {
+        id: "turn-alias",
+        type: "commandExecution",
+        command: "echo hi",
+        aggregatedOutput: "abcd",
+      },
+    },
+    "turn-a1",
+  );
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.status, "completed");
+  assert.equal(items[0]?.output, "abcd");
+
+  // 2. Bind via runningToolsByCmd when turnId is absent, then stream via alias and primary IDs.
+  step(
+    6,
+    "item/started",
+    {
+      item: {
+        id: "cmd-primary",
+        type: "commandExecution",
+        command: "npm test",
+      },
+    },
+    "turn-a2",
+  );
+  step(
+    7,
+    "item/started",
+    {
+      item: { id: "cmd-alias", type: "commandExecution", command: "npm test" },
+    },
+    "turn-a2",
+  );
+  items = step(
+    8,
+    "item/commandExecution/outputDelta",
+    { itemId: "cmd-alias", delta: "ok-1\n" },
+    "turn-a2",
+  );
+  assert.equal(items.length, 2);
+  assert.equal(items[1]?.id, "cmd-primary");
+  assert.equal(items[1]?.output, "ok-1\n");
+
+  items = step(
+    9,
+    "item/commandExecution/outputDelta",
+    { itemId: "cmd-primary", delta: "ok-2\n" },
+    "turn-a2",
+  );
+  assert.equal(items.length, 2);
+  assert.equal(items[1]?.output, "ok-1\nok-2\n");
+});
+
+test("mutableItem clones frozen tool without scanning unrelated fold.byId entries and guards reused aliases", () => {
+  const tool: ConversationItem = {
+    id: "tool-1",
+    kind: "tool",
+    title: "命令执行",
+    text: "工具执行中…",
+    status: "running",
+  };
+  const reusedOwner: ConversationItem = {
+    id: "alias-reused",
+    kind: "assistant",
+    text: "newer item reusing alias key",
+  };
+  const byId = new Map<string, ConversationItem>();
+  for (let i = 0; i < 500; i++) {
+    byId.set(`hist-${i}`, {
+      id: `hist-${i}`,
+      kind: "assistant",
+      text: `m${i}`,
+    });
+  }
+  byId.set("tool-1", tool);
+  byId.set("alias-active", tool);
+  byId.set("alias-reused", reusedOwner);
+
+  const failOnScan = () => {
+    throw new Error("mutableItem must not iterate over fold.byId");
+  };
+  byId[Symbol.iterator] =
+    failOnScan as unknown as (typeof byId)[typeof Symbol.iterator];
+  byId.entries = failOnScan as unknown as typeof byId.entries;
+  byId.forEach = failOnScan as unknown as typeof byId.forEach;
+
+  const fold: ConversationFold = {
+    items: [tool],
+    byId,
+    prompts: new Map(),
+    renderedPromptCmdIds: new Set(),
+    promptedTurnIds: new Set(),
+    currentTurnId: null,
+    lastCompletedTurnId: undefined,
+    seenTurnIds: new Set(),
+    activeTurnId: null,
+    runningToolsByTurn: new Map([["t1", tool]]),
+    runningToolsByCmd: new Map([["echo ok", tool]]),
+    toolAliasesById: new Map([
+      ["tool-1", new Set(["alias-active", "alias-reused"])],
+    ]),
+    events: [],
+    commandsKey: "",
+    scope: "non-scan-",
+    historyIndex: -1,
+    history: undefined,
+    historyItemCount: 0,
+    frozen: new WeakSet([tool]),
+    trailingPromptIds: [],
+    planSteps: [],
+  };
+
+  const firstClone = mutableItem(fold, tool);
+  assert.notEqual(firstClone, tool);
+  assert.equal(fold.byId.get("tool-1"), firstClone);
+  assert.equal(fold.byId.get("alias-active"), firstClone);
+  assert.equal(fold.byId.get("alias-reused"), reusedOwner);
+  assert.equal(fold.runningToolsByTurn.get("t1"), firstClone);
+  assert.equal(fold.runningToolsByCmd.get("echo ok"), firstClone);
+
+  fold.frozen.add(firstClone);
+  const secondClone = mutableItem(fold, firstClone);
+  assert.notEqual(secondClone, firstClone);
+  assert.equal(fold.byId.get("tool-1"), secondClone);
+  assert.equal(fold.byId.get("alias-active"), secondClone);
+  assert.equal(fold.byId.get("alias-reused"), reusedOwner);
 });
