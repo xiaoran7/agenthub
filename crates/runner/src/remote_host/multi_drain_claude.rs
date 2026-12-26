@@ -43,6 +43,13 @@ impl MultiProviderTransport {
                         let session_id = effective_sid.as_str();
                         if let Some(msg_type) = msg.get("type").and_then(Value::as_str) {
                             match msg_type {
+                                "prompt_suggestion" => {
+                                    messages.extend(super::prompt_suggestion::event(
+                                        session_id,
+                                        &msg["sourceTurnId"],
+                                        &msg["suggestion"],
+                                    ));
+                                }
                                 "stream_event" => {
                                     if let Some(delta) = msg
                                         .pointer("/event/delta/text")
