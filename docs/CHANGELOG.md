@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 抽取 Web 远程输入框共享附件列表、附加菜单与剪贴板粘贴辅助模块：新增无状态 `RemoteAttachmentList`（`apps/web/src/components/remote/RemoteAttachmentList.tsx`）、支持 `extraMenuItems` 插槽的 `RemoteAttachMenu`（`apps/web/src/components/remote/RemoteAttachMenu.tsx`，统一 `useMenuKeyboard` 与三项主菜单图标/ARIA 语义）及共享 `remote-clipboard.ts`（统一 `image/*` MIME `+` 后缀安全解析与可选 8192 字符 `.txt` 转换/聚焦/文案参数）；重构 `RemoteComposer.tsx`、`RemoteLaunchComposer.tsx`（保留 `pasteFromLaunchClipboard` 与 `LaunchClipboardPasteDeps` 导出）及 `useRemoteComposer.ts` 消除约 240 行重复实现，并更新 `apps/web/test/aria-hooks.test.ts` 的共享菜单 ARIA 断言与剪贴板单测。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
