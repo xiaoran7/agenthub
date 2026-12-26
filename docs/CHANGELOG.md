@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 加固 Runner 宿主侧插件权限门禁与即时吊销通道：新增 `crates/runner/src/remote_host/plugin_auth.rs`（`PluginAuthPolicy` / `HostPluginAuthPolicy`）统一收敛插件启用状态、`PluginCapabilities` 与 `is_forbidden_workspace_dir` 校验；`toggle_plugin`（停用时）与 `uninstall_plugin` 递增 `state_generation` 后立即调用 `wake::notify()` 唤醒主循环，`MultiProviderTransport` 跟踪插件代次并在代次前进时立即回收已停用或已卸载插件的 ACP 子进程及待决请求；`multi_transport.rs` 在回传 `acp_req_*` 审批前经权限门禁 fail-closed 拦截并清理会话，`multi_drain.rs` 对未声明 `capabilities.approvals` 的插件自动拒绝 `session/request_permission` 且不入队、不透传，`multi_request_plugin.rs` 对 `thread/start`、`thread/resume` 与延迟 `turn/start` 强制校验 `capabilities.resume` 及工作区禁止路径，并补齐合成夹具单测（`crates/runner/src/remote_host/{plugin_auth,plugin_auth_tests,multi_transport,multi_drain,multi_request_plugin}.rs`, `crates/runner/src/plugins/mod.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

@@ -469,6 +469,9 @@ impl PluginManager {
             let _ = query_plugin_metadata(&out);
         }
         bump_state_generation();
+        if !out.enabled {
+            crate::remote_host::wake::notify();
+        }
         Ok(out)
     }
 
@@ -483,6 +486,7 @@ impl PluginManager {
         self.store.save_state(&state)?;
         invalidate_runtime_cache(Some(plugin_id));
         bump_state_generation();
+        crate::remote_host::wake::notify();
         remove_installed_dir(&self.store, plugin_id)?;
         Ok(())
     }

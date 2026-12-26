@@ -1,3 +1,4 @@
+use super::plugin_auth::{HostPluginAuthPolicy, PluginAuthPolicy};
 use super::*;
 
 impl MultiProviderTransport {
@@ -22,15 +23,29 @@ impl MultiProviderTransport {
         }
         .ok_or_else(|| NativeError::rejected("plugin_disabled"))?;
 
+        self.handle_plugin_request_for_record(rec, method, params, &HostPluginAuthPolicy)
+    }
+
+    pub(crate) fn handle_plugin_request_for_record(
+        &mut self,
+        rec: crate::plugins::InstalledPluginRecord,
+        method: &str,
+        params: Value,
+        policy: &dyn PluginAuthPolicy,
+    ) -> Result<Value, NativeError> {
+        let session_id_param = params
+            .get("threadId")
+            .or_else(|| params.get("sessionId"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
         let prefix = rec.manifest.effective_session_prefix();
 
         match method {
             "thread/start" => {
-                if !rec.manifest.capabilities.launch {
-                    return Err(NativeError::rejected("plugin_launch_unsupported"));
-                }
                 let cwd_str = params["cwd"].as_str().unwrap_or(".");
                 let cwd_path = PathBuf::from(cwd_str);
+                policy.authorize_launch(&rec, &cwd_path)?;
                 let model = params
                     .get("model")
                     .and_then(Value::as_str)
@@ -114,16 +129,20 @@ impl MultiProviderTransport {
                 }))
             }
             "thread/resume" => {
-                if !rec.manifest.capabilities.resume {
-                    return Err(NativeError::rejected("plugin_resume_unsupported"));
-                }
                 let raw_id = session_id_param
                     .strip_prefix(&prefix)
                     .unwrap_or(session_id_param);
+                let cwd = self.resolve_plugin_cwd(session_id_param, &params);
+                let raw_param_cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(Path::new);
+                policy.authorize_resume(&rec, &cwd, raw_param_cwd)?;
                 if raw_id.is_empty() {
                     return Err(NativeError::rejected("native_session_not_found"));
                 }
-                let cwd = self.resolve_plugin_cwd(session_id_param, &params);
                 // Keep `thread/resume` non-invasive: never spawn a plugin ACP subprocess or call
                 // `session/load` before the user sends a prompt (`turn/start` spawns lazily).
                 self.acp_session_plugins
@@ -147,10 +166,18 @@ impl MultiProviderTransport {
             }
             "turn/start" => {
                 let cwd = self.resolve_plugin_cwd(session_id_param, &params);
+                let raw_param_cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(Path::new);
+                let needs_lazy_spawn = !self.acp_servers.contains_key(session_id_param);
+                policy.authorize_turn_start(&rec, &cwd, raw_param_cwd, needs_lazy_spawn)?;
                 let raw_id = session_id_param
                     .strip_prefix(&prefix)
                     .unwrap_or(session_id_param);
-                if !self.acp_servers.contains_key(session_id_param) {
+                if needs_lazy_spawn {
                     let (_, mut server) = crate::plugins::global_manager()
                         .spawn_acp_server(&rec.id, Duration::from_secs(20))
                         .map_err(|err| {
