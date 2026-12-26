@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 优化 `@xiaoran7/agenthub-remote-core` 流式工具增量折叠性能：在 `ConversationFold` 新增 `toolAliasesById`（于 `buildConversationItems` 初始化并在 `continueFold` 延续），在 `foldEventsInto` 经 `runningToolsByTurn`/`runningToolsByCmd` 绑定次级 ID 时登记别名键；将 `mutableItem` 克隆冻结工具项时的全量 `fold.byId` 线性扫描（O(M)）替换为按 `toolAliasesById` 精确更新（O(k)，仅当 `fold.byId.get(aliasKey) === target` 时替换以防误覆写复用键），并将纯事件条目解析辅助抽离至 `remote-transcript-item-helpers.ts` 保持源码行数低于 800 行上限，补齐流式输出增量、别名跨克隆查找与非全表扫描回归单测（`packages/remote-core/src/{remote-transcript-events,remote-transcript-fold,remote-transcript-item-helpers}.ts`, `packages/remote-core/test/fold-edge-cases.test.ts`）。
+- Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。
