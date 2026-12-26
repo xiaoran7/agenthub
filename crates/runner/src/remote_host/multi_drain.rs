@@ -192,6 +192,18 @@ impl MultiProviderTransport {
         };
         let mut batch = Vec::new();
         let result = codex.drain_messages_into(&mut batch);
+        batch.retain_mut(|msg| {
+            if msg["method"] == "thread/prediction/updated" {
+                let Some(event) = super::prompt_suggestion::from_codex(&msg["params"]) else {
+                    return false;
+                };
+                *msg = event;
+            }
+            msg.get("method").is_some()
+                || !msg["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("agenthub-prediction:"))
+        });
         for msg in &batch {
             let method = msg.get("method").and_then(Value::as_str);
             let thread_id = msg
@@ -211,10 +223,16 @@ impl MultiProviderTransport {
                 Some("turn/completed") | Some("thread/closed") => {
                     if let Some(tid) = thread_id {
                         let completed_turn = msg.pointer("/params/turn/id").and_then(Value::as_str);
-                        if method == Some("thread/closed")
-                            || self.codex_active_turns.get(tid).map(String::as_str)
-                                == completed_turn
+                        let active_turn = self.codex_active_turns.get(tid).map(String::as_str);
+                        if let Some(turn_id) = completed_turn
+                            && active_turn == Some(turn_id)
+                            && msg.pointer("/params/turn/status").and_then(Value::as_str)
+                                == Some("completed")
+                            && result.is_ok()
                         {
+                            let _ = codex.request_prompt_prediction(tid, turn_id);
+                        }
+                        if method == Some("thread/closed") || active_turn == completed_turn {
                             self.codex_active_turns.remove(tid);
                             self.codex_pending_requests
                                 .retain(|_, (owner, _)| owner != tid);
