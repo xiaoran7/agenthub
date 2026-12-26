@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 为第三方 ACP 插件子进程实施严格环境变量白名单隔离（宿主边界凭据控制）：`AcpAppServer::start_with_options` 在插件隔离模式（`inject_gateway_env == false`，由 `spawn_plugin_server` 调用）下先执行 `Command::env_clear()`，仅按需透传宿主机最小 OS 白名单（`PATH`、`HOME`、`USERPROFILE`、`SYSTEMROOT`、`COMSPEC`、`TEMP`、`TMP`、`LANG`、`LC_*`，以及仅对 Node 进程透传 `NODE_PATH`）后再注入经校验的清单 `runtime.env`，同时保持官方非插件 `AcpAppServer::start` 既有环境继承不变；扩展 `is_forbidden_plugin_env_key` 大小写不敏感地拒绝 `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`SSL_CERT_DIR`、`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及任意 `AGENTHUB_*` 前缀，并更新与补齐合成环境变量单元测试（`crates/runner/src/collectors/acp_app_server/server.rs`, `crates/runner/src/plugins/security.rs`, `crates/runner/src/plugins/tests.rs`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
