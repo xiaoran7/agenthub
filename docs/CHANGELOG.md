@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 完成 Claude 网关发现解耦 Stage 1 准备与隔离对等夹具（`crates/runner/src/claude_gateway/{discovery,discovery_tests,mod}.rs`、`crates/runner/src/collectors/{claude_app_server,execution}.rs`）：在 `discovery.rs` 抽离可注入路径/连通性与模型拉取的回退解析（`BuiltinMagpieFallback`、`ClaudeGatewayDiscoveryOutcome`、`resolve_claude_desktop_fallback_in`、`discover_magpie_provider_in`、`discover_claude_settings_env_in`）与统一调用点入口 `apply_claude_gateway_for_client`，在 A1/A3/P2 合并前继续保持内置 `discover_magpie_provider` 回退与非 Magpie 网关（CC Switch、`claude-settings`）及原生 Claude 会话行为不变，不复制、持久化或记录任何 Magpie API Key，并补齐覆盖自定义 `anthropic` 地址、本机 `http://127.0.0.1:3425/v1` 回退、端点不可达与缺失插件迁移提示的隔离对等单测。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
