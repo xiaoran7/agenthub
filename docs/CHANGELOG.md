@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复 Web 端七处 WCAG 2.2 Level A 无障碍缺陷（SC 4.1.2 / SC 1.3.1 / SC 2.1.1）：`ThinkingAccordion` 为非内嵌切换按钮接入 `getDisclosureAriaProps`，在 `.cds-thinking-body` 绑定 `id`、`aria-hidden={!isOpen}` 与 `inert={!isOpen}`，并在 `cds-tokens.css` 为折叠态 `.cds-thinking-body-inner` 补充 `visibility: hidden` 延时过渡；`AccountGate` 将 `<label htmlFor="account-password">` 移出 `.account-password-wrap` 置于 `.account-field` 同级以消除 `<label>` 内嵌切换按钮，并同步扩展 `account.css` 与 `account-desktop.css` 标签选择器；`AttentionQueue`、`RemoteSidebar`（保留静态 `aria-label="搜索会话"`）与 `RemoteFolderBrowserModal` 接入 `getDisclosureAriaProps` 与 `useId()` 目标关联；`RemoteFolderBrowserModal` 目录快捷按钮与 `RemoteHeader` 当前面包屑分别接入 `getCurrentItemAriaProps(..., "location")` 与 `getCurrentItemAriaProps(..., "page")`；`RemoteQuestionCard` 改为 `.remote-option-card` 容器包裹 `.remote-option-btn` 与同级 `ScrollableCodeRegion`（`as="pre"`、`label="选项预览"`）并同步调整 `06-interventions.css`、`desktop-content.css` 与 `10-mobile-layout.css` 选中/悬停样式，更新并扩展 `scrollable-code-region.test.ts` 与 `a11y-helpers.test.ts`。
+- Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。
