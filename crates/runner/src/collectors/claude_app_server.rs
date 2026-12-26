@@ -1,19 +1,13 @@
 use std::{
-    collections::VecDeque,
-    io::BufWriter,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread::JoinHandle,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
 
 use super::{
-    ChildJob, CollectorError, MAX_PROTOCOL_LINE_BYTES, ProtocolRead, TurnOptions,
-    configure_process_group,
-    stdio_transport::{StderrCapture, spawn_json_line_reader, write_json_line},
+    CollectorError, TurnOptions,
+    stream_json_process::{StreamJsonProcess, validate_resume_session_id},
 };
 
 /// A persistent, bidirectional Claude Code session running via:
@@ -22,13 +16,7 @@ use super::{
 /// Holding stdin open allows multi-turn prompt execution, live delta streaming,
 /// and bi-directional control requests (e.g. approvals and permission updates).
 pub struct ClaudeProcessSession {
-    program: String,
-    child: Child,
-    stdin: BufWriter<ChildStdin>,
-    receiver: Receiver<ProtocolRead>,
-    _reader: Option<JoinHandle<()>>,
-    stderr: StderrCapture,
-    job: Option<ChildJob>,
+    transport: StreamJsonProcess,
     session_id: String,
     cwd: PathBuf,
     model: Option<String>,
@@ -36,10 +24,8 @@ pub struct ClaudeProcessSession {
     reasoning_effort: Option<String>,
     permission_mode: Option<String>,
     claude_desktop: bool,
-    pending_messages: VecDeque<Value>,
     is_turn_in_progress: bool,
     current_turn_id: Option<String>,
-    eof_reached: bool,
 }
 
 impl ClaudeProcessSession {
@@ -69,21 +55,11 @@ impl ClaudeProcessSession {
             "stdio".to_string(),
         ];
 
-        let validated_resume_id = match resume_session_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => {
-                if !super::validate_safe_session_id(id) {
-                    return Err(CollectorError::Protocol {
-                        program,
-                        code: "invalid_session_id".to_owned(),
-                        message: "resume session id contains disallowed characters".to_owned(),
-                    });
-                }
-                base_args.push("--resume".to_string());
-                base_args.push(id.to_string());
-                Some(id)
-            }
-            None => None,
-        };
+        let validated_resume_id = validate_resume_session_id(resume_session_id, &program)?;
+        if let Some(id) = validated_resume_id {
+            base_args.push("--resume".to_string());
+            base_args.push(id.to_string());
+        }
 
         command.args(&base_args);
         if crate::agent_binary::probe_cli_output(binary_path, "--help", Duration::from_secs(2))
@@ -127,123 +103,38 @@ impl ClaudeProcessSession {
             command.args(["--effort", effort]);
         }
 
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut transport = StreamJsonProcess::spawn(command, program)?;
 
-        configure_process_group(&mut command);
-
-        let mut child = command.spawn().map_err(|source| CollectorError::Start {
-            program: program.clone(),
-            source,
+        // `claude -p --input-format stream-json` waits for the first user JSONL frame
+        // on stdin before emitting `system/init`. Probe briefly (60ms) so immediate
+        // CLI flag / resume failures surface right away without adding a 10s delay.
+        let mut discovered_session_id = None;
+        transport.probe_startup(|msg| {
+            if msg.get("type").and_then(Value::as_str) == Some("system")
+                && msg.get("subtype").and_then(Value::as_str) == Some("init")
+            {
+                if let Some(id) = msg.get("session_id").and_then(Value::as_str) {
+                    discovered_session_id = Some(id.to_string());
+                }
+                true
+            } else {
+                false
+            }
         })?;
 
-        let mut job = Some(ChildJob::attach(&child).map_err(|source| {
-            let _ = child.kill();
-            let _ = child.wait();
-            CollectorError::Io {
-                program: program.clone(),
-                source,
-            }
-        })?);
-
-        let (stdin, stdout, stderr) =
-            match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
-                (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
-                _ => {
-                    drop(job.take());
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(CollectorError::MissingStdio {
-                        program: program.clone(),
-                    });
-                }
-            };
-
-        let stderr = StderrCapture::spawn(stderr);
-        let (receiver, reader) = spawn_json_line_reader(stdout, false);
-
-        let mut session = Self {
-            program: program.clone(),
-            child,
-            stdin: BufWriter::new(stdin),
-            receiver,
-            _reader: Some(reader),
-            stderr,
-            job,
-            session_id: validated_resume_id.unwrap_or_default().to_string(),
+        Ok(Self {
+            transport,
+            session_id: discovered_session_id
+                .unwrap_or_else(|| validated_resume_id.unwrap_or_default().to_string()),
             cwd: cwd_path,
             model: effective_model,
             requested_model: options.model.map(str::to_string),
             reasoning_effort: options.reasoning_effort.map(str::to_string),
             permission_mode: options.permission_mode.map(str::to_string),
             claude_desktop: options.claude_desktop,
-            pending_messages: VecDeque::new(),
             is_turn_in_progress: false,
             current_turn_id: None,
-            eof_reached: false,
-        };
-
-        // `claude -p --input-format stream-json` waits for the first user JSONL frame
-        // on stdin before emitting `system/init`. Probe briefly (60ms) so immediate
-        // CLI flag / resume failures surface right away without adding a 10s delay.
-        let init_timeout = Duration::from_millis(60);
-        let deadline = Instant::now() + init_timeout;
-        let mut discovered_session_id = None;
-
-        while Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match session.receiver.recv_timeout(remaining) {
-                Ok(ProtocolRead::Message(msg)) => {
-                    if msg.get("type").and_then(Value::as_str) == Some("system")
-                        && msg.get("subtype").and_then(Value::as_str) == Some("init")
-                    {
-                        if let Some(id) = msg.get("session_id").and_then(Value::as_str) {
-                            discovered_session_id = Some(id.to_string());
-                        }
-                        session.pending_messages.push_back(msg);
-                        break;
-                    } else {
-                        session.pending_messages.push_back(msg);
-                    }
-                }
-                Ok(ProtocolRead::InvalidJson(source)) => {
-                    return Err(CollectorError::InvalidJson { program, source });
-                }
-                Ok(ProtocolRead::LineTooLarge) => {
-                    return Err(CollectorError::ProtocolLineTooLarge {
-                        program,
-                        limit: MAX_PROTOCOL_LINE_BYTES,
-                    });
-                }
-                Ok(ProtocolRead::Io(source)) => {
-                    return Err(CollectorError::Io { program, source });
-                }
-                Ok(ProtocolRead::Eof) => {
-                    let detail = session.last_stderr();
-                    let status = match session.child.try_wait() {
-                        Ok(Some(code)) if !detail.is_empty() => format!("{code}: {detail}"),
-                        Ok(Some(code)) => code.to_string(),
-                        _ if !detail.is_empty() => detail,
-                        _ => "unexpected EOF during startup".to_string(),
-                    };
-                    return Err(CollectorError::Exit { program, status });
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    break;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(CollectorError::ReaderStopped { program });
-                }
-            }
-        }
-
-        if let Some(id) = discovered_session_id {
-            session.session_id = id;
-        }
-
-        Ok(session)
+        })
     }
 
     pub fn session_id(&self) -> &str {
@@ -275,11 +166,11 @@ impl ClaudeProcessSession {
     }
 
     pub fn is_dead(&self) -> bool {
-        self.eof_reached
+        self.transport.is_dead()
     }
 
     pub fn last_stderr(&self) -> String {
-        self.stderr.last_stderr()
+        self.transport.last_stderr()
     }
 
     pub fn is_turn_in_progress(&self) -> bool {
@@ -312,7 +203,7 @@ impl ClaudeProcessSession {
             }
         });
 
-        self.send_json(&msg)?;
+        self.transport.send_json(&msg)?;
         self.is_turn_in_progress = true;
         self.current_turn_id = Some(turn_id.to_string());
         Ok(())
@@ -333,73 +224,25 @@ impl ClaudeProcessSession {
                 "response": payload
             }
         });
-        self.send_json(&msg)
-    }
-
-    fn send_json(&mut self, message: &Value) -> Result<(), CollectorError> {
-        write_json_line(&mut self.stdin, &self.program, message)
+        self.transport.send_json(&msg)
     }
 
     /// Drains raw stdout messages collected so far.
     pub fn drain_messages(&mut self) -> Result<Vec<Value>, CollectorError> {
-        let mut messages = Vec::new();
-        while let Some(mut msg) = self.pending_messages.pop_front() {
-            self.track_turn_state(&mut msg);
-            messages.push(msg);
+        let (mut messages, eof) = self.transport.drain_messages()?;
+        for msg in &mut messages {
+            self.track_turn_state(msg);
         }
-
-        loop {
-            match self.receiver.try_recv() {
-                Ok(ProtocolRead::Message(mut msg)) => {
-                    self.track_turn_state(&mut msg);
-                    messages.push(msg);
-                }
-                Ok(ProtocolRead::InvalidJson(source)) => {
-                    return Err(CollectorError::InvalidJson {
-                        program: self.program.clone(),
-                        source,
-                    });
-                }
-                Ok(ProtocolRead::LineTooLarge) => {
-                    return Err(CollectorError::ProtocolLineTooLarge {
-                        program: self.program.clone(),
-                        limit: MAX_PROTOCOL_LINE_BYTES,
-                    });
-                }
-                Ok(ProtocolRead::Io(source)) => {
-                    return Err(CollectorError::Io {
-                        program: self.program.clone(),
-                        source,
-                    });
-                }
-                Ok(ProtocolRead::Eof) | Err(TryRecvError::Disconnected) => {
-                    self.eof_reached = true;
-                    if self.is_turn_in_progress {
-                        self.is_turn_in_progress = false;
-                        let stderr_detail = self.last_stderr();
-                        let exit_detail = match self.child.try_wait() {
-                            Ok(Some(status)) if !stderr_detail.is_empty() => {
-                                format!("Claude 进程异常退出 ({status}): {stderr_detail}")
-                            }
-                            Ok(Some(status)) => format!("Claude 进程异常退出 ({status})"),
-                            _ if !stderr_detail.is_empty() => {
-                                format!("Claude 会话连接中断: {stderr_detail}")
-                            }
-                            _ => "Claude 会话连接中断，未返回执行结果".to_string(),
-                        };
-                        messages.push(json!({
-                            "type": "result",
-                            "subtype": "error_process_exit",
-                            "is_error": true,
-                            "result": exit_detail,
-                        }));
-                    }
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-            }
+        if eof && self.is_turn_in_progress {
+            self.is_turn_in_progress = false;
+            let exit_detail = self.transport.format_unexpected_exit("Claude");
+            messages.push(json!({
+                "type": "result",
+                "subtype": "error_process_exit",
+                "is_error": true,
+                "result": exit_detail,
+            }));
         }
-
         Ok(messages)
     }
 
@@ -428,19 +271,9 @@ impl ClaudeProcessSession {
 
     /// Gracefully interrupts or kills the process and its attached child job tree.
     pub fn interrupt(&mut self) -> Result<(), CollectorError> {
-        drop(self.job.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.transport.kill();
         self.is_turn_in_progress = false;
         Ok(())
-    }
-}
-
-impl Drop for ClaudeProcessSession {
-    fn drop(&mut self) {
-        drop(self.job.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

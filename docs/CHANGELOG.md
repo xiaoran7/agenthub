@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 抽取 `crates/runner` stream-json 会话共享进程传输 `StreamJsonProcess` 与 `validate_resume_session_id`（`crates/runner/src/collectors/stream_json_process.rs`）：统一子进程启动、管道与 `ChildJob` 绑定、60ms 启动探测、非阻塞消息排空、异常退出状态与脱敏 stderr 格式化及 `Drop` 清理；重构 `AntigravityProcessSession`（`crates/runner/src/collectors/antigravity/process.rs`）与 `ClaudeProcessSession`（`crates/runner/src/collectors/claude_app_server.rs`）内嵌该传输层，完整保留既有公开接口、错误变体、中文退出文案、`interrupt()` 副作用顺序及启动探测语义，并补充单元测试。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

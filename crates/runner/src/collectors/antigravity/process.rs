@@ -1,41 +1,12 @@
-use std::{
-    collections::VecDeque,
-    io::BufWriter,
-    path::{Path, PathBuf},
-    process::{Child, ChildStdin, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread::JoinHandle,
-    time::{Duration, Instant},
-};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::super::{
-    ChildJob, CollectorError, MAX_PROTOCOL_LINE_BYTES, ProtocolRead, TurnOptions,
-    configure_process_group,
-    stdio_transport::{StderrCapture, spawn_json_line_reader, write_json_line},
+    CollectorError, TurnOptions,
+    stream_json_process::{StreamJsonProcess, validate_resume_session_id},
 };
 use super::config::is_model_placeholder;
-
-fn take_child_stdio(
-    child: &mut Child,
-    program: &str,
-) -> Result<
-    (
-        std::process::ChildStdin,
-        std::process::ChildStdout,
-        std::process::ChildStderr,
-    ),
-    CollectorError,
-> {
-    let missing = || CollectorError::MissingStdio {
-        program: program.to_string(),
-    };
-    let stdin = child.stdin.take().ok_or_else(missing)?;
-    let stdout = child.stdout.take().ok_or_else(missing)?;
-    let stderr = child.stderr.take().ok_or_else(missing)?;
-    Ok((stdin, stdout, stderr))
-}
 
 /// Maps AgentHub `permission_mode` values to documented Antigravity CLI (`agy`) flags.
 pub(crate) fn map_antigravity_permission_args(mode: &str) -> Vec<&'static str> {
@@ -86,26 +57,32 @@ pub(crate) fn build_antigravity_stream_args(
     args
 }
 
+fn track_antigravity_state(msg: &Value, session_id: &mut String, is_turn_in_progress: &mut bool) {
+    if let Some(sid) = super::stream::extract_antigravity_session_id(msg) {
+        *session_id = sid;
+    }
+    let kind = msg
+        .get("event")
+        .or_else(|| msg.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if kind == "result" {
+        *is_turn_in_progress = false;
+    }
+}
+
 /// Persistent bidirectional Antigravity session driven via NDJSON `stdin`/`stdout`.
 pub struct AntigravityProcessSession {
-    program: String,
-    child: Child,
-    stdin: BufWriter<ChildStdin>,
-    receiver: Receiver<ProtocolRead>,
-    _reader: Option<JoinHandle<()>>,
-    stderr: StderrCapture,
-    job: Option<ChildJob>,
+    transport: StreamJsonProcess,
     session_id: String,
     cwd: PathBuf,
     model: Option<String>,
     requested_model: Option<String>,
     reasoning_effort: Option<String>,
     permission_mode: Option<String>,
-    pending_messages: VecDeque<Value>,
     is_turn_in_progress: bool,
     interrupted: bool,
     current_turn_id: Option<String>,
-    eof_reached: bool,
 }
 
 impl AntigravityProcessSession {
@@ -120,19 +97,7 @@ impl AntigravityProcessSession {
         let program = binary_path.display().to_string();
         let cwd_path = cwd.as_ref().to_path_buf();
 
-        let validated_resume_id = match resume_session_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => {
-                if !super::super::validate_safe_session_id(id) {
-                    return Err(CollectorError::Protocol {
-                        program,
-                        code: "invalid_session_id".to_owned(),
-                        message: "resume session id contains disallowed characters".to_owned(),
-                    });
-                }
-                Some(id)
-            }
-            None => None,
-        };
+        let validated_resume_id = validate_resume_session_id(resume_session_id, &program)?;
 
         let mut command = super::super::command_for_binary(binary_path);
         command.current_dir(&cwd_path);
@@ -156,98 +121,30 @@ impl AntigravityProcessSession {
             options.permission_mode,
         );
         command.args(&base_args);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        configure_process_group(&mut command);
 
-        let mut child = command.spawn().map_err(|source| CollectorError::Start {
-            program: program.clone(),
-            source,
-        })?;
-        let mut job = Some(ChildJob::attach(&child).map_err(|source| {
-            let _ = child.kill();
-            let _ = child.wait();
-            CollectorError::Io {
-                program: program.clone(),
-                source,
-            }
-        })?);
+        let mut transport = StreamJsonProcess::spawn(command, program)?;
+        let mut session_id = validated_resume_id.unwrap_or_default().to_string();
+        let mut is_turn_in_progress = false;
 
-        let (stdin, stdout, stderr) = take_child_stdio(&mut child, &program).inspect_err(|_| {
-            drop(job.take());
-            let _ = child.kill();
-            let _ = child.wait();
+        // Briefly probe startup so unsupported `--input-format stream-json` or
+        // bad CLI flags surface quickly without stalling fallback.
+        transport.probe_startup(|msg| {
+            track_antigravity_state(msg, &mut session_id, &mut is_turn_in_progress);
+            !session_id.is_empty()
         })?;
 
-        let stderr = StderrCapture::spawn(stderr);
-        let (receiver, reader) = spawn_json_line_reader(stdout, false);
-
-        let mut session = Self {
-            program: program.clone(),
-            child,
-            stdin: BufWriter::new(stdin),
-            receiver,
-            _reader: Some(reader),
-            stderr,
-            job,
-            session_id: validated_resume_id.unwrap_or_default().to_string(),
+        Ok(Self {
+            transport,
+            session_id,
             cwd: cwd_path,
             model: effective_model,
             requested_model: options.model.map(str::to_string),
             reasoning_effort: options.reasoning_effort.map(str::to_string),
             permission_mode: options.permission_mode.map(str::to_string),
-            pending_messages: VecDeque::new(),
-            is_turn_in_progress: false,
+            is_turn_in_progress,
             interrupted: false,
             current_turn_id: None,
-            eof_reached: false,
-        };
-
-        // Briefly probe startup so unsupported `--input-format stream-json` or
-        // bad CLI flags surface quickly without stalling fallback.
-        let deadline = Instant::now() + Duration::from_millis(60);
-        while Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match session.receiver.recv_timeout(remaining) {
-                Ok(ProtocolRead::Message(msg)) => {
-                    session.track_state(&msg);
-                    session.pending_messages.push_back(msg);
-                    if !session.session_id.is_empty() {
-                        break;
-                    }
-                }
-                Ok(ProtocolRead::InvalidJson(source)) => {
-                    return Err(CollectorError::InvalidJson { program, source });
-                }
-                Ok(ProtocolRead::LineTooLarge) => {
-                    return Err(CollectorError::ProtocolLineTooLarge {
-                        program,
-                        limit: MAX_PROTOCOL_LINE_BYTES,
-                    });
-                }
-                Ok(ProtocolRead::Io(source)) => {
-                    return Err(CollectorError::Io { program, source });
-                }
-                Ok(ProtocolRead::Eof) => {
-                    let detail = session.last_stderr();
-                    let status = match session.child.try_wait() {
-                        Ok(Some(code)) if !detail.is_empty() => format!("{code}: {detail}"),
-                        Ok(Some(code)) => code.to_string(),
-                        _ if !detail.is_empty() => detail,
-                        _ => "unexpected EOF during startup".to_string(),
-                    };
-                    return Err(CollectorError::Exit { program, status });
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(CollectorError::ReaderStopped { program });
-                }
-            }
-        }
-
-        Ok(session)
+        })
     }
 
     pub fn session_id(&self) -> &str {
@@ -275,7 +172,7 @@ impl AntigravityProcessSession {
     }
 
     pub fn is_dead(&self) -> bool {
-        self.eof_reached
+        self.transport.is_dead()
     }
 
     pub fn is_turn_in_progress(&self) -> bool {
@@ -291,7 +188,7 @@ impl AntigravityProcessSession {
     }
 
     pub fn last_stderr(&self) -> String {
-        self.stderr.last_stderr()
+        self.transport.last_stderr()
     }
 
     pub fn send_prompt(&mut self, turn_id: &str, prompt: &str) -> Result<(), CollectorError> {
@@ -313,7 +210,7 @@ impl AntigravityProcessSession {
         if !extra_blocks.is_empty() {
             msg["message"]["blocks"] = Value::Array(extra_blocks.to_vec());
         }
-        self.send_json(&msg)?;
+        self.transport.send_json(&msg)?;
         self.interrupted = false;
         self.is_turn_in_progress = true;
         self.current_turn_id = Some(turn_id.to_string());
@@ -332,111 +229,42 @@ impl AntigravityProcessSession {
             "decision": decision,
             "response": payload
         });
-        self.send_json(&msg)
-    }
-
-    fn send_json(&mut self, message: &Value) -> Result<(), CollectorError> {
-        write_json_line(&mut self.stdin, &self.program, message)
+        self.transport.send_json(&msg)
     }
 
     pub fn drain_messages(&mut self) -> Result<Vec<Value>, CollectorError> {
-        let mut messages = Vec::new();
-        while let Some(msg) = self.pending_messages.pop_front() {
-            self.track_state(&msg);
-            messages.push(msg);
+        let (mut messages, eof) = self.transport.drain_messages()?;
+        for msg in &messages {
+            self.track_state(msg);
         }
-
-        loop {
-            match self.receiver.try_recv() {
-                Ok(ProtocolRead::Message(msg)) => {
-                    self.track_state(&msg);
-                    messages.push(msg);
-                }
-                Ok(ProtocolRead::InvalidJson(source)) => {
-                    return Err(CollectorError::InvalidJson {
-                        program: self.program.clone(),
-                        source,
-                    });
-                }
-                Ok(ProtocolRead::LineTooLarge) => {
-                    return Err(CollectorError::ProtocolLineTooLarge {
-                        program: self.program.clone(),
-                        limit: MAX_PROTOCOL_LINE_BYTES,
-                    });
-                }
-                Ok(ProtocolRead::Io(source)) => {
-                    return Err(CollectorError::Io {
-                        program: self.program.clone(),
-                        source,
-                    });
-                }
-                Ok(ProtocolRead::Eof) | Err(TryRecvError::Disconnected) => {
-                    self.eof_reached = true;
-                    if self.is_turn_in_progress {
-                        self.is_turn_in_progress = false;
-                        if self.interrupted {
-                            messages.push(json!({
-                                "event": "result",
-                                "interrupted": true,
-                                "status": "INTERRUPTED"
-                            }));
-                        } else {
-                            let stderr_detail = self.last_stderr();
-                            let detail = match self.child.try_wait() {
-                                Ok(Some(status)) if !stderr_detail.is_empty() => {
-                                    format!("Antigravity 进程异常退出 ({status}): {stderr_detail}")
-                                }
-                                Ok(Some(status)) => {
-                                    format!("Antigravity 进程异常退出 ({status})")
-                                }
-                                _ if !stderr_detail.is_empty() => {
-                                    format!("Antigravity 会话连接中断: {stderr_detail}")
-                                }
-                                _ => "Antigravity 会话连接中断，未返回执行结果".to_string(),
-                            };
-                            messages.push(json!({
-                                "event": "result",
-                                "is_error": true,
-                                "status": "ERROR",
-                                "response": detail
-                            }));
-                        }
-                    }
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
+        if eof && self.is_turn_in_progress {
+            self.is_turn_in_progress = false;
+            if self.interrupted {
+                messages.push(json!({
+                    "event": "result",
+                    "interrupted": true,
+                    "status": "INTERRUPTED"
+                }));
+            } else {
+                let detail = self.transport.format_unexpected_exit("Antigravity");
+                messages.push(json!({
+                    "event": "result",
+                    "is_error": true,
+                    "status": "ERROR",
+                    "response": detail
+                }));
             }
         }
         Ok(messages)
     }
 
     fn track_state(&mut self, msg: &Value) {
-        if let Some(sid) = super::stream::extract_antigravity_session_id(msg) {
-            self.session_id = sid;
-        }
-        let kind = msg
-            .get("event")
-            .or_else(|| msg.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if kind == "result" {
-            self.is_turn_in_progress = false;
-        }
+        track_antigravity_state(msg, &mut self.session_id, &mut self.is_turn_in_progress);
     }
 
     pub fn interrupt(&mut self) -> Result<(), CollectorError> {
         self.interrupted = true;
-        drop(self.job.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.transport.kill();
         Ok(())
-    }
-}
-
-impl Drop for AntigravityProcessSession {
-    fn drop(&mut self) {
-        drop(self.job.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
