@@ -1,3 +1,4 @@
+use super::multi_request_acp_shared::AcpTurnDispatchOptions;
 use super::*;
 
 impl MultiProviderTransport {
@@ -22,21 +23,7 @@ impl MultiProviderTransport {
                     .get(session_id)
                     .cloned()
                     .unwrap_or_else(|| PathBuf::from("."));
-                let status = if self.acp_active_turns.contains_key(session_id) {
-                    json!({ "type": "running" })
-                } else {
-                    json!({ "type": "idle" })
-                };
-                Ok(json!({
-                    "thread": {
-                        "id": session_id,
-                        "cwd": cwd.to_string_lossy(),
-                        "provider": "acp",
-                        "agent_name": "acp",
-                        "status": status,
-                        "name": session_id
-                    }
-                }))
+                Ok(self.build_acp_thread_payload(session_id, "acp", &cwd, Some(session_id)))
             }
             "thread/resume" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
@@ -56,20 +43,7 @@ impl MultiProviderTransport {
                 // Keep `thread/resume` side-effect free: do not eagerly spawn an ACP server or
                 // invoke `session/load` just from inspecting a session. `turn/start` lazily loads
                 // the ACP runtime only when the user actually sends a prompt.
-                let status = if self.acp_active_turns.contains_key(session_id) {
-                    json!({ "type": "running" })
-                } else {
-                    json!({ "type": "idle" })
-                };
-                Ok(json!({
-                    "thread": {
-                        "id": session_id,
-                        "cwd": cwd.to_string_lossy(),
-                        "provider": "acp",
-                        "agent_name": "acp",
-                        "status": status
-                    }
-                }))
+                Ok(self.build_acp_thread_payload(session_id, "acp", &cwd, None))
             }
             "turn/start" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
@@ -89,115 +63,25 @@ impl MultiProviderTransport {
                         .map_err(|e| NativeError::rejected(format!("acp_resume_failed: {e}")))?;
                     self.acp_servers.insert(session_id.to_string(), server);
                 }
-                let text = params["input"]
-                    .as_array()
-                    .and_then(|arr| arr.iter().find_map(|item| item["text"].as_str()))
-                    .unwrap_or("");
-                let model = params
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let permission_mode = params
-                    .get("permissionMode")
-                    .or_else(|| params.get("approvalPolicy"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let effort = params
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let image_blocks: Vec<Value> = params
-                    .get("imageBlocks")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let turn_id = format!("turn_{}", uuid::Uuid::new_v4());
-
-                let send_res = {
-                    let server = self
-                        .acp_servers
-                        .get_mut(session_id)
-                        .ok_or_else(|| NativeError::rejected("acp_session_not_found"))?;
-                    if let Some(m) = model {
-                        let _ = server.set_session_model(raw_session_id, m);
-                    }
-                    if let Some(pm) = permission_mode {
-                        let _ = server.set_session_mode(raw_session_id, pm);
-                    }
-                    server.send_tracked_prompt_full(
-                        raw_session_id,
-                        text,
-                        &turn_id,
-                        model,
-                        permission_mode,
-                        effort,
-                        &image_blocks,
-                    )
-                };
-                if let Err(e) = send_res {
-                    self.acp_servers.remove(session_id);
-                    self.acp_active_turns.remove(session_id);
-                    return Err(NativeError::rejected(format!("acp_send_failed: {}", e)));
-                }
-
-                self.acp_active_turns
-                    .insert(session_id.to_string(), turn_id.clone());
-                self.acp_buffered_events.push_back(json!({
-                    "method": "turn/started",
-                    "params": {
-                        "threadId": session_id,
-                        "turn": {
-                            "id": turn_id.clone(),
-                            "status": { "type": "inProgress" }
-                        }
-                    }
-                }));
-
-                Ok(json!({
-                    "turn": {
-                        "id": turn_id,
-                        "status": { "type": "inProgress" }
-                    }
-                }))
+                self.dispatch_acp_turn_start(
+                    session_id,
+                    raw_session_id,
+                    &params,
+                    AcpTurnDispatchOptions {
+                        apply_session_setters: true,
+                        session_not_found_error: "acp_session_not_found",
+                        send_failed_prefix: "acp_send_failed: ",
+                    },
+                )
             }
             "turn/interrupt" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
-                if let Some(req_turn_id) = params
-                    .get("turnId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    match self.acp_active_turns.get(session_id).map(String::as_str) {
-                        None => return Ok(json!({"ok": true, "already_completed": true})),
-                        Some(active) if active != req_turn_id => {
-                            return Ok(json!({"ok": true, "stale_turn": true}));
-                        }
-                        Some(_) => {}
-                    }
-                }
                 let raw_session_id = session_id.strip_prefix("acp_").unwrap_or(session_id);
-                let has_server = if let Some(server) = self.acp_servers.get_mut(session_id) {
-                    let _ = server.session_cancel(raw_session_id);
-                    true
-                } else {
-                    false
-                };
-                if !has_server {
-                    self.acp_active_turns.remove(session_id);
-                }
-                Ok(json!({"ok": true}))
+                Ok(self.handle_acp_turn_interrupt(session_id, raw_session_id, &params, false))
             }
             "thread/unsubscribe" => {
                 let session_id = params["threadId"].as_str().unwrap_or("");
-                self.acp_servers.remove(session_id);
-                self.acp_session_plugins.remove(session_id);
-                self.acp_active_turns.remove(session_id);
-                self.acp_pending_requests
-                    .retain_values(|owner| owner != session_id);
-                Ok(json!({ "status": "notLoaded" }))
+                Ok(self.unsubscribe_acp_session(session_id))
             }
             "thread/archive" | "thread/unarchive" => Ok(json!({"ok": true})),
             _ => Err(NativeError::rejected(format!(
