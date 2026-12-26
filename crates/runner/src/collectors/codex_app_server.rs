@@ -344,6 +344,18 @@ impl CodexAppServer {
         }
     }
 
+    pub(crate) fn request_prompt_prediction(
+        &mut self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<(), CollectorError> {
+        self.send(&json!({
+            "method": "thread/prediction/request",
+            "id": format!("agenthub-prediction:{thread_id}:{turn_id}"),
+            "params": {"threadId": thread_id, "sourceTurnId": turn_id}
+        }))
+    }
+
     /// Answer a server request in its own ID namespace; never allocate a new ID.
     pub fn respond(&mut self, request_id: Value, result: Value) -> Result<(), CollectorError> {
         self.send(&json!({"id": request_id, "result": result}))
