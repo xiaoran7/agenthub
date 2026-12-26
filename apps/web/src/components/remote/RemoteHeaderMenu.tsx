@@ -244,7 +244,7 @@ export function RemoteHeaderMenu({
       <Confirm
         open={confirmDetachOpen && canDetachSession}
         title="退出远程托管？"
-        description="退出远程托管后，本机 CLI 会话历史仍会保留，可随时从历史候选重新接入。"
+        description="退出远程托管后，电脑上的会话记录仍会保留，可随时从会话列表重新接入。"
         confirmLabel="退出托管"
         cancelLabel="取消"
         danger

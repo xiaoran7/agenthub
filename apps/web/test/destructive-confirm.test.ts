@@ -86,7 +86,7 @@ test("getPluginUninstallConfirmCopy names the selected plugin and runner in titl
   );
   assert.match(fallbackRunnerCopy.title, /codex-acp/);
   assert.match(fallbackRunnerCopy.description, /codex-acp/);
-  assert.match(fallbackRunnerCopy.description, /当前 Runner/);
+  assert.match(fallbackRunnerCopy.description, /当前电脑/);
   assert.equal(fallbackRunnerCopy.confirmLabel, "卸载中…");
 });
 
@@ -122,7 +122,7 @@ test("plugin uninstall confirmation freezes clicked runner and invalidates when 
   );
   assert.deepEqual(pending, {
     runnerId: "runner-a",
-    runnerLabel: "Mac-A (nner-a)",
+    runnerLabel: "Mac-A",
     pluginId: "gemini-cli",
     pluginName: "Gemini CLI",
   });
@@ -192,7 +192,7 @@ test("plugin uninstall confirmation freezes clicked runner and invalidates when 
   );
   assert.deepEqual(syncedPending, {
     runnerId: "runner-sync-123456",
-    runnerLabel: "Runner · 123456",
+    runnerLabel: "电脑 · 123456",
     pluginId: "codex-acp",
     pluginName: "codex-acp",
   });
@@ -223,10 +223,18 @@ test("LogoutConfirmBottomSheet renders account email and confirmation controls",
 test("destructive web console flows use shared dialogs without window.confirm and keep RemoteConsole within line limit", () => {
   for (const pageFile of ["pages/RemotePage.tsx", "pages/PanelPage.tsx"]) {
     const pageSrc = fs.readFileSync(path.join(WEB_SRC_DIR, pageFile), "utf8");
-    assert.match(pageSrc, /LogoutConfirmBottomSheet/);
+    assert.match(pageSrc, /ConsoleEntryShell/);
     assert.doesNotMatch(pageSrc, /logoutAccount\(/);
     assert.doesNotMatch(pageSrc, /window\.confirm/);
   }
+
+  const entryShellSrc = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/ConsoleEntryShell.tsx"),
+    "utf8",
+  );
+  assert.match(entryShellSrc, /LogoutConfirmBottomSheet/);
+  assert.doesNotMatch(entryShellSrc, /logoutAccount\(/);
+  assert.doesNotMatch(entryShellSrc, /window\.confirm/);
 
   const accountSectionSrc = fs.readFileSync(
     path.join(WEB_SRC_DIR, "components/settings/AccountSettingsSection.tsx"),
@@ -246,7 +254,7 @@ test("destructive web console flows use shared dialogs without window.confirm an
   assert.match(pluginSectionSrc, /createPendingPluginUninstall\(/);
   assert.match(pluginSectionSrc, /isPendingPluginUninstallValid\(/);
   assert.match(pluginSectionSrc, /isSelectedRunnerOffline/);
-  assert.match(pluginSectionSrc, /目标 Runner 当前离线，请上线后再卸载/);
+  assert.match(pluginSectionSrc, /目标电脑当前离线，请上线后再卸载/);
   assert.match(pluginSectionSrc, /target\.runnerId/);
   assert.doesNotMatch(pluginSectionSrc, /window\.confirm/);
 

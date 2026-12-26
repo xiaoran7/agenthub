@@ -3,6 +3,7 @@ import { copyTextToClipboard } from "../../lib/clipboard";
 import type { ConversationItem } from "@xiaoran7/agenthub-remote-core/fold";
 import { buildWebTurnDiffRollup } from "../../lib/remote-ux-helpers";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
+import { ScrollableCodeRegion } from "./ScrollableCodeRegion";
 
 export interface RemoteTurnDiffRollupProps {
   tools: readonly ConversationItem[];
@@ -148,7 +149,11 @@ export const RemoteTurnDiffRollup = memo(function RemoteTurnDiffRollup({
                 </div>
 
                 {isOpen && (
-                  <div className="remote-diff-rollup-body">
+                  <ScrollableCodeRegion
+                    as="div"
+                    className="remote-diff-rollup-body"
+                    label={`${file.path} 变更内容`}
+                  >
                     {file.chunks.map((chunk, idx) =>
                       chunk.oldText || chunk.newText ? (
                         <div className="remote-diff-viewer" key={idx}>
@@ -183,7 +188,7 @@ export const RemoteTurnDiffRollup = memo(function RemoteTurnDiffRollup({
                         </pre>
                       ),
                     )}
-                  </div>
+                  </ScrollableCodeRegion>
                 )}
               </div>
             );

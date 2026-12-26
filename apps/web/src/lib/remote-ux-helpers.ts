@@ -10,6 +10,7 @@ import type {
   DeviceGroup,
   TreeSessionItem,
 } from "./session-tree";
+import { GLOBAL_SHORTCUTS } from "./console-shortcuts";
 import { workspaceLabel } from "./session-tree";
 import { parseDiffStats } from "../components/RemoteToolCard";
 import { toolKind } from "../components/remote-console-constants";
@@ -581,7 +582,7 @@ export function buildCommandPaletteItems(params: {
       id: "action-toggle-sidebar",
       section: "action",
       title: params.sidebarCollapsed ? "展开左侧栏" : "收起左侧栏",
-      subtitle: "快捷键 Ctrl+B",
+      subtitle: `快捷键 ${GLOBAL_SHORTCUTS.toggleSidebar.label}`,
       searchText: "侧边栏 sidebar toggle collapse expand",
       kind: "action",
       actionId: "toggle_sidebar",

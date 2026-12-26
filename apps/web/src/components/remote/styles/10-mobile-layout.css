@@ -62,8 +62,9 @@
     padding-right: env(safe-area-inset-right, 0px);
   }
 
-  /* 隐藏桌面端的分栏拖拽条 */
+  /* 隐藏桌面端的分栏拖拽条与步进缩放控件 */
 
+  .remote-sidebar-resizer-wrap,
   .remote-sidebar-resizer {
     display: none !important;
   }

@@ -25,7 +25,7 @@ export function GatewayStatusSheet({
   const [probe, setProbe] = useState<HealthProbeState>({
     checking: true,
     ok: false,
-    detail: "正在探测网关健康接口…",
+    detail: "正在检测服务连通性…",
   });
 
   useDialogFocus(true, sheetRef);
@@ -48,7 +48,7 @@ export function GatewayStatusSheet({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setProbe({ checking: true, ok: false, detail: "正在探测网关健康接口…" });
+    setProbe({ checking: true, ok: false, detail: "正在检测服务连通性…" });
     const base = config.gatewayBase.replace(/\/$/, "");
     const target = base ? `${base}/health` : "/health";
     const started = performance.now();
@@ -67,7 +67,7 @@ export function GatewayStatusSheet({
           ok: true,
           status: res.status,
           latencyMs,
-          detail: `网关连通正常 · ${latencyMs} ms`,
+          detail: `服务连通正常 · ${latencyMs} ms`,
         });
       } else {
         setProbe({
@@ -75,7 +75,7 @@ export function GatewayStatusSheet({
           ok: false,
           status: res.status,
           latencyMs,
-          detail: `网关返回异常状态 HTTP ${res.status}`,
+          detail: `服务返回异常（HTTP ${res.status}），请稍后重试。`,
         });
       }
     } catch {
@@ -85,7 +85,7 @@ export function GatewayStatusSheet({
         checking: false,
         ok: false,
         latencyMs,
-        detail: "无法连接到网关，请检查网络或服务端状态。",
+        detail: "无法连接到服务，请检查网络或服务状态。",
       });
     }
   }, [config.gatewayBase]);
@@ -113,12 +113,12 @@ export function GatewayStatusSheet({
         className="settings-bottom-sheet"
         role="dialog"
         aria-modal="true"
-        aria-label="网关与连接诊断"
+        aria-label="连接状态检测"
       >
         <div className="settings-sheet-handle" aria-hidden="true" />
         <header className="settings-sheet-header">
-          <h3>网关与连接诊断</h3>
-          <p>实时检测当前浏览器到 Gateway 网关的连通性与响应延迟。</p>
+          <h3>连接状态检测</h3>
+          <p>实时检测当前浏览器到服务的连通性与响应延迟。</p>
         </header>
 
         <div
@@ -152,7 +152,7 @@ export function GatewayStatusSheet({
             disabled={probe.checking}
             onClick={() => void runProbe()}
           >
-            <span>{probe.checking ? "正在重新探测…" : "重新检测连通性"}</span>
+            <span>{probe.checking ? "正在重新检测…" : "重新检测连通性"}</span>
           </button>
           <button
             type="button"

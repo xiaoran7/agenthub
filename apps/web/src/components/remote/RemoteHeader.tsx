@@ -1,4 +1,8 @@
 import type { RefObject } from "react";
+import {
+  GLOBAL_SHORTCUTS,
+  formatShortcutTooltip,
+} from "../../lib/console-shortcuts";
 import type {
   DiscoveryCandidate,
   RemoteSession,
@@ -214,7 +218,7 @@ export function RemoteHeader({
                 ref={expandSidebarBtnRef}
                 type="button"
                 className="remote-icon-btn expand-btn"
-                title="展开侧边栏 (Ctrl+B)"
+                title={formatShortcutTooltip("展开侧边栏", "toggleSidebar")}
                 aria-label="展开侧边栏"
                 aria-controls={REMOTE_SIDEBAR_ID}
                 aria-expanded={!sidebarCollapsed}
@@ -333,7 +337,10 @@ export function RemoteHeader({
           <button
             type="button"
             className="remote-palette-trigger"
-            title="快速切换会话或操作 (Ctrl+K)"
+            title={formatShortcutTooltip(
+              "快速切换会话或操作",
+              "commandPalette",
+            )}
             aria-label="快速切换会话或操作"
             onClick={onOpenCommandPalette}
           >
@@ -357,7 +364,9 @@ export function RemoteHeader({
             {!isMobile && (
               <>
                 <span className="remote-palette-trigger-label">快速切换</span>
-                <kbd className="remote-palette-kbd">Ctrl+K</kbd>
+                <kbd className="remote-palette-kbd">
+                  {GLOBAL_SHORTCUTS.commandPalette.label}
+                </kbd>
               </>
             )}
           </button>

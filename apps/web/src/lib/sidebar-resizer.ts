@@ -21,6 +21,44 @@ export function clampSidebarWidth(width: number): number {
   );
 }
 
+export type SidebarResizeDirection = "narrow" | "widen";
+
+export function stepSidebarWidth(
+  currentWidth: number,
+  direction: SidebarResizeDirection,
+): number {
+  const clamped = clampSidebarWidth(currentWidth);
+  const delta =
+    direction === "narrow" ? -SIDEBAR_WIDTH_STEP : SIDEBAR_WIDTH_STEP;
+  return clampSidebarWidth(clamped + delta);
+}
+
+export interface SidebarResizeFocusable {
+  focus: (options?: FocusOptions) => void;
+}
+
+export function handoffSidebarResizeButtonFocus(
+  currentWidth: number,
+  direction: SidebarResizeDirection,
+  activeElement: unknown,
+  currentButton: SidebarResizeFocusable | null,
+  siblingButton: SidebarResizeFocusable | null,
+): boolean {
+  if (!currentButton || !siblingButton || activeElement !== currentButton) {
+    return false;
+  }
+  const nextWidth = stepSidebarWidth(currentWidth, direction);
+  const reachedBound =
+    direction === "narrow"
+      ? nextWidth <= SIDEBAR_WIDTH_MIN
+      : nextWidth >= SIDEBAR_WIDTH_MAX;
+  if (!reachedBound) {
+    return false;
+  }
+  siblingButton.focus({ preventScroll: true });
+  return true;
+}
+
 export function nextSidebarWidthForKey(
   currentWidth: number,
   key: string,
@@ -28,9 +66,9 @@ export function nextSidebarWidthForKey(
   const clamped = clampSidebarWidth(currentWidth);
   switch (key) {
     case "ArrowLeft":
-      return clampSidebarWidth(clamped - SIDEBAR_WIDTH_STEP);
+      return stepSidebarWidth(clamped, "narrow");
     case "ArrowRight":
-      return clampSidebarWidth(clamped + SIDEBAR_WIDTH_STEP);
+      return stepSidebarWidth(clamped, "widen");
     case "Home":
       return SIDEBAR_WIDTH_MIN;
     case "End":
@@ -145,6 +183,14 @@ export function useSidebarResizer() {
     persistSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
   };
 
+  const narrowSidebar = () => {
+    persistSidebarWidth(stepSidebarWidth(currentWidthRef.current, "narrow"));
+  };
+
+  const widenSidebar = () => {
+    persistSidebarWidth(stepSidebarWidth(currentWidthRef.current, "widen"));
+  };
+
   const resizerProps: SidebarResizerProps = {
     role: "separator",
     tabIndex: 0,
@@ -160,5 +206,5 @@ export function useSidebarResizer() {
     onDoubleClick,
   };
 
-  return { sidebarWidth, resizerProps };
+  return { sidebarWidth, resizerProps, narrowSidebar, widenSidebar };
 }

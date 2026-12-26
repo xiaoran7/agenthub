@@ -103,6 +103,7 @@ export function SettingsPage({
   const [devicesError, setDevicesError] = useState<string | undefined>(
     undefined,
   );
+  const [devicesLoading, setDevicesLoading] = useState(false);
   const [auditRevision, setAuditRevision] = useState(0);
 
   const sections = SETTINGS_SECTIONS.filter(
@@ -136,18 +137,21 @@ export function SettingsPage({
   useEffect(() => {
     return () => {
       devicesSeqRef.current += 1;
+      devicesRequestRef.current = null;
+      setDevicesLoading(false);
     };
   }, [config, identity]);
 
   const handleDevicesChange = useCallback((next: DeviceRecord[]) => {
     setDevices(next);
     setDevicesError(undefined);
+    setDevicesLoading(false);
   }, []);
 
   const handleEnsureDevices = useCallback(() => {
     if (devicesRequestRef.current !== null) return;
     const seq = ++devicesSeqRef.current;
-    setDevicesError(undefined);
+    setDevicesLoading(true);
     const req = fetchDevices(config, identity)
       .then((next) => {
         if (devicesSeqRef.current !== seq) return;
@@ -161,6 +165,9 @@ export function SettingsPage({
       .finally(() => {
         if (devicesRequestRef.current === req) {
           devicesRequestRef.current = null;
+        }
+        if (devicesSeqRef.current === seq) {
+          setDevicesLoading(false);
         }
       });
     devicesRequestRef.current = req;
@@ -291,6 +298,8 @@ export function SettingsPage({
               config={config}
               identity={identity}
               devices={devices}
+              devicesError={devicesError}
+              devicesLoading={devicesLoading}
               onEnsureDevices={handleEnsureDevices}
             />
           )}
