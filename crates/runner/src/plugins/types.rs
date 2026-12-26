@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const DEFAULT_PLUGIN_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json";
@@ -70,6 +70,29 @@ pub fn validate_relative_path(rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+pub const PLUGIN_CATEGORIES: [&str; 3] = ["agent", "gateway", "tool"];
+
+pub fn is_valid_plugin_category(category: &str) -> bool {
+    PLUGIN_CATEGORIES.contains(&category)
+}
+
+pub fn validate_plugin_category(category: &str) -> Result<(), String> {
+    if is_valid_plugin_category(category) {
+        Ok(())
+    } else {
+        Err(format!("invalid_plugin_category:{category}"))
+    }
+}
+
+fn deserialize_plugin_category<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let category = String::deserialize(deserializer)?;
+    validate_plugin_category(&category).map_err(serde::de::Error::custom)?;
+    Ok(category)
+}
+
 fn default_true() -> bool {
     true
 }
@@ -87,6 +110,7 @@ fn default_schema_version() -> u32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PluginCapabilities {
     #[serde(default = "default_true")]
     pub discover: bool,
@@ -137,7 +161,10 @@ pub struct PluginManifest {
     #[serde(default)]
     pub display_name: Option<String>,
     pub version: String,
-    #[serde(default = "default_category")]
+    #[serde(
+        default = "default_category",
+        deserialize_with = "deserialize_plugin_category"
+    )]
     pub category: String,
     #[serde(default)]
     pub description: String,
@@ -241,7 +268,10 @@ pub struct RegistryPluginEntry {
     #[serde(default)]
     pub display_name: Option<String>,
     pub version: String,
-    #[serde(default = "default_category")]
+    #[serde(
+        default = "default_category",
+        deserialize_with = "deserialize_plugin_category"
+    )]
     pub category: String,
     #[serde(default)]
     pub description: String,
@@ -333,6 +363,10 @@ pub struct PluginView {
     pub id: String,
     pub name: String,
     pub display_name: String,
+    #[serde(
+        default = "default_category",
+        deserialize_with = "deserialize_plugin_category"
+    )]
     pub category: String,
     pub description: String,
     pub version: String,

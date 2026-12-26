@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 收紧插件清单 v1 的 `category` 与 `capabilities` 契约校验：`packages/remote-core/src/protocol.ts` 新增导出 `PLUGIN_CATEGORIES`（`agent`/`gateway`/`tool`）、`PluginCategory`、`PLUGIN_CAPABILITY_KEYS`、`isValidPluginCategory` 与严格能力校验辅助函数，并将 `AgentPlugin.category` 收窄为 `PluginCategory`；`packages/remote-core/src/acp.ts` 在 `ACP_EXTENSION_METHODS` 补入 `agenthub/probe`，为 `AcpPluginManifest` 与 `validateAcpPluginManifest` 补齐可选 v1 字段（`category`、`capabilities`、`display_name`、`session_prefixes`、`aliases`、`min_runner_version`）并拒绝非法分类与未知或非布尔能力键；同步更新 `packages/contracts/src/{plugins,remote-bounds}.ts` 与 `services/api/src/remote-plugins.ts` 拒绝非法分类和未知能力键；`crates/runner/src/plugins/{types,installer,mod}.rs` 为 `PluginCapabilities` 启用 `#[serde(deny_unknown_fields)]` 并在反序列化及 `validate_staged_manifest` 中强制校验封闭分类集合（省略时保留 `agent` 与历史 ACP 能力默认）；更新 `apps/web/test/plugin-settings-offline-recovery.test.ts` 夹具分类为 `"agent"`，并在 TypeScript 与 Rust 补齐隔离契约回归单测。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

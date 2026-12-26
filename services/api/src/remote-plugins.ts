@@ -3,10 +3,13 @@ import type { StatementSync } from "node:sqlite";
 import {
   MAX_REMOTE_PLUGINS,
   isValidAgentType,
+  isValidPluginCapabilities,
+  isValidPluginCategory,
   validateRemotePluginsPayload,
   type AgentPlugin,
   type PluginActionRequest,
   type PluginCapabilities,
+  type PluginCategory,
   type PluginCommandAction,
   type PluginRuntimeStatus,
   type PluginStatePayload,
@@ -110,18 +113,27 @@ export function parsePluginActionRequest(body: unknown): PluginActionRequest {
   };
 }
 
-function normalizeCapabilities(raw: unknown): PluginCapabilities {
-  const obj =
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : {};
+function normalizeCapabilities(raw: unknown): PluginCapabilities | null {
+  if (raw === undefined || raw === null) {
+    return {
+      discover: true,
+      launch: true,
+      resume: true,
+      models: true,
+      history: true,
+      approvals: false,
+    };
+  }
+  if (!isValidPluginCapabilities(raw)) {
+    return null;
+  }
   return {
-    discover: obj.discover !== false,
-    launch: obj.launch !== false,
-    resume: obj.resume !== false,
-    models: obj.models !== false,
-    history: obj.history !== false,
-    approvals: obj.approvals === true,
+    discover: raw.discover ?? true,
+    launch: raw.launch ?? true,
+    resume: raw.resume ?? true,
+    models: raw.models ?? true,
+    history: raw.history ?? true,
+    approvals: raw.approvals ?? false,
   };
 }
 
@@ -132,6 +144,13 @@ export function normalizePluginItem(
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   if (!isValidAgentType(obj.id)) return null;
+  let category: PluginCategory = "agent";
+  if (obj.category !== undefined && obj.category !== null) {
+    if (!isValidPluginCategory(obj.category)) return null;
+    category = obj.category;
+  }
+  const capabilities = normalizeCapabilities(obj.capabilities);
+  if (!capabilities) return null;
   const statusRaw = obj.runtimeStatus ?? obj.runtime_status;
   const runtimeStatus: PluginRuntimeStatus =
     typeof statusRaw === "string" &&
@@ -198,10 +217,7 @@ export function normalizePluginItem(
     id: obj.id,
     name,
     displayName,
-    category: (typeof obj.category === "string" && obj.category.trim()
-      ? obj.category
-      : "agent"
-    ).slice(0, 128),
+    category,
     description:
       typeof obj.description === "string" ? obj.description.slice(0, 2048) : "",
     version: (typeof obj.version === "string" && obj.version.trim()
@@ -230,7 +246,7 @@ export function normalizePluginItem(
         }
       : {}),
     ...(typeof obj.icon === "string" ? { icon: obj.icon.slice(0, 2048) } : {}),
-    capabilities: normalizeCapabilities(obj.capabilities),
+    capabilities,
     ...(typeof obj.available === "boolean" ? { available: obj.available } : {}),
     ...(binaryPath !== undefined ? { binaryPath } : {}),
     ...(sourceUrl !== undefined ? { sourceUrl } : {}),

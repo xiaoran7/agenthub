@@ -17,10 +17,11 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 pub use types::{
-    DEFAULT_PLUGIN_REGISTRY_URL, InstalledPluginRecord, NATIVE_CORE_AGENTS, PluginCapabilities,
-    PluginCommandOutcome, PluginManifest, PluginRuntimeSpec, PluginStateFile, PluginView,
-    RegistryDocument, RegistryFileEntry, RegistryPluginEntry, RemotePluginCommand,
-    is_reserved_native_agent, validate_plugin_id,
+    DEFAULT_PLUGIN_REGISTRY_URL, InstalledPluginRecord, NATIVE_CORE_AGENTS, PLUGIN_CATEGORIES,
+    PluginCapabilities, PluginCommandOutcome, PluginManifest, PluginRuntimeSpec, PluginStateFile,
+    PluginView, RegistryDocument, RegistryFileEntry, RegistryPluginEntry, RemotePluginCommand,
+    is_reserved_native_agent, is_valid_plugin_category, validate_plugin_category,
+    validate_plugin_id,
 };
 
 use self::{

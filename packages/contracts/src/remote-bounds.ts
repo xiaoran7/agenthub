@@ -1,4 +1,5 @@
 import { ContractError } from "./contract-error.js";
+import { isValidPluginCapabilities, isValidPluginCategory } from "./plugins.js";
 
 export const MAX_REMOTE_MODELS_PER_ENGINE = 512;
 export const MAX_REMOTE_MODEL_STRING_LENGTH = 512;
@@ -252,6 +253,20 @@ export function validateRemotePluginsPayload(plugins: unknown): void {
     assertBoundedString(item.id, 128, false);
     for (const [key, maxLen] of Object.entries(PLUGIN_SHORT_STRING_KEYS)) {
       if (key in item) assertOptionalString(item[key], maxLen);
+    }
+    if (
+      item.category !== undefined &&
+      item.category !== null &&
+      !isValidPluginCategory(item.category)
+    ) {
+      invalidBounds();
+    }
+    if (
+      item.capabilities !== undefined &&
+      item.capabilities !== null &&
+      !isValidPluginCapabilities(item.capabilities)
+    ) {
+      invalidBounds();
     }
     for (const arrKey of ["aliases", "sessionPrefixes", "session_prefixes"]) {
       const val = item[arrKey];

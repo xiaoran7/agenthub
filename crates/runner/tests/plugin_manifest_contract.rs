@@ -1,0 +1,297 @@
+use std::fs;
+
+use agenthub_runner::plugins::{
+    PLUGIN_CATEGORIES, PluginCapabilities, PluginManager, PluginManifest, RegistryPluginEntry,
+    is_valid_plugin_category, validate_plugin_category,
+};
+use serde_json::json;
+
+fn write_local_plugin(
+    root: &std::path::Path,
+    dir_name: &str,
+    manifest: serde_json::Value,
+) -> String {
+    let dir = root.join(dir_name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("plugin.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(dir.join("adapter.mjs"), b"// minimal test entrypoint\n").unwrap();
+    dir.to_string_lossy().to_string()
+}
+
+#[test]
+fn plugin_category_helpers_enforce_closed_v1_set() {
+    assert_eq!(PLUGIN_CATEGORIES, ["agent", "gateway", "tool"]);
+    for category in PLUGIN_CATEGORIES {
+        assert!(is_valid_plugin_category(category));
+        assert!(validate_plugin_category(category).is_ok());
+    }
+    for invalid in ["acp", "", "AGENT", "plugin"] {
+        assert!(!is_valid_plugin_category(invalid));
+        let err = validate_plugin_category(invalid).unwrap_err();
+        assert!(
+            err.contains("invalid_plugin_category"),
+            "unexpected error for {invalid:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn deserializes_legacy_acp_tool_and_gateway_manifests_with_expected_defaults() {
+    // Legacy ACP plugin omitting category and capabilities
+    let legacy: PluginManifest = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "legacy_acp",
+        "name": "Legacy ACP",
+        "version": "1.0.0",
+        "runtime": {
+            "protocol": "acp",
+            "command": "node",
+            "args": ["adapter.mjs"]
+        }
+    }))
+    .unwrap();
+    assert_eq!(legacy.category, "agent");
+    assert_eq!(legacy.capabilities, PluginCapabilities::default());
+    assert!(legacy.capabilities.discover);
+    assert!(legacy.capabilities.launch);
+    assert!(!legacy.capabilities.approvals);
+
+    // Read-only tool plugin
+    let tool: PluginManifest = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "ccusage",
+        "name": "ccusage",
+        "display_name": "CCUsage",
+        "version": "1.0.0",
+        "category": "tool",
+        "min_runner_version": "2.8.80",
+        "capabilities": {
+            "discover": false,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": false,
+            "approvals": false
+        },
+        "runtime": {
+            "protocol": "acp",
+            "command": "node",
+            "args": ["adapter.mjs"]
+        }
+    }))
+    .unwrap();
+    assert_eq!(tool.category, "tool");
+    assert!(!tool.capabilities.launch);
+    assert!(!tool.capabilities.discover);
+
+    // Non-session gateway plugin
+    let gateway: PluginManifest = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "model_gw",
+        "name": "Model Gateway",
+        "version": "1.0.0",
+        "category": "gateway",
+        "capabilities": {
+            "discover": false,
+            "launch": false,
+            "resume": false,
+            "models": true,
+            "history": false,
+            "approvals": false
+        },
+        "runtime": {
+            "protocol": "acp",
+            "command": "node",
+            "args": ["adapter.mjs"]
+        }
+    }))
+    .unwrap();
+    assert_eq!(gateway.category, "gateway");
+    assert!(gateway.capabilities.models);
+    assert!(!gateway.capabilities.launch);
+}
+
+#[test]
+fn rejects_unknown_capability_keys_and_invalid_categories_on_deserialization() {
+    let err = serde_json::from_value::<PluginCapabilities>(json!({
+        "launch": false,
+        "streaming": true
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("unknown field `streaming`"),
+        "expected unknown field error, got: {err}"
+    );
+
+    let typo_err = serde_json::from_value::<PluginCapabilities>(json!({
+        "launc": false
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        typo_err.contains("unknown field `launc`"),
+        "expected unknown field error, got: {typo_err}"
+    );
+
+    let bad_manifest_cat = serde_json::from_value::<PluginManifest>(json!({
+        "schema_version": 1,
+        "id": "bad_cat",
+        "name": "Bad Cat",
+        "version": "1.0.0",
+        "category": "acp",
+        "runtime": {
+            "protocol": "acp",
+            "command": "node",
+            "args": ["adapter.mjs"]
+        }
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        bad_manifest_cat.contains("invalid_plugin_category"),
+        "expected invalid_plugin_category, got: {bad_manifest_cat}"
+    );
+
+    let bad_registry_cat = serde_json::from_value::<RegistryPluginEntry>(json!({
+        "id": "bad_reg",
+        "name": "Bad Reg",
+        "version": "1.0.0",
+        "category": "acp"
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        bad_registry_cat.contains("invalid_plugin_category"),
+        "expected invalid_plugin_category, got: {bad_registry_cat}"
+    );
+}
+
+#[test]
+fn staged_manifest_install_accepts_valid_v1_fixtures_and_rejects_invalid_category_or_capabilities()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_dir(tmp.path().join("state"));
+
+    // 1. Legacy ACP omitting category & capabilities succeeds
+    let legacy_dir = write_local_plugin(
+        tmp.path(),
+        "legacy_acp",
+        json!({
+            "schema_version": 1,
+            "id": "legacy_acp",
+            "name": "Legacy ACP",
+            "version": "1.0.0",
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        }),
+    );
+    let legacy_rec = manager
+        .install_plugin("legacy_acp", Some(&legacy_dir), false)
+        .unwrap();
+    assert_eq!(legacy_rec.manifest.category, "agent");
+    assert_eq!(
+        legacy_rec.manifest.capabilities,
+        PluginCapabilities::default()
+    );
+
+    // 2. Read-only tool succeeds
+    let tool_dir = write_local_plugin(
+        tmp.path(),
+        "ccusage",
+        json!({
+            "schema_version": 1,
+            "id": "ccusage",
+            "name": "CCUsage",
+            "version": "1.0.0",
+            "category": "tool",
+            "capabilities": {
+                "discover": false,
+                "launch": false,
+                "resume": false,
+                "models": false,
+                "history": false,
+                "approvals": false
+            },
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        }),
+    );
+    let tool_rec = manager
+        .install_plugin("ccusage", Some(&tool_dir), false)
+        .unwrap();
+    assert_eq!(tool_rec.manifest.category, "tool");
+    assert!(!tool_rec.manifest.capabilities.launch);
+
+    // 3. Non-session gateway succeeds
+    let gw_dir = write_local_plugin(
+        tmp.path(),
+        "model_gw",
+        json!({
+            "schema_version": 1,
+            "id": "model_gw",
+            "name": "Model Gateway",
+            "version": "1.0.0",
+            "category": "gateway",
+            "capabilities": {
+                "discover": false,
+                "launch": false,
+                "resume": false,
+                "models": true,
+                "history": false,
+                "approvals": false
+            },
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        }),
+    );
+    let gw_rec = manager
+        .install_plugin("model_gw", Some(&gw_dir), false)
+        .unwrap();
+    assert_eq!(gw_rec.manifest.category, "gateway");
+    assert!(gw_rec.manifest.capabilities.models);
+
+    // 4. Invalid category rejected
+    let bad_cat_dir = write_local_plugin(
+        tmp.path(),
+        "bad_cat",
+        json!({
+            "schema_version": 1,
+            "id": "bad_cat",
+            "name": "Bad Cat",
+            "version": "1.0.0",
+            "category": "acp",
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        }),
+    );
+    let cat_err = manager
+        .install_plugin("bad_cat", Some(&bad_cat_dir), false)
+        .unwrap_err();
+    assert!(
+        cat_err.contains("invalid_plugin_category"),
+        "expected invalid_plugin_category, got: {cat_err}"
+    );
+
+    // 5. Unknown capability key rejected
+    let bad_cap_dir = write_local_plugin(
+        tmp.path(),
+        "bad_cap",
+        json!({
+            "schema_version": 1,
+            "id": "bad_cap",
+            "name": "Bad Cap",
+            "version": "1.0.0",
+            "category": "tool",
+            "capabilities": { "launch": false, "streaming": true },
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        }),
+    );
+    let cap_err = manager
+        .install_plugin("bad_cap", Some(&bad_cap_dir), false)
+        .unwrap_err();
+    assert!(
+        cap_err.contains("unknown field `streaming`"),
+        "expected unknown field error, got: {cap_err}"
+    );
+}
