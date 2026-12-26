@@ -98,10 +98,9 @@ fn is_claude_code_available() -> bool {
 
 /// Checks Antigravity without starting its engine or blocking the Runner.
 fn is_antigravity_available() -> bool {
-    if crate::collectors::is_antigravity_binary_present() {
-        return true;
-    }
-    crate::collectors::poll_live_antigravity_daemon()
+    crate::collectors::is_antigravity_binary_present()
+        || crate::collectors::antigravity_desktop_dir().is_some()
+        || crate::collectors::poll_live_antigravity_daemon()
 }
 
 /// Non-blocking probe of all native engines and installed/enabled plugins
