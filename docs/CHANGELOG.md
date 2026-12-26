@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 合并 `crates/runner` 中 ACP 与 Claude 的工具条目 JSON 构造逻辑：在 `crates/runner/src/collectors/common.rs` 新增共享 `ToolItemFields` 与 `build_tool_item`，并将 `build_acp_started_item`、`build_acp_completed_item`（`crates/runner/src/collectors/acp_app_server/tool_normalize.rs`）与 `build_claude_tool_item`（`crates/runner/src/remote_host/claude_tool_normalize.rs`）委托至该统一辅助函数，严格保留 Gateway 允许列表字段映射（`fileChange` 省略 `input`、通用工具仅在 `name` 非空时同时输出 `name`/`tool`）、可选 `description`/`output` 及仅在 `running` 态输出 `background: true` 的行为，并补齐单元测试。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
