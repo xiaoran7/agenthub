@@ -14,6 +14,7 @@
 
 ## 5. 零轮询 SSE、原子首发与桌面镜像
 - 白名单事件含 `session_bound`、`thread/status/changed`、`turn/started|completed|plan/updated`、`item/*`、`approval_*`、`question_*`、`error`、`history/snapshot`。`/v3/remote/stream` 背压等 `drain`；`"connect_initial_prompt"` 支持原子建连首发；`net_wake.rs` + `live_watcher.rs` + `live_mirror.rs` 实现桌面零抢锁实时镜像。
+- 网关通过 `hello_ack.prompt_suggestions = true` 声明支持 `turn/promptSuggestion/updated`。事件绑定会话，`raw.params` 只含来源 `turnId` 与 UTF-8 不超过 1024 字节的 `text`。不支持的网关仍接收同一序号，但不接收建议正文。客户端只展示最新已完成轮次的建议，不自动发送。
 
 ## 6. 插件同步与远端洞察
 - `POST /v3/remote/runners/:runner/plugins/action` 强制公共 HTTPS 源与 SHA-256 校验并推 `event: plugins`。

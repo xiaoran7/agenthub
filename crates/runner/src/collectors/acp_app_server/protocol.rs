@@ -195,6 +195,13 @@ pub fn normalize_acp_message_full(
         let active_turn_id = resolve_active_turn_id(active_turns, &session_id);
 
         match method {
+            "_osmat/session/prompt-suggestion" => {
+                normalized.extend(crate::remote_host::prompt_suggestion::event(
+                    &session_id,
+                    &params["turnId"],
+                    &params["text"],
+                ));
+            }
             "session/update" => {
                 let update = &params["update"];
                 let update_type = update
