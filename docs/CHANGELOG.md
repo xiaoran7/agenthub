@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 为 Web 远程控制台懒加载弹窗补齐加载骨架与局部错误隔离：新增共享 `LazyModalShell` 组件及样式（`apps/web/src/components/remote/LazyModalShell.tsx`、`apps/web/src/components/remote/styles/18-lazy-modal-shell.css`），将 `RemoteConsoleModals` 中的 `SettingsPage` 与 `RunnerInsightsPanel` 统一包裹在弹窗级 `ErrorBoundary` 与 `Suspense` 骨架内；加载态提供可随时通过关闭按钮或 `Escape`（含 IME 组合态守卫）取消的 `role="dialog"` / `role="status"` 骨架屏，分包加载失败或渲染异常均隔离在弹窗 `role="alert"` 恢复卡片内而不触发整页 `ConsoleErrorBoundary`、保持当前会话与未发送草稿不丢失，提供重建 `React.lazy` 导入的"重试加载"、"关闭"（重置边界状态）与"刷新页面"兜底，并补齐单测（`apps/web/test/lazy-modal-shell.test.ts`）。
+- 为 SQLite `sync_events` 表新增覆盖索引 `idx_sync_events_observed_at(observed_at, device_id, sequence)`，将 `pruneSqliteExpiredData` 定期清理查询由全表扫描（`SCAN e`）优化为索引范围检索（`USING COVERING INDEX idx_sync_events_observed_at`），显著降低大数据量下的同步清理阻塞耗时，并补齐执行计划、清理语义与存量库自动建索引回归单测（`services/api/src/store-schemas.ts`, `services/api/test/sqlite-stores.test.ts`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
