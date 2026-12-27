@@ -207,6 +207,7 @@ pub struct MultiProviderTransport {
     pub(crate) acp_pending_requests: BoundedMap<String, String>,
     pub(crate) acp_buffered_events: VecDeque<Value>,
     pub(crate) acp_cached_cwds: BoundedMap<String, PathBuf>,
+    pub(crate) last_plugin_state_gen: u64,
     #[cfg(test)]
     pub(crate) skip_antigravity_daemon: bool,
 }
@@ -302,6 +303,7 @@ impl MultiProviderTransport {
             acp_pending_requests: BoundedMap::new(MAX_ACTIVE_TURN_FLAGS),
             acp_buffered_events: VecDeque::new(),
             acp_cached_cwds: BoundedMap::new(MAX_TRANSPORT_SESSION_CACHE),
+            last_plugin_state_gen: crate::plugins::state_generation(),
             #[cfg(test)]
             skip_antigravity_daemon: false,
         }
@@ -754,23 +756,7 @@ impl MultiProviderTransport {
             .and_then(|s| s.strip_prefix("acp_req_"))
             .map(str::to_owned)
         {
-            let Some(owner_sid) = self.acp_pending_requests.get(&actual_id).cloned() else {
-                return Err(NativeError::rejected("pending_request_not_found"));
-            };
-            let Some(server) = self.acp_servers.get_mut(&owner_sid) else {
-                return Err(NativeError::rejected("pending_request_not_found"));
-            };
-            let res = if result.get("decision").is_none()
-                && (result.get("answers").is_some() || result.get("response").is_some())
-            {
-                server.respond_by_key(&actual_id, result)
-            } else {
-                let d = result["decision"].as_str().unwrap_or("decline");
-                server.respond_permission(id, d)
-            };
-            res.map_err(|e| log_fail("acp", e))?;
-            self.acp_pending_requests.remove(&actual_id);
-            return Ok(());
+            return self.handle_acp_respond(id, actual_id, result);
         }
         self.poll_codex_boot();
         if let Some(ref mut codex) = self.codex {
