@@ -260,3 +260,5 @@ fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
         ))
     );
 }
+
+mod notices;

@@ -363,7 +363,7 @@ fn commit_guard_restores_previous_dir_when_save_state_fails() {
 
     let (staging_v2, manifest_v2) =
         installer::stage_from_local_directory(&store, src_v2.to_str().unwrap(), None).unwrap();
-    let (rec_v2, guard) = transaction::commit_staged_dir(
+    let (rec_v2, guard) = crate::plugins::transaction::commit_staged_dir(
         &store,
         staging_v2.keep(),
         &manifest_v2,

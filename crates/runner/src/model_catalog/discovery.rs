@@ -3,6 +3,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 
 static CATALOG_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static MAGPIE_MIGRATION_NOTICE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn take_magpie_migration_notice_once(
+    logged: &AtomicBool,
+    gateway_resolved: bool,
+) -> Option<crate::claude_gateway::MagpieMigrationNotice> {
+    let notice = crate::claude_gateway::magpie_migration_notice(gateway_resolved)?;
+    logged
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        .then_some(notice)
+}
+
+pub(crate) fn log_magpie_migration_notice_once(gateway_resolved: bool) {
+    if let Some(notice) =
+        take_magpie_migration_notice_once(&MAGPIE_MIGRATION_NOTICE_LOGGED, gateway_resolved)
+    {
+        eprintln!(
+            "[ModelCatalog] {} ({}): {} {}",
+            notice.code, notice.env_var, notice.summary, notice.action
+        );
+    }
+}
 
 struct RefreshFlightGuard;
 
@@ -82,6 +105,7 @@ pub(crate) fn discover_active_upstream_with(
         return Some(hit);
     }
 
+    log_magpie_migration_notice_once(false);
     None
 }
 
