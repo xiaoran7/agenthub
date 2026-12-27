@@ -428,6 +428,8 @@ fn rejects_remote_ssrf_and_source_url_commands() {
 
 #[test]
 fn local_install_validates_id_and_skips_symlinks_before_commit() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let manager = PluginManager::with_dir(dir.path().join("state"));
     let src_alpha = dir.path().join("src_alpha");
@@ -566,6 +568,8 @@ fn uppercase_registry_schemes_normalize_and_fetch_cleanly() {
 
 #[test]
 fn plugin_view_exposes_effective_session_prefixes() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let manager = PluginManager::with_dir(dir.path().join("state"));
     let src = dir.path().join("zcode_src");
@@ -604,6 +608,8 @@ mod security_cases;
 
 #[test]
 fn concurrent_plugin_mutations_serialize_without_lost_updates() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("concurrent_state");
 

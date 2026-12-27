@@ -451,8 +451,8 @@ fn rejects_untrusted_child_url_duplicate_paths_and_reserved_prefixes() {
         ],
         ..evil_child_entry.clone()
     };
-    let dup_err =
-        installer::stage_from_registry(&store, "/tmp/registry.json", &dup_entry).unwrap_err();
+    let dup_err = installer::stage_from_registry(&store, DEFAULT_PLUGIN_REGISTRY_URL, &dup_entry)
+        .unwrap_err();
     assert!(
         dup_err.contains("duplicate_plugin_file_path"),
         "expected duplicate_plugin_file_path, got: {dup_err}"

@@ -189,6 +189,13 @@ fn install_synthetic_plugin_in_manager(root: &Path, plugin_id: &str) -> PluginMa
 
 #[test]
 fn toggle_disable_and_uninstall_bump_generation_and_wake_runner() {
+    let _env_lock = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = crate::plugins::tests::EnvVarGuard::set(
+        "AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY",
+        Some("1"),
+    );
     let tmp = tempfile::tempdir().unwrap();
     let manager = install_synthetic_plugin_in_manager(tmp.path(), "synth_wake");
 

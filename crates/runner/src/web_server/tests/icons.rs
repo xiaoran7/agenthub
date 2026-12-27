@@ -86,6 +86,33 @@ fn plugin_install_defaults_disabled_and_registry_rejects_untrusted_urls() {
     )
     .unwrap();
 
+    let mut blocked_resp = agent
+        .post(&format!("http://127.0.0.1:{port}/api/plugins/install"))
+        .header("Authorization", &bearer)
+        .header("X-AgentHub-Csrf", &csrf)
+        .content_type("application/json")
+        .send(
+            &json!({
+                "plugin_id": "http_install_default_off",
+                "source_url": src_dir.to_string_lossy(),
+            })
+            .to_string(),
+        )
+        .expect("blocked install request should complete");
+    assert_eq!(blocked_resp.status().as_u16(), 400);
+    let blocked_body: serde_json::Value = blocked_resp.body_mut().read_json().expect("json");
+    assert_eq!(blocked_body["ok"], false);
+    assert_eq!(blocked_body["error"], "untrusted_local_source_url");
+    assert!(
+        !marker.exists(),
+        "blocked local install must not spawn Node runtime"
+    );
+
+    // Explicit opt-in allows local source_url while still defaulting enable_after to false.
+    let _allow_insecure = crate::plugins::tests::EnvVarGuard::set(
+        "AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY",
+        Some("1"),
+    );
     let mut install_resp = agent
         .post(&format!("http://127.0.0.1:{port}/api/plugins/install"))
         .header("Authorization", &bearer)

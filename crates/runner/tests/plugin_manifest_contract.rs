@@ -1,10 +1,48 @@
-use std::fs;
+use std::{
+    ffi::OsString,
+    fs,
+    sync::{Mutex, OnceLock},
+};
 
 use agenthub_runner::plugins::{
     PLUGIN_CATEGORIES, PluginCapabilities, PluginManager, PluginManifest, RegistryPluginEntry,
     is_valid_plugin_category, validate_plugin_category,
 };
 use serde_json::json;
+
+fn env_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, value: Option<&str>) -> Self {
+        let prev = std::env::var_os(key);
+        unsafe {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match self.prev.take() {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
 
 fn write_local_plugin(
     root: &std::path::Path,
@@ -174,6 +212,8 @@ fn rejects_unknown_capability_keys_and_invalid_categories_on_deserialization() {
 #[test]
 fn staged_manifest_install_accepts_valid_v1_fixtures_and_rejects_invalid_category_or_capabilities()
 {
+    let _env_lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let tmp = tempfile::tempdir().unwrap();
     let manager = PluginManager::with_dir(tmp.path().join("state"));
 
@@ -299,6 +339,8 @@ fn staged_manifest_install_accepts_valid_v1_fixtures_and_rejects_invalid_categor
 #[test]
 fn persisted_state_upgrade_tolerates_legacy_category_and_unknown_capabilities_alongside_valid_plugins()
  {
+    let _env_lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let tmp = tempfile::tempdir().unwrap();
     let state_root = tmp.path().join("state");
     let valid_dir = state_root.join("installed").join("valid_tool");
