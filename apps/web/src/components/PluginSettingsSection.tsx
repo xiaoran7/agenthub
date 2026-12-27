@@ -36,7 +36,9 @@ import {
   hasPluginUpgradeAvailable,
   isPendingPluginInstallValid,
   isPendingPluginUninstallValid,
+  omitPluginFailure,
   reconcileRemotePluginsResponse,
+  resolvePluginFailureRetry,
   translatePluginActionError,
   type PendingPluginInstall,
   type PendingPluginUninstall,
@@ -364,12 +366,7 @@ export function PluginSettingsSection({
       }
       if (action.plugin_id) {
         const failureKey = `${targetRunner}:${action.plugin_id}`;
-        setPluginFailures((prev) => {
-          if (!(failureKey in prev)) return prev;
-          const next = { ...prev };
-          delete next[failureKey];
-          return next;
-        });
+        setPluginFailures((prev) => omitPluginFailure(prev, failureKey));
       }
       setReceipt(okMessage);
     } catch (err) {
@@ -442,10 +439,7 @@ export function PluginSettingsSection({
     }
     await runAction(
       `uninstall:${target.runnerId}:${target.pluginId}`,
-      {
-        action: "uninstall",
-        plugin_id: target.pluginId,
-      },
+      { action: "uninstall", plugin_id: target.pluginId },
       `已从 ${target.runnerLabel} 卸载插件 ${target.pluginName}。`,
       target.runnerId,
       () => setPendingUninstall(undefined),
@@ -512,10 +506,7 @@ export function PluginSettingsSection({
     }
     await runAction(
       `${target.mode}:${target.runnerId}:${target.pluginId}`,
-      {
-        action: "install",
-        plugin_id: target.pluginId,
-      },
+      { action: "install", plugin_id: target.pluginId },
       target.mode === "upgrade"
         ? `已在 ${target.runnerLabel} 上将插件 ${target.pluginName} 升级至 v${target.targetVersion}。`
         : `已在 ${target.runnerLabel} 上安装并启用插件 ${target.pluginName}。`,
@@ -525,12 +516,26 @@ export function PluginSettingsSection({
   };
 
   const retryPluginFailure = (failure: PluginActionFailure) => {
-    void runAction(
-      failure.busyKey,
-      failure.request,
-      failure.okMessage,
-      selectedRunner,
+    const plan = resolvePluginFailureRetry(
+      failure,
+      currentPlugins.find((p) => p.id === failure.pluginId),
     );
+    if (plan.kind === "confirm-install") {
+      requestInstall(plan.plugin, plan.mode);
+    } else if (plan.kind === "confirm-uninstall") {
+      requestUninstall(plan.plugin);
+    } else if (plan.kind === "stale") {
+      const failureKey = `${selectedRunner}:${failure.pluginId}`;
+      setPluginFailures((prev) => omitPluginFailure(prev, failureKey));
+      setActionError(plan.message);
+    } else {
+      void runAction(
+        plan.failure.busyKey,
+        plan.failure.request,
+        plan.failure.okMessage,
+        selectedRunner,
+      );
+    }
   };
 
   const uninstallConfirmCopy =

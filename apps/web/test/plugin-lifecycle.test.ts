@@ -25,7 +25,9 @@ import {
   getPluginInstallConfirmCopy,
   hasPluginUpgradeAvailable,
   isPendingPluginInstallValid,
+  omitPluginFailure,
   reconcileRemotePluginsResponse,
+  resolvePluginFailureRetry,
   translatePluginActionError,
   type PluginActionFailure,
 } from "../src/components/settings/plugin-lifecycle-helpers";
@@ -324,6 +326,7 @@ test("PluginSettingsSection gates catalog install and installed upgrade behind n
   assert.match(sectionSrc, /requestInstall\(target, "upgrade"\)/);
   assert.match(sectionSrc, /isPendingPluginInstallValid\(/);
   assert.match(sectionSrc, /registryUrl:\s*currentRegistryUrl/);
+  assert.match(sectionSrc, /resolvePluginFailureRetry\(/);
 });
 
 test("hasPluginUpgradeAvailable and InstalledPluginCard surface available upgrades and disable upgrade offline or busy", () => {
@@ -765,4 +768,157 @@ test("reconcileRemotePluginsResponse reconciles post-failure snapshots and cards
     catalogFailureMarkup,
     /<button type="button" class="secondary" disabled="">重试中…<\/button>/,
   );
+});
+
+test("resolvePluginFailureRetry re-opens confirmation against current reconciled card when catalog changes after failure", () => {
+  // 1. Install v2.0.0 fails and reconciled snapshot updates the same plugin ID to v3.0.0 with new origin
+  const prevCatalog: RemotePluginsResponse = {
+    plugins: [makePlugin({ installed: false, version: "2.0.0" })],
+    runners: [
+      {
+        runner: ONLINE_DEVICE.device_id,
+        registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+        updated_at: "2026-01-01T00:00:00.000Z",
+        plugins: [makePlugin({ installed: false, version: "2.0.0" })],
+      },
+    ],
+  };
+  const v3CatalogPlugin = makePlugin({
+    installed: false,
+    version: "3.0.0",
+    sourceUrl: "https://mirror.example.test/gemini-cli-3.0.0.tar.gz",
+  });
+  const reconciledAfterInstallFail = reconcileRemotePluginsResponse(
+    prevCatalog,
+    ONLINE_DEVICE.device_id,
+    {
+      registry_url: "https://mirror.example.test/registry.json",
+      plugins: [v3CatalogPlugin],
+    },
+  );
+  const currentCatalogCard = reconciledAfterInstallFail.runners[0]!.plugins[0]!;
+  const installFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("download_failed:timeout"),
+    request: { action: "install", plugin_id: "gemini-cli" },
+    okMessage: "已在 Workstation 上安装并启用插件 Gemini CLI（v2.0.0）。",
+    busyKey: `install:${ONLINE_DEVICE.device_id}:gemini-cli`,
+  };
+  const installRetryPlan = resolvePluginFailureRetry(
+    installFailure,
+    currentCatalogCard,
+  );
+  assert.equal(installRetryPlan.kind, "confirm-install");
+  assert.equal(installRetryPlan.mode, "install");
+  assert.equal(installRetryPlan.plugin.version, "3.0.0");
+
+  const reconfirmedInstall = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    installRetryPlan.plugin,
+    installRetryPlan.mode,
+    reconciledAfterInstallFail.runners[0]!.registry_url,
+    [ONLINE_DEVICE],
+  );
+  assert.ok(reconfirmedInstall);
+  assert.equal(reconfirmedInstall.targetVersion, "3.0.0");
+  const reconfirmInstallCopy = getPluginInstallConfirmCopy(
+    reconfirmedInstall,
+    false,
+  );
+  assert.match(reconfirmInstallCopy.description, /v3\.0\.0/);
+  assert.doesNotMatch(reconfirmInstallCopy.description, /v2\.0\.0/);
+  assert.match(
+    reconfirmInstallCopy.description,
+    /自定义仓库（https:\/\/mirror\.example\.test\/registry\.json）/,
+  );
+
+  // 2. Upgrade v1.2.0 -> v2.0.0 fails and reconciled snapshot updates catalog to v3.0.0
+  const v3UpgradablePlugin = makePlugin({
+    installed: true,
+    installedVersion: "1.2.0",
+    version: "3.0.0",
+  });
+  const upgradeFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("download_failed:timeout"),
+    request: { action: "install", plugin_id: "gemini-cli" },
+    okMessage: "已在 Workstation 上将插件 Gemini CLI 升级至 v2.0.0。",
+    busyKey: `upgrade:${ONLINE_DEVICE.device_id}:gemini-cli`,
+  };
+  const upgradeRetryPlan = resolvePluginFailureRetry(
+    upgradeFailure,
+    v3UpgradablePlugin,
+  );
+  assert.equal(upgradeRetryPlan.kind, "confirm-install");
+  assert.equal(upgradeRetryPlan.mode, "upgrade");
+  const reconfirmedUpgrade = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    upgradeRetryPlan.plugin,
+    upgradeRetryPlan.mode,
+    DEFAULT_PLUGIN_REGISTRY_URL,
+    [ONLINE_DEVICE],
+  );
+  assert.ok(reconfirmedUpgrade);
+  assert.match(
+    getPluginInstallConfirmCopy(reconfirmedUpgrade, false).description,
+    /v1\.2\.0 -> v3\.0\.0/,
+  );
+
+  // 3. Upgrade fails and reconciled catalog downgrades below installedVersion -> stale (no install/upgrade)
+  const downgradedPlugin = makePlugin({
+    installed: true,
+    installedVersion: "2.0.0",
+    version: "1.9.0",
+  });
+  const staleUpgradePlan = resolvePluginFailureRetry(
+    upgradeFailure,
+    downgradedPlugin,
+  );
+  assert.equal(staleUpgradePlan.kind, "stale");
+
+  // 4. Install fails and plugin is removed from catalog -> stale
+  assert.equal(
+    resolvePluginFailureRetry(installFailure, undefined).kind,
+    "stale",
+  );
+
+  // 5. Uninstall fails -> re-confirms if still installed, stale if already removed
+  const uninstallFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("remove_plugin_dir"),
+    request: { action: "uninstall", plugin_id: "gemini-cli" },
+    okMessage: "已卸载",
+    busyKey: `uninstall:${ONLINE_DEVICE.device_id}:gemini-cli`,
+  };
+  assert.equal(
+    resolvePluginFailureRetry(uninstallFailure, v3UpgradablePlugin).kind,
+    "confirm-uninstall",
+  );
+  assert.equal(
+    resolvePluginFailureRetry(uninstallFailure, v3CatalogPlugin).kind,
+    "stale",
+  );
+
+  // 6. Toggle fails -> direct run-action retry
+  const toggleFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("runner_offline"),
+    request: { action: "toggle", plugin_id: "gemini-cli", enabled: false },
+    okMessage: "已停用",
+    busyKey: "toggle:gemini-cli",
+  };
+  const togglePlan = resolvePluginFailureRetry(
+    toggleFailure,
+    v3UpgradablePlugin,
+  );
+  assert.equal(togglePlan.kind, "run-action");
+  assert.equal(togglePlan.failure, toggleFailure);
+
+  // 7. omitPluginFailure removes stale failure key without mutating original map
+  const key = `${ONLINE_DEVICE.device_id}:gemini-cli`;
+  const failures = { [key]: installFailure };
+  assert.equal(omitPluginFailure(failures, "missing"), failures);
+  const cleared = omitPluginFailure(failures, key);
+  assert.equal(key in cleared, false);
+  assert.equal(key in failures, true);
 });

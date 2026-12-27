@@ -137,6 +137,83 @@ export interface PluginActionFailure {
   busyKey: string;
 }
 
+export type PluginFailureRetryPlan =
+  | {
+      kind: "confirm-install";
+      plugin: AgentPlugin;
+      mode: "install" | "upgrade";
+    }
+  | {
+      kind: "confirm-uninstall";
+      plugin: AgentPlugin;
+    }
+  | {
+      kind: "run-action";
+      failure: PluginActionFailure;
+    }
+  | {
+      kind: "stale";
+      message: string;
+    };
+
+export function resolvePluginFailureRetry(
+  failure: PluginActionFailure,
+  currentPlugin: AgentPlugin | undefined,
+): PluginFailureRetryPlan {
+  if (failure.request.action === "install") {
+    if (!currentPlugin) {
+      return {
+        kind: "stale",
+        message: "当前目录中未找到该插件，请刷新目录后重试。",
+      };
+    }
+    if (currentPlugin.installed === false) {
+      return {
+        kind: "confirm-install",
+        plugin: currentPlugin,
+        mode: "install",
+      };
+    }
+    if (hasPluginUpgradeAvailable(currentPlugin)) {
+      return {
+        kind: "confirm-install",
+        plugin: currentPlugin,
+        mode: "upgrade",
+      };
+    }
+    return {
+      kind: "stale",
+      message: "插件状态或目录版本已变化，无需继续安装或升级。",
+    };
+  }
+  if (failure.request.action === "uninstall") {
+    if (!currentPlugin || currentPlugin.installed === false) {
+      return {
+        kind: "stale",
+        message: "该插件当前未安装，无需继续卸载。",
+      };
+    }
+    return {
+      kind: "confirm-uninstall",
+      plugin: currentPlugin,
+    };
+  }
+  return {
+    kind: "run-action",
+    failure,
+  };
+}
+
+export function omitPluginFailure(
+  prev: Record<string, PluginActionFailure>,
+  key: string,
+): Record<string, PluginActionFailure> {
+  if (!(key in prev)) return prev;
+  const next = { ...prev };
+  delete next[key];
+  return next;
+}
+
 export function getPluginBadgeState(
   plugin: Pick<
     AgentPlugin,
