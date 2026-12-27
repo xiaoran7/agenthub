@@ -549,7 +549,9 @@ test("getPluginBadgeState returns distinct tones and Chinese labels for running,
   ]) {
     assert.match(
       css,
-      new RegExp(`\\.settings-plugin-badge\\.${tone}\\s*\\{`),
+      new RegExp(
+        `\\.settings-plugin-badge\\.${tone}(?:,\\s*\\.settings-plugin-badge\\.neutral)?\\s*\\{`,
+      ),
       `missing CSS rule for .settings-plugin-badge.${tone}`,
     );
   }

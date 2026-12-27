@@ -420,7 +420,7 @@ fn runner_plugin_ecosystem_end_to_end() {
         }),
         false,
     );
-    let legacy_custom_entry = add_plugin_routes_with_manifest(
+    let mut legacy_custom_entry = add_plugin_routes_with_manifest(
         &mut routes,
         "custom_cat_acp",
         "cust_",
@@ -439,6 +439,7 @@ fn runner_plugin_ecosystem_end_to_end() {
         }),
         false,
     );
+    legacy_custom_entry["category"] = json!("agent");
     let registry_doc = json!({
         "schema_version": 1,
         "plugins": [

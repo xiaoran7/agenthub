@@ -198,11 +198,9 @@ internal fun SettingsPluginsSubScreen(
     actions: SettingsPluginActions,
 ) {
     val plugins = controller.state.plugins
-    val runnerState =
-        remember(controller.state.snapshot.hosts) {
-            resolveSettingsPluginRunnerState(controller.state.snapshot.hosts)
-        }
-    val onlineRunnerId = runnerState.onlineRunnerId
+    val hosts = controller.state.snapshot.hosts
+    val pluginRunners = controller.state.pluginRunners
+    val hostGate = remember(hosts, pluginRunners) { resolveSettingsPluginHostGate(hosts, pluginRunners) }
     val pendingAction = actions.pendingAction
     val pendingUninstall = actions.pendingUninstall
     val pendingUninstallOnline = runnerState.isRunnerOnline(pendingUninstall?.runnerId)
@@ -226,21 +224,30 @@ internal fun SettingsPluginsSubScreen(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
     ) {
-        if (onlineRunnerId != null) {
-            item(key = "refresh_action") {
-                OrcaListGroup {
-                    OrcaRow(
-                        title = if (pendingAction == "refresh_catalog") "正在刷新插件目录…" else "刷新插件目录",
-                        titleColor = OrcaColors.accentBlue,
-                        leading = { OrcaRefreshIcon(OrcaColors.accentBlue, 18.dp) },
-                        enabled = pendingAction == null,
-                        onClick = {
-                            actions.run(
-                                action = "refresh_catalog",
-                                runnerId = onlineRunnerId,
-                                runnerOnline = runnerState.isRunnerOnline(onlineRunnerId),
-                            )
-                        },
+        item(key = "refresh_action") {
+            val refreshEnabled = pendingAction == null && hostGate.canRefreshCatalog && hostGate.targetRunnerId != null
+            val refreshColor =
+                if (hostGate.canRefreshCatalog) OrcaColors.accentBlue
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            OrcaListGroup {
+                OrcaRow(
+                    title = if (pendingAction == "refresh_catalog") "正在刷新插件目录…" else "刷新插件目录",
+                    titleColor = refreshColor,
+                    leading = { OrcaRefreshIcon(refreshColor, 18.dp) },
+                    enabled = refreshEnabled,
+                    onClick = { hostGate.targetRunnerId?.let { actions.run("refresh_catalog", it) } },
+                )
+            }
+        }
+
+        hostGate.readOnlyNotice?.let { notice ->
+            item(key = "plugin_readonly_notice") {
+                OrcaCard {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.rowH, vertical = OrcaSpace.md),
                     )
                 }
             }
@@ -258,9 +265,10 @@ internal fun SettingsPluginsSubScreen(
                     plugins.isEmpty() -> OrcaRow(title = "暂无扩展插件", subtitle = "连接电脑端 Runner 后将自动同步可用插件")
                     else -> plugins.forEachIndexed { idx, plugin ->
                         if (idx > 0) OrcaRowDivider()
-                        val runnerId = runnerState.resolveRunnerId(plugin)
-                        val runnerOnline = runnerState.isRunnerOnline(runnerId)
-                        val canToggle = runnerOnline || (runnerId == null && runnerState.activeRunnerId == null)
+                        val targetHost = resolvePluginTargetHost(plugin, hostGate.targetRunnerId, hosts, pluginRunners)
+                        val targetSnapshot = targetHost?.let { h -> pluginRunners.firstOrNull { it.runnerId == h.runnerId } }
+                        val rowGate = evaluatePluginRowGate(evaluatePluginHostGate(targetHost, targetSnapshot), plugin)
+                        val runnerId = rowGate.targetRunnerId
                         val updating = pendingAction == plugin.id
 
                         OrcaRow(
@@ -291,16 +299,16 @@ internal fun SettingsPluginsSubScreen(
                             if (!plugin.installed) {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else "安装",
-                                    enabled = pendingAction == null && runnerOnline,
-                                ) { actions.run("install", runnerId, plugin, runnerOnline = runnerOnline) }
+                                    enabled = pendingAction == null && rowGate.canInstall,
+                                ) { actions.run("install", runnerId, plugin) }
                             } else {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
-                                    enabled = pendingAction == null && canToggle,
-                                ) { actions.run("toggle", runnerId, plugin, !plugin.enabled, runnerOnline = canToggle) }
+                                    enabled = pendingAction == null && rowGate.canToggle,
+                                ) { actions.run("toggle", runnerId, plugin, !plugin.enabled) }
                                 OrcaTextAction(
                                     label = "卸载",
-                                    enabled = pendingAction == null && runnerOnline,
+                                    enabled = pendingAction == null && rowGate.canUninstall,
                                     color = MaterialTheme.colorScheme.error,
                                 ) { actions.requestUninstall(plugin, runnerId, runnerOnline = runnerOnline) }
                             }

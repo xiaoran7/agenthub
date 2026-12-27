@@ -245,7 +245,11 @@ export function CatalogPluginCard({
           }
           onClick={() => onRequestInstall(plugin)}
         >
-          {isInstalling ? "下载安装中…" : "安装并启用"}
+          {incompatible
+            ? "版本不兼容"
+            : isInstalling
+              ? "下载安装中…"
+              : "安装并启用"}
         </button>
       </div>
       <p className="settings-plugin-desc">{plugin.description}</p>

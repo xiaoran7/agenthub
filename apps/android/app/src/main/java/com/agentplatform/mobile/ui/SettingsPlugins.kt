@@ -159,6 +159,10 @@ internal class SettingsPluginActions(
         )
     }
 
+    fun clearError() {
+        error = null
+    }
+
     fun run(
         action: String,
         runnerId: String?,
