@@ -3,6 +3,7 @@ package com.agentplatform.mobile
 import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.DeviceBinding
 import com.agentplatform.mobile.data.GatewayException
+import com.agentplatform.mobile.data.RunnerPluginSnapshot
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -58,6 +59,52 @@ internal fun AppController.scheduleReadyHelloRefresh(
 }
 
 /** Plugin lifecycle and device binding / revocation helpers on [AppController]. */
+internal suspend fun executePerformPluginAction(
+    runnerId: String,
+    action: String,
+    pluginId: String? = null,
+    enabled: Boolean? = null,
+    registryUrl: String? = null,
+    hasGateway: Boolean,
+    currentSessionEpoch: () -> Long,
+    currentState: () -> AppUiState,
+    invokeGateway: suspend (
+        runnerId: String,
+        action: String,
+        pluginId: String?,
+        enabled: Boolean?,
+        registryUrl: String?,
+    ) -> List<AgentPlugin>,
+    onPluginsUpdated: (List<AgentPlugin>, List<RunnerPluginSnapshot>) -> Unit,
+    onReloadCatalog: suspend () -> Unit,
+    onResult: (Result<List<AgentPlugin>>) -> Unit = {},
+) {
+    if (!hasGateway) {
+        onResult(Result.failure(GatewayException(0, "not_configured")))
+        return
+    }
+    val epoch = currentSessionEpoch()
+    val res = runCatching { invokeGateway(runnerId, action, pluginId, enabled, registryUrl) }
+    if (res.exceptionOrNull() is CancellationException || epoch != currentSessionEpoch()) {
+        onResult(Result.failure(CancellationException("session_changed")))
+        return
+    }
+    res.onSuccess { list ->
+        val (nextRunners, mergedPlugins) = mergeRunnerPluginActionState(currentState(), runnerId, list)
+        onPluginsUpdated(mergedPlugins, nextRunners)
+        onReloadCatalog()
+    }
+    if (epoch != currentSessionEpoch()) {
+        onResult(Result.failure(CancellationException("session_changed")))
+        return
+    }
+    onResult(res)
+}
+
+internal fun AppController.reloadPluginsAsync(force: Boolean = true) {
+    controllerScope.launch { loadPlugins(force = force) }
+}
+
 fun AppController.performPluginAction(
     runnerId: String,
     action: String,
@@ -71,60 +118,33 @@ fun AppController.performPluginAction(
         onResult(Result.failure(GatewayException(0, "not_configured")))
         return
     }
-    val epoch = currentSessionEpoch()
     controllerScope.launch {
-        val res =
-            runCatching {
+        executePerformPluginAction(
+            runnerId = runnerId,
+            action = action,
+            pluginId = pluginId,
+            enabled = enabled,
+            registryUrl = registryUrl,
+            hasGateway = true,
+            currentSessionEpoch = { currentSessionEpoch() },
+            currentState = { state },
+            invokeGateway = { targetRunner, targetAction, targetPluginId, targetEnabled, targetRegistryUrl ->
                 withContext(Dispatchers.IO) {
                     gw.performPluginAction(
-                        runnerId = runnerId,
-                        action = action,
-                        pluginId = pluginId,
-                        enabled = enabled,
-                        registryUrl = registryUrl,
+                        runnerId = targetRunner,
+                        action = targetAction,
+                        pluginId = targetPluginId,
+                        enabled = targetEnabled,
+                        registryUrl = targetRegistryUrl,
                     )
                 }
-            }
-        if (res.exceptionOrNull() is CancellationException || epoch != currentSessionEpoch()) {
-            onResult(Result.failure(CancellationException("session_changed")))
-            return@launch
-        }
-        res.onSuccess { list ->
-            val (nextRunners, mergedPlugins) = mergeRunnerPluginActionState(state, runnerId, list)
-            bumpPluginsFetched(mergedPlugins, nextRunners)
-            loadPlugins(force = true)
-        }
-        if (epoch != currentSessionEpoch()) {
-            onResult(Result.failure(CancellationException("session_changed")))
-            return@launch
-        }
-        onResult(res)
-    }
-}
-
-fun AppController.togglePlugin(
-    pluginId: String,
-    enabled: Boolean,
-    onResult: (Result<List<AgentPlugin>>) -> Unit = {},
-) {
-    val gw = gateway
-    if (gw == null) {
-        onResult(Result.failure(GatewayException(0, "not_configured")))
-        return
-    }
-    val epoch = currentSessionEpoch()
-    controllerScope.launch {
-        val raw = runCatching { withContext(Dispatchers.IO) { gw.togglePlugin(pluginId, enabled) } }
-        if (raw.exceptionOrNull() is CancellationException || epoch != currentSessionEpoch()) {
-            onResult(Result.failure(CancellationException("session_changed")))
-            return@launch
-        }
-        val res = raw.map { plugin -> mergeToggledPluginList(state.plugins.orEmpty(), pluginId, enabled, plugin) }
-        res.onSuccess { list ->
-            val nextRunners = syncToggledPluginRunners(state.pluginRunners, pluginId, enabled, list)
-            bumpPluginsFetched(list, nextRunners)
-        }
-        onResult(res)
+            },
+            onPluginsUpdated = { mergedPlugins, nextRunners ->
+                bumpPluginsFetched(mergedPlugins, nextRunners)
+            },
+            onReloadCatalog = { loadPlugins(force = true) },
+            onResult = onResult,
+        )
     }
 }
 

@@ -1,0 +1,341 @@
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use std::thread::JoinHandle;
+
+use super::*;
+
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, value: Option<&str>) -> Self {
+        let prev = env::var_os(key);
+        unsafe {
+            match value {
+                Some(v) => env::set_var(key, v),
+                None => env::remove_var(key),
+            }
+        }
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match self.prev.take() {
+                Some(v) => env::set_var(self.key, v),
+                None => env::remove_var(self.key),
+            }
+        }
+    }
+}
+
+struct IsolatedGatewayEnv {
+    _guards: Vec<EnvVarGuard>,
+}
+
+impl IsolatedGatewayEnv {
+    fn new(home: &Path, disable_magpie: Option<&str>) -> Self {
+        let home_str = home.to_string_lossy().to_string();
+        let guards = vec![
+            EnvVarGuard::set("HOME", Some(&home_str)),
+            EnvVarGuard::set("USERPROFILE", Some(&home_str)),
+            EnvVarGuard::set("APPDATA", Some(&home_str)),
+            EnvVarGuard::set("LOCALAPPDATA", Some(&home_str)),
+            EnvVarGuard::set(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV, disable_magpie),
+            EnvVarGuard::set("ANTHROPIC_BASE_URL", None),
+            EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", None),
+            EnvVarGuard::set("ANTHROPIC_API_KEY", None),
+            EnvVarGuard::set("OPENAI_BASE_URL", None),
+            EnvVarGuard::set("OPENAI_API_KEY", None),
+            EnvVarGuard::set("GOOGLE_GEMINI_BASE_URL", None),
+            EnvVarGuard::set("GEMINI_BASE_URL", None),
+            EnvVarGuard::set("GOOGLE_BASE_URL", None),
+            EnvVarGuard::set("GEMINI_API_KEY", None),
+            EnvVarGuard::set("GOOGLE_API_KEY", None),
+        ];
+        Self { _guards: guards }
+    }
+}
+
+struct StubGatewayServer {
+    base_url: String,
+    addr: SocketAddr,
+    hits: Arc<AtomicUsize>,
+    done: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl StubGatewayServer {
+    fn start(model_id: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let hits_srv = Arc::clone(&hits);
+        let done_srv = Arc::clone(&done);
+
+        let handle = std::thread::spawn(move || {
+            while !done_srv.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                if done_srv.load(Ordering::Acquire) {
+                    break;
+                }
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first_line = String::new();
+                if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if line == "\r\n" || line == "\n" => break,
+                        Ok(_) => {}
+                    }
+                }
+                let body = format!(r#"{{"data":[{{"id":"{model_id}"}}]}}"#);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        Self {
+            base_url,
+            addr,
+            hits,
+            done,
+            handle: Some(handle),
+        }
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+
+    fn reset_hits(&self) {
+        self.hits.store(0, Ordering::SeqCst);
+    }
+}
+
+impl Drop for StubGatewayServer {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn write_magpie_fixture(home: &Path, base_url: Option<&str>, secret_key: &str) {
+    let payload = match base_url {
+        Some(url) => serde_json::json!([{
+            "name": "LocalMagpie",
+            "anthropic": url,
+            "key": secret_key,
+        }]),
+        None => serde_json::json!([{
+            "name": "DefaultPortMagpie",
+            "key": secret_key,
+        }]),
+    };
+    let json_text = serde_json::to_string(&payload).unwrap();
+
+    let config_dir = home.join(".config").join("magpie");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("providers.json"), &json_text).unwrap();
+
+    #[cfg(windows)]
+    {
+        let appdata_dir = home.join("magpie");
+        fs::create_dir_all(&appdata_dir).unwrap();
+        fs::write(appdata_dir.join("providers.json"), &json_text).unwrap();
+    }
+}
+
+#[test]
+fn disable_toggle_defaults_enabled_and_parses_truthy_values() {
+    assert!(!is_disable_toggle_active(None));
+    assert!(!is_disable_toggle_active(Some("")));
+    assert!(!is_disable_toggle_active(Some("  ")));
+    assert!(!is_disable_toggle_active(Some("0")));
+    assert!(!is_disable_toggle_active(Some("false")));
+    assert!(!is_disable_toggle_active(Some("no")));
+    assert!(!is_disable_toggle_active(Some("off")));
+
+    assert!(is_disable_toggle_active(Some("1")));
+    assert!(is_disable_toggle_active(Some(" true ")));
+    assert!(is_disable_toggle_active(Some("TRUE")));
+    assert!(is_disable_toggle_active(Some("yes")));
+    assert!(is_disable_toggle_active(Some("On")));
+}
+
+#[test]
+fn magpie_discovery_runs_when_unset_and_skips_all_probes_when_disabled() {
+    let _env_lock = GATEWAY_TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let server = StubGatewayServer::start("claude-sonnet-4-5");
+    write_magpie_fixture(
+        dir.path(),
+        Some(&server.base_url),
+        "sk-magpie-secret-test-key",
+    );
+
+    // 1. Default (unset): built-in Magpie discovery remains active.
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), None);
+        assert!(!is_builtin_magpie_discovery_disabled());
+        let direct = discover_magpie_provider().expect("magpie provider should resolve when unset");
+        assert_eq!(direct.0, server.base_url);
+        assert_eq!(direct.3, "magpie:LocalMagpie");
+        assert!(server.hits() > 0);
+
+        let desktop = discover_claude_desktop_gateway_uncached()
+            .expect("desktop gateway should fall back to magpie when unset");
+        assert_eq!(desktop.base_url, server.base_url);
+        assert_eq!(desktop.source, "magpie:LocalMagpie");
+        assert_eq!(magpie_migration_notice(true), None);
+        assert_eq!(magpie_migration_notice(false), None);
+    }
+
+    // 2. Disabled: neither discover_magpie_provider nor discover_claude_desktop_gateway_uncached
+    // probes the endpoint or reads Magpie providers.
+    server.reset_hits();
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        assert!(is_builtin_magpie_discovery_disabled());
+        assert!(discover_magpie_provider().is_none());
+        assert!(discover_claude_desktop_gateway_uncached().is_none());
+        assert_eq!(
+            server.hits(),
+            0,
+            "disabled Magpie discovery must not probe endpoints"
+        );
+
+        let notice = magpie_migration_notice(false)
+            .expect("migration notice should be returned when disabled and unresolved");
+        assert_eq!(notice.code, "builtin_magpie_discovery_disabled");
+        assert_eq!(notice.env_var, DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV);
+        let serialized = serde_json::to_string(&notice).unwrap();
+        assert!(!serialized.contains("sk-magpie-secret-test-key"));
+        assert_eq!(magpie_migration_notice(true), None);
+    }
+
+    // 3. Default-port fallback fixture (no `anthropic` field) also returns None immediately.
+    write_magpie_fixture(dir.path(), None, "sk-magpie-default-port-secret");
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some("true"));
+        assert!(discover_magpie_provider().is_none());
+        assert!(discover_claude_desktop_gateway_uncached().is_none());
+    }
+}
+
+#[test]
+fn non_magpie_gateways_continue_to_resolve_when_magpie_is_disabled() {
+    let _env_lock = GATEWAY_TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let magpie_srv = StubGatewayServer::start("magpie-only-model");
+    let alt_srv = StubGatewayServer::start("claude-opus-4-6");
+    write_magpie_fixture(
+        dir.path(),
+        Some(&magpie_srv.base_url),
+        "sk-magpie-must-skip",
+    );
+
+    // 1. `~/.claude/settings.json` resolves even when Magpie is disabled.
+    let claude_dir = dir.path().join(".claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::write(
+        claude_dir.join("settings.json"),
+        serde_json::json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": alt_srv.base_url,
+                "ANTHROPIC_AUTH_TOKEN": "sk-settings-live-token"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        let desktop = discover_claude_desktop_gateway_uncached()
+            .expect("claude settings gateway should resolve when magpie is disabled");
+        assert_eq!(desktop.base_url, alt_srv.base_url);
+        assert_eq!(desktop.source, "claude-settings");
+        assert_eq!(magpie_srv.hits(), 0);
+
+        let cli = discover_claude_code_gateway_uncached()
+            .expect("claude code gateway should resolve when magpie is disabled");
+        assert_eq!(cli.base_url, alt_srv.base_url);
+        assert_eq!(cli.source, "claude-settings");
+        assert_eq!(magpie_migration_notice(true), None);
+    }
+
+    // 2. `configLibrary` resolves when Magpie is disabled.
+    let cfg_lib_root = if cfg!(windows) {
+        dir.path().join("Claude-3p").join("configLibrary")
+    } else {
+        dir.path()
+            .join(".config")
+            .join("Claude-3p")
+            .join("configLibrary")
+    };
+    fs::create_dir_all(&cfg_lib_root).unwrap();
+    fs::write(
+        cfg_lib_root.join("_meta.json"),
+        r#"{"appliedId":"prof-alt"}"#,
+    )
+    .unwrap();
+    fs::write(
+        cfg_lib_root.join("prof-alt.json"),
+        serde_json::json!({
+            "name": "AltProfile",
+            "inferenceGatewayBaseUrl": alt_srv.base_url,
+            "inferenceGatewayApiKey": "sk-config-library-token"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        let desktop = discover_claude_desktop_gateway_uncached()
+            .expect("configLibrary gateway should resolve when magpie is disabled");
+        assert_eq!(desktop.base_url, alt_srv.base_url);
+        assert!(desktop.source.starts_with("configLibrary:"));
+        assert_eq!(magpie_srv.hits(), 0);
+    }
+
+    // 3. Explicit process environment gateway resolves with highest priority.
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        let _url = EnvVarGuard::set("ANTHROPIC_BASE_URL", Some(&alt_srv.base_url));
+        let _tok = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("sk-env-live-token"));
+        let desktop = discover_claude_desktop_gateway_uncached()
+            .expect("environment gateway should resolve when magpie is disabled");
+        assert_eq!(desktop.base_url, alt_srv.base_url);
+        assert_eq!(desktop.source, "environment");
+        assert_eq!(magpie_srv.hits(), 0);
+    }
+}

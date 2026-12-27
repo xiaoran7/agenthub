@@ -131,15 +131,13 @@ class AgentGateway(
         )
     }
 
-    fun togglePlugin(pluginId: String, enabled: Boolean): AgentPlugin? {
+    fun togglePlugin(pluginId: String, enabled: Boolean): AgentPlugin {
         val reply =
             postJson(
                 "/v3/remote/plugins/${encode(pluginId)}/toggle",
                 JSONObject().put("enabled", enabled),
             )
-        reply.optJSONObject("plugin")?.let { return AgentPlugin.parse(it) }
-        return reply.optJSONArray("plugins").objects().mapNotNull(AgentPlugin::parse)
-            .firstOrNull { it.id == pluginId }
+        return parseTogglePluginReceipt(reply, pluginId)
     }
 
     fun performPluginAction(
@@ -158,7 +156,7 @@ class AgentGateway(
                 "/v3/remote/runners/${encode(runnerId)}/plugins/action",
                 body,
             )
-        return reply.optJSONArray("plugins").objects().mapNotNull(AgentPlugin::parse)
+        return parsePluginActionReceipt(reply)
     }
 
     fun createDeviceBinding(): DeviceBinding =
