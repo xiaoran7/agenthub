@@ -42,6 +42,10 @@ import { RemoteFcmDispatcher } from "./remote-fcm.js";
 import { registerRemoteFcmRoutes } from "./remote-fcm-routes.js";
 import { RemoteContentStore, RemoteStoreError } from "./remote-store.js";
 import {
+  MAX_WS_DATA_BATCH,
+  createRemoteWsMessageQueue,
+} from "./remote-ws-queue.js";
+import {
   createRemoteErrorHandler,
   pumpRemoteCommands,
   registerRemoteStreamEndpoint,
@@ -243,9 +247,6 @@ export function registerRemoteRoutes(
       }, 1_000);
       terminateTimer.unref?.();
     };
-    let chain = Promise.resolve();
-    let queued = 0;
-    let queuedBytes = 0;
     socket.send(JSON.stringify({ type: "challenge", version: 3, nonce }));
     const timeout = setTimeout(() => {
       closing = true;
@@ -257,18 +258,11 @@ export function registerRemoteRoutes(
     socket.on("pong", () => {
       if (connection) connection.lastSeen = Date.now();
     });
-    socket.on("message", (data) => {
-      if (closing) return;
-      const bytes = Buffer.isBuffer(data)
-        ? data.byteLength
-        : Array.isArray(data)
-          ? data.reduce((sum, part) => sum + part.byteLength, 0)
-          : Buffer.byteLength(String(data));
-      if (
-        queued + 1 > 128 ||
-        queuedBytes + bytes > 16 * 1024 * 1024 ||
-        bytes > (connection ? 4 * 1024 * 1024 : 16 * 1024)
-      ) {
+    const wsQueue = createRemoteWsMessageQueue({
+      isClosing: () => closing,
+      isAuthenticated: () => connection !== undefined,
+      maxDataBatch: () => (deviceRevalidateMs > 0 ? MAX_WS_DATA_BATCH : 1),
+      onFrameTooLarge: ({ bytes, queued, queuedBytes }) => {
         closing = true;
         app.log.warn(
           {
@@ -282,244 +276,216 @@ export function registerRemoteRoutes(
         );
         socket.close(1009, "frame_too_large");
         scheduleForceTerminate();
-        return;
-      }
-      const serialized = data.toString("utf8");
-      queued += 1;
-      queuedBytes += bytes;
-      chain = chain
-        .then(async () => {
-          if (closing) return;
-          const frame = JSON.parse(serialized) as Record<string, unknown>;
-          if (!connection) {
-            const handshake = await verifyRunnerHandshake(
-              devices,
-              frame,
-              nonce,
-            );
-            if (closing) return;
-            const device = handshake.device;
-            content.register(device.owner_id, device.device_id);
-            // A restarted Host publishes a new generation, and a command is
-            // addressed to exactly one generation. Commands still waiting for
-            // the previous one can never be applied, so they are dropped here
-            // instead of being re-delivered on every reconnect.
-            content.supersedeStaleCommands(
-              device.device_id,
-              handshake.hostGeneration,
-            );
-            const marks = content.watermarks(device.device_id);
-            let received = handshake.receivedCommandSeq;
-            if (!Number.isSafeInteger(received) || received < 0) {
-              throw new RemoteStoreError("command_journal_mismatch");
-            }
-            if (received > marks.command_seq) {
-              received = marks.command_seq;
-            }
-            if (received < marks.command_ack) {
-              content.acknowledgeCommands(device.device_id, received, true);
-            }
-            const previous = connections.get(device.device_id);
-            if (previous) {
-              pluginBroker.rejectForRunner(device.device_id, "runner_offline");
-              fsBroker.rejectForRunner(device.device_id, "runner_offline");
-              insightsBroker.rejectForRunner(
-                device.device_id,
-                "runner_offline",
-              );
-              hostRpcBroker.rejectForRunner(device.device_id, "runner_offline");
-              previous.socket.close(1000, "connection_replaced");
-            }
-            const caps = Array.isArray(frame.capabilities)
-              ? frame.capabilities
-              : [];
-            const supportsReceiptReplay = caps.includes("receipt_replay");
-            const nextConnection: Connection = {
-              socket,
-              owner: device.owner_id,
-              runner: device.device_id,
-              generation: handshake.hostGeneration,
-              offered: received,
-              ...(supportsReceiptReplay && received > 0
-                ? { receiptReplay: { offered: 0, through: received } }
-                : {}),
-              lastSeen: Date.now(),
-              verifiedAt: Date.now(),
-              ...parseRunnerCapabilities(caps, frame.plugins === true),
-            };
-            connection = nextConnection;
-            releaseUnauth(socket, clientIp);
-            connections.set(nextConnection.runner, nextConnection);
-            desktopStreams.closeForRunner(
-              nextConnection.runner,
-              "runner_restarted",
-              nextConnection.generation,
-            );
-            presence.markOnline(nextConnection.runner, nextConnection.owner);
-            clearTimeout(timeout);
-            app.log.info(
-              {
-                runner: nextConnection.runner,
-                generation: nextConnection.generation,
-                receivedSeq: marks.received,
-                commandSeq: marks.command_seq,
-              },
-              "remote_ws_connected",
-            );
-            transmit(nextConnection, {
-              type: "hello_ack",
-              version: 3,
-              received_seq: marks.received,
-              // The highest command this journal still holds. A Runner that has
-              // applied more than this is remembering a journal that no longer
-              // exists, so it has to pull its own watermark back instead of
-              // rejecting every replayed command as already-seen.
-              command_seq: marks.command_seq,
-              available_commands: true,
-              prompt_suggestions: true,
-              ...(supportsReceiptReplay ? { receipt_replay: true } : {}),
-            });
-            pump(nextConnection);
-            return;
-          }
-          assertCurrentConnection(connection);
-          const frameNow = Date.now();
-          if (
-            deviceRevalidateMs <= 0 ||
-            frameNow - connection.verifiedAt >= deviceRevalidateMs
-          ) {
-            await requireDevice(connection.owner, connection.runner);
-            if (closing) return;
-            assertCurrentConnection(connection);
-            connection.verifiedAt = Date.now();
-          }
-          connection.lastSeen = frameNow;
-          if (frame.type === "data") {
-            if (
-              typeof frame.payload !== "object" ||
-              frame.payload === null ||
-              Array.isArray(frame.payload)
-            )
-              throw new RemoteStoreError("invalid_payload");
-            const prevSeq = content.watermarks(connection.runner).received;
-            const prevCursor = content.cursor(connection.owner);
-            const framePayload = frame.payload as Record<string, unknown>;
-            let ackSeq: number;
-            try {
-              ackSeq = content.receive(
-                connection.owner,
-                connection.runner,
-                Number(frame.seq),
-                framePayload,
-                connection.generation,
-              );
-            } catch (err) {
-              if (
-                err instanceof RemoteStoreError &&
-                err.code === "sequence_pruned"
-              )
-                ackSeq = content.watermarks(connection.runner).received;
-              else throw err;
-            }
-            transmit(connection, { type: "ack", seq: ackSeq });
-            const committed =
-              ackSeq > prevSeq && content.cursor(connection.owner) > prevCursor;
-            if (committed) {
-              advanceQueue(connection, framePayload);
-              const { owner: fcmOwner, runner: fcmRunner } = connection;
-              void fcm
-                .onRunnerFrame(fcmOwner, fcmRunner, framePayload, (hubId) => {
-                  const s = content.session(fcmOwner, fcmRunner, hubId);
-                  return s?.workspace_path?.split(/[\\/]/u).pop() || undefined;
-                })
-                .catch(() => {});
-            }
-          } else if (frame.type === "command_ack") {
-            const seq = Number(frame.seq);
-            if (seq > connection.offered)
-              throw new RemoteStoreError("invalid_command_ack");
-            content.acknowledgeCommands(connection.runner, seq);
-            pump(connection);
-          } else if (frame.type === "plugin_state") {
-            const state = parsePluginStateFrame(frame, connection.runner);
-            content.saveRunnerPlugins(
-              connection.owner,
-              connection.runner,
-              state.registry_url,
-              state.plugins,
-            );
-            pluginBroker.resolve(connection.runner, state);
-          } else if (frame.type === "fs_result") {
-            dispatchFsResultFrame(
-              fsBroker,
-              connection.owner,
-              connection.runner,
-              connection.generation,
-              frame,
-            );
-          } else if (frame.type === "insights_result") {
-            dispatchInsightsResultFrame(
-              insightsBroker,
-              connection.owner,
-              connection.runner,
-              connection.generation,
-              frame,
-            );
-          } else if (frame.type === "host_rpc_result") {
-            dispatchHostRpcResultFrame(
-              hostRpcBroker,
-              connection.owner,
-              connection.runner,
-              connection.generation,
-              frame,
-            );
-          } else if (frame.type === "heartbeat") {
-            transmit(connection, { type: "heartbeat_ack" });
-            advanceQueue(connection);
-            pump(connection);
-          } else throw new RemoteStoreError("invalid_frame");
-        })
-        .catch((error: unknown) => {
-          if (closing) return;
-          closing = true;
-          if (connection && connections.get(connection.runner) === connection) {
-            const disconnectedOwner = connection.owner;
-            connections.delete(connection.runner);
-            pluginBroker.rejectForRunner(connection.runner, "runner_offline");
-            fsBroker.rejectForRunner(connection.runner, "runner_offline");
-            insightsBroker.rejectForRunner(connection.runner, "runner_offline");
-            hostRpcBroker.rejectForRunner(connection.runner, "runner_offline");
-            presence.scheduleOffline(
-              connection.runner,
-              options?.offlineGraceMs ?? 0,
-              () => content.notify(disconnectedOwner),
-              disconnectedOwner,
-            );
-          }
-          const code =
-            error instanceof RemoteStoreError
-              ? error.code
-              : "invalid_remote_frame";
-          app.log.warn(
-            {
-              runner: connection?.runner ?? "unauthenticated",
-              clientIp,
-              code,
-            },
-            "remote_ws_error_close",
-          );
-          if (socket.readyState === 1)
-            socket.send(JSON.stringify({ type: "error", code }));
-          socket.close(1008, code);
-          if (!connection) scheduleForceTerminate();
-        })
-        .finally(() => {
-          queued--;
-          queuedBytes -= bytes;
+      },
+      onHandshakeFrame: async (frame) => {
+        const handshake = await verifyRunnerHandshake(devices, frame, nonce);
+        if (closing) return;
+        const device = handshake.device;
+        content.register(device.owner_id, device.device_id);
+        // A restarted Host publishes a new generation, and a command is
+        // addressed to exactly one generation. Commands still waiting for
+        // the previous one can never be applied, so they are dropped here
+        // instead of being re-delivered on every reconnect.
+        content.supersedeStaleCommands(
+          device.device_id,
+          handshake.hostGeneration,
+        );
+        const marks = content.watermarks(device.device_id);
+        let received = handshake.receivedCommandSeq;
+        if (!Number.isSafeInteger(received) || received < 0) {
+          throw new RemoteStoreError("command_journal_mismatch");
+        }
+        if (received > marks.command_seq) {
+          received = marks.command_seq;
+        }
+        if (received < marks.command_ack) {
+          content.acknowledgeCommands(device.device_id, received, true);
+        }
+        const previous = connections.get(device.device_id);
+        if (previous) {
+          pluginBroker.rejectForRunner(device.device_id, "runner_offline");
+          fsBroker.rejectForRunner(device.device_id, "runner_offline");
+          insightsBroker.rejectForRunner(device.device_id, "runner_offline");
+          hostRpcBroker.rejectForRunner(device.device_id, "runner_offline");
+          previous.socket.close(1000, "connection_replaced");
+        }
+        const caps = Array.isArray(frame.capabilities)
+          ? frame.capabilities
+          : [];
+        const supportsReceiptReplay = caps.includes("receipt_replay");
+        const nextConnection: Connection = {
+          socket,
+          owner: device.owner_id,
+          runner: device.device_id,
+          generation: handshake.hostGeneration,
+          offered: received,
+          ...(supportsReceiptReplay && received > 0
+            ? { receiptReplay: { offered: 0, through: received } }
+            : {}),
+          lastSeen: Date.now(),
+          verifiedAt: Date.now(),
+          ...parseRunnerCapabilities(caps, frame.plugins === true),
+        };
+        connection = nextConnection;
+        releaseUnauth(socket, clientIp);
+        connections.set(nextConnection.runner, nextConnection);
+        desktopStreams.closeForRunner(
+          nextConnection.runner,
+          "runner_restarted",
+          nextConnection.generation,
+        );
+        presence.markOnline(nextConnection.runner, nextConnection.owner);
+        clearTimeout(timeout);
+        app.log.info(
+          {
+            runner: nextConnection.runner,
+            generation: nextConnection.generation,
+            receivedSeq: marks.received,
+            commandSeq: marks.command_seq,
+          },
+          "remote_ws_connected",
+        );
+        transmit(nextConnection, {
+          type: "hello_ack",
+          version: 3,
+          received_seq: marks.received,
+          // The highest command this journal still holds. A Runner that has
+          // applied more than this is remembering a journal that no longer
+          // exists, so it has to pull its own watermark back instead of
+          // rejecting every replayed command as already-seen.
+          command_seq: marks.command_seq,
+          available_commands: true,
+          prompt_suggestions: true,
+          ...(supportsReceiptReplay ? { receipt_replay: true } : {}),
         });
+        pump(nextConnection);
+      },
+      beforeAuthenticatedWork: async () => {
+        const current = connection!;
+        assertCurrentConnection(current);
+        const frameNow = Date.now();
+        if (
+          deviceRevalidateMs <= 0 ||
+          frameNow - current.verifiedAt >= deviceRevalidateMs
+        ) {
+          await requireDevice(current.owner, current.runner);
+          if (closing) return false;
+          assertCurrentConnection(current);
+          current.verifiedAt = Date.now();
+        }
+        current.lastSeen = frameNow;
+        return true;
+      },
+      onDataBatch: (batchFrames) => {
+        const current = connection!;
+        const results = content.receiveBatch(
+          current.owner,
+          current.runner,
+          batchFrames,
+          current.generation,
+        );
+        for (let i = 0; i < batchFrames.length; i += 1) {
+          const result = results[i]!;
+          const framePayload = batchFrames[i]!.payload;
+          transmit(current, { type: "ack", seq: result.ackSeq });
+          if (result.committed) {
+            advanceQueue(current, framePayload);
+            const { owner: fcmOwner, runner: fcmRunner } = current;
+            void fcm
+              .onRunnerFrame(fcmOwner, fcmRunner, framePayload, (hubId) => {
+                const s = content.session(fcmOwner, fcmRunner, hubId);
+                return s?.workspace_path?.split(/[\\/]/u).pop() || undefined;
+              })
+              .catch(() => {});
+          }
+        }
+      },
+      onControlFrame: (frame) => {
+        const current = connection!;
+        if (frame.type === "command_ack") {
+          const seq = Number(frame.seq);
+          if (seq > current.offered)
+            throw new RemoteStoreError("invalid_command_ack");
+          content.acknowledgeCommands(current.runner, seq);
+          pump(current);
+        } else if (frame.type === "plugin_state") {
+          const state = parsePluginStateFrame(frame, current.runner);
+          content.saveRunnerPlugins(
+            current.owner,
+            current.runner,
+            state.registry_url,
+            state.plugins,
+          );
+          pluginBroker.resolve(current.runner, state);
+        } else if (frame.type === "fs_result") {
+          dispatchFsResultFrame(
+            fsBroker,
+            current.owner,
+            current.runner,
+            current.generation,
+            frame,
+          );
+        } else if (frame.type === "insights_result") {
+          dispatchInsightsResultFrame(
+            insightsBroker,
+            current.owner,
+            current.runner,
+            current.generation,
+            frame,
+          );
+        } else if (frame.type === "host_rpc_result") {
+          dispatchHostRpcResultFrame(
+            hostRpcBroker,
+            current.owner,
+            current.runner,
+            current.generation,
+            frame,
+          );
+        } else if (frame.type === "heartbeat") {
+          transmit(current, { type: "heartbeat_ack" });
+          advanceQueue(current);
+          pump(current);
+        } else throw new RemoteStoreError("invalid_frame");
+      },
+      onError: (error) => {
+        if (closing) return;
+        closing = true;
+        if (connection && connections.get(connection.runner) === connection) {
+          const disconnectedOwner = connection.owner;
+          connections.delete(connection.runner);
+          pluginBroker.rejectForRunner(connection.runner, "runner_offline");
+          fsBroker.rejectForRunner(connection.runner, "runner_offline");
+          insightsBroker.rejectForRunner(connection.runner, "runner_offline");
+          hostRpcBroker.rejectForRunner(connection.runner, "runner_offline");
+          presence.scheduleOffline(
+            connection.runner,
+            options?.offlineGraceMs ?? 0,
+            () => content.notify(disconnectedOwner),
+            disconnectedOwner,
+          );
+        }
+        const code =
+          error instanceof RemoteStoreError
+            ? error.code
+            : "invalid_remote_frame";
+        app.log.warn(
+          {
+            runner: connection?.runner ?? "unauthenticated",
+            clientIp,
+            code,
+          },
+          "remote_ws_error_close",
+        );
+        if (socket.readyState === 1)
+          socket.send(JSON.stringify({ type: "error", code }));
+        socket.close(1008, code);
+        if (!connection) scheduleForceTerminate();
+      },
     });
+    socket.on("message", (data) => wsQueue.enqueue(data));
     socket.on("close", (closeCode, closeReason) => {
       closing = true;
+      wsQueue.clear();
       clearTimeout(timeout);
       if (terminateTimer !== undefined) clearTimeout(terminateTimer);
       releaseUnauth(socket, clientIp);
