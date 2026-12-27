@@ -19,7 +19,7 @@ fn remote_upgrade_preserves_disabled_state_for_disabled_plugin() {
     let reg_path = repo_dir.join("registry.json");
 
     let write_version = |version: &str| {
-        let adapter_bytes = format!("console.log('v{version}');\n").into_bytes();
+        let adapter_bytes = transaction::working_acp_adapter_script(version).into_bytes();
         let manifest_bytes = serde_json::to_vec_pretty(&serde_json::json!({
             "schema_version": 1,
             "id": "upgrade_disabled",

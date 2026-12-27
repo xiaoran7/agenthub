@@ -27,74 +27,7 @@ export function getPluginActionBlockReason(
   return undefined;
 }
 
-export interface PendingPluginUninstall {
-  runnerId: string;
-  runnerLabel: string;
-  pluginId: string;
-  pluginName: string;
-}
-
-export function createPendingPluginUninstall(
-  runnerId: string,
-  plugin: Pick<AgentPlugin, "id" | "displayName" | "name">,
-  activeDevices: readonly Pick<
-    DeviceRecord,
-    "device_id" | "display_name" | "online"
-  >[],
-): PendingPluginUninstall | undefined {
-  if (!runnerId) return undefined;
-  const dev = activeDevices.find((d) => d.device_id === runnerId);
-  if (dev && !dev.online) return undefined;
-  return {
-    runnerId,
-    runnerLabel: getDeviceLabel(
-      runnerId,
-      dev ? { device_name: dev.display_name } : null,
-    ),
-    pluginId: plugin.id,
-    pluginName: plugin.displayName || plugin.name,
-  };
-}
-
-export function isPendingPluginUninstallValid(
-  pending: PendingPluginUninstall,
-  state: {
-    selectedRunner: string;
-    runnerIds: readonly string[];
-    activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[];
-    installedPluginIds: readonly string[];
-  },
-): boolean {
-  if (!pending.runnerId || state.selectedRunner !== pending.runnerId) {
-    return false;
-  }
-  if (!state.runnerIds.includes(pending.runnerId)) {
-    return false;
-  }
-  const dev = state.activeDevices.find((d) => d.device_id === pending.runnerId);
-  if (dev && !dev.online) {
-    return false;
-  }
-  return state.installedPluginIds.includes(pending.pluginId);
-}
-
-export function getPluginUninstallConfirmCopy(
-  target: Pick<PendingPluginUninstall, "pluginName" | "runnerLabel">,
-  busy: boolean,
-): {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  cancelLabel: string;
-} {
-  const runner = target.runnerLabel || "当前电脑";
-  return {
-    title: `卸载插件 "${target.pluginName}"？`,
-    description: `将从 ${runner} 卸载 "${target.pluginName}"，之后无法通过该插件发起或恢复会话；如需继续使用可从可用目录重新安装。`,
-    confirmLabel: busy ? "卸载中…" : "确认卸载",
-    cancelLabel: "取消",
-  };
-}
+export {createPendingPluginUninstall, getPluginUninstallConfirmCopy, isPendingPluginUninstallValid, type PendingPluginUninstall} from "./plugin-catalog-model";
 
 export const PLUGIN_CAPABILITY_LABELS: ReadonlyArray<
   readonly [keyof NonNullable<AgentPlugin["capabilities"]>, string]

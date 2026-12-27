@@ -15,7 +15,7 @@ import {
   OFFLINE_ACTION_TOOLTIP,
   getPluginBadgeState,
 } from "../src/components/PluginSettingsSection";
-import { CatalogPluginCard } from "../src/components/settings/PluginCatalogCard";
+import { CatalogPluginCard } from "../src/components/settings/PluginCardViews";
 import {
   DEFAULT_PLUGIN_REGISTRY_URL,
   buildPluginInstallActionRequest,

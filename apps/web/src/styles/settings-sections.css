@@ -405,7 +405,9 @@
 .settings-plugin-info {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
 }
 .settings-plugin-title {
   font-size: 15px;
@@ -420,6 +422,7 @@
   background: var(--remote-surface-muted, rgba(160, 168, 185, 0.12));
   padding: 2px 8px;
   border-radius: 9999px;
+  white-space: nowrap;
 }
 .settings-plugin-upgrade-version {
   font-size: 12px;
@@ -454,6 +457,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding-top: 12px;
   border-top: 1px solid var(--remote-line);
 }
@@ -465,6 +470,8 @@
   font-weight: 500;
   padding: 3px 10px;
   border-radius: 9999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .settings-plugin-badge.running {
   background: var(--remote-terracotta-soft);

@@ -1,6 +1,6 @@
 use super::*;
 
-fn working_acp_adapter_script(version: &str) -> String {
+pub(super) fn working_acp_adapter_script(version: &str) -> String {
     format!(
         r#"import readline from "node:readline";
 const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});

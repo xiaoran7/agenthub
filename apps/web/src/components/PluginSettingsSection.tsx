@@ -23,7 +23,7 @@ import { PluginsIcon } from "./settings-constants";
 import { Confirm } from "./Confirm";
 import { SectionErrorBanner } from "./settings/SectionErrorBanner";
 import {
-  DEFAULT_PLUGIN_REGISTRY_URL,
+
   OFFLINE_ACTION_TOOLTIP,
   OFFLINE_RUNNER_NOTICE,
   buildPluginInstallActionRequest,
@@ -31,11 +31,11 @@ import {
   createPendingPluginUninstall,
   getPluginActionBlockReason,
   getPluginBadgeState,
-  getPluginCapabilityLabels,
+
   getPluginInstallConfirmCopy,
   getPluginInstallSuccessMessage,
   getPluginUninstallConfirmCopy,
-  hasPluginUpgradeAvailable,
+
   isPendingPluginInstallValid,
   isPendingPluginUninstallValid,
   omitPluginFailure,
@@ -48,8 +48,11 @@ import {
 } from "./settings/plugin-lifecycle-helpers";
 import {
   CatalogPluginCard,
-  PluginInlineFailureNotice,
-} from "./settings/PluginCatalogCard";
+  InstalledPluginCard,
+} from "./settings/PluginCardViews";
+export { InstalledPluginCard, type InstalledPluginCardProps } from "./settings/PluginCardViews";
+import { PluginCatalogToolbar } from "./settings/PluginCatalogToolbar";
+import { classifyPluginRegistryUrl, countPluginsByCategory, filterPlugins, OFFICIAL_PLUGIN_REGISTRY_URL, type PluginCategoryFilter } from "./settings/plugin-catalog-model";
 
 export {
   OFFLINE_ACTION_TOOLTIP,
@@ -72,118 +75,6 @@ export interface PluginSettingsSectionProps {
   preferredRunnerId?: string | undefined;
 }
 
-export interface InstalledPluginCardProps {
-  plugin: AgentPlugin;
-  busyKey: string | null;
-  selectedRunner: string;
-  isSelectedRunnerOffline: boolean;
-  onToggle: (plugin: AgentPlugin) => void;
-  onRequestUninstall: (plugin: AgentPlugin) => void;
-  onRequestUpgrade?: (plugin: AgentPlugin) => void;
-  actionFailure?: PluginActionFailure | undefined;
-  onRetryFailure?: (failure: PluginActionFailure) => void;
-}
-
-export function InstalledPluginCard({
-  plugin,
-  busyKey,
-  selectedRunner,
-  isSelectedRunnerOffline,
-  onToggle,
-  onRequestUninstall,
-  onRequestUpgrade,
-  actionFailure,
-  onRetryFailure,
-}: InstalledPluginCardProps) {
-  const isToggling = busyKey === `toggle:${plugin.id}`;
-  const isUpgrading = busyKey === `upgrade:${selectedRunner}:${plugin.id}`;
-  const isUninstalling = busyKey === `uninstall:${selectedRunner}:${plugin.id}`;
-  const upgradeAvailable = hasPluginUpgradeAvailable(plugin);
-  const caps = getPluginCapabilityLabels(plugin.capabilities, true);
-  const badge = getPluginBadgeState(plugin);
-  return (
-    <div className="settings-plugin-card">
-      <div className="settings-plugin-header">
-        <div className="settings-plugin-info">
-          <h4 className="settings-plugin-title">
-            {plugin.displayName || plugin.name}
-          </h4>
-          <span className="settings-plugin-version">
-            v{plugin.installedVersion || plugin.version}
-          </span>
-          {upgradeAvailable && (
-            <span className="settings-plugin-upgrade-version">
-              可升级至 v{plugin.version}
-            </span>
-          )}
-        </div>
-        <div className="settings-plugin-actions">
-          {upgradeAvailable && (
-            <button
-              type="button"
-              className="primary"
-              disabled={busyKey !== null || isSelectedRunnerOffline}
-              title={
-                isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined
-              }
-              onClick={() => onRequestUpgrade?.(plugin)}
-            >
-              {isUpgrading ? "升级中…" : "升级"}
-            </button>
-          )}
-          <button
-            type="button"
-            className={plugin.enabled ? "secondary" : "primary"}
-            disabled={busyKey !== null || isSelectedRunnerOffline}
-            title={isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined}
-            onClick={() => onToggle(plugin)}
-          >
-            {isToggling ? "切换中…" : plugin.enabled ? "停用" : "启用"}
-          </button>
-          <div className="settings-plugin-danger-zone">
-            <button
-              type="button"
-              className="secondary danger-button"
-              disabled={busyKey !== null || isSelectedRunnerOffline}
-              title={
-                isSelectedRunnerOffline
-                  ? "目标电脑当前离线，请上线后再卸载"
-                  : undefined
-              }
-              onClick={() => onRequestUninstall(plugin)}
-            >
-              {isUninstalling ? "卸载中…" : "卸载"}
-            </button>
-          </div>
-        </div>
-      </div>
-      <p className="settings-plugin-desc">{plugin.description}</p>
-      {plugin.error && (
-        <p className="error-text" style={{ margin: "4px 0" }}>
-          {plugin.error}
-        </p>
-      )}
-      {actionFailure && (
-        <PluginInlineFailureNotice
-          failure={actionFailure}
-          busyKey={busyKey}
-          isSelectedRunnerOffline={isSelectedRunnerOffline}
-          onRetryFailure={onRetryFailure}
-        />
-      )}
-      <div className="settings-plugin-footer">
-        <span className={`settings-plugin-badge ${badge.tone}`}>
-          {badge.label}
-        </span>
-        {caps.length > 0 && (
-          <span className="settings-hint" style={{ margin: 0 }}>
-            {caps.join(" · ")}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
 export function PluginSettingsSection({
   config,
   identity,
@@ -213,6 +104,9 @@ export function PluginSettingsSection({
     return "";
   });
   const [registryInput, setRegistryInput] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [categoryFilter, setCategoryFilter] =
+    useState<PluginCategoryFilter>("all");
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingUninstall, setPendingUninstall] = useState<
@@ -308,6 +202,20 @@ export function PluginSettingsSection({
 
   const installedPlugins = currentPlugins.filter((p) => p.installed !== false);
   const catalogPlugins = currentPlugins.filter((p) => p.installed === false);
+  const categoryCounts = countPluginsByCategory(currentPlugins);
+  const filteredInstalled = filterPlugins(
+    installedPlugins,
+    searchQuery,
+    categoryFilter,
+  );
+  const filteredCatalog = filterPlugins(
+    catalogPlugins,
+    searchQuery,
+    categoryFilter,
+  );
+  const hasActiveFilter = searchQuery.trim() !== "" || categoryFilter !== "all";
+  const activeRegistryUrl = currentRunnerSnap?.registry_url;
+  const registryTrust = classifyPluginRegistryUrl(activeRegistryUrl);
 
   const selectedDevice = activeDevices.find(
     (d) => d.device_id === selectedRunner,
@@ -557,7 +465,7 @@ export function PluginSettingsSection({
           <h3 id="plugins-settings">插件扩展</h3>
           <p>
             内置支持 Antigravity、Codex、Claude Desktop、Claude Code 与 DeepSeek
-            Harness；其他扩展智能体可按电脑单独安装与管理。
+            Harness；可按电脑安装并管理智能体、网关与工具扩展插件。
           </p>
         </div>
       </div>
@@ -617,42 +525,63 @@ export function PluginSettingsSection({
       </div>
 
       {selectedRunner && (
-        <form
-          className="settings-toggle"
-          style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}
-          onSubmit={(event: FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-            if (busyKey !== null) return;
-            void runAction(
-              "set_registry",
-              {
-                action: "set_registry",
-                registry_url: registryInput.trim(),
-              },
-              registryInput.trim()
-                ? "已更新插件仓库地址。"
-                : "已恢复默认官方插件仓库地址。",
-            );
-          }}
-        >
-          <input
-            value={registryInput}
-            onChange={(e) => setRegistryInput(e.target.value)}
-            placeholder={DEFAULT_PLUGIN_REGISTRY_URL}
-            aria-label="插件仓库地址"
-            disabled={isSelectedRunnerOffline}
-            title={isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined}
-            style={{ flex: 1, minWidth: 220 }}
-          />
-          <button
-            type="submit"
-            className="secondary"
-            disabled={busyKey !== null || isSelectedRunnerOffline}
-            title={isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined}
+        <>
+          <form
+            className="settings-toggle"
+            style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}
+            onSubmit={(event: FormEvent<HTMLFormElement>) => {
+              event.preventDefault();
+              if (busyKey !== null) return;
+              void runAction(
+                "set_registry",
+                {
+                  action: "set_registry",
+                  registry_url: registryInput.trim(),
+                },
+                registryInput.trim()
+                  ? "已更新插件仓库地址。"
+                  : "已恢复默认官方插件仓库地址。",
+              );
+            }}
           >
-            {busyKey === "set_registry" ? "保存中…" : "保存仓库"}
-          </button>
-        </form>
+            <input
+              value={registryInput}
+              onChange={(e) => setRegistryInput(e.target.value)}
+              placeholder={OFFICIAL_PLUGIN_REGISTRY_URL}
+              aria-label="插件仓库地址"
+              disabled={isSelectedRunnerOffline}
+              title={
+                isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined
+              }
+              style={{ flex: 1, minWidth: 220 }}
+            />
+            <button
+              type="submit"
+              className="secondary"
+              disabled={busyKey !== null || isSelectedRunnerOffline}
+              title={
+                isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined
+              }
+            >
+              {busyKey === "set_registry" ? "保存中…" : "保存仓库"}
+            </button>
+          </form>
+          <div
+            className={`settings-plugin-registry-trust ${registryTrust.kind}`}
+            role={registryTrust.kind === "custom" ? "status" : undefined}
+          >
+            <span
+              className={`settings-plugin-trust-badge ${registryTrust.kind}`}
+            >
+              {registryTrust.host
+                ? `${registryTrust.label} · ${registryTrust.host}`
+                : registryTrust.label}
+            </span>
+            <span className="settings-plugin-registry-detail">
+              {registryTrust.detail}
+            </span>
+          </div>
+        </>
       )}
 
       {isSelectedRunnerOffline && (
@@ -695,8 +624,18 @@ export function PluginSettingsSection({
         runnerIds.length === 0
       ) && (
         <>
+          <PluginCatalogToolbar
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            categoryFilter={categoryFilter}
+            onCategoryFilterChange={setCategoryFilter}
+            counts={categoryCounts}
+          />
+
           <span className="settings-subheading">
-            已安装插件 ({installedPlugins.length})
+            {hasActiveFilter
+              ? `已安装插件 (${filteredInstalled.length}/${installedPlugins.length})`
+              : `已安装插件 (${installedPlugins.length})`}
           </span>
           {!selectedRunner ? (
             <p className="settings-hint">
@@ -707,8 +646,10 @@ export function PluginSettingsSection({
             <p className="settings-hint">
               当前电脑尚未安装扩展插件；可点击"刷新目录"从下方列表安装。
             </p>
+          ) : filteredInstalled.length === 0 ? (
+            <p className="settings-hint">没有匹配当前筛选条件的已安装插件。</p>
           ) : (
-            installedPlugins.map((plugin) => (
+            filteredInstalled.map((plugin) => (
               <InstalledPluginCard
                 key={plugin.id}
                 plugin={plugin}
@@ -737,7 +678,9 @@ export function PluginSettingsSection({
           )}
 
           <span className="settings-subheading">
-            可用插件目录 ({catalogPlugins.length})
+            {hasActiveFilter
+              ? `可用插件目录 (${filteredCatalog.length}/${catalogPlugins.length})`
+              : `可用插件目录 (${catalogPlugins.length})`}
           </span>
           {catalogPlugins.length === 0 ? (
             <p className="settings-hint">
@@ -745,9 +688,11 @@ export function PluginSettingsSection({
                 ? "目录中的可用插件均已安装。"
                 : '点击上方"刷新目录"获取最新可用插件列表。'}
             </p>
+          ) : filteredCatalog.length === 0 ? (
+            <p className="settings-hint">没有匹配当前筛选条件的可用插件。</p>
           ) : (
-            catalogPlugins.map((plugin) => (
-              <CatalogPluginCard
+            filteredCatalog.map((plugin) => (
+              <CatalogPluginCard activeRegistryUrl={activeRegistryUrl}
                 key={plugin.id}
                 plugin={plugin}
                 busyKey={busyKey}
