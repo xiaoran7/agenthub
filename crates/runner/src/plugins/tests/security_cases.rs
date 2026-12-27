@@ -571,6 +571,9 @@ fn blocks_extended_forbidden_ips_http_private_ssrf_and_deduplicates_corrupt_back
 
 #[test]
 fn allowed_workspaces_state_compat_canonicalization_and_upgrade_preservation() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+
     let dir = tempfile::tempdir().unwrap();
     let store_root = dir.path().join("plugins_store");
     let src_v1 = dir.path().join("src_v1");
@@ -694,6 +697,9 @@ rl.on("line", (line) => {
 #[test]
 fn load_conversation_and_query_history_reject_gateway_forbidden_and_out_of_scope_without_spawning()
 {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+
     let dir = tempfile::tempdir().unwrap();
     let store_root = dir.path().join("plugins_store");
     let allowed_root = dir.path().join("allowed_ws");
