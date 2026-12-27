@@ -43,10 +43,13 @@ import {
   findRemoteResumePoint,
   migrateRemoteStoreSchema,
   receiveRemoteFrame,
+  receiveRemoteFrameBatch,
   recordDynamicWorkspaceOverlay,
   type CachedRunnerHello,
   type DynamicWorkspaceOverlay,
   type RemoteIngestContext,
+  type RemoteIngestFrame,
+  type RemoteIngestFrameResult,
   type RunnerEventSize,
 } from "./remote-store-ingest.js";
 import {
@@ -84,6 +87,8 @@ export type {
   ContentEvent,
   RemoteChangeListener,
   RemoteContentStoreOptions,
+  RemoteIngestFrame,
+  RemoteIngestFrameResult,
   RemotePluginChangeListener,
   RemoteSession,
 };
@@ -156,6 +161,8 @@ export class RemoteContentStore {
     return cached;
   }
 
+  private readonly getStmt = (sql: string): StatementSync => this.stmt(sql);
+
   helloCacheStats(): { entries: number; bytes: number } {
     return { entries: this.helloCache.size, bytes: this.helloCache.byteLength };
   }
@@ -166,13 +173,7 @@ export class RemoteContentStore {
     registryUrl: string | undefined,
     plugins: AgentPlugin[],
   ): void {
-    upsertRunnerPluginsRow(
-      (sql) => this.stmt(sql),
-      owner,
-      runner,
-      registryUrl,
-      plugins,
-    );
+    upsertRunnerPluginsRow(this.getStmt, owner, runner, registryUrl, plugins);
     this.notifyPlugins(owner, runner);
     this.notify(owner);
   }
@@ -188,17 +189,11 @@ export class RemoteContentStore {
   }
 
   insightsCache(): RunnerInsightsCache {
-    return (this.cachedInsights ??= createRunnerInsightsCache((sql) =>
-      this.stmt(sql),
-    ));
+    return (this.cachedInsights ??= createRunnerInsightsCache(this.getStmt));
   }
 
   runnerDeviceName(owner: string, runner: string): string | undefined {
-    return this.queryCache.getRunnerDeviceName(
-      (sql) => this.stmt(sql),
-      owner,
-      runner,
-    );
+    return this.queryCache.getRunnerDeviceName(this.getStmt, owner, runner);
   }
 
   runnerOwner(runner: string): string | undefined {
@@ -232,11 +227,7 @@ export class RemoteContentStore {
     owner: string,
     runnerFilter?: string,
   ): RemotePluginsResponse {
-    return queryRunnerPluginsResponse(
-      (sql) => this.stmt(sql),
-      owner,
-      runnerFilter,
-    );
+    return queryRunnerPluginsResponse(this.getStmt, owner, runnerFilter);
   }
 
   onChange(listener: RemoteChangeListener): () => void {
@@ -370,7 +361,7 @@ export class RemoteContentStore {
   }
 
   sessions(owner: string): RemoteSession[] {
-    return readSessionsCached(this.hotCache, (sql) => this.stmt(sql), owner);
+    return readSessionsCached(this.hotCache, this.getStmt, owner);
   }
 
   patchComposer(owner: string, runner: string, hub: string, patch: string) {
@@ -389,13 +380,7 @@ export class RemoteContentStore {
     runner: string,
     hub: string,
   ): RemoteBinding | undefined {
-    return readSessionCached(
-      this.hotCache,
-      (sql) => this.stmt(sql),
-      owner,
-      runner,
-      hub,
-    );
+    return readSessionCached(this.hotCache, this.getStmt, owner, runner, hub);
   }
 
   isPrivilegedSession(
@@ -405,7 +390,7 @@ export class RemoteContentStore {
     providerSessionId?: string,
   ): boolean {
     return this.queryCache.isPrivilegedSession(
-      (sql) => this.stmt(sql),
+      this.getStmt,
       owner,
       runner,
       hub,
@@ -568,13 +553,11 @@ export class RemoteContentStore {
     this.queryCache.setWatermarkCommandAck(runner, seq);
   }
 
-  receive(
+  private runIngest<T>(
     owner: string,
     runner: string,
-    seq: number,
-    payload: Record<string, unknown>,
-    activeGeneration?: string,
-  ): number {
+    work: (ctx: RemoteIngestContext) => T,
+  ): T {
     const ctx: RemoteIngestContext = {
       retention: this.retention,
       retentionBytes: this.retentionBytes,
@@ -586,7 +569,7 @@ export class RemoteContentStore {
       stmt: (sql) => this.stmt(sql),
       register: (o, r) => this.register(o, r),
       watermarks: (r) => this.watermarks(r),
-      transaction: (work) => this.transaction(work),
+      transaction: (fn) => this.transaction(fn),
       runnerBindings: (o, r) => this.runnerBindings(o, r),
       assertNativeIdentity: (existing, incoming) =>
         assertNativeIdentityMatch(existing, incoming),
@@ -602,22 +585,37 @@ export class RemoteContentStore {
       notifyPlugins: (o, r) => this.notifyPlugins(o, r),
     };
     try {
-      return receiveRemoteFrame(
-        ctx,
-        owner,
-        runner,
-        seq,
-        payload,
-        activeGeneration,
-      );
+      return work(ctx);
     } catch (error) {
       this.queryCache.invalidateWatermarks(runner);
+      this.queryCache.invalidatePrivileged(owner, runner);
       this.hotCache.invalidateSessionsForOwner(owner);
-      if (!this.helloCache.map.has(runner)) {
-        this.helloCache.delete(runner);
-      }
+      if (!this.helloCache.map.has(runner)) this.helloCache.delete(runner);
       throw error;
     }
+  }
+
+  receive(
+    owner: string,
+    runner: string,
+    seq: number,
+    payload: Record<string, unknown>,
+    activeGeneration?: string,
+  ): number {
+    return this.runIngest(owner, runner, (ctx) =>
+      receiveRemoteFrame(ctx, owner, runner, seq, payload, activeGeneration),
+    );
+  }
+
+  receiveBatch(
+    owner: string,
+    runner: string,
+    frames: readonly RemoteIngestFrame[],
+    activeGeneration?: string,
+  ): RemoteIngestFrameResult[] {
+    return this.runIngest(owner, runner, (ctx) =>
+      receiveRemoteFrameBatch(ctx, owner, runner, frames, activeGeneration),
+    );
   }
 
   events(
@@ -640,7 +638,7 @@ export class RemoteContentStore {
   streamFrames(owner: string, after: number, limit = 256): StreamFrameEntry[] {
     return readStreamFramesCached(
       this.hotCache,
-      (sql) => this.stmt(sql),
+      this.getStmt,
       owner,
       after,
       limit,
@@ -657,7 +655,7 @@ export class RemoteContentStore {
     return readEventsRawJsonPageWithCaches(
       this.hotCache,
       this.queryCache,
-      (sql) => this.stmt(sql),
+      this.getStmt,
       owner,
       after,
       runner,
@@ -677,21 +675,11 @@ export class RemoteContentStore {
   }
 
   minCursor(owner: string, runner?: string): number | null {
-    return readMinCursorCached(
-      this.hotCache,
-      (sql) => this.stmt(sql),
-      owner,
-      runner,
-    );
+    return readMinCursorCached(this.hotCache, this.getStmt, owner, runner);
   }
 
   sessionCursor(owner: string, runner: string, hub: string): number {
-    return this.queryCache.getSessionCursor(
-      (sql) => this.stmt(sql),
-      owner,
-      runner,
-      hub,
-    );
+    return this.queryCache.getSessionCursor(this.getStmt, owner, runner, hub);
   }
 
   resumePoint(
