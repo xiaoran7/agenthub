@@ -244,7 +244,9 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
         && let Ok(guard) = ledger_cache().read()
         && let Some(at) = guard.walked_at
     {
-        if at.elapsed() < LEDGER_TTL {
+        if at.elapsed() < LEDGER_TTL
+            && (guard.magpie_gateway.is_empty() || !is_magpie_ledger_disabled())
+        {
             return false;
         }
         // When OS directory watchers are active and report zero changes inside

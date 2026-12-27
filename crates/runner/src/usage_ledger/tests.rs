@@ -1869,30 +1869,26 @@ fn magpie_gate_disable_evicts_cache_and_invalidates_digests_and_re_enables() {
     );
     fs::write(home_magpie.join("usage.jsonl"), format!("{line}\n")).unwrap();
 
-    // Enabled walk populates magpie_gateway.
-    assert!(walk_stores_if_needed(true));
-    let (recs_before, _) = collect_windowed_records(i64::MIN);
+    // Ordinary cached query (no forced refresh) populates magpie_gateway, heat_cache, and digests.
+    let (gen_before, digest_before) = digest_cached(Period::Today, 10);
+    assert_eq!(digest_before.calls, 1);
     assert!(
-        recs_before
+        digest_before
+            .recent
             .iter()
             .any(|r| r.session.as_ref() == "magpie-evict-sess")
     );
-
-    // Seed memoised heat_cache and digests so we can assert invalidation on disable.
-    let gen_before = {
-        let mut guard = ledger_cache().write().unwrap();
+    {
+        let guard = ledger_cache().read().unwrap();
         assert_eq!(guard.magpie_gateway.len(), 1);
-        guard.heat_cache = Some(("2026-12-26".to_owned(), Vec::new()));
-        guard.digests.insert(
-            ("today", 10, "2026-12-26".to_owned()),
-            Arc::new(digest(&recs_before, Period::Today, 10)),
-        );
-        guard.generation
-    };
+        assert!(guard.heat_cache.is_some());
+        assert!(!guard.digests.is_empty());
+    }
 
-    // Disabling evicts magpie_gateway and invalidates generation, heat_cache, and digests.
+    // Disabling synchronously evicts magpie_gateway and invalidates generation, heat_cache,
+    // and digests so an ordinary digest_cached within LEDGER_TTL (no forced refresh) drops
+    // the stale gateway record immediately.
     set_magpie_ledger_disabled(true);
-    assert!(walk_stores_if_needed(true));
     {
         let guard = ledger_cache().read().unwrap();
         assert!(guard.magpie_gateway.is_empty());
@@ -1900,6 +1896,15 @@ fn magpie_gate_disable_evicts_cache_and_invalidates_digests_and_re_enables() {
         assert!(guard.digests.is_empty());
         assert!(guard.generation > gen_before);
     }
+    let (gen_disabled, digest_disabled) = digest_cached(Period::Today, 10);
+    assert!(gen_disabled > gen_before);
+    assert_eq!(digest_disabled.calls, 0);
+    assert!(
+        !digest_disabled
+            .recent
+            .iter()
+            .any(|r| r.session.as_ref() == "magpie-evict-sess")
+    );
     let (recs_disabled, _) = collect_windowed_records(i64::MIN);
     assert!(
         !recs_disabled
@@ -1910,9 +1915,18 @@ fn magpie_gate_disable_evicts_cache_and_invalidates_digests_and_re_enables() {
     // Subsequent disabled call is a no-op returning false.
     assert!(!update_magpie_gateway_calls(&home, &HashMap::new()));
 
-    // Re-enabling scans Magpie again and repopulates gateway records.
+    // Re-enabling invalidates the walk TTL so an ordinary digest_cached within LEDGER_TTL
+    // (without walk_stores_if_needed(true)) re-scans Magpie and repopulates gateway records.
     set_magpie_ledger_disabled(false);
-    assert!(walk_stores_if_needed(true));
+    let (gen_reenabled, digest_reenabled) = digest_cached(Period::Today, 10);
+    assert!(gen_reenabled > gen_disabled);
+    assert_eq!(digest_reenabled.calls, 1);
+    assert!(
+        digest_reenabled
+            .recent
+            .iter()
+            .any(|r| r.session.as_ref() == "magpie-evict-sess")
+    );
     assert_eq!(ledger_cache().read().unwrap().magpie_gateway.len(), 1);
     let (recs_reenabled, _) = collect_windowed_records(i64::MIN);
     assert!(
@@ -1920,6 +1934,17 @@ fn magpie_gate_disable_evicts_cache_and_invalidates_digests_and_re_enables() {
             .iter()
             .any(|r| r.session.as_ref() == "magpie-evict-sess")
     );
+
+    // Env-only disable within LEDGER_TTL (without set_magpie_ledger_disabled) also bypasses
+    // the TTL short-circuit on ordinary digest_cached and evicts cached gateway records.
+    {
+        let _env_on =
+            LedgerEnvVarGuard::set(MAGPIE_LEDGER_DISABLE_ENV, Some(std::ffi::OsStr::new("1")));
+        let (gen_env_disabled, digest_env_disabled) = digest_cached(Period::Today, 10);
+        assert!(gen_env_disabled > gen_reenabled);
+        assert_eq!(digest_env_disabled.calls, 0);
+        assert!(ledger_cache().read().unwrap().magpie_gateway.is_empty());
+    }
 
     forget_transcripts();
     fs::remove_dir_all(&root).ok();

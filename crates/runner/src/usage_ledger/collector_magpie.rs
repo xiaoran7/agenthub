@@ -28,10 +28,39 @@ pub fn is_magpie_ledger_disabled() -> bool {
 
 /// Sets the in-process host disable gate for built-in Magpie ledger collection
 /// and local price overrides.
+///
+/// Disabling synchronously clears local price overrides and evicts cached
+/// Magpie gateway records along with derived digests and heatmaps so ordinary
+/// `digest_cached` queries within `LEDGER_TTL` immediately drop stale gateway
+/// entries. Re-enabling clears `walked_at` so the next ordinary query re-scans
+/// Magpie without requiring a forced refresh.
 pub fn set_magpie_ledger_disabled(disabled: bool) {
-    MAGPIE_LEDGER_DISABLED.store(disabled, Ordering::Relaxed);
+    let prev = MAGPIE_LEDGER_DISABLED.swap(disabled, Ordering::AcqRel);
     if disabled {
         clear_local_magpie_price_cache();
+        evict_magpie_ledger_cache();
+    } else if prev {
+        invalidate_ledger_walk_ttl();
+    }
+}
+
+fn evict_magpie_ledger_cache() {
+    let _walk = LEDGER_WALK.lock().unwrap_or_else(|err| err.into_inner());
+    if let Ok(mut guard) = ledger_cache().write()
+        && !guard.magpie_gateway.is_empty()
+    {
+        guard.magpie_gateway.clear();
+        guard.generation = guard.generation.wrapping_add(1).max(1);
+        guard.heat_cache = None;
+        guard.digests.clear();
+        guard.records_weak = std::sync::Weak::new();
+    }
+}
+
+fn invalidate_ledger_walk_ttl() {
+    let _walk = LEDGER_WALK.lock().unwrap_or_else(|err| err.into_inner());
+    if let Ok(mut guard) = ledger_cache().write() {
+        guard.walked_at = None;
     }
 }
 
