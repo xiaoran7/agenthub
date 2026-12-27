@@ -652,7 +652,9 @@ mod tests {
         let certificate_pem = certified.cert.pem();
         let private_key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
         let config = Arc::new(
-            ServerConfig::builder()
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(vec![certified.cert.der().clone()], private_key.into())
                 .unwrap(),
