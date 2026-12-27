@@ -70,6 +70,10 @@ pub fn validate_relative_path(rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+pub fn is_gateway_category(category: &str) -> bool {
+    category.trim().eq_ignore_ascii_case("gateway")
+}
+
 fn default_true() -> bool {
     true
 }

@@ -161,11 +161,10 @@ pub(crate) fn probe_available_agents(
         if agents.len() >= MAX_READY_AVAILABLE_AGENTS {
             break;
         }
-        if !plugin.installed || !plugin.enabled {
-            continue;
-        }
-        if !crate::plugins::is_valid_plugin_category(&plugin.category)
-            || plugin.category.eq_ignore_ascii_case("gateway")
+        if !plugin.installed
+            || !plugin.enabled
+            || !crate::plugins::is_valid_plugin_category(&plugin.category)
+            || crate::plugins::is_gateway_category(&plugin.category)
         {
             continue;
         }
@@ -506,5 +505,78 @@ mod tests {
         let mut payload = json!({ "plugins": plugins });
         clamp_ready_payload_limits(&mut payload);
         assert_eq!(payload["plugins"].as_array().map(Vec::len), Some(128));
+    }
+
+    #[test]
+    fn probe_available_agents_excludes_gateway_and_respects_launch_capability() {
+        let make_plugin = |id: &str,
+                           category: &str,
+                           capabilities: crate::plugins::PluginCapabilities|
+         -> crate::plugins::PluginView {
+            crate::plugins::PluginView {
+                id: id.to_string(),
+                name: id.to_string(),
+                display_name: id.to_string(),
+                category: category.to_string(),
+                description: String::new(),
+                version: "1.0.0".to_string(),
+                installed_version: Some("1.0.0".to_string()),
+                installed: true,
+                enabled: true,
+                runtime_status: "ready".to_string(),
+                error: None,
+                session_prefix: format!("{id}_"),
+                session_prefixes: vec![format!("{id}_")],
+                aliases: Vec::new(),
+                icon: None,
+                capabilities,
+                available: Some(true),
+                binary_path: None,
+                source_url: None,
+                updated_at: "2026-01-01T00:00:00Z".to_string(),
+            }
+        };
+
+        let legacy_agent = make_plugin(
+            "legacy_acp",
+            "agent",
+            crate::plugins::PluginCapabilities::default(),
+        );
+        let readonly_tool = make_plugin(
+            "readonly_tool",
+            "tool",
+            crate::plugins::PluginCapabilities {
+                discover: true,
+                launch: false,
+                resume: false,
+                models: false,
+                history: true,
+                approvals: false,
+            },
+        );
+        let gateway_plugin = make_plugin(
+            "feishu_gateway",
+            "gateway",
+            crate::plugins::PluginCapabilities {
+                discover: false,
+                launch: false,
+                resume: false,
+                models: false,
+                history: false,
+                approvals: false,
+            },
+        );
+
+        let probed = probe_available_agents(None, &[legacy_agent, readonly_tool, gateway_plugin]);
+        let by_id: std::collections::HashMap<&str, &Value> = probed
+            .iter()
+            .filter_map(|v| Some((v.get("id")?.as_str()?, v)))
+            .collect();
+
+        assert!(!by_id.contains_key("feishu_gateway"));
+        assert_eq!(by_id["legacy_acp"]["available"], true);
+        assert_eq!(by_id["legacy_acp"]["launchable"], true);
+        assert_eq!(by_id["readonly_tool"]["available"], true);
+        assert_eq!(by_id["readonly_tool"]["launchable"], false);
     }
 }

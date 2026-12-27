@@ -39,31 +39,23 @@ import {
 } from "./remote-model-options";
 import type { EffortLevel } from "./useRemoteComposer";
 
-function mapProviderFilterToAgent(
-  providerFilter: ProviderKind,
-): LaunchAgentType {
-  if (providerFilter === "claude" || providerFilter === "claude_desktop") {
-    return "claude_code";
-  }
-  if (providerFilter === "antigravity") return "antigravity";
-  if (providerFilter !== "all" && providerFilter !== "codex") {
-    return providerFilter;
-  }
-  return "codex";
-}
-
 export interface AvailableLaunchAgent {
   value: string;
   label: string;
   catalog: readonly string[];
 }
 
+function isGatewayPlugin(plugin: AgentPlugin | undefined): boolean {
+  return plugin?.category?.trim().toLowerCase() === "gateway";
+}
+
 function isLaunchablePlugin(plugin: AgentPlugin): boolean {
   return (
     plugin.installed !== false &&
     plugin.enabled &&
+    plugin.runtimeStatus !== "disabled" &&
     plugin.available !== false &&
-    (plugin.category ?? "").toLowerCase() !== "gateway" &&
+    !isGatewayPlugin(plugin) &&
     plugin.capabilities?.launch !== false
   );
 }
@@ -73,27 +65,40 @@ export function resolveAvailableLaunchAgents(
   plugins: AgentPlugin[],
 ): AvailableLaunchAgent[] {
   const probed = runnerInfo?.hello?.available_agents;
+  const runnerId = runnerInfo?.runner_id;
+  const scopedPlugins = runnerId
+    ? plugins.filter((plugin) => !plugin.runner || plugin.runner === runnerId)
+    : plugins;
   const coreByValue = new Map<string, (typeof CORE_LAUNCH_AGENTS)[number]>(
     CORE_LAUNCH_AGENTS.map((item) => [item.value, item]),
   );
-  const pluginById = new Map<string, AgentPlugin>(
-    plugins.map((plugin) => [plugin.id, plugin]),
-  );
+  const pluginById = new Map<string, AgentPlugin>();
+  for (const plugin of scopedPlugins) {
+    const existing = pluginById.get(plugin.id);
+    if (
+      !existing ||
+      (runnerId && plugin.runner === runnerId && !existing.runner)
+    ) {
+      pluginById.set(plugin.id, plugin);
+    }
+  }
   if (Array.isArray(probed) && probed.length > 0) {
-    const list: AvailableLaunchAgent[] = [];
+    const list: Array<{
+      value: string;
+      label: string;
+      catalog: readonly string[];
+    }> = [];
     const seen = new Set<string>();
     for (const agent of probed) {
       if (!agent.launchable || !agent.id || seen.has(agent.id)) continue;
-      const core = coreByValue.get(agent.id);
       const plugin =
         pluginById.get(agent.id) ??
         (agent.id.startsWith("plugin:")
           ? pluginById.get(agent.id.slice("plugin:".length))
           : undefined);
-      if (plugin && !isLaunchablePlugin(plugin)) {
-        continue;
-      }
+      if (plugin && !isLaunchablePlugin(plugin)) continue;
       seen.add(agent.id);
+      const core = coreByValue.get(agent.id);
       list.push({
         value: agent.id,
         label:
@@ -111,9 +116,13 @@ export function resolveAvailableLaunchAgents(
     }
     if (list.length > 0) return list;
   }
-  const list: AvailableLaunchAgent[] = [...CORE_LAUNCH_AGENTS];
+  const list: Array<{
+    value: string;
+    label: string;
+    catalog: readonly string[];
+  }> = [...CORE_LAUNCH_AGENTS];
   const seen = new Set<string>(list.map((item) => item.value));
-  for (const plugin of plugins) {
+  for (const plugin of pluginById.values()) {
     if (isLaunchablePlugin(plugin) && !seen.has(plugin.id)) {
       seen.add(plugin.id);
       list.push({
@@ -124,6 +133,19 @@ export function resolveAvailableLaunchAgents(
     }
   }
   return list;
+}
+
+function mapProviderFilterToAgent(
+  providerFilter: ProviderKind,
+): LaunchAgentType {
+  if (providerFilter === "claude" || providerFilter === "claude_desktop") {
+    return "claude_code";
+  }
+  if (providerFilter === "antigravity") return "antigravity";
+  if (providerFilter !== "all" && providerFilter !== "codex") {
+    return providerFilter;
+  }
+  return "codex";
 }
 
 export interface UseRemoteLaunchParams {

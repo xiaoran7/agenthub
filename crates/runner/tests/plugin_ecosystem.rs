@@ -606,7 +606,7 @@ fn runner_plugin_ecosystem_end_to_end() {
             }),
         )
         .unwrap_err();
-    assert_eq!(tool_turn_err.code, "plugin_resume_unsupported");
+    assert_eq!(tool_turn_err.code, "plugin_turn_unsupported");
     plugins::uninstall_plugin("ro_tool").unwrap();
 
     // 8c. Non-session gateway plugin: probe succeeds while discovery and models stay empty.
