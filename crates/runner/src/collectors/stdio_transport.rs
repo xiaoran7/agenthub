@@ -1,12 +1,20 @@
 use std::{
+    collections::VecDeque,
     io::{BufReader, Read, Write},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, RecvTimeoutError, TryRecvError},
+    },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
 
-use super::{BoundedLine, CollectorError, ProtocolRead, read_bounded_line};
+use super::{
+    BoundedLine, CollectorError, MAX_PROTOCOL_LINE_BYTES, ProtocolRead, read_bounded_line,
+    sanitize_protocol_message,
+};
 
 pub(crate) const MAX_STDERR_CAPTURE_BYTES: usize = 8192;
 const MAX_LAST_STDERR_CHARS: usize = 512;
@@ -163,6 +171,132 @@ impl StderrCapture {
     }
 }
 
+pub(crate) fn map_protocol_read(
+    read: ProtocolRead,
+    program: &str,
+    request_id: u64,
+    stderr: Option<&StderrCapture>,
+) -> Result<Value, CollectorError> {
+    match read {
+        ProtocolRead::Message(message) => Ok(message),
+        ProtocolRead::LineTooLarge => Err(CollectorError::ProtocolLineTooLarge {
+            program: program.to_owned(),
+            limit: MAX_PROTOCOL_LINE_BYTES,
+        }),
+        ProtocolRead::InvalidJson(source) => Err(CollectorError::InvalidJson {
+            program: program.to_owned(),
+            source,
+        }),
+        ProtocolRead::Io(source) => Err(CollectorError::Io {
+            program: program.to_owned(),
+            source,
+        }),
+        ProtocolRead::Eof => {
+            if let Some(last_stderr) = stderr
+                .map(StderrCapture::last_stderr)
+                .filter(|s| !s.is_empty())
+            {
+                Err(CollectorError::Exit {
+                    program: program.to_owned(),
+                    status: last_stderr,
+                })
+            } else {
+                Err(CollectorError::UnexpectedEof {
+                    program: program.to_owned(),
+                    request_id,
+                })
+            }
+        }
+    }
+}
+
+pub(crate) fn recv_protocol_message(
+    receiver: &mpsc::Receiver<ProtocolRead>,
+    program: &str,
+    request_id: u64,
+    timeout: Duration,
+    stderr: Option<&StderrCapture>,
+) -> Result<Value, CollectorError> {
+    if timeout.is_zero() {
+        return Err(CollectorError::Timeout {
+            program: program.to_owned(),
+            timeout_ms: timeout.as_millis(),
+        });
+    }
+    match receiver.recv_timeout(timeout) {
+        Ok(read) => map_protocol_read(read, program, request_id, stderr),
+        Err(RecvTimeoutError::Timeout) => Err(CollectorError::Timeout {
+            program: program.to_owned(),
+            timeout_ms: timeout.as_millis(),
+        }),
+        Err(RecvTimeoutError::Disconnected) => Err(CollectorError::ReaderStopped {
+            program: program.to_owned(),
+        }),
+    }
+}
+
+pub(crate) fn drain_protocol_messages(
+    receiver: &mpsc::Receiver<ProtocolRead>,
+    program: &str,
+    request_id: u64,
+    out: &mut Vec<Value>,
+) -> Result<(), CollectorError> {
+    loop {
+        match receiver.try_recv() {
+            Ok(read) => out.push(map_protocol_read(read, program, request_id, None)?),
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => {
+                return Err(CollectorError::ReaderStopped {
+                    program: program.to_owned(),
+                });
+            }
+        }
+    }
+}
+
+pub(crate) fn wait_for_jsonrpc_response(
+    receiver: &mpsc::Receiver<ProtocolRead>,
+    pending_messages: &mut VecDeque<Value>,
+    program: &str,
+    request_id: u64,
+    response_timeout: Duration,
+    stderr: Option<&StderrCapture>,
+) -> Result<Value, CollectorError> {
+    let deadline = Instant::now() + response_timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(CollectorError::Timeout {
+                program: program.to_owned(),
+                timeout_ms: response_timeout.as_millis(),
+            });
+        }
+        let message = recv_protocol_message(receiver, program, request_id, remaining, stderr)?;
+        if message.get("method").is_some()
+            || message.get("id").and_then(Value::as_u64) != Some(request_id)
+        {
+            pending_messages.push_back(message);
+            continue;
+        }
+        if let Some(error) = message.get("error") {
+            return Err(CollectorError::Protocol {
+                program: program.to_owned(),
+                code: error
+                    .get("code")
+                    .map(Value::to_string)
+                    .unwrap_or_else(|| "unknown".into()),
+                message: sanitize_protocol_message(
+                    error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("error"),
+                ),
+            });
+        }
+        return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{self, Cursor};
@@ -284,6 +418,128 @@ mod tests {
             err,
             CollectorError::Io { ref program, ref source }
                 if program == "test-prog" && source.kind() == io::ErrorKind::BrokenPipe
+        ));
+    }
+
+    #[test]
+    fn map_protocol_read_and_drain_map_errors_and_preserve_pre_eof_messages() {
+        assert!(matches!(
+            map_protocol_read(ProtocolRead::LineTooLarge, "p", 1, None),
+            Err(CollectorError::ProtocolLineTooLarge { program, limit })
+                if program == "p" && limit == MAX_PROTOCOL_LINE_BYTES
+        ));
+        let invalid = serde_json::from_str::<Value>("{").unwrap_err();
+        assert!(matches!(
+            map_protocol_read(ProtocolRead::InvalidJson(invalid), "p", 1, None),
+            Err(CollectorError::InvalidJson { program, .. }) if program == "p"
+        ));
+        let io_err = io::Error::new(io::ErrorKind::BrokenPipe, "eof");
+        assert!(matches!(
+            map_protocol_read(ProtocolRead::Io(io_err), "p", 1, None),
+            Err(CollectorError::Io { program, source })
+                if program == "p" && source.kind() == io::ErrorKind::BrokenPipe
+        ));
+
+        let (tx, rx) = mpsc::channel();
+        tx.send(ProtocolRead::Message(json!({"n": 1}))).unwrap();
+        tx.send(ProtocolRead::Eof).unwrap();
+        let mut out = Vec::new();
+        let err = drain_protocol_messages(&rx, "p", 7, &mut out).unwrap_err();
+        assert_eq!(out, vec![json!({"n": 1})]);
+        assert!(matches!(
+            err,
+            CollectorError::UnexpectedEof { program, request_id } if program == "p" && request_id == 7
+        ));
+
+        drop(tx);
+        assert!(matches!(
+            drain_protocol_messages(&rx, "p", 7, &mut out),
+            Err(CollectorError::ReaderStopped { program }) if program == "p"
+        ));
+    }
+
+    #[test]
+    fn recv_protocol_message_enriches_eof_with_redacted_stderr_only_when_non_empty() {
+        let mut stderr =
+            StderrCapture::spawn(Cursor::new(b"fatal in /Users/alice/secret/app.rs".to_vec()));
+        stderr.join();
+        let (tx, rx) = mpsc::channel();
+        tx.send(ProtocolRead::Eof).unwrap();
+        let err = recv_protocol_message(&rx, "acp", 3, Duration::from_secs(1), Some(&stderr))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CollectorError::Exit { ref program, ref status }
+                if program == "acp"
+                    && status.contains("[local_path_redacted]")
+                    && !status.contains("/Users/alice")
+        ));
+
+        let empty_stderr = StderrCapture::empty();
+        tx.send(ProtocolRead::Eof).unwrap();
+        let err = recv_protocol_message(&rx, "acp", 4, Duration::from_secs(1), Some(&empty_stderr))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CollectorError::UnexpectedEof { program, request_id }
+                if program == "acp" && request_id == 4
+        ));
+    }
+
+    #[test]
+    fn wait_for_jsonrpc_response_buffers_unrelated_sanitizes_errors_and_times_out() {
+        let (tx, rx) = mpsc::channel();
+        let mut pending = VecDeque::new();
+        tx.send(ProtocolRead::Message(
+            json!({"method": "notify", "params": {}}),
+        ))
+        .unwrap();
+        tx.send(ProtocolRead::Message(json!({"id": 99, "result": "other"})))
+            .unwrap();
+        tx.send(ProtocolRead::Message(
+            json!({"id": 5, "result": {"ok": true}}),
+        ))
+        .unwrap();
+        let res =
+            wait_for_jsonrpc_response(&rx, &mut pending, "p", 5, Duration::from_secs(1), None)
+                .unwrap();
+        assert_eq!(res, json!({"ok": true}));
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0]["method"], "notify");
+        assert_eq!(pending[1]["id"], 99);
+
+        tx.send(ProtocolRead::Message(json!({"id": 6}))).unwrap();
+        assert_eq!(
+            wait_for_jsonrpc_response(&rx, &mut pending, "p", 6, Duration::from_secs(1), None)
+                .unwrap(),
+            Value::Null
+        );
+
+        let raw_msg = format!("bad\n\r\x07 {}", "x".repeat(200));
+        tx.send(ProtocolRead::Message(json!({
+            "id": 7,
+            "error": {"code": -32602, "message": raw_msg}
+        })))
+        .unwrap();
+        let proto_err =
+            wait_for_jsonrpc_response(&rx, &mut pending, "p", 7, Duration::from_secs(1), None)
+                .unwrap_err();
+        assert!(matches!(
+            proto_err,
+            CollectorError::Protocol { ref program, ref code, ref message }
+                if program == "p"
+                    && code == "-32602"
+                    && !message.chars().any(char::is_control)
+                    && message.starts_with("bad ")
+                    && message.chars().count() <= 160
+        ));
+
+        let timeout_err =
+            wait_for_jsonrpc_response(&rx, &mut pending, "p", 8, Duration::from_millis(15), None)
+                .unwrap_err();
+        assert!(matches!(
+            timeout_err,
+            CollectorError::Timeout { ref program, .. } if program == "p"
         ));
     }
 }
