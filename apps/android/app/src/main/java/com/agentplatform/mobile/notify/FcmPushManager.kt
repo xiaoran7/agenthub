@@ -332,6 +332,8 @@ object FcmPushManager {
                     body = p.body,
                     canApprove = p.canApprove,
                     canDecline = p.canDecline,
+                    riskLevel = null,
+                    hasDiff = false,
                 )
             },
             cancelApproval = { id -> AgentNotifications.cancelApproval(appCtx, id) },

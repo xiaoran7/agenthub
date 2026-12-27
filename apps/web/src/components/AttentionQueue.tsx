@@ -1,5 +1,10 @@
 import { useState } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
+import {
+  approvalHasDiff,
+  approvalRequiresFullReview,
+  approvalRiskBadgeMeta,
+} from "../lib/approval-review";
 import type { AttentionEntry, WorkingSessionEntry } from "../lib/session-tree";
 
 /**
@@ -73,6 +78,74 @@ function approvalSummary(approval: RemotePendingApproval): string {
   if (approval.path) return approval.path;
   if (approval.tool_name) return approval.tool_name;
   return approval.description ?? "工具调用";
+}
+
+export interface AttentionApprovalRowProps {
+  entry: AttentionEntry;
+  approval: RemotePendingApproval;
+  submitting: { id: string; action: "approve" | "decline" } | null;
+  onOpen: (entry: AttentionEntry) => void;
+  onResolve: (
+    entry: AttentionEntry,
+    approval: RemotePendingApproval,
+    approved: boolean,
+  ) => void;
+}
+
+export function AttentionApprovalRow({
+  entry,
+  approval,
+  submitting,
+  onOpen,
+  onResolve,
+}: AttentionApprovalRowProps) {
+  const busy = submitting?.id === approval.approval_id;
+  const requiresReview = approvalRequiresFullReview(approval);
+  const riskBadge = approvalRiskBadgeMeta(approval.risk_level);
+  const summary = approvalSummary(approval);
+  return (
+    <div className="remote-attention-approval">
+      <div className="remote-attention-approval-head">
+        <span className={`remote-approval-badge ${riskBadge.level}`}>
+          {riskBadge.label}
+        </span>
+        {approvalHasDiff(approval) && (
+          <span className="remote-attention-diff-tag">含代码变更</span>
+        )}
+      </div>
+      <code className="remote-attention-approval-text" title={summary}>
+        {summary}
+      </code>
+      <span className="remote-attention-approval-actions">
+        {requiresReview ? (
+          <button
+            type="button"
+            className="remote-attention-review"
+            onClick={() => onOpen(entry)}
+          >
+            查看详情
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="remote-attention-approve"
+            disabled={!approval.can_approve || busy}
+            onClick={() => onResolve(entry, approval, true)}
+          >
+            {busy && submitting?.action === "approve" ? "批准中" : "批准"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="remote-attention-decline"
+          disabled={!approval.can_decline || busy}
+          onClick={() => onResolve(entry, approval, false)}
+        >
+          {busy && submitting?.action === "decline" ? "拒绝中" : "拒绝"}
+        </button>
+      </span>
+    </div>
+  );
 }
 
 export function AttentionQueue({
@@ -165,44 +238,16 @@ export function AttentionQueue({
 
               {approvals.length > 0 && (
                 <div className="remote-attention-approvals">
-                  {approvals.map((approval) => {
-                    const busy = submitting?.id === approval.approval_id;
-                    return (
-                      <div
-                        className="remote-attention-approval"
-                        key={approval.approval_id}
-                      >
-                        <code
-                          className="remote-attention-approval-text"
-                          title={approvalSummary(approval)}
-                        >
-                          {approvalSummary(approval)}
-                        </code>
-                        <span className="remote-attention-approval-actions">
-                          <button
-                            type="button"
-                            className="remote-attention-approve"
-                            disabled={!approval.can_approve || busy}
-                            onClick={() => onResolve(entry, approval, true)}
-                          >
-                            {busy && submitting?.action === "approve"
-                              ? "批准中"
-                              : "批准"}
-                          </button>
-                          <button
-                            type="button"
-                            className="remote-attention-decline"
-                            disabled={!approval.can_decline || busy}
-                            onClick={() => onResolve(entry, approval, false)}
-                          >
-                            {busy && submitting?.action === "decline"
-                              ? "拒绝中"
-                              : "拒绝"}
-                          </button>
-                        </span>
-                      </div>
-                    );
-                  })}
+                  {approvals.map((approval) => (
+                    <AttentionApprovalRow
+                      key={approval.approval_id}
+                      entry={entry}
+                      approval={approval}
+                      submitting={submitting}
+                      onOpen={onOpen}
+                      onResolve={onResolve}
+                    />
+                  ))}
                 </div>
               )}
             </li>
