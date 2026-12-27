@@ -1,10 +1,9 @@
-use std::{ffi::OsString, fs, sync::Mutex};
+use std::{ffi::OsString, fs};
 
 use sha2::{Digest, Sha256};
 
 use super::*;
-
-static PLUGIN_ENV_LOCK: Mutex<()> = Mutex::new(());
+use crate::TEST_ENV_LOCK as PLUGIN_ENV_LOCK;
 
 struct EnvVarGuard {
     key: &'static str,
@@ -586,6 +585,14 @@ fn plugin_view_exposes_effective_session_prefixes() {
 
 #[test]
 fn acp_start_with_options_isolates_gateway_env_for_plugins() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _anthropic = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("synthetic-anthropic-token"));
+    let _gemini = EnvVarGuard::set("GEMINI_API_KEY", Some("synthetic-gemini-key"));
+    let _openai = EnvVarGuard::set("OPENAI_API_KEY", Some("synthetic-openai-key"));
+    let _agenthub_secret = EnvVarGuard::set("AGENTHUB_TEST_SECRET", Some("synthetic-hub-secret"));
+    let _custom_parent = EnvVarGuard::set("CUSTOM_PARENT_SECRET", Some("synthetic-parent-value"));
+    let _lc_allow = EnvVarGuard::set("LC_AGENTHUB_TEST", Some("C"));
+
     let dir = tempfile::tempdir().unwrap();
     let plugin_dir = dir.path().join("claude_gemini_mock");
     fs::create_dir_all(&plugin_dir).unwrap();
@@ -606,8 +613,13 @@ rl.on("line", (line) => {
       id: msg.id,
       result: {
         custom: process.env.PLUGIN_TEST_VAR ?? null,
+        hasPath: typeof process.env.PATH === "string" && process.env.PATH.length > 0,
+        lcAllow: process.env.LC_AGENTHUB_TEST ?? null,
         hasAnthropicToken: process.env.ANTHROPIC_AUTH_TOKEN ?? null,
-        hasGeminiKey: process.env.GEMINI_API_KEY ?? null
+        hasGeminiKey: process.env.GEMINI_API_KEY ?? null,
+        hasOpenAiKey: process.env.OPENAI_API_KEY ?? null,
+        hasAgentHubSecret: process.env.AGENTHUB_TEST_SECRET ?? null,
+        hasCustomParentSecret: process.env.CUSTOM_PARENT_SECRET ?? null
       }
     }) + "\n");
   }
@@ -616,8 +628,6 @@ rl.on("line", (line) => {
     )
     .unwrap();
 
-    let parent_anthropic = std::env::var("ANTHROPIC_AUTH_TOKEN").ok();
-    let parent_gemini = std::env::var("GEMINI_API_KEY").ok();
     let args = vec![script_path.to_string_lossy().to_string()];
     assert!(
         crate::collectors::acp_app_server::detect_acp_gateway_kind(Path::new("node"), &args)
@@ -646,14 +656,171 @@ rl.on("line", (line) => {
         .request_raw("agenthub/probe", serde_json::json!({}))
         .unwrap();
     assert_eq!(probed["custom"], "ok-1");
+    assert_eq!(probed["hasPath"], true);
+    assert_eq!(probed["lcAllow"], "C");
+    assert!(probed["hasAnthropicToken"].is_null());
+    assert!(probed["hasGeminiKey"].is_null());
+    assert!(probed["hasOpenAiKey"].is_null());
+    assert!(probed["hasAgentHubSecret"].is_null());
+    assert!(probed["hasCustomParentSecret"].is_null());
+    drop(srv);
+
+    // Non-plugin ACP servers started through AcpAppServer::start keep parent env inheritance.
+    let mut official =
+        crate::collectors::AcpAppServer::start("node", &args, std::time::Duration::from_secs(5))
+            .unwrap();
+    let official_probed = official
+        .request_raw("agenthub/probe", serde_json::json!({}))
+        .unwrap();
     assert_eq!(
-        probed["hasAnthropicToken"].as_str().map(str::to_string),
-        parent_anthropic
+        official_probed["hasCustomParentSecret"],
+        "synthetic-parent-value"
     );
-    assert_eq!(
-        probed["hasGeminiKey"].as_str().map(str::to_string),
-        parent_gemini
-    );
+}
+
+#[test]
+fn plugin_env_security_rejects_tls_proxy_and_agenthub_keys_and_isolates_spawn() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _anthropic = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("synthetic-anthropic-token"));
+    let _gemini = EnvVarGuard::set("GEMINI_API_KEY", Some("synthetic-gemini-key"));
+    let _openai = EnvVarGuard::set("OPENAI_API_KEY", Some("synthetic-openai-key"));
+    let _agenthub = EnvVarGuard::set("AGENTHUB_TEST_SECRET", Some("synthetic-hub-secret"));
+    let _custom = EnvVarGuard::set("UNRELATED_HOST_VAR", Some("synthetic-host-value"));
+
+    for key in [
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "node_tls_reject_unauthorized",
+        "NODE_EXTRA_CA_CERTS",
+        "Node_Extra_Ca_Certs",
+        "SSL_CERT_FILE",
+        "ssl_cert_file",
+        "SSL_CERT_DIR",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "AGENTHUB_GATEWAY_TOKEN",
+        "agenthub_custom_secret",
+        "  AgentHub_Test  ",
+    ] {
+        assert!(
+            installer::is_forbidden_plugin_env_key(key),
+            "expected forbidden plugin env key: {key}"
+        );
+    }
+    assert!(!installer::is_forbidden_plugin_env_key("PLUGIN_TEST_VAR"));
+    assert!(!installer::is_forbidden_plugin_env_key("CUSTOM_MODE"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("env_isolated_plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("adapter.mjs"),
+        r#"import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const t = line.trim();
+  if (!t.startsWith("{")) return;
+  const msg = JSON.parse(t);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "1.0" } }) + "\n");
+  } else if (msg.method === "agenthub/probe") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        manifestSafe: process.env.SAFE_PLUGIN_FLAG ?? null,
+        hasPath: typeof process.env.PATH === "string" && process.env.PATH.length > 0,
+        anthropic: process.env.ANTHROPIC_AUTH_TOKEN ?? null,
+        gemini: process.env.GEMINI_API_KEY ?? null,
+        openai: process.env.OPENAI_API_KEY ?? null,
+        agenthub: process.env.AGENTHUB_TEST_SECRET ?? null,
+        unrelated: process.env.UNRELATED_HOST_VAR ?? null
+      }
+    }) + "\n");
+  }
+});
+"#,
+    )
+    .unwrap();
+
+    for forbidden_key in [
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "no_proxy",
+        "AGENTHUB_RUNNER_TOKEN",
+    ] {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(forbidden_key.to_string(), "1".to_string());
+        let spec = PluginRuntimeSpec {
+            protocol: "acp".into(),
+            command: "node".into(),
+            args: vec!["adapter.mjs".into()],
+            binary_hints: vec![],
+            env,
+        };
+        let err = installer::validate_runtime_spec(&spec, &plugin_dir).unwrap_err();
+        assert_eq!(err, format!("forbidden_plugin_env_key:{forbidden_key}"));
+    }
+
+    let mut safe_env = std::collections::BTreeMap::new();
+    safe_env.insert("SAFE_PLUGIN_FLAG".to_string(), "enabled".to_string());
+    let record = InstalledPluginRecord {
+        id: "env_isolated".into(),
+        version: "1.0.0".into(),
+        enabled: true,
+        install_dir: plugin_dir.to_string_lossy().to_string(),
+        installed_at: "2026-01-01T00:00:00Z".into(),
+        source_url: None,
+        runtime_status: String::new(),
+        error: None,
+        manifest: PluginManifest {
+            schema_version: 1,
+            id: "env_isolated".into(),
+            name: "Env Isolated".into(),
+            display_name: None,
+            version: "1.0.0".into(),
+            category: "agent".into(),
+            description: String::new(),
+            author: None,
+            license: None,
+            homepage: None,
+            min_runner_version: None,
+            session_prefix: Some("envi_".into()),
+            session_prefixes: vec![],
+            icon: None,
+            aliases: vec![],
+            capabilities: PluginCapabilities::default(),
+            runtime: PluginRuntimeSpec {
+                protocol: "acp".into(),
+                command: "node".into(),
+                args: vec!["adapter.mjs".into()],
+                binary_hints: vec![],
+                env: safe_env,
+            },
+        },
+    };
+
+    let mut srv = runtime::spawn_plugin_server(&record, std::time::Duration::from_secs(5)).unwrap();
+    let probed = srv
+        .request_raw("agenthub/probe", serde_json::json!({}))
+        .unwrap();
+    assert_eq!(probed["manifestSafe"], "enabled");
+    assert_eq!(probed["hasPath"], true);
+    assert!(probed["anthropic"].is_null());
+    assert!(probed["gemini"].is_null());
+    assert!(probed["openai"].is_null());
+    assert!(probed["agenthub"].is_null());
+    assert!(probed["unrelated"].is_null());
 }
 
 #[test]
@@ -1033,4 +1200,372 @@ fn concurrent_plugin_mutations_serialize_without_lost_updates() {
     assert!(verify.get_installed("plug_two").is_some());
     assert!(verify.is_plugin_enabled("plug_one"));
     assert!(verify.is_plugin_enabled("plug_two"));
+}
+
+#[test]
+fn gateway_plugin_probes_health_and_readonly_tool_marks_sessions_non_resumable() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+
+    let write_fixture = |id: &str,
+                         category: &str,
+                         capabilities: serde_json::Value,
+                         probe_available: bool,
+                         probe_error: Option<&str>|
+     -> String {
+        let src = dir.path().join("fixtures").join(id);
+        fs::create_dir_all(&src).unwrap();
+        let probe_result = match probe_error {
+            Some(err) => serde_json::json!({
+                "available": probe_available,
+                "error": err,
+                "version": "1.0.0"
+            }),
+            None => serde_json::json!({
+                "available": probe_available,
+                "binary_path": "node",
+                "version": "1.0.0"
+            }),
+        };
+        let adapter = format!(
+            r#"
+import readline from "node:readline";
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+function out(obj) {{ process.stdout.write(JSON.stringify(obj) + "\n"); }}
+rl.on("line", (line) => {{
+  const t = line.trim();
+  if (!t.startsWith("{{")) return;
+  const msg = JSON.parse(t);
+  const {{ id, method }} = msg;
+  if (method === "initialize") {{
+    out({{ jsonrpc: "2.0", id, result: {{ protocolVersion: "1.0", agentInfo: {{ name: "{id}", version: "1.0.0" }} }} }});
+  }} else if (method === "agenthub/probe") {{
+    out({{ jsonrpc: "2.0", id, result: {probe_result} }});
+  }} else if (method === "agenthub/discover") {{
+    out({{ jsonrpc: "2.0", id, result: {{ sessions: [{{ id: "sess_1", cwd: "/tmp/work", title: "Session 1" }}] }} }});
+  }} else if (id !== undefined) {{
+    out({{ jsonrpc: "2.0", id, error: {{ code: -32601, message: "Method not found" }} }});
+  }}
+}});
+"#
+        );
+        fs::write(src.join("adapter.mjs"), adapter).unwrap();
+        let mut manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": id,
+            "name": id,
+            "version": "1.0.0",
+            "category": category,
+            "session_prefix": format!("{id}_"),
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        });
+        if !capabilities.is_null() {
+            manifest["capabilities"] = capabilities;
+        }
+        fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        src.to_string_lossy().to_string()
+    };
+
+    let legacy_src = write_fixture(
+        "legacy_acp_fix",
+        "agent",
+        serde_json::Value::Null,
+        true,
+        None,
+    );
+    let tool_src = write_fixture(
+        "readonly_tool_fix",
+        "tool",
+        serde_json::json!({
+            "discover": true,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": true,
+            "approvals": false
+        }),
+        true,
+        None,
+    );
+    let gateway_ok_src = write_fixture(
+        "gateway_ok_fix",
+        "gateway",
+        serde_json::json!({
+            "discover": false,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": false,
+            "approvals": false
+        }),
+        true,
+        None,
+    );
+    let gateway_down_src = write_fixture(
+        "gateway_down_fix",
+        "gateway",
+        serde_json::json!({
+            "discover": false,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": false,
+            "approvals": false
+        }),
+        false,
+        Some("gateway_offline"),
+    );
+
+    let manager = PluginManager::with_dir(state_dir);
+    let legacy_rec = manager
+        .install_plugin("legacy_acp_fix", Some(&legacy_src), true)
+        .unwrap();
+    let tool_rec = manager
+        .install_plugin("readonly_tool_fix", Some(&tool_src), true)
+        .unwrap();
+    let gw_ok_rec = manager
+        .install_plugin("gateway_ok_fix", Some(&gateway_ok_src), true)
+        .unwrap();
+    let gw_down_rec = manager
+        .install_plugin("gateway_down_fix", Some(&gateway_down_src), true)
+        .unwrap();
+
+    // 1. Legacy agent keeps default capabilities and marks discovered sessions resumable=true
+    assert_eq!(
+        legacy_rec.manifest.capabilities,
+        PluginCapabilities::default()
+    );
+    let legacy_meta = runtime::query_plugin_metadata(&legacy_rec);
+    assert_eq!(legacy_meta.available, Some(true));
+    assert_eq!(legacy_meta.sessions.len(), 1);
+    assert_eq!(legacy_meta.sessions[0]["resumable"], true);
+
+    // 2. Read-only tool discovers sessions and marks resumable=false
+    let tool_meta = runtime::query_plugin_metadata(&tool_rec);
+    assert_eq!(tool_meta.available, Some(true));
+    assert_eq!(tool_meta.sessions.len(), 1);
+    assert_eq!(tool_meta.sessions[0]["resumable"], false);
+
+    // 3. Gateway plugins with discover=false and launch=false still run agenthub/probe
+    let gw_ok_meta = runtime::query_plugin_metadata(&gw_ok_rec);
+    assert_eq!(gw_ok_meta.available, Some(true));
+    assert!(gw_ok_meta.sessions.is_empty());
+
+    let gw_down_meta = runtime::query_plugin_metadata(&gw_down_rec);
+    assert_eq!(gw_down_meta.available, Some(false));
+    assert_eq!(gw_down_meta.error.as_deref(), Some("gateway_offline"));
+
+    let (views, _) = manager.list_local_plugins_view();
+    let by_id: HashMap<&str, &PluginView> = views.iter().map(|v| (v.id.as_str(), v)).collect();
+    assert_eq!(by_id["gateway_ok_fix"].available, Some(true));
+    assert_eq!(by_id["gateway_ok_fix"].runtime_status, "ready");
+    assert_eq!(by_id["gateway_down_fix"].available, Some(false));
+    assert_eq!(
+        by_id["gateway_down_fix"].error.as_deref(),
+        Some("gateway_offline")
+    );
+}
+
+#[test]
+fn resumable_upper_bound_clamps_explicit_true_on_readonly_tool_and_unavailable_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+
+    let write_fixture = |id: &str,
+                         category: &str,
+                         capabilities: serde_json::Value,
+                         probe_available: bool,
+                         sessions_json: serde_json::Value|
+     -> String {
+        let src = dir.path().join("fixtures").join(id);
+        fs::create_dir_all(&src).unwrap();
+        let probe_result = serde_json::json!({
+            "available": probe_available,
+            "binary_path": "node",
+            "version": "1.0.0"
+        });
+        let adapter = format!(
+            r#"
+import readline from "node:readline";
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+function out(obj) {{ process.stdout.write(JSON.stringify(obj) + "\n"); }}
+rl.on("line", (line) => {{
+  const t = line.trim();
+  if (!t.startsWith("{{")) return;
+  const msg = JSON.parse(t);
+  const {{ id, method }} = msg;
+  if (method === "initialize") {{
+    out({{ jsonrpc: "2.0", id, result: {{ protocolVersion: "1.0", agentInfo: {{ name: "{id}", version: "1.0.0" }} }} }});
+  }} else if (method === "agenthub/probe") {{
+    out({{ jsonrpc: "2.0", id, result: {probe_result} }});
+  }} else if (method === "agenthub/discover") {{
+    out({{ jsonrpc: "2.0", id, result: {{ sessions: {sessions_json} }} }});
+  }} else if (id !== undefined) {{
+    out({{ jsonrpc: "2.0", id, error: {{ code: -32601, message: "Method not found" }} }});
+  }}
+}});
+"#
+        );
+        fs::write(src.join("adapter.mjs"), adapter).unwrap();
+        let mut manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": id,
+            "name": id,
+            "version": "1.0.0",
+            "category": category,
+            "session_prefix": format!("{id}_"),
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        });
+        if !capabilities.is_null() {
+            manifest["capabilities"] = capabilities;
+        }
+        fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        src.to_string_lossy().to_string()
+    };
+
+    // Contradictory input 1: read-only tool with capabilities.resume=false explicitly returns resumable:true
+    let readonly_src = write_fixture(
+        "readonly_explicit_true",
+        "tool",
+        serde_json::json!({
+            "discover": true,
+            "launch": false,
+            "resume": false,
+            "models": false,
+            "history": true,
+            "approvals": false
+        }),
+        true,
+        serde_json::json!([
+            { "id": "s1", "cwd": "/tmp/work", "title": "Claimed resumable", "resumable": true }
+        ]),
+    );
+    // Contradictory input 2: unavailable agent explicitly returns resumable:true
+    let unavailable_src = write_fixture(
+        "unavail_explicit_true",
+        "agent",
+        serde_json::Value::Null,
+        false,
+        serde_json::json!([
+            { "id": "s2", "cwd": "/tmp/work", "title": "Unavailable claimed resumable", "resumable": true }
+        ]),
+    );
+    // Upper bound (not unconditional override): available agent returning explicit resumable:false stays false
+    let available_src = write_fixture(
+        "avail_mixed_resumable",
+        "agent",
+        serde_json::Value::Null,
+        true,
+        serde_json::json!([
+            { "id": "s3_no", "cwd": "/tmp/work", "title": "Explicit false", "resumable": false },
+            { "id": "s3_yes", "cwd": "/tmp/work", "title": "Explicit true", "resumable": true }
+        ]),
+    );
+
+    let manager = PluginManager::with_dir(state_dir);
+    let readonly_rec = manager
+        .install_plugin("readonly_explicit_true", Some(&readonly_src), true)
+        .unwrap();
+    let unavailable_rec = manager
+        .install_plugin("unavail_explicit_true", Some(&unavailable_src), true)
+        .unwrap();
+    let available_rec = manager
+        .install_plugin("avail_mixed_resumable", Some(&available_src), true)
+        .unwrap();
+
+    let readonly_meta = runtime::query_plugin_metadata(&readonly_rec);
+    assert_eq!(readonly_meta.sessions.len(), 1);
+    assert_eq!(readonly_meta.sessions[0]["resumable"], false);
+
+    let unavailable_meta = runtime::query_plugin_metadata(&unavailable_rec);
+    assert_eq!(unavailable_meta.available, Some(false));
+    assert_eq!(unavailable_meta.sessions.len(), 1);
+    assert_eq!(unavailable_meta.sessions[0]["resumable"], false);
+
+    let available_meta = runtime::query_plugin_metadata(&available_rec);
+    assert_eq!(available_meta.sessions.len(), 2);
+    assert_eq!(available_meta.sessions[0]["resumable"], false);
+    assert_eq!(available_meta.sessions[1]["resumable"], true);
+}
+
+#[test]
+fn gateway_with_legacy_default_capabilities_is_excluded_from_session_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+
+    let write_fixture = |id: &str, category: &str| -> String {
+        let src = dir.path().join("fixtures").join(id);
+        fs::create_dir_all(&src).unwrap();
+        let adapter = format!(
+            r#"
+import readline from "node:readline";
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+function out(obj) {{ process.stdout.write(JSON.stringify(obj) + "\n"); }}
+rl.on("line", (line) => {{
+  const t = line.trim();
+  if (!t.startsWith("{{")) return;
+  const msg = JSON.parse(t);
+  const {{ id, method }} = msg;
+  if (method === "initialize") {{
+    out({{ jsonrpc: "2.0", id, result: {{ protocolVersion: "1.0", agentInfo: {{ name: "{id}", version: "1.0.0" }} }} }});
+  }} else if (method === "agenthub/probe") {{
+    out({{ jsonrpc: "2.0", id, result: {{ available: true, binary_path: "node", version: "1.0.0" }} }});
+  }} else if (method === "agenthub/discover") {{
+    out({{ jsonrpc: "2.0", id, result: {{ sessions: [{{ id: "leaked_1", cwd: "/tmp/work", title: "Should not leak" }}] }} }});
+  }} else if (id !== undefined) {{
+    out({{ jsonrpc: "2.0", id, error: {{ code: -32601, message: "Method not found" }} }});
+  }}
+}});
+"#
+        );
+        fs::write(src.join("adapter.mjs"), adapter).unwrap();
+        // Deliberately omit `capabilities` so it inherits PluginCapabilities::default() (discover=true).
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": id,
+            "name": id,
+            "version": "1.0.0",
+            "category": category,
+            "session_prefix": format!("{id}_"),
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        });
+        fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        src.to_string_lossy().to_string()
+    };
+
+    let gw_src = write_fixture("gateway_legacy_caps", "gateway");
+    let agent_src = write_fixture("agent_legacy_caps", "agent");
+
+    let manager = PluginManager::with_dir(state_dir);
+    let gw_rec = manager
+        .install_plugin("gateway_legacy_caps", Some(&gw_src), true)
+        .unwrap();
+    let _agent_rec = manager
+        .install_plugin("agent_legacy_caps", Some(&agent_src), true)
+        .unwrap();
+
+    // Confirm the contradictory manifest indeed has default discover=true.
+    assert!(gw_rec.manifest.capabilities.discover);
+
+    // Health probe still works for gateway, but session discovery is suppressed.
+    let gw_meta = runtime::query_plugin_metadata(&gw_rec);
+    assert_eq!(gw_meta.available, Some(true));
+    assert!(gw_meta.sessions.is_empty());
+
+    // discover_all_sessions returns only the agent session, never the gateway session.
+    let discovered = manager.discover_all_sessions();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0]["provider"], "agent_legacy_caps");
 }
