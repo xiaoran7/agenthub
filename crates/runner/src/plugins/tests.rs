@@ -586,6 +586,14 @@ fn plugin_view_exposes_effective_session_prefixes() {
 
 #[test]
 fn acp_start_with_options_isolates_gateway_env_for_plugins() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _anthropic = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("synthetic-anthropic-token"));
+    let _gemini = EnvVarGuard::set("GEMINI_API_KEY", Some("synthetic-gemini-key"));
+    let _openai = EnvVarGuard::set("OPENAI_API_KEY", Some("synthetic-openai-key"));
+    let _agenthub_secret = EnvVarGuard::set("AGENTHUB_TEST_SECRET", Some("synthetic-hub-secret"));
+    let _custom_parent = EnvVarGuard::set("CUSTOM_PARENT_SECRET", Some("synthetic-parent-value"));
+    let _lc_allow = EnvVarGuard::set("LC_AGENTHUB_TEST", Some("C"));
+
     let dir = tempfile::tempdir().unwrap();
     let plugin_dir = dir.path().join("claude_gemini_mock");
     fs::create_dir_all(&plugin_dir).unwrap();
@@ -606,8 +614,13 @@ rl.on("line", (line) => {
       id: msg.id,
       result: {
         custom: process.env.PLUGIN_TEST_VAR ?? null,
+        hasPath: typeof process.env.PATH === "string" && process.env.PATH.length > 0,
+        lcAllow: process.env.LC_AGENTHUB_TEST ?? null,
         hasAnthropicToken: process.env.ANTHROPIC_AUTH_TOKEN ?? null,
-        hasGeminiKey: process.env.GEMINI_API_KEY ?? null
+        hasGeminiKey: process.env.GEMINI_API_KEY ?? null,
+        hasOpenAiKey: process.env.OPENAI_API_KEY ?? null,
+        hasAgentHubSecret: process.env.AGENTHUB_TEST_SECRET ?? null,
+        hasCustomParentSecret: process.env.CUSTOM_PARENT_SECRET ?? null
       }
     }) + "\n");
   }
@@ -616,8 +629,6 @@ rl.on("line", (line) => {
     )
     .unwrap();
 
-    let parent_anthropic = std::env::var("ANTHROPIC_AUTH_TOKEN").ok();
-    let parent_gemini = std::env::var("GEMINI_API_KEY").ok();
     let args = vec![script_path.to_string_lossy().to_string()];
     assert!(
         crate::collectors::acp_app_server::detect_acp_gateway_kind(Path::new("node"), &args)
@@ -646,14 +657,171 @@ rl.on("line", (line) => {
         .request_raw("agenthub/probe", serde_json::json!({}))
         .unwrap();
     assert_eq!(probed["custom"], "ok-1");
+    assert_eq!(probed["hasPath"], true);
+    assert_eq!(probed["lcAllow"], "C");
+    assert!(probed["hasAnthropicToken"].is_null());
+    assert!(probed["hasGeminiKey"].is_null());
+    assert!(probed["hasOpenAiKey"].is_null());
+    assert!(probed["hasAgentHubSecret"].is_null());
+    assert!(probed["hasCustomParentSecret"].is_null());
+    drop(srv);
+
+    // Non-plugin ACP servers started through AcpAppServer::start keep parent env inheritance.
+    let mut official =
+        crate::collectors::AcpAppServer::start("node", &args, std::time::Duration::from_secs(5))
+            .unwrap();
+    let official_probed = official
+        .request_raw("agenthub/probe", serde_json::json!({}))
+        .unwrap();
     assert_eq!(
-        probed["hasAnthropicToken"].as_str().map(str::to_string),
-        parent_anthropic
+        official_probed["hasCustomParentSecret"],
+        "synthetic-parent-value"
     );
-    assert_eq!(
-        probed["hasGeminiKey"].as_str().map(str::to_string),
-        parent_gemini
-    );
+}
+
+#[test]
+fn plugin_env_security_rejects_tls_proxy_and_agenthub_keys_and_isolates_spawn() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _anthropic = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("synthetic-anthropic-token"));
+    let _gemini = EnvVarGuard::set("GEMINI_API_KEY", Some("synthetic-gemini-key"));
+    let _openai = EnvVarGuard::set("OPENAI_API_KEY", Some("synthetic-openai-key"));
+    let _agenthub = EnvVarGuard::set("AGENTHUB_TEST_SECRET", Some("synthetic-hub-secret"));
+    let _custom = EnvVarGuard::set("UNRELATED_HOST_VAR", Some("synthetic-host-value"));
+
+    for key in [
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "node_tls_reject_unauthorized",
+        "NODE_EXTRA_CA_CERTS",
+        "Node_Extra_Ca_Certs",
+        "SSL_CERT_FILE",
+        "ssl_cert_file",
+        "SSL_CERT_DIR",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "AGENTHUB_GATEWAY_TOKEN",
+        "agenthub_custom_secret",
+        "  AgentHub_Test  ",
+    ] {
+        assert!(
+            installer::is_forbidden_plugin_env_key(key),
+            "expected forbidden plugin env key: {key}"
+        );
+    }
+    assert!(!installer::is_forbidden_plugin_env_key("PLUGIN_TEST_VAR"));
+    assert!(!installer::is_forbidden_plugin_env_key("CUSTOM_MODE"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("env_isolated_plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("adapter.mjs"),
+        r#"import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const t = line.trim();
+  if (!t.startsWith("{")) return;
+  const msg = JSON.parse(t);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "1.0" } }) + "\n");
+  } else if (msg.method === "agenthub/probe") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        manifestSafe: process.env.SAFE_PLUGIN_FLAG ?? null,
+        hasPath: typeof process.env.PATH === "string" && process.env.PATH.length > 0,
+        anthropic: process.env.ANTHROPIC_AUTH_TOKEN ?? null,
+        gemini: process.env.GEMINI_API_KEY ?? null,
+        openai: process.env.OPENAI_API_KEY ?? null,
+        agenthub: process.env.AGENTHUB_TEST_SECRET ?? null,
+        unrelated: process.env.UNRELATED_HOST_VAR ?? null
+      }
+    }) + "\n");
+  }
+});
+"#,
+    )
+    .unwrap();
+
+    for forbidden_key in [
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "no_proxy",
+        "AGENTHUB_RUNNER_TOKEN",
+    ] {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(forbidden_key.to_string(), "1".to_string());
+        let spec = PluginRuntimeSpec {
+            protocol: "acp".into(),
+            command: "node".into(),
+            args: vec!["adapter.mjs".into()],
+            binary_hints: vec![],
+            env,
+        };
+        let err = installer::validate_runtime_spec(&spec, &plugin_dir).unwrap_err();
+        assert_eq!(err, format!("forbidden_plugin_env_key:{forbidden_key}"));
+    }
+
+    let mut safe_env = std::collections::BTreeMap::new();
+    safe_env.insert("SAFE_PLUGIN_FLAG".to_string(), "enabled".to_string());
+    let record = InstalledPluginRecord {
+        id: "env_isolated".into(),
+        version: "1.0.0".into(),
+        enabled: true,
+        install_dir: plugin_dir.to_string_lossy().to_string(),
+        installed_at: "2026-01-01T00:00:00Z".into(),
+        source_url: None,
+        runtime_status: String::new(),
+        error: None,
+        manifest: PluginManifest {
+            schema_version: 1,
+            id: "env_isolated".into(),
+            name: "Env Isolated".into(),
+            display_name: None,
+            version: "1.0.0".into(),
+            category: "agent".into(),
+            description: String::new(),
+            author: None,
+            license: None,
+            homepage: None,
+            min_runner_version: None,
+            session_prefix: Some("envi_".into()),
+            session_prefixes: vec![],
+            icon: None,
+            aliases: vec![],
+            capabilities: PluginCapabilities::default(),
+            runtime: PluginRuntimeSpec {
+                protocol: "acp".into(),
+                command: "node".into(),
+                args: vec!["adapter.mjs".into()],
+                binary_hints: vec![],
+                env: safe_env,
+            },
+        },
+    };
+
+    let mut srv = runtime::spawn_plugin_server(&record, std::time::Duration::from_secs(5)).unwrap();
+    let probed = srv
+        .request_raw("agenthub/probe", serde_json::json!({}))
+        .unwrap();
+    assert_eq!(probed["manifestSafe"], "enabled");
+    assert_eq!(probed["hasPath"], true);
+    assert!(probed["anthropic"].is_null());
+    assert!(probed["gemini"].is_null());
+    assert!(probed["openai"].is_null());
+    assert!(probed["agenthub"].is_null());
+    assert!(probed["unrelated"].is_null());
 }
 
 #[test]
