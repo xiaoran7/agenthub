@@ -84,6 +84,7 @@ function runRemoteFrameBatch(
     helloMutated: false,
     storedHello: null,
     pluginsMutated: false,
+    discardOverlay: false,
     notifications: [],
   };
   try {
@@ -114,6 +115,7 @@ function runRemoteFrameBatch(
       }
       return out;
     });
+    if (state.discardOverlay) ctx.dynamicWorkspaces?.delete(runner);
     if (state.eventSizeMutated && state.eventSize !== undefined) {
       ctx.runnerEventSizes.set(runner, state.eventSize);
     }

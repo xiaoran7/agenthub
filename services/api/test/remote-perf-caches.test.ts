@@ -1313,6 +1313,24 @@ test("RemoteContentStore.receiveBatch commits burst in one transaction, tracks h
     assert.deepEqual(hello?.pending_approvals, []);
     assert.equal(store.events(owner, 0, runner).length, 4);
 
+    const workspace = "ws-extra-0123456789abcdef";
+    store.registerAuthorizedWorkspace(owner, runner, "gen-3", workspace);
+    const ready = (generation: string) => ({
+      type: "ready",
+      host_generation: generation,
+      workspaces: [],
+      sessions: [],
+      pending_approvals: [],
+    });
+    assert.throws(
+      () =>
+        store.receiveBatch(owner, runner, [
+          { seq: 5, payload: ready("gen-2") },
+          { seq: 6, payload: { type: "event", event: { bad: true } } },
+        ]),
+      /invalid_event/u,
+    );
+
     // Mid-batch validation error must roll back all earlier frames in the batch.
     assert.throws(
       () =>
@@ -1394,6 +1412,11 @@ test("RemoteContentStore.receiveBatch commits burst in one transaction, tracks h
       { ackSeq: 18, committed: true },
     ]);
     assert.equal(store.watermarks(runner).received, 18);
+    store.receive(owner, runner, 19, ready("gen-3"));
+    assert.equal(
+      store.workspaceStatus(owner, runner, "gen-3", workspace),
+      "ready",
+    );
 
     store.close();
   } finally {

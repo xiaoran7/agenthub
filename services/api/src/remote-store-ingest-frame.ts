@@ -69,6 +69,7 @@ export interface BatchIngestState {
   helloMutated: boolean;
   storedHello: Record<string, unknown> | null;
   pluginsMutated: boolean;
+  discardOverlay: boolean;
   notifications: FrameCommitNotification[];
 }
 
@@ -462,21 +463,19 @@ export function ingestSingleFrameInTx(
       }
       ctx.writeBindings(owner, runner, updates);
       const existingHello = currentRunnerHelloInTx(ctx, state, owner, runner);
-      const overlay = ctx.dynamicWorkspaces?.get(runner);
+      const overlay = state.discardOverlay
+        ? undefined
+        : ctx.dynamicWorkspaces?.get(runner);
       if (
         overlay &&
         (overlay.owner !== owner ||
           overlay.generation !== ready.host_generation)
       ) {
-        ctx.dynamicWorkspaces?.delete(runner);
+        state.discardOverlay = true;
       }
       const mergedHello = applyDynamicWorkspaceOverlay(
         mergeBootstrapReadyHello(payload, existingHello),
-        overlay &&
-          overlay.owner === owner &&
-          overlay.generation === ready.host_generation
-          ? overlay
-          : undefined,
+        state.discardOverlay ? undefined : overlay,
       );
       state.storedHello = mergedHello;
       state.helloMutated = true;

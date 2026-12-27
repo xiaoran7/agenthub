@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复批量帧校验失败后旧代次动态工作区授权被提前清除的问题，改为提交后才移除。Runner 测试统一隔离 Magpie 开关与探测端口；插件吊销测试以扫描前后的代次区间验证实际快照，避免并行更新误报。
 - 优化 `/v3/remote/ws` 远程帧写入吞吐并移除 `remote_events` 冗余索引：在 `services/api/src/remote-store-validation.ts` 移除与 `remote_event_owner_runner_hub_id` 重复的 `remote_event_session` 以及作为 `remote_event_runner_bytes` 前缀的 `remote_event_runner_id`，并在 `migrateRemoteStoreSchema`（`services/api/src/remote-store-ingest.ts`）中对存量库执行 `DROP INDEX IF EXISTS` 清理；抽离单帧事务写入逻辑至 `services/api/src/remote-store-ingest-frame.ts`，新增 `receiveRemoteFrameBatch` 与 `RemoteContentStore.receiveBatch`（单事务合并提交、`remote_runners.received` 事务末单次更新、事务内追踪事件容量/回执计数/`hello` 变更、提交后按序回放 `onFrameCommitted` 并单次通知，批量内兼容 `sequence_pruned` 且在校验/序列错误时完整回滚并失效缓存）；新增 `services/api/src/remote-ws-queue.ts` 将 `services/api/src/remote-routes.ts` 的逐条 Promise 链替换为有界 FIFO 队列（保持 128 帧 / 16 MiB / 单帧 4 MiB 限制与非 `data` 帧严格顺序），在 `deviceRevalidateMs > 0` 时将相邻排队 `data` 帧合并至最多 32 帧批量入库（`deviceRevalidateMs <= 0` 保持单帧复核），并补齐单元与 WebSocket 回归测试（`services/api/test/remote-perf-caches.test.ts`）。
 - 插件集成回归：统一清单分类、权限与安装确认。远端首次安装默认停用，Web 明确请求启用，升级沿用原状态；Android 按工作站隔离回执与卸载确认，拒绝无目标的切换。内置 Magpie 账本禁用和插件接管均停止内置采集。
 
