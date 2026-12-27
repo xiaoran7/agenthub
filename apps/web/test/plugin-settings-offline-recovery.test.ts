@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentPlugin } from "@agent-pulse/contracts";
@@ -12,6 +15,8 @@ import {
   getPluginActionBlockReason,
   getPluginBadgeState,
 } from "../src/components/PluginSettingsSection";
+import { sendPluginAction } from "../src/lib/api";
+import { buildPluginInstallActionRequest } from "../src/components/settings/plugin-lifecycle-helpers";
 import type { PanelConfig } from "../src/lib/config";
 import type { DeviceRecord } from "../src/lib/types";
 
@@ -46,7 +51,7 @@ function makePlugin(overrides: Partial<AgentPlugin> = {}): AgentPlugin {
     name: "gemini-cli",
     displayName: "Gemini CLI",
     description: "Google Gemini CLI ACP adapter",
-    category: "acp",
+    category: "agent",
     version: "1.2.0",
     installedVersion: "1.2.0",
     installed: true,
@@ -255,4 +260,82 @@ test("InstalledPluginCard renders verbose probe error once in card body, keeps b
     markup,
     /<button type="button" class="secondary danger-button" disabled="" title="目标电脑当前离线，请上线后再卸载">卸载<\/button>/,
   );
+});
+
+test("PluginSettingsSection install-and-enable button sends enabled: true and surfaces enabled snapshot", async () => {
+  const payload = buildPluginInstallActionRequest({
+    mode: "install",
+    pluginId: "grok_build",
+    enabled: false,
+  });
+  assert.deepEqual(payload, {
+    action: "install",
+    plugin_id: "grok_build",
+    enabled: true,
+  });
+
+  const componentPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../src/components/PluginSettingsSection.tsx",
+  );
+  const source = readFileSync(componentPath, "utf8");
+  assert.match(source, /buildPluginInstallActionRequest\(target\)/);
+
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = "";
+  let capturedBody = "";
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    capturedUrl = String(input);
+    capturedBody = typeof init?.body === "string" ? init.body : "";
+    const installedPlugin = makePlugin({
+      id: "grok_build",
+      name: "grok_build",
+      displayName: "Grok",
+      installed: true,
+      enabled: true,
+      runtimeStatus: "ready",
+    });
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        runner: ONLINE_DEVICE.device_id,
+        plugins: [installedPlugin],
+      }),
+      {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      },
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      ONLINE_DEVICE.device_id,
+      payload,
+    );
+    assert.equal(
+      capturedUrl,
+      `${SAMPLE_CONFIG.gatewayBase}/v3/remote/runners/${ONLINE_DEVICE.device_id}/plugins/action`,
+    );
+    assert.deepEqual(JSON.parse(capturedBody), {
+      action: "install",
+      plugin_id: "grok_build",
+      enabled: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.plugins[0]?.installed, true);
+    assert.equal(res.plugins[0]?.enabled, true);
+    assert.equal(res.plugins[0]?.runtimeStatus, "ready");
+    assert.deepEqual(getPluginBadgeState(res.plugins[0]!), {
+      tone: "ready",
+      label: "就绪 · 已启用",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

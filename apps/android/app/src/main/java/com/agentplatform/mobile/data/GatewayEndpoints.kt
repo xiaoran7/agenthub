@@ -165,6 +165,8 @@ private val NON_RETRYABLE_GATEWAY_CODES =
         "insights_action_timeout",
         "fs_action_timeout",
         "plugin_action_timeout",
+        "plugin_busy",
+        "plugin_request_conflict",
         "invalid_fs_result",
         "invalid_insights_result",
     )

@@ -79,11 +79,15 @@ pub(crate) fn build_plugin_state_frame(
     ok: bool,
     error: Option<&str>,
 ) -> Value {
+    let compatible: Vec<&crate::plugins::PluginView> = plugins
+        .iter()
+        .filter(|p| crate::plugins::is_valid_plugin_category(&p.category))
+        .collect();
     json!({
         "type": "plugin_state",
         "request_id": request_id,
         "registry_url": registry_url,
-        "plugins": plugins,
+        "plugins": compatible,
         "ok": ok,
         "error": error,
     })
