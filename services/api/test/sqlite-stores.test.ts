@@ -761,3 +761,169 @@ test("SqliteGatewayStore enforces timezone-aware heartbeats, UTC ordering with r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("SqliteGatewayStore.pruneExpiredData uses covering index idx_sync_events_observed_at and preserves newer and latest device events", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-sqlite-prune-"));
+  const dbPath = join(dir, "gateway.db");
+  const now = new Date("2026-12-01T00:00:00.000Z");
+  const store = new SqliteGatewayStore(dbPath, { now: () => now });
+  try {
+    const devA = makeDevice("prune-dev-a");
+    const devB = makeDevice("prune-dev-b");
+    await store.registerDevice("owner-prune", devA.deviceId, devA.publicKey);
+    await store.registerDevice("owner-prune", devB.deviceId, devB.publicKey);
+
+    const makeMultiEventBatch = (
+      dev: ReturnType<typeof makeDevice>,
+      eventsSpec: Array<{ sequence: number; observedAt: string }>,
+    ): SyncBatch => {
+      const base = makeSignedSyncBatch(
+        dev,
+        "2026-12-01T00:00:00.000Z",
+        eventsSpec[0]!.observedAt,
+        eventsSpec[0]!.sequence,
+      ).events[0]!;
+      const unsigned: SyncBatch = {
+        protocol_version: 1,
+        batch_id: randomUUID(),
+        device_id: dev.deviceId,
+        public_key: dev.publicKey,
+        created_at: "2026-12-01T00:00:00.000Z",
+        first_sequence: eventsSpec[0]!.sequence,
+        last_sequence: eventsSpec.at(-1)!.sequence,
+        events: eventsSpec.map((spec) => ({
+          ...base,
+          event_id: randomUUID(),
+          sequence: spec.sequence,
+          observed_at: spec.observedAt,
+        })),
+        signature: "",
+      };
+      return {
+        ...unsigned,
+        signature: sign(
+          null,
+          Buffer.from(unsignedBatchJson(unsigned), "utf8"),
+          dev.privateKey,
+        ).toString("hex"),
+      };
+    };
+
+    // devA: seq 1 expired (< cutoff & < last_sequence), seq 2 & 3 newer than cutoff.
+    await store.ingestBatch(
+      makeMultiEventBatch(devA, [
+        { sequence: 1, observedAt: "2026-06-01T00:00:00.000Z" },
+        { sequence: 2, observedAt: "2026-10-01T00:00:00.000Z" },
+        { sequence: 3, observedAt: "2026-11-15T00:00:00.000Z" },
+      ]),
+    );
+    // devB: both events older than cutoff; seq 1 should be pruned, seq 2 (last_sequence) kept.
+    await store.ingestBatch(
+      makeMultiEventBatch(devB, [
+        { sequence: 1, observedAt: "2026-05-01T00:00:00.000Z" },
+        { sequence: 2, observedAt: "2026-06-15T00:00:00.000Z" },
+      ]),
+    );
+
+    const planRows = store
+      .database()
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         DELETE FROM sync_events WHERE rowid IN (
+           SELECT e.rowid FROM sync_events e
+           JOIN registered_devices d ON d.device_id = e.device_id
+           WHERE e.sequence < d.last_sequence AND e.observed_at < ?
+         )`,
+      )
+      .all("2026-09-02T00:00:00.000Z") as Array<{ detail?: string }>;
+    const planText = planRows.map((row) => String(row.detail ?? "")).join("\n");
+    assert.match(
+      planText,
+      /USING COVERING INDEX idx_sync_events_observed_at/,
+      `expected covering index plan, got:\n${planText}`,
+    );
+    assert.doesNotMatch(
+      planText,
+      /\bSCAN e\b/,
+      `expected no full table scan on sync_events, got:\n${planText}`,
+    );
+
+    await store.pruneExpiredData("2026-12-01T00:00:00.000Z", 90);
+
+    const remaining = (
+      store
+        .database()
+        .prepare(
+          "SELECT device_id, sequence FROM sync_events ORDER BY device_id ASC, sequence ASC",
+        )
+        .all() as Array<{ device_id: string; sequence: number }>
+    ).map((row) => ({
+      device_id: row.device_id,
+      sequence: Number(row.sequence),
+    }));
+    const expected = [
+      { device_id: devA.deviceId, sequence: 2 },
+      { device_id: devA.deviceId, sequence: 3 },
+      { device_id: devB.deviceId, sequence: 2 },
+    ].sort(
+      (a, b) =>
+        a.device_id.localeCompare(b.device_id) || a.sequence - b.sequence,
+    );
+    assert.deepEqual(remaining, expected);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SqliteGatewayStore creates idx_sync_events_observed_at when upgrading an existing database", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-sqlite-upgrade-"));
+  const dbPath = join(dir, "legacy-gateway.db");
+  const legacyDb = new DatabaseSync(dbPath);
+  try {
+    legacyDb.exec(`
+      CREATE TABLE sync_events (
+        event_id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        observed_at TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        event_data TEXT NOT NULL,
+        UNIQUE(device_id, sequence)
+      );
+      CREATE INDEX idx_sync_events_device_seq ON sync_events(device_id, sequence DESC);
+    `);
+    const beforeIndexes = legacyDb
+      .prepare("PRAGMA index_list(sync_events)")
+      .all() as Array<{ name: string }>;
+    assert.equal(
+      beforeIndexes.some((idx) => idx.name === "idx_sync_events_observed_at"),
+      false,
+    );
+  } finally {
+    legacyDb.close();
+  }
+
+  const upgraded = new SqliteGatewayStore(dbPath);
+  try {
+    const afterIndexes = upgraded
+      .database()
+      .prepare("PRAGMA index_list(sync_events)")
+      .all() as Array<{ name: string }>;
+    assert.equal(
+      afterIndexes.some((idx) => idx.name === "idx_sync_events_observed_at"),
+      true,
+    );
+    const indexCols = upgraded
+      .database()
+      .prepare("PRAGMA index_info(idx_sync_events_observed_at)")
+      .all() as Array<{ name: string }>;
+    assert.deepEqual(
+      indexCols.map((col) => col.name),
+      ["observed_at", "device_id", "sequence"],
+    );
+  } finally {
+    upgraded.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
