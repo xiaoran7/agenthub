@@ -136,6 +136,9 @@ fn antigravity_status_ignores_env_token_when_allow_sensitive_is_false() {
         }
     }
 
+    let _env_lock = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let prev = std::env::var_os("GEMINI_API_KEY");
     unsafe {
         std::env::set_var("GEMINI_API_KEY", "test-sensitive-gemini-key");
