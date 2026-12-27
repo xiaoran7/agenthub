@@ -35,7 +35,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.AppController
-import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.RemoteRunnerCapabilitiesResponse
 import com.agentplatform.mobile.data.RemoteRunnerUsageResponse
@@ -80,9 +79,12 @@ fun HostDetailScreen(
     var capError by remember(host.runnerId) { mutableStateOf<String?>(null) }
 
     val pluginActions = remember(controller) { SettingsPluginActions(controller) }
-    var pendingUninstall by remember { mutableStateOf<AgentPlugin?>(null) }
     val preloadedUsage = controller.cachedRunnerUsage(host.runnerId, period)
     val usageResp = usageByPeriod[period] ?: preloadedUsage
+
+    LaunchedEffect(host.runnerId, host.online) {
+        pluginActions.syncRunner(host.runnerId, host.online)
+    }
 
     fun loadUsage(targetPeriod: UsagePeriod, force: Boolean) {
         usageJob?.cancel()
@@ -130,8 +132,20 @@ fun HostDetailScreen(
         }
     }
 
+    val runnerSnapshot =
+        remember(controller.state.pluginRunners, host.runnerId) {
+            controller.state.pluginRunners.firstOrNull { it.runnerId == host.runnerId }
+        }
+    val pluginHostGate =
+        remember(host, runnerSnapshot) {
+            evaluatePluginHostGate(host, runnerSnapshot)
+        }
+
     var prevOnline by remember(host.runnerId) { mutableStateOf(host.online) }
     LaunchedEffect(host.runnerId, host.online) {
+        if (!host.online) {
+            pluginActions.dismissUninstall()
+        }
         val cameOnline = !prevOnline && host.online
         prevOnline = host.online
         if (cameOnline) {
@@ -139,6 +153,7 @@ fun HostDetailScreen(
             usageError = null
             if (capResp?.stale == true) capResp = null
             capError = null
+            pluginActions.clearError()
             when (tab) {
                 HostDetailTab.USAGE -> loadUsage(targetPeriod = period, force = false)
                 HostDetailTab.CAPABILITIES -> loadCaps(force = false)
@@ -150,14 +165,15 @@ fun HostDetailScreen(
         }
     }
 
+    LaunchedEffect(host.runnerId, pluginHostGate.canMutatePlugins) {
+        if (!pluginHostGate.canMutatePlugins) {
+            pluginActions.dismissUninstall()
+        }
+    }
+
     val runnerPlugins =
-        remember(controller.state.pluginRunners, host.hello?.plugins, controller.state.plugins, host.runnerId) {
-            controller.state.pluginRunners
-                .firstOrNull { it.runnerId == host.runnerId }
-                ?.plugins
-                ?.takeIf { it.isNotEmpty() }
-                ?: host.hello?.plugins?.takeIf { it.isNotEmpty() }
-                ?: controller.state.plugins.orEmpty()
+        remember(controller.state.pluginRunners, host.hello?.plugins, host.runnerId) {
+            resolveRunnerPlugins(host.runnerId, controller.state.pluginRunners, host)
         }
 
     val nativeAgents =
@@ -358,17 +374,31 @@ fun HostDetailScreen(
                     }
                 }
 
-                if (host.online) {
-                    item(key = "plugin_refresh") {
-                        OrcaListGroup {
-                            OrcaRow(
-                                title =
-                                    if (pluginActions.pendingAction == "refresh_catalog") "正在刷新插件目录…"
-                                    else "刷新本机 ACP 插件目录",
-                                titleColor = OrcaColors.accentBlue,
-                                leading = { OrcaRefreshIcon(OrcaColors.accentBlue, 18.dp) },
-                                enabled = pluginActions.pendingAction == null,
-                                onClick = { pluginActions.run("refresh_catalog", host.runnerId) },
+                item(key = "plugin_refresh") {
+                    val refreshColor =
+                        if (pluginHostGate.canRefreshCatalog) OrcaColors.accentBlue
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    OrcaListGroup {
+                        OrcaRow(
+                            title =
+                                if (pluginActions.pendingAction == "refresh_catalog") "正在刷新插件目录…"
+                                else "刷新本机 ACP 插件目录",
+                            titleColor = refreshColor,
+                            leading = { OrcaRefreshIcon(refreshColor, 18.dp) },
+                            enabled = pluginActions.pendingAction == null && pluginHostGate.canRefreshCatalog,
+                            onClick = { pluginActions.run("refresh_catalog", host.runnerId) },
+                        )
+                    }
+                }
+
+                pluginHostGate.readOnlyNotice?.let { notice ->
+                    item(key = "plugin_readonly_notice") {
+                        OrcaCard {
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.rowH, vertical = OrcaSpace.md),
                             )
                         }
                     }
@@ -390,6 +420,7 @@ fun HostDetailScreen(
                             runnerPlugins.forEachIndexed { idx, plugin ->
                                 if (idx > 0) OrcaRowDivider()
                                 val updating = pluginActions.pendingAction == plugin.id
+                                val rowGate = evaluatePluginRowGate(pluginHostGate, plugin)
                                 OrcaRow(
                                     title = plugin.label,
                                     subtitle = plugin.description,
@@ -419,18 +450,18 @@ fun HostDetailScreen(
                                     if (!plugin.installed) {
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else "安装",
-                                            enabled = pluginActions.pendingAction == null && host.online,
+                                            enabled = pluginActions.pendingAction == null && rowGate.canInstall,
                                         ) { pluginActions.run("install", host.runnerId, plugin) }
                                     } else {
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
-                                            enabled = pluginActions.pendingAction == null && host.online,
+                                            enabled = pluginActions.pendingAction == null && rowGate.canToggle,
                                         ) { pluginActions.run("toggle", host.runnerId, plugin, !plugin.enabled) }
                                         OrcaTextAction(
                                             label = "卸载",
-                                            enabled = pluginActions.pendingAction == null && host.online,
+                                            enabled = pluginActions.pendingAction == null && rowGate.canUninstall,
                                             color = MaterialTheme.colorScheme.error,
-                                        ) { pendingUninstall = plugin }
+                                        ) { pluginActions.requestUninstall(plugin, host.runnerId, runnerOnline = host.online) }
                                     }
                                 }
                             }
@@ -464,14 +495,11 @@ fun HostDetailScreen(
         }
     }
 
-    pendingUninstall?.let { plugin ->
+    pluginActions.pendingUninstall?.let { target ->
         UninstallPluginConfirmSheet(
-            pluginLabel = plugin.label,
-            onConfirm = {
-                pendingUninstall = null
-                pluginActions.run("uninstall", host.runnerId, plugin)
-            },
-            onDismiss = { pendingUninstall = null },
+            pluginLabel = target.plugin.label,
+            onConfirm = { pluginActions.confirmUninstall(runnerOnline = host.online) },
+            onDismiss = { pluginActions.dismissUninstall() },
         )
     }
 }
