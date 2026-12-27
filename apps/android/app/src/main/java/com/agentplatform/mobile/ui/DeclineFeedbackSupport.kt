@@ -25,6 +25,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agentplatform.mobile.data.ComposerMode
 import com.agentplatform.mobile.data.QueuedPromptDraft
+import com.agentplatform.mobile.data.RemoteCommandRecord
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class DeclineFeedbackRecoveryState(
     val text: String,
@@ -104,6 +109,13 @@ internal fun resolveDeclineFeedbackPlacement(
     )
 }
 
+internal suspend fun awaitDeclineReceipt(commands: Flow<List<RemoteCommandRecord>>, id: String): Boolean =
+    withTimeoutOrNull(30_000L) {
+        commands.mapNotNull { rows ->
+            rows.firstOrNull { it.clientCmdId == id && it.hasReceipt }?.receiptStatus
+        }.first() == "accepted"
+    } == true
+
 internal fun submitDeclineApprovalWithFeedback(
     approvalId: String,
     toolName: String?,
@@ -161,14 +173,12 @@ internal fun applyDeclineFeedbackPlacement(
                             reason = sanitizeDeclineFeedbackError(err),
                         ),
                     )
-                    onPlaced()
                 },
                 afterSave = onPlaced,
             )
         }
         is DeclineFeedbackPlacement.Recover -> {
             onRecover(placement.state)
-            onPlaced()
         }
     }
 }

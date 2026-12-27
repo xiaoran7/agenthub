@@ -674,13 +674,22 @@ internal fun RemoteScreen(
             submitDeclineApprovalWithFeedback(
                 approvalId = approval.approvalId, toolName = approval.toolName, approvalHostGeneration = approval.hostGeneration,
                 feedbackWords = words, sending = sending, submittingApprovalIds = submittingApprovalIds,
-                onUpdateSubmitting = { submittingApprovalIds = it },
-                dispatchDecline = { act, gen, ok, fail -> send(act, targetGeneration = gen, onQueued = { ok() }, onFailure = fail) },
-                placeFollowUp = { followUp, done -> applyDeclineFeedbackPlacement(promptQueue, followUp, latestGeneration, { declineFeedbackRecovery = it }, done) },
+                onUpdateSubmitting = { ids ->
+                    val id = approval.approvalId
+                    submittingApprovalIds = if (id in ids) submittingApprovalIds + id else submittingApprovalIds - id
+                },
+                dispatchDecline = { act, gen, ok, fail ->
+                    send(act, targetGeneration = gen, onQueued = { id ->
+                        scope.launch {
+                            if (awaitDeclineReceipt(commandsFlow, id)) ok() else fail(IllegalStateException("decline_unconfirmed"))
+                        }
+                    }, onFailure = fail)
+                },
+                placeFollowUp = { followUp, done -> applyDeclineFeedbackPlacement(promptQueue, followUp, latestGeneration, { declineFeedbackRecovery = it; done() }, done) },
                 describeError = ::describeGatewayError, onResult = onResult,
             )
         },
-        onRetryDeclineFeedbackQueue = { declineFeedbackRecovery?.let { rec -> applyDeclineFeedbackPlacement(promptQueue, rec.text, latestGeneration, { declineFeedbackRecovery = it }) { if (declineFeedbackRecovery?.text == rec.text && promptQueue.current?.isDeclineFeedback == true) declineFeedbackRecovery = null } } },
+        onRetryDeclineFeedbackQueue = { declineFeedbackRecovery?.let { rec -> applyDeclineFeedbackPlacement(promptQueue, rec.text, latestGeneration, { declineFeedbackRecovery = it }) { if (declineFeedbackRecovery == rec) declineFeedbackRecovery = null } } },
         onAppendDeclineFeedbackToDraft = { declineFeedbackRecovery?.let { rec -> draft = appendDeclineFeedbackToDraft(draft, rec.text); declineFeedbackRecovery = null } },
         onDismissDeclineFeedbackRecovery = { declineFeedbackRecovery = null },
         onBack = onBack,

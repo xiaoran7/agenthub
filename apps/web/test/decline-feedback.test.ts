@@ -4,6 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import {
+  buildDeclineFeedbackRecoveryEntry,
+  mergeQueuedPromptEntry,
+  reconcileDeclineFeedbackCommands,
   resolveDeclineFeedbackRecoveryHint,
   sanitizeDeclineFeedbackError,
   shouldAutoDispatchQueuedPrompt,
@@ -23,6 +26,35 @@ const sampleApproval: RemotePendingApproval = {
 };
 
 describe("Web decline-feedback resilience", () => {
+  it("restores rejected feedback and attachments once without rearming automatic delivery", () => {
+    const pending = {
+      actual: { sessionKey: "session-a", text: "feedback", attachments: ["a"] },
+    };
+    const rejected = {
+      command: { client_cmd_id: "actual" },
+      receipt: { status: "rejected" },
+    };
+    assert.deepEqual(
+      reconcileDeclineFeedbackCommands(pending, [
+        { ...rejected, receipt: null },
+      ]),
+      [],
+    );
+    const entries = reconcileDeclineFeedbackCommands(pending, [rejected]);
+    assert.equal(entries[0]?.sessionKey, "session-a");
+    assert.deepEqual(reconcileDeclineFeedbackCommands(pending, [rejected]), []);
+    const recovery = buildDeclineFeedbackRecoveryEntry(
+      { text: "next", attachments: ["b"] },
+      entries[0]!,
+      "请重试",
+    );
+    const merged = mergeQueuedPromptEntry(recovery, "more", ["c"], false);
+    assert.equal(merged.text, "feedback\nnext\nmore");
+    assert.deepEqual(merged.attachments, ["a", "b", "c"]);
+    assert.equal(merged.autoDispatchBlocked, true);
+    assert.equal(merged.blockedReason, "请重试");
+  });
+
   it("awaits resolve_approval before dispatching feedback in idle state", async () => {
     const events: string[] = [];
     let releaseDecline!: (ok: boolean) => void;

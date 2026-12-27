@@ -26,6 +26,7 @@ import {
   mergeQueuedPromptEntry,
   reconcileDeclineFeedbackCommands,
   shouldAutoDispatchQueuedPrompt,
+  type PendingFeedback,
 } from "../../lib/decline-feedback";
 import { DEFAULT_CONTINUE_PROMPT } from "../../lib/remote-ux-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";
@@ -58,6 +59,7 @@ export interface SubmitCommandFn {
     target?: RemoteSession,
     clientCmdId?: string,
     rollbackDraft?: ComposerDraft,
+    onCommandId?: (id: string) => void,
   ): Promise<boolean>;
 }
 
@@ -145,7 +147,7 @@ export function useRemoteComposer({
   const wasInterruptedBySessionRef = useRef<Record<string, boolean>>({});
   const wasTurnExecutingBySessionRef = useRef<Record<string, boolean>>({});
   const inFlightDeclineFeedbackRef = useRef<
-    Record<string, { sessionKey: string; text: string }>
+    Record<string, PendingFeedback<RemoteAttachment>>
   >({});
   const prevSelectedSessionRef = useRef("");
   const selectedRef = useRef(selected);
@@ -335,15 +337,14 @@ export function useRemoteComposer({
   }, [selected, settledItems, commands, optimisticPrompts, sessionSeeded]);
 
   const restoreDeclineFeedbackToQueue = (
-    targetKey: string,
-    feedbackText: string,
+    feedback: PendingFeedback<RemoteAttachment>,
     reason: string,
   ) => {
     setQueuedPrompts((prev) => ({
       ...prev,
-      [targetKey]: buildDeclineFeedbackRecoveryEntry(
-        prev[targetKey],
-        feedbackText,
+      [feedback.sessionKey]: buildDeclineFeedbackRecoveryEntry(
+        prev[feedback.sessionKey],
+        feedback,
         reason,
       ),
     }));
@@ -356,8 +357,7 @@ export function useRemoteComposer({
     );
     for (const entry of rejected) {
       restoreDeclineFeedbackToQueue(
-        entry.sessionKey,
-        entry.text,
+        entry,
         "跟进意见被拒绝，已保留完整内容，可重试发送或编辑。",
       );
     }
@@ -513,23 +513,27 @@ export function useRemoteComposer({
     onPromptSubmitted();
     setDismissedFailure(null);
 
-    if (isDeclineFeedback) {
-      inFlightDeclineFeedbackRef.current[clientCmdId] = {
-        sessionKey: targetKey,
-        text: rawText,
-      };
-    }
-    const rollbackDraft = isDeclineFeedback
-      ? undefined
-      : { text: rawText, attachments: sentAttachments };
+    const draft = { text: rawText, attachments: sentAttachments };
+    const tracked = inFlightDeclineFeedbackRef.current;
+    let actualId = clientCmdId;
     void submitRef
-      .current(command, session, clientCmdId, rollbackDraft)
+      .current(
+        command,
+        session,
+        clientCmdId,
+        isDeclineFeedback ? undefined : draft,
+        (id) => {
+          actualId = id;
+          if (isDeclineFeedback)
+            tracked[id] = { sessionKey: targetKey, ...draft };
+        },
+      )
       .then((ok) => {
-        if (!ok && isDeclineFeedback) {
-          delete inFlightDeclineFeedbackRef.current[clientCmdId];
+        const entry = tracked[actualId];
+        if (!ok && entry) {
+          delete tracked[actualId];
           restoreDeclineFeedbackToQueue(
-            targetKey,
-            rawText,
+            entry,
             "拒绝意见发送未成功，已保留完整内容，可一键重试或编辑。",
           );
         }
@@ -598,10 +602,6 @@ export function useRemoteComposer({
   const queueOrSendFeedback = (feedbackPrompt: string): boolean => {
     const clean = feedbackPrompt.trim();
     if (!clean || !selected) return false;
-    if (connected && !isTurnExecuting && canSend && !queuedPrompts[selected]) {
-      dispatchPromptPayload(clean, [], false, { isDeclineFeedback: true });
-      return true;
-    }
     enqueuePromptText(clean, [], { isDeclineFeedback: true });
     return true;
   };

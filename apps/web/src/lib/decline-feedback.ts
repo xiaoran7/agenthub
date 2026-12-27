@@ -101,18 +101,15 @@ export function resolveDeclineFeedbackRecoveryHint({
   return null;
 }
 
-export interface RecoveryQueueEntry {
+export interface PendingFeedback<T> {
+  sessionKey: string;
   text: string;
-  attachments: unknown[];
-  queuedAt: number;
-  isDeclineFeedback?: boolean;
-  autoDispatchBlocked?: boolean;
-  blockedReason?: string;
+  attachments: T[];
 }
 
 export function buildDeclineFeedbackRecoveryEntry<T>(
   existing: { text: string; attachments: T[] } | undefined,
-  feedbackText: string,
+  feedback: PendingFeedback<T>,
   blockedReason: string,
   now = Date.now(),
 ): {
@@ -123,12 +120,9 @@ export function buildDeclineFeedbackRecoveryEntry<T>(
   autoDispatchBlocked: true;
   blockedReason: string;
 } {
-  const mergedText = existing
-    ? [existing.text.trim(), feedbackText.trim()].filter(Boolean).join("\n")
-    : feedbackText;
   return {
-    text: mergedText,
-    attachments: existing?.attachments ?? [],
+    text: [feedback.text, existing?.text].filter(Boolean).join("\n"),
+    attachments: [...feedback.attachments, ...(existing?.attachments ?? [])],
     queuedAt: now,
     isDeclineFeedback: true,
     autoDispatchBlocked: true,
@@ -138,17 +132,19 @@ export function buildDeclineFeedbackRecoveryEntry<T>(
 
 export function mergeQueuedPromptEntry<T>(
   existing:
-    { text: string; attachments: T[]; isDeclineFeedback?: boolean } | undefined,
+    | {
+        text: string;
+        attachments: T[];
+        isDeclineFeedback?: boolean;
+        autoDispatchBlocked?: boolean;
+        blockedReason?: string;
+      }
+    | undefined,
   draftText: string,
   draftAttachments: T[],
   isDeclineFeedback: boolean,
   now = Date.now(),
-): {
-  text: string;
-  attachments: T[];
-  queuedAt: number;
-  isDeclineFeedback?: boolean;
-} {
+) {
   const mergedText = existing
     ? [existing.text.trim(), draftText.trim()].filter(Boolean).join("\n")
     : draftText;
@@ -156,6 +152,7 @@ export function mergeQueuedPromptEntry<T>(
     ? [...existing.attachments, ...draftAttachments]
     : draftAttachments;
   return {
+    ...existing,
     text: mergedText,
     attachments: mergedAttachments,
     queuedAt: now,
@@ -165,15 +162,15 @@ export function mergeQueuedPromptEntry<T>(
   };
 }
 
-export function reconcileDeclineFeedbackCommands(
-  tracked: Record<string, { sessionKey: string; text: string }>,
+export function reconcileDeclineFeedbackCommands<T>(
+  tracked: Record<string, PendingFeedback<T>>,
   commands: ReadonlyArray<{
     command: { client_cmd_id: string };
     receipt?: { status: string } | null | undefined;
   }>,
-): Array<{ sessionKey: string; text: string }> {
+): PendingFeedback<T>[] {
   if (Object.keys(tracked).length === 0) return [];
-  const rejected: Array<{ sessionKey: string; text: string }> = [];
+  const rejected: PendingFeedback<T>[] = [];
   for (const cmd of commands) {
     const cid = cmd.command.client_cmd_id;
     const entry = tracked[cid];

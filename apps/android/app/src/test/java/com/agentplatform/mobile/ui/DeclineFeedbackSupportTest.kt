@@ -2,6 +2,9 @@ package com.agentplatform.mobile.ui
 
 import com.agentplatform.mobile.data.ComposerMode
 import com.agentplatform.mobile.data.QueuedPromptDraft
+import com.agentplatform.mobile.data.RemoteCommandRecord
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +14,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeclineFeedbackSupportTest {
+    @Test
+    fun `only matching accepted receipt releases feedback`() = runBlocking {
+        fun command(id: String, status: String?) =
+            RemoteCommandRecord(
+                JSONObject().put("client_cmd_id", id),
+                status?.let { JSONObject().put("status", it) },
+            )
+        val pending = listOf(command("other", "accepted"), command("approval", null))
+        assertFalse(awaitDeclineReceipt(flowOf(pending, listOf(command("approval", "rejected"))), "approval"))
+        assertTrue(awaitDeclineReceipt(flowOf(pending, listOf(command("approval", "accepted"))), "approval"))
+    }
+
     @Test
     fun `resolveDeclineFeedbackPlacement recovers instead of dropping when generation is blank`() {
         val existingDraft = "unrelated prompt already typed in composer"

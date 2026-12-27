@@ -668,12 +668,7 @@ export function RemoteConsole({
                 submitDeclineWithFeedbackFlow({
                   approval,
                   feedback,
-                  submitDecline: (approvalId) =>
-                    dispatch.submit({
-                      action: "resolve_approval",
-                      approval_id: approvalId,
-                      approved: false,
-                    }),
+                  submitDecline: dispatch.submitDecline,
                   onFeedbackReady: composer.queueOrSendFeedback,
                 })
               }
