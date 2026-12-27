@@ -39,6 +39,12 @@ import {
 } from "./remote-model-options";
 import type { EffortLevel } from "./useRemoteComposer";
 
+export interface AvailableLaunchAgent {
+  value: string;
+  label: string;
+  catalog: readonly string[];
+}
+
 function isGatewayPlugin(plugin: AgentPlugin | undefined): boolean {
   return plugin?.category?.trim().toLowerCase() === "gateway";
 }
@@ -57,11 +63,7 @@ function isLaunchablePlugin(plugin: AgentPlugin): boolean {
 export function resolveAvailableLaunchAgents(
   runnerInfo: RemoteRunner | undefined,
   plugins: AgentPlugin[],
-): Array<{
-  value: string;
-  label: string;
-  catalog: readonly string[];
-}> {
+): AvailableLaunchAgent[] {
   const probed = runnerInfo?.hello?.available_agents;
   const runnerId = runnerInfo?.runner_id;
   const scopedPlugins = runnerId
