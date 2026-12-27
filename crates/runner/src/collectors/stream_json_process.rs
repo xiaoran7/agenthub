@@ -352,8 +352,20 @@ mod tests {
                 "test-prog".into(),
             )
             .expect("spawn failing process");
-            // Allow child stderr + exit to settle before probing EOF.
-            thread::sleep(Duration::from_millis(30));
+            // Wait deterministically for child exit and stderr capture before probing EOF so
+            // slow CI runners do not hit the 60ms startup probe timeout prematurely.
+            let settle_deadline = Instant::now() + Duration::from_secs(2);
+            let mut child_exited = false;
+            while Instant::now() < settle_deadline {
+                if !child_exited {
+                    child_exited = matches!(proc.child.try_wait(), Ok(Some(_)));
+                }
+                if child_exited && !proc.last_stderr().is_empty() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(child_exited, "failing test process did not exit in time");
             let err = proc.probe_startup(|_| false).unwrap_err();
             match err {
                 CollectorError::Exit { program, status } => {
