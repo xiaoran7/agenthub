@@ -399,6 +399,9 @@ fn commit_guard_restores_previous_dir_when_save_state_fails() {
             }
         }
 
+        let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _allow_insecure =
+            EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
         let e2e_dir = dir.path().join("e2e_state");
         let manager = PluginManager::with_dir(e2e_dir.clone());
         let installed_v1 = manager
