@@ -9,9 +9,7 @@ use serde_json::{Value, json};
 
 use crate::collectors::AcpAppServer;
 
-use super::types::{
-    InstalledPluginRecord, PluginManifest, is_gateway_category, validate_relative_path,
-};
+use super::types::{InstalledPluginRecord, PluginManifest, is_gateway_category};
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(10);
 const NEGATIVE_METADATA_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -71,13 +69,21 @@ pub fn resolve_runtime_command(
         let program = crate::collectors::resolve_node_executable();
         let mut args = manifest.runtime.args.clone();
         if let Some(first) = args.first_mut() {
-            let rel = validate_relative_path(first)?;
-            *first = install_dir.join(rel).to_string_lossy().to_string();
+            let resolved = super::installer::resolve_contained_plugin_entrypoint(
+                install_dir,
+                first,
+                "missing_plugin_entrypoint",
+            )?;
+            *first = resolved.to_string_lossy().to_string();
         }
         Ok((program, args))
     } else {
-        let rel = validate_relative_path(cmd)?;
-        Ok((install_dir.join(rel), manifest.runtime.args.clone()))
+        let resolved = super::installer::resolve_contained_plugin_entrypoint(
+            install_dir,
+            cmd,
+            "forbidden_runtime_command",
+        )?;
+        Ok((resolved, manifest.runtime.args.clone()))
     }
 }
 
