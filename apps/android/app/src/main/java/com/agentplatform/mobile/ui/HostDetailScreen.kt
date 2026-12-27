@@ -143,6 +143,9 @@ fun HostDetailScreen(
 
     var prevOnline by remember(host.runnerId) { mutableStateOf(host.online) }
     LaunchedEffect(host.runnerId, host.online) {
+        if (!host.online) {
+            pluginActions.dismissUninstall()
+        }
         val cameOnline = !prevOnline && host.online
         prevOnline = host.online
         if (cameOnline) {
@@ -169,13 +172,8 @@ fun HostDetailScreen(
     }
 
     val runnerPlugins =
-        remember(controller.state.pluginRunners, host.hello?.plugins, controller.state.plugins, host.runnerId) {
-            controller.state.pluginRunners
-                .firstOrNull { it.runnerId == host.runnerId }
-                ?.plugins
-                ?.takeIf { it.isNotEmpty() }
-                ?: host.hello?.plugins?.takeIf { it.isNotEmpty() }
-                ?: controller.state.plugins.orEmpty()
+        remember(controller.state.pluginRunners, host.hello?.plugins, host.runnerId) {
+            resolveRunnerPlugins(host.runnerId, controller.state.pluginRunners, host)
         }
 
     val nativeAgents =

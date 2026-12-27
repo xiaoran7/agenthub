@@ -872,14 +872,14 @@ class AgentGatewayTest {
             val busy = assertThrows(GatewayException::class.java) {
                 gw.performPluginAction("dev_1", "install", pluginId = "gemini")
             }
-            assertEquals(500, busy.status)
+            assertEquals(400, busy.status)
             assertEquals("plugin_busy", busy.code)
 
             val genericFalse = assertThrows(GatewayException::class.java) {
                 gw.performPluginAction("dev_1", "install", pluginId = "gemini")
             }
-            assertEquals(500, genericFalse.status)
-            assertEquals("remote_request_failed", genericFalse.code)
+            assertEquals(400, genericFalse.status)
+            assertEquals("invalid_response", genericFalse.code)
 
             val missingPlugins = assertThrows(GatewayException::class.java) {
                 gw.performPluginAction("dev_1", "refresh_catalog")

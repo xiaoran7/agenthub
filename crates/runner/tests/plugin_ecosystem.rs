@@ -686,6 +686,17 @@ fn runner_plugin_ecosystem_end_to_end() {
         "expected invalid_plugin_category:custom, got: {bad_cat_err}"
     );
     let _valid_installed = plugins::install_plugin("legacy_acp", None, true).unwrap();
+    let cache_path = plugins_dir.join("registry-cache.json");
+    let mut cache: Value = serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
+    let custom = cache["document"]["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"] == "custom_cat_acp")
+        .unwrap();
+    custom["category"] = json!("custom");
+    std::fs::write(cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    std::fs::create_dir_all(plugins_dir.join("installed/legacy_custom_state")).unwrap();
     let state_path = plugins_dir.join("state.json");
     let mut state_json: Value =
         serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();

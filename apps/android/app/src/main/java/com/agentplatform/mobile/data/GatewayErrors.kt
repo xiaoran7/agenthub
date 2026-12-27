@@ -51,7 +51,6 @@ fun describeGatewayError(error: Throwable): String =
                 "plugin_not_found" -> "本机 Runner 上未找到该智能体插件。"
                 "plugin_busy" -> "当前电脑正在执行另一项插件操作，请稍后重试。"
                 "plugin_action_timeout" -> "插件操作等待 Runner 响应超时。"
-                "plugin_busy" -> "电脑端正在执行其他插件操作，请稍后重试。"
                 "plugin_request_conflict" -> "插件操作请求冲突，请刷新后重试。"
                 "plugin_toggle_failed" -> "切换插件状态失败，请稍后重试。"
                 "invalid_plugin_action" -> "不支持该插件操作。"

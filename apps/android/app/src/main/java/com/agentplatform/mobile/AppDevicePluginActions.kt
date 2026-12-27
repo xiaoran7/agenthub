@@ -101,34 +101,6 @@ internal suspend fun executePerformPluginAction(
     onResult(res)
 }
 
-internal suspend fun executeTogglePlugin(
-    pluginId: String,
-    enabled: Boolean,
-    hasGateway: Boolean,
-    currentSessionEpoch: () -> Long,
-    currentState: () -> AppUiState,
-    invokeGateway: suspend (pluginId: String, enabled: Boolean) -> AgentPlugin?,
-    onPluginsUpdated: (List<AgentPlugin>, List<RunnerPluginSnapshot>) -> Unit,
-    onResult: (Result<List<AgentPlugin>>) -> Unit = {},
-) {
-    if (!hasGateway) {
-        onResult(Result.failure(GatewayException(0, "not_configured")))
-        return
-    }
-    val epoch = currentSessionEpoch()
-    val raw = runCatching { invokeGateway(pluginId, enabled) }
-    if (raw.exceptionOrNull() is CancellationException || epoch != currentSessionEpoch()) {
-        onResult(Result.failure(CancellationException("session_changed")))
-        return
-    }
-    val res = raw.map { plugin -> mergeToggledPluginList(currentState().plugins.orEmpty(), pluginId, enabled, plugin) }
-    res.onSuccess { list ->
-        val nextRunners = syncToggledPluginRunners(currentState().pluginRunners, pluginId, enabled, list)
-        onPluginsUpdated(list, nextRunners)
-    }
-    onResult(res)
-}
-
 internal fun AppController.reloadPluginsAsync(force: Boolean = true) {
     controllerScope.launch { loadPlugins(force = force) }
 }
@@ -171,34 +143,6 @@ fun AppController.performPluginAction(
                 bumpPluginsFetched(mergedPlugins, nextRunners)
             },
             onReloadCatalog = { loadPlugins(force = true) },
-            onResult = onResult,
-        )
-    }
-}
-
-fun AppController.togglePlugin(
-    pluginId: String,
-    enabled: Boolean,
-    onResult: (Result<List<AgentPlugin>>) -> Unit = {},
-) {
-    val gw = gateway
-    if (gw == null) {
-        onResult(Result.failure(GatewayException(0, "not_configured")))
-        return
-    }
-    controllerScope.launch {
-        executeTogglePlugin(
-            pluginId = pluginId,
-            enabled = enabled,
-            hasGateway = true,
-            currentSessionEpoch = { currentSessionEpoch() },
-            currentState = { state },
-            invokeGateway = { targetPluginId, targetEnabled ->
-                withContext(Dispatchers.IO) { gw.togglePlugin(targetPluginId, targetEnabled) }
-            },
-            onPluginsUpdated = { list, nextRunners ->
-                bumpPluginsFetched(list, nextRunners)
-            },
             onResult = onResult,
         )
     }

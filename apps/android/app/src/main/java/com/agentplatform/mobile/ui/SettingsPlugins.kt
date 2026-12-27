@@ -1,7 +1,10 @@
 package com.agentplatform.mobile.ui
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.data.AgentPlugin
@@ -9,7 +12,7 @@ import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.describeGatewayError
 import com.agentplatform.mobile.performPluginAction
 import com.agentplatform.mobile.reloadPluginsAsync
-import com.agentplatform.mobile.togglePlugin
+import com.agentplatform.mobile.data.RunnerPluginSnapshot
 
 internal const val OFFLINE_PLUGIN_ACTION_ERROR = "当前没有在线的电脑 Runner，无法执行插件操作。"
 
@@ -42,20 +45,43 @@ internal fun resolveSettingsPluginRunnerState(hosts: List<HostDevice>): Settings
     )
 }
 
-internal interface PluginActionDispatcher {
+internal fun selectablePluginHosts(hosts: List<HostDevice>): List<HostDevice> =
+    hosts.filter { !it.revoked }
+
+internal fun resolveSelectedPluginHost(
+    hosts: List<HostDevice>,
+    preferredRunnerId: String?,
+): HostDevice? {
+    val visible = selectablePluginHosts(hosts)
+    if (visible.isEmpty()) return null
+    val normalized = preferredRunnerId?.trim()?.takeIf { it.isNotEmpty() }
+    if (normalized != null) {
+        visible.firstOrNull { it.runnerId == normalized }?.let { return it }
+    }
+    return visible.firstOrNull { it.online } ?: visible.first()
+}
+
+internal fun resolveRunnerPlugins(
+    runnerId: String?,
+    pluginRunners: List<RunnerPluginSnapshot>,
+    host: HostDevice?,
+): List<AgentPlugin> {
+    val normalized = runnerId?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+    val snapshot = pluginRunners.firstOrNull { it.runnerId == normalized }
+    if (snapshot != null) {
+        return snapshot.plugins
+    }
+    return host?.takeIf { it.runnerId == normalized }?.hello?.plugins.orEmpty()
+}
+
+internal fun interface PluginActionDispatcher {
     fun performPluginAction(
         runnerId: String,
         action: String,
-        pluginId: String? = null,
-        enabled: Boolean? = null,
-        registryUrl: String? = null,
-        onResult: (Result<List<AgentPlugin>>) -> Unit = {},
-    )
-
-    fun togglePlugin(
-        pluginId: String,
-        enabled: Boolean,
-        onResult: (Result<List<AgentPlugin>>) -> Unit = {},
+        pluginId: String?,
+        enabled: Boolean?,
+        registryUrl: String?,
+        onResult: (Result<List<AgentPlugin>>) -> Unit,
     )
 
     fun loadPlugins(force: Boolean = false) {}
@@ -82,14 +108,6 @@ private class AppControllerPluginActionDispatcher(
         )
     }
 
-    override fun togglePlugin(
-        pluginId: String,
-        enabled: Boolean,
-        onResult: (Result<List<AgentPlugin>>) -> Unit,
-    ) {
-        controller.togglePlugin(pluginId, enabled, onResult)
-    }
-
     override fun loadPlugins(force: Boolean) {
         controller.reloadPluginsAsync(force = force)
     }
@@ -107,24 +125,29 @@ internal class SettingsPluginActions(
     var pendingUninstall by mutableStateOf<PendingPluginUninstall?>(null)
         private set
 
-    private var activeRunnerId: String? = null
+    var activeRunnerId: String? = null
+        private set
     private var activeRunnerOnline: Boolean = true
     private var requestGeneration: Long = 0L
+
+    fun invalidate() {
+        requestGeneration += 1L
+        pendingAction = null
+        pendingUninstall = null
+        error = null
+    }
 
     fun syncRunner(runnerId: String?, online: Boolean) {
         if (runnerId != activeRunnerId) {
             activeRunnerId = runnerId
             activeRunnerOnline = online
-            requestGeneration += 1L
-            pendingAction = null
-            error = null
-            pendingUninstall = null
+            invalidate()
             return
         }
         val wasOnline = activeRunnerOnline
         activeRunnerOnline = online
         if (wasOnline && !online) {
-            pendingUninstall = null
+            invalidate()
         } else if (!wasOnline && online) {
             error = null
             dispatcher.loadPlugins(force = true)
@@ -170,42 +193,43 @@ internal class SettingsPluginActions(
         enabled: Boolean? = null,
         runnerOnline: Boolean = true,
     ) {
-        if (!isRunnerOnline(runnerId, runnerOnline)) {
+        if (runnerId.isNullOrBlank() || !isRunnerOnline(runnerId, runnerOnline)) {
             pendingAction = null
             error = OFFLINE_PLUGIN_ACTION_ERROR
             return
         }
         val generation = ++requestGeneration
-        val scopedRunnerId = runnerId
         pendingAction = plugin?.id ?: action
         error = null
         val onResult: (Result<List<AgentPlugin>>) -> Unit = { result ->
-            if (generation == requestGeneration && (activeRunnerId == null || scopedRunnerId == null || scopedRunnerId == activeRunnerId)) {
+            if (generation == requestGeneration) {
                 pendingAction = null
                 result.onFailure { error = describeGatewayError(it) }
             }
         }
-        if (runnerId != null) {
-            dispatcher.performPluginAction(
-                runnerId = runnerId,
-                action = action,
-                pluginId = plugin?.id,
-                enabled = enabled,
-                onResult = onResult,
-            )
-        } else if (plugin != null && enabled != null) {
-            dispatcher.togglePlugin(plugin.id, enabled, onResult)
-        } else {
-            pendingAction = null
-            error = OFFLINE_PLUGIN_ACTION_ERROR
-        }
+        dispatcher.performPluginAction(runnerId, action, plugin?.id, enabled, null, onResult)
     }
 
     private fun isRunnerOnline(runnerId: String?, runnerOnline: Boolean): Boolean {
         if (!runnerOnline) return false
-        if (activeRunnerId != null && (runnerId == null || runnerId == activeRunnerId)) {
-            return activeRunnerOnline
-        }
-        return true
+        return activeRunnerId == null || (runnerId == activeRunnerId && activeRunnerOnline)
     }
+}
+
+@Composable
+internal fun rememberWorkstationPluginActions(
+    controller: AppController,
+    runnerId: String?,
+): SettingsPluginActions {
+    val normalized = runnerId?.trim()?.takeIf { it.isNotEmpty() }
+    val actions =
+        remember(controller, normalized) {
+            SettingsPluginActions(controller).apply {
+                syncRunner(normalized, online = true)
+            }
+        }
+    DisposableEffect(actions) {
+        onDispose { actions.invalidate() }
+    }
+    return actions
 }

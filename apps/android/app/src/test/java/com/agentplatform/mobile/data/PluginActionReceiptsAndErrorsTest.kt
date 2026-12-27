@@ -1,7 +1,5 @@
 package com.agentplatform.mobile.data
 
-import com.agentplatform.mobile.mergeToggledPluginList
-import com.agentplatform.mobile.syncToggledPluginRunners
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
@@ -200,32 +198,6 @@ class PluginActionReceiptsAndErrorsTest {
                 }
             assertEquals("invalid_response", err.code)
         }
-    }
-
-    @Test
-    fun `mergeToggledPluginList and syncToggledPluginRunners commit verified plugin without fabricating`() {
-        val initial = listOf(samplePlugin("acp-demo", enabled = true), samplePlugin("other", enabled = false))
-        val verified = samplePlugin("acp-demo", enabled = false).copy(version = "1.2.0")
-
-        val merged = mergeToggledPluginList(initial, verified)
-        assertEquals(2, merged.size)
-        assertEquals("1.2.0", merged[0].version)
-        assertFalse(merged[0].enabled)
-        assertEquals("other", merged[1].id)
-
-        val appended = mergeToggledPluginList(listOf(samplePlugin("other", enabled = false)), verified)
-        assertEquals(2, appended.size)
-        assertEquals("acp-demo", appended[1].id)
-
-        val runners =
-            listOf(
-                RunnerPluginSnapshot("r1", "PC-1", true, null, null, initial),
-                RunnerPluginSnapshot("r2", "PC-2", true, null, null, listOf(samplePlugin("other", enabled = true))),
-            )
-        val synced = syncToggledPluginRunners(runners, verified)
-        assertFalse(synced[0].plugins[0].enabled)
-        assertEquals("1.2.0", synced[0].plugins[0].version)
-        assertTrue(synced[1].plugins[0].enabled)
     }
 
     @Test

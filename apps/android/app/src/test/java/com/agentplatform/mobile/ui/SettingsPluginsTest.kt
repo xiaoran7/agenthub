@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class SettingsPluginsTest {
@@ -19,15 +20,8 @@ class SettingsPluginsTest {
         val onResult: (Result<List<AgentPlugin>>) -> Unit,
     )
 
-    private data class CapturedToggle(
-        val pluginId: String,
-        val enabled: Boolean,
-        val onResult: (Result<List<AgentPlugin>>) -> Unit,
-    )
-
     private class FakePluginActionDispatcher : PluginActionDispatcher {
         val actions = mutableListOf<CapturedAction>()
-        val toggles = mutableListOf<CapturedToggle>()
         val loadPluginsCalls = mutableListOf<Boolean>()
 
         override fun performPluginAction(
@@ -39,14 +33,6 @@ class SettingsPluginsTest {
             onResult: (Result<List<AgentPlugin>>) -> Unit,
         ) {
             actions += CapturedAction(runnerId, action, pluginId, enabled, registryUrl, onResult)
-        }
-
-        override fun togglePlugin(
-            pluginId: String,
-            enabled: Boolean,
-            onResult: (Result<List<AgentPlugin>>) -> Unit,
-        ) {
-            toggles += CapturedToggle(pluginId, enabled, onResult)
         }
 
         override fun loadPlugins(force: Boolean) {
@@ -128,7 +114,6 @@ class SettingsPluginsTest {
         actions.syncRunner("host-a", online = false)
         actions.run("install", "host-a", plugin)
         assertTrue(dispatcher.actions.isEmpty())
-        assertTrue(dispatcher.toggles.isEmpty())
         assertNull(actions.pendingAction)
         assertEquals(OFFLINE_PLUGIN_ACTION_ERROR, actions.error)
 
@@ -271,6 +256,9 @@ class SettingsPluginsTest {
         assertFalse(initialState.isRunnerOnline("revoked-host"))
 
         actions.syncRunner(initialState.activeRunnerId, initialState.activeRunnerOnline)
+        actions.requestUninstall(pluginOnHostB, "host-b", runnerOnline = true)
+        assertNull(actions.pendingUninstall)
+        actions.syncRunner("host-b", online = true)
         actions.requestUninstall(
             plugin = pluginOnHostB,
             runnerId = initialState.resolveRunnerId(pluginOnHostB),
@@ -303,19 +291,14 @@ class SettingsPluginsTest {
     }
 
     @Test
-    fun `toggle fallback without runnerId dispatches togglePlugin`() {
+    fun `toggle without runnerId is rejected`() {
         val dispatcher = FakePluginActionDispatcher()
         val actions = SettingsPluginActions(dispatcher)
         val plugin = samplePlugin("codex", enabled = true)
 
         actions.run("toggle", runnerId = null, plugin = plugin, enabled = false)
-        assertEquals("codex", actions.pendingAction)
-        assertEquals(1, dispatcher.toggles.size)
-        assertEquals("codex", dispatcher.toggles[0].pluginId)
-        assertEquals(false, dispatcher.toggles[0].enabled)
-
-        dispatcher.toggles[0].onResult(Result.success(listOf(plugin.copy(enabled = false))))
         assertNull(actions.pendingAction)
-        assertNull(actions.error)
+        assertTrue(dispatcher.actions.isEmpty())
+        assertNotNull(actions.error)
     }
 }
