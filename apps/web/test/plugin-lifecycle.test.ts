@@ -1,0 +1,1068 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type {
+  AgentPlugin,
+  RemotePluginsResponse,
+} from "@agent-pulse/contracts";
+
+import {
+  InstalledPluginCard,
+  OFFLINE_ACTION_TOOLTIP,
+  getPluginBadgeState,
+} from "../src/components/PluginSettingsSection";
+import { CatalogPluginCard } from "../src/components/settings/PluginCatalogCard";
+import {
+  DEFAULT_PLUGIN_REGISTRY_URL,
+  buildPluginInstallActionRequest,
+  comparePluginVersions,
+  createPendingPluginInstall,
+  formatPluginCategory,
+  formatPluginRegistryOrigin,
+  getPluginInstallConfirmCopy,
+  getPluginInstallSuccessMessage,
+  hasPluginUpgradeAvailable,
+  isPendingPluginInstallValid,
+  omitPluginFailure,
+  reconcileRemotePluginsResponse,
+  resolvePluginFailureRetry,
+  translatePluginActionError,
+  type PluginActionFailure,
+} from "../src/components/settings/plugin-lifecycle-helpers";
+import { ApiError, sendPluginAction } from "../src/lib/api";
+import type { PanelConfig } from "../src/lib/config";
+import type { DeviceRecord } from "../src/lib/types";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_SRC_DIR = path.resolve(__dirname, "../src");
+
+const SAMPLE_CONFIG: PanelConfig = {
+  gatewayBase: "https://gateway.example.test",
+  userId: "usr_1",
+};
+const SAMPLE_IDENTITY = { userId: "usr_1" };
+
+const ONLINE_DEVICE: DeviceRecord = {
+  device_id: "dev_online_01",
+  display_name: "Workstation",
+  online: true,
+  revoked: false,
+  created_at: "2026-01-01T00:00:00.000Z",
+  last_seen_at: "2026-01-01T00:00:00.000Z",
+};
+
+const SECOND_DEVICE: DeviceRecord = {
+  device_id: "dev_online_02",
+  display_name: "Studio Mac",
+  online: true,
+  revoked: false,
+  created_at: "2026-01-01T00:00:00.000Z",
+  last_seen_at: "2026-01-01T00:00:00.000Z",
+};
+
+function makePlugin(overrides: Partial<AgentPlugin> = {}): AgentPlugin {
+  const base: AgentPlugin = {
+    id: "gemini-cli",
+    name: "gemini-cli",
+    displayName: "Gemini CLI",
+    description: "Google Gemini CLI adapter",
+    category: "agent",
+    version: "1.4.0",
+    installedVersion: "1.2.0",
+    installed: true,
+    enabled: true,
+    available: true,
+    runtimeStatus: "ready",
+    capabilities: {
+      discover: true,
+      launch: true,
+      resume: true,
+      models: false,
+      history: true,
+      approvals: false,
+    },
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+  if (
+    overrides.installed === false &&
+    overrides.installedVersion === undefined
+  ) {
+    delete base.installedVersion;
+  }
+  return base;
+}
+
+test("install and upgrade confirmation helpers format category, version transition, registry origin, capabilities, and auto-cancel stale targets", () => {
+  assert.equal(formatPluginCategory("agent"), "智能体插件 (agent)");
+  assert.equal(formatPluginCategory("gateway"), "网关插件 (gateway)");
+  assert.equal(formatPluginCategory("tool"), "工具插件 (tool)");
+  assert.equal(formatPluginCategory("custom"), "扩展插件 (custom)");
+  assert.equal(formatPluginCategory(""), "扩展插件");
+
+  assert.equal(formatPluginRegistryOrigin(undefined), "官方默认插件仓库");
+  assert.equal(
+    formatPluginRegistryOrigin(DEFAULT_PLUGIN_REGISTRY_URL),
+    "官方默认插件仓库",
+  );
+  assert.equal(
+    formatPluginRegistryOrigin("https://plugins.example.com/registry.json"),
+    "自定义仓库（https://plugins.example.com/registry.json）",
+  );
+
+  const catalogPlugin = makePlugin({
+    installed: false,
+    version: "1.4.0",
+    category: "tool",
+  });
+  const pendingInstall = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    catalogPlugin,
+    "install",
+    "",
+    [ONLINE_DEVICE, SECOND_DEVICE],
+  );
+  assert.ok(pendingInstall);
+
+  const installCopy = getPluginInstallConfirmCopy(pendingInstall, false);
+  assert.match(installCopy.title, /安装插件 "Gemini CLI"/);
+  assert.match(installCopy.description, /Workstation/);
+  assert.match(installCopy.description, /工具插件 \(tool\)/);
+  assert.match(installCopy.description, /v1\.4\.0/);
+  assert.match(installCopy.description, /官方默认插件仓库/);
+  assert.match(
+    installCopy.description,
+    /发现会话、远程启动、恢复会话、历史消息/,
+  );
+  assert.equal(installCopy.confirmLabel, "确认安装");
+  assert.equal(
+    getPluginInstallConfirmCopy(pendingInstall, true).confirmLabel,
+    "安装中…",
+  );
+
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id, SECOND_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE, SECOND_DEVICE],
+      plugins: [catalogPlugin],
+    }),
+    true,
+  );
+  // Switching selected runner invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: SECOND_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id, SECOND_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE, SECOND_DEVICE],
+      plugins: [catalogPlugin],
+    }),
+    false,
+  );
+  // Selected runner going offline invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [{ ...ONLINE_DEVICE, online: false }],
+      plugins: [catalogPlugin],
+    }),
+    false,
+  );
+  // Already installed via SSE invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...catalogPlugin, installed: true }],
+    }),
+    false,
+  );
+  // Candidate version changing after dialog opens invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...catalogPlugin, version: "3.0.0" }],
+      registryUrl: "",
+    }),
+    false,
+  );
+  // Same official origin ("" vs DEFAULT_PLUGIN_REGISTRY_URL) remains valid
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [catalogPlugin],
+      registryUrl: DEFAULT_PLUGIN_REGISTRY_URL,
+    }),
+    true,
+  );
+  // Registry origin changing after dialog opens invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [catalogPlugin],
+      registryUrl: "https://custom.example.test/registry.json",
+    }),
+    false,
+  );
+  // Plugin sourceUrl changing after dialog opens invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [
+        {
+          ...catalogPlugin,
+          sourceUrl: "https://mirror.example.test/gemini-cli.tar.gz",
+        },
+      ],
+      registryUrl: "",
+    }),
+    false,
+  );
+
+  // Upgrade mode includes version transition and custom registry URL
+  const upgradablePlugin = makePlugin({
+    installed: true,
+    installedVersion: "1.2.0",
+    version: "1.4.0",
+    category: "gateway",
+    sourceUrl: "https://registry.example.test/gemini-cli-1.4.0.tar.gz",
+  });
+  const pendingUpgrade = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    upgradablePlugin,
+    "upgrade",
+    "https://registry.example.test/plugins.json",
+    [ONLINE_DEVICE],
+  );
+  assert.ok(pendingUpgrade);
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [upgradablePlugin],
+      registryUrl: "https://registry.example.test/plugins.json",
+    }),
+    true,
+  );
+  // Changing target version, installed version, or registry origin invalidates pending upgrade
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...upgradablePlugin, version: "1.5.0" }],
+      registryUrl: "https://registry.example.test/plugins.json",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...upgradablePlugin, installedVersion: "1.3.0" }],
+      registryUrl: "https://registry.example.test/plugins.json",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [upgradablePlugin],
+      registryUrl: "https://other.example.test/plugins.json",
+    }),
+    false,
+  );
+  const upgradeCopy = getPluginInstallConfirmCopy(pendingUpgrade, false);
+  assert.match(upgradeCopy.title, /升级插件 "Gemini CLI"/);
+  assert.match(upgradeCopy.description, /v1\.2\.0 -> v1\.4\.0/);
+  assert.match(upgradeCopy.description, /网关插件 \(gateway\)/);
+  assert.match(
+    upgradeCopy.description,
+    /自定义仓库（https:\/\/registry\.example\.test\/plugins\.json）/,
+  );
+  assert.equal(upgradeCopy.confirmLabel, "确认升级");
+  assert.equal(
+    getPluginInstallConfirmCopy(pendingUpgrade, true).confirmLabel,
+    "升级中…",
+  );
+
+  // Offline runner refuses creating pending install
+  assert.equal(
+    createPendingPluginInstall(
+      ONLINE_DEVICE.device_id,
+      catalogPlugin,
+      "install",
+      undefined,
+      [{ ...ONLINE_DEVICE, online: false }],
+    ),
+    undefined,
+  );
+});
+
+test("PluginSettingsSection gates catalog install and installed upgrade behind non-danger Confirm dialog", () => {
+  const sectionSrc = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/PluginSettingsSection.tsx"),
+    "utf8",
+  );
+  assert.match(sectionSrc, /danger=\{false\}/);
+  assert.match(sectionSrc, /busy=\{isInstallBusy\}/);
+  assert.match(sectionSrc, /requestInstall\(target, "install"\)/);
+  assert.match(sectionSrc, /requestInstall\(target, "upgrade"\)/);
+  assert.match(sectionSrc, /isPendingPluginInstallValid\(/);
+  assert.match(sectionSrc, /registryUrl:\s*currentRegistryUrl/);
+  assert.match(sectionSrc, /resolvePluginFailureRetry\(/);
+});
+
+test("hasPluginUpgradeAvailable and InstalledPluginCard surface available upgrades and disable upgrade offline or busy", () => {
+  assert.equal(comparePluginVersions("1.10.0", "1.9.0"), 1);
+  assert.equal(comparePluginVersions("1.9.0", "2.0.0"), -1);
+  assert.equal(comparePluginVersions("2.0.0", "2.0.0-rc.1"), 1);
+  assert.equal(comparePluginVersions("2.0.0-alpha.10", "2.0.0-alpha.2"), 1);
+  assert.equal(comparePluginVersions("2.0.0+build.1", "2.0.0+build.2"), 0);
+  assert.equal(comparePluginVersions("dev", "2.0.0"), undefined);
+
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "1.2.0",
+      version: "1.4.0",
+    }),
+    true,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "1.9.0",
+      version: "1.10.0",
+    }),
+    true,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "v1.2.0",
+      version: "v1.4.0",
+    }),
+    true,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0-beta.1",
+      version: "2.0.0",
+    }),
+    true,
+  );
+  // Downgrade must not be prompted as an upgrade
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0",
+      version: "1.9.0",
+    }),
+    false,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0",
+      version: "2.0.0-beta.1",
+    }),
+    false,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0",
+      version: "dev",
+    }),
+    false,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "1.4.0",
+      version: "1.4.0",
+    }),
+    false,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "",
+      version: "1.4.0",
+    }),
+    false,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: false,
+      installedVersion: "1.2.0",
+      version: "1.4.0",
+    }),
+    false,
+  );
+
+  const onlineUpgradeMarkup = renderToStaticMarkup(
+    createElement(InstalledPluginCard, {
+      plugin: makePlugin({ installedVersion: "1.2.0", version: "1.4.0" }),
+      busyKey: null,
+      selectedRunner: ONLINE_DEVICE.device_id,
+      isSelectedRunnerOffline: false,
+      onToggle: () => {},
+      onRequestUninstall: () => {},
+      onRequestUpgrade: () => {},
+    }),
+  );
+  assert.match(onlineUpgradeMarkup, /v1\.2\.0/);
+  assert.match(onlineUpgradeMarkup, /可升级至 v1\.4\.0/);
+  assert.match(
+    onlineUpgradeMarkup,
+    /<button type="button" class="primary">升级<\/button>/,
+  );
+
+  const offlineUpgradeMarkup = renderToStaticMarkup(
+    createElement(InstalledPluginCard, {
+      plugin: makePlugin({ installedVersion: "1.2.0", version: "1.4.0" }),
+      busyKey: null,
+      selectedRunner: ONLINE_DEVICE.device_id,
+      isSelectedRunnerOffline: true,
+      onToggle: () => {},
+      onRequestUninstall: () => {},
+      onRequestUpgrade: () => {},
+    }),
+  );
+  assert.match(
+    offlineUpgradeMarkup,
+    new RegExp(
+      `<button type="button" class="primary" disabled="" title="${OFFLINE_ACTION_TOOLTIP}">升级</button>`,
+    ),
+  );
+
+  const busyUpgradeMarkup = renderToStaticMarkup(
+    createElement(InstalledPluginCard, {
+      plugin: makePlugin({ installedVersion: "1.2.0", version: "1.4.0" }),
+      busyKey: `upgrade:${ONLINE_DEVICE.device_id}:gemini-cli`,
+      selectedRunner: ONLINE_DEVICE.device_id,
+      isSelectedRunnerOffline: false,
+      onToggle: () => {},
+      onRequestUninstall: () => {},
+      onRequestUpgrade: () => {},
+    }),
+  );
+  assert.match(
+    busyUpgradeMarkup,
+    /<button type="button" class="primary" disabled="">升级中…<\/button>/,
+  );
+
+  const upToDateMarkup = renderToStaticMarkup(
+    createElement(InstalledPluginCard, {
+      plugin: makePlugin({ installedVersion: "1.4.0", version: "1.4.0" }),
+      busyKey: null,
+      selectedRunner: ONLINE_DEVICE.device_id,
+      isSelectedRunnerOffline: false,
+      onToggle: () => {},
+      onRequestUninstall: () => {},
+      onRequestUpgrade: () => {},
+    }),
+  );
+  assert.doesNotMatch(upToDateMarkup, /可升级至/);
+  assert.doesNotMatch(upToDateMarkup, />升级<\/button>/);
+});
+
+test("getPluginBadgeState returns distinct tones and Chinese labels for running, idle, ready, downloading, disabled, and error with matching CSS rules", () => {
+  const states = [
+    getPluginBadgeState({
+      enabled: true,
+      runtimeStatus: "running",
+      available: true,
+    }),
+    getPluginBadgeState({
+      enabled: true,
+      runtimeStatus: "idle",
+      available: true,
+    }),
+    getPluginBadgeState({
+      enabled: true,
+      runtimeStatus: "ready",
+      available: true,
+    }),
+    getPluginBadgeState({
+      enabled: true,
+      runtimeStatus: "downloading",
+      available: true,
+    }),
+    getPluginBadgeState({
+      enabled: false,
+      runtimeStatus: "disabled",
+      available: true,
+    }),
+    getPluginBadgeState({
+      enabled: true,
+      runtimeStatus: "error",
+      available: true,
+      error: "boom",
+    }),
+  ];
+
+  const tones = new Set(states.map((s) => s.tone));
+  const labels = new Set(states.map((s) => s.label));
+  assert.equal(tones.size, 6, "all 6 badge tones must be distinct");
+  assert.equal(labels.size, 6, "all 6 badge labels must be distinct");
+
+  assert.deepEqual(states[0], { tone: "running", label: "运行中" });
+  assert.deepEqual(states[1], { tone: "idle", label: "空闲 · 已启用" });
+  assert.deepEqual(states[2], { tone: "ready", label: "就绪 · 已启用" });
+  assert.deepEqual(states[3], { tone: "downloading", label: "下载校验中…" });
+  assert.deepEqual(states[4], { tone: "disabled", label: "已停用" });
+  assert.deepEqual(states[5], { tone: "error", label: "已启用 · 异常" });
+
+  const css = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "styles/settings-sections.css"),
+    "utf8",
+  );
+  for (const tone of [
+    "running",
+    "idle",
+    "ready",
+    "downloading",
+    "disabled",
+    "error",
+  ]) {
+    assert.match(
+      css,
+      new RegExp(`\\.settings-plugin-badge\\.${tone}\\s*\\{`),
+      `missing CSS rule for .settings-plugin-badge.${tone}`,
+    );
+  }
+});
+
+test("sendPluginAction returns parsed payload on HTTP 400 with ok:false and plugins array while throwing ApiError for other errors", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const failedPlugin = makePlugin({
+      installed: false,
+      runtimeStatus: "error",
+      error: "download_http_status:502:https://example.test/plugin.js",
+    });
+
+    // 1. HTTP 400 with { ok: false, plugins: [...] } returns payload
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: false,
+          runner: "dev_online_01",
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          plugins: [failedPlugin],
+          error: "download_http_status:502:https://example.test/plugin.js",
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+
+    const result = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      "dev_online_01",
+      { action: "install", plugin_id: "gemini-cli" },
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.runner, "dev_online_01");
+    assert.equal(result.plugins.length, 1);
+    assert.equal(result.plugins[0]!.id, "gemini-cli");
+    assert.equal(
+      result.error,
+      "download_http_status:502:https://example.test/plugin.js",
+    );
+
+    // 2. HTTP 400 without plugins array still throws ApiError
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "invalid_body" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.code === "invalid_body",
+    );
+
+    // 3. HTTP 400 with non-JSON body still throws ApiError
+    globalThis.fetch = (async () =>
+      new Response("bad request", { status: 400 })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.code === "http_error",
+    );
+
+    // 4. HTTP 500 still throws ApiError
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "internal_error" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.code === "internal_error",
+    );
+
+    // 5. Network failure throws ApiError(0, "network_error")
+    globalThis.fetch = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 0 &&
+        err.code === "network_error",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("reconcileRemotePluginsResponse reconciles post-failure snapshots and cards render translated error with targeted retry", () => {
+  const prev: RemotePluginsResponse = {
+    plugins: [makePlugin({ id: "gemini-cli", runtimeStatus: "downloading" })],
+    runners: [
+      {
+        runner: "dev_online_01",
+        updated_at: "2026-01-01T00:00:00.000Z",
+        plugins: [
+          makePlugin({ id: "gemini-cli", runtimeStatus: "downloading" }),
+        ],
+      },
+    ],
+  };
+  const reconciled = reconcileRemotePluginsResponse(prev, "dev_online_01", {
+    registry_url: "https://plugins.example.test/registry.json",
+    plugins: [
+      makePlugin({
+        id: "gemini-cli",
+        runtimeStatus: "idle",
+        installedVersion: "1.2.0",
+        version: "1.4.0",
+      }),
+    ],
+  });
+  assert.equal(
+    reconciled.runners[0]!.registry_url,
+    "https://plugins.example.test/registry.json",
+  );
+  assert.equal(reconciled.runners[0]!.plugins[0]!.runtimeStatus, "idle");
+  assert.equal(reconciled.plugins[0]!.runtimeStatus, "idle");
+
+  assert.equal(
+    translatePluginActionError("untrusted_remote_registry_origin"),
+    "插件来源地址不受信任，已阻止下载。",
+  );
+  assert.equal(
+    translatePluginActionError(
+      "download_http_status:502:https://example.test/a.js",
+    ),
+    "下载插件文件失败，请检查网络连接或仓库地址后重试。",
+  );
+  assert.equal(
+    translatePluginActionError("sha256_mismatch:index.js"),
+    "插件文件校验失败（摘要不匹配），已中止安装。",
+  );
+  assert.equal(
+    translatePluginActionError("runner_offline"),
+    "目标电脑当前离线，请上线后重试。",
+  );
+  assert.match(
+    translatePluginActionError("custom_weird_error"),
+    /custom_weird_error/,
+  );
+
+  const failure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("download_failed:timeout"),
+    request: { action: "install", plugin_id: "gemini-cli" },
+    okMessage: "升级成功",
+    busyKey: "upgrade:dev_online_01:gemini-cli",
+  };
+
+  const installedFailureMarkup = renderToStaticMarkup(
+    createElement(InstalledPluginCard, {
+      plugin: makePlugin({ installedVersion: "1.2.0", version: "1.4.0" }),
+      busyKey: null,
+      selectedRunner: "dev_online_01",
+      isSelectedRunnerOffline: false,
+      onToggle: () => {},
+      onRequestUninstall: () => {},
+      onRequestUpgrade: () => {},
+      actionFailure: failure,
+      onRetryFailure: () => {},
+    }),
+  );
+  assert.match(
+    installedFailureMarkup,
+    /class="settings-plugin-inline-error" role="alert"/,
+  );
+  assert.match(
+    installedFailureMarkup,
+    /下载插件文件失败，请检查网络连接或仓库地址后重试。/,
+  );
+  assert.match(
+    installedFailureMarkup,
+    /<button type="button" class="secondary">重试<\/button>/,
+  );
+
+  const catalogFailureMarkup = renderToStaticMarkup(
+    createElement(CatalogPluginCard, {
+      plugin: makePlugin({ installed: false }),
+      busyKey: failure.busyKey,
+      selectedRunner: "dev_online_01",
+      isSelectedRunnerOffline: false,
+      actionFailure: failure,
+      onRequestInstall: () => {},
+      onRetryFailure: () => {},
+    }),
+  );
+  assert.match(
+    catalogFailureMarkup,
+    /class="settings-plugin-inline-error" role="alert"/,
+  );
+  assert.match(
+    catalogFailureMarkup,
+    /<button type="button" class="secondary" disabled="">重试中…<\/button>/,
+  );
+});
+
+test("resolvePluginFailureRetry re-opens confirmation against current reconciled card when catalog changes after failure", () => {
+  // 1. Install v2.0.0 fails and reconciled snapshot updates the same plugin ID to v3.0.0 with new origin
+  const prevCatalog: RemotePluginsResponse = {
+    plugins: [makePlugin({ installed: false, version: "2.0.0" })],
+    runners: [
+      {
+        runner: ONLINE_DEVICE.device_id,
+        registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+        updated_at: "2026-01-01T00:00:00.000Z",
+        plugins: [makePlugin({ installed: false, version: "2.0.0" })],
+      },
+    ],
+  };
+  const v3CatalogPlugin = makePlugin({
+    installed: false,
+    version: "3.0.0",
+    sourceUrl: "https://mirror.example.test/gemini-cli-3.0.0.tar.gz",
+  });
+  const reconciledAfterInstallFail = reconcileRemotePluginsResponse(
+    prevCatalog,
+    ONLINE_DEVICE.device_id,
+    {
+      registry_url: "https://mirror.example.test/registry.json",
+      plugins: [v3CatalogPlugin],
+    },
+  );
+  const currentCatalogCard = reconciledAfterInstallFail.runners[0]!.plugins[0]!;
+  const installFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("download_failed:timeout"),
+    request: { action: "install", plugin_id: "gemini-cli" },
+    okMessage: "已在 Workstation 上安装并启用插件 Gemini CLI（v2.0.0）。",
+    busyKey: `install:${ONLINE_DEVICE.device_id}:gemini-cli`,
+  };
+  const installRetryPlan = resolvePluginFailureRetry(
+    installFailure,
+    currentCatalogCard,
+  );
+  assert.equal(installRetryPlan.kind, "confirm-install");
+  assert.equal(installRetryPlan.mode, "install");
+  assert.equal(installRetryPlan.plugin.version, "3.0.0");
+
+  const reconfirmedInstall = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    installRetryPlan.plugin,
+    installRetryPlan.mode,
+    reconciledAfterInstallFail.runners[0]!.registry_url,
+    [ONLINE_DEVICE],
+  );
+  assert.ok(reconfirmedInstall);
+  assert.equal(reconfirmedInstall.targetVersion, "3.0.0");
+  const reconfirmInstallCopy = getPluginInstallConfirmCopy(
+    reconfirmedInstall,
+    false,
+  );
+  assert.match(reconfirmInstallCopy.description, /v3\.0\.0/);
+  assert.doesNotMatch(reconfirmInstallCopy.description, /v2\.0\.0/);
+  assert.match(
+    reconfirmInstallCopy.description,
+    /自定义仓库（https:\/\/mirror\.example\.test\/registry\.json）/,
+  );
+
+  // 2. Upgrade v1.2.0 -> v2.0.0 fails and reconciled snapshot updates catalog to v3.0.0
+  const v3UpgradablePlugin = makePlugin({
+    installed: true,
+    installedVersion: "1.2.0",
+    version: "3.0.0",
+  });
+  const upgradeFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("download_failed:timeout"),
+    request: { action: "install", plugin_id: "gemini-cli" },
+    okMessage: "已在 Workstation 上将插件 Gemini CLI 升级至 v2.0.0。",
+    busyKey: `upgrade:${ONLINE_DEVICE.device_id}:gemini-cli`,
+  };
+  const upgradeRetryPlan = resolvePluginFailureRetry(
+    upgradeFailure,
+    v3UpgradablePlugin,
+  );
+  assert.equal(upgradeRetryPlan.kind, "confirm-install");
+  assert.equal(upgradeRetryPlan.mode, "upgrade");
+  const reconfirmedUpgrade = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    upgradeRetryPlan.plugin,
+    upgradeRetryPlan.mode,
+    DEFAULT_PLUGIN_REGISTRY_URL,
+    [ONLINE_DEVICE],
+  );
+  assert.ok(reconfirmedUpgrade);
+  assert.match(
+    getPluginInstallConfirmCopy(reconfirmedUpgrade, false).description,
+    /v1\.2\.0 -> v3\.0\.0/,
+  );
+
+  // 3. Upgrade fails and reconciled catalog downgrades below installedVersion -> stale (no install/upgrade)
+  const downgradedPlugin = makePlugin({
+    installed: true,
+    installedVersion: "2.0.0",
+    version: "1.9.0",
+  });
+  const staleUpgradePlan = resolvePluginFailureRetry(
+    upgradeFailure,
+    downgradedPlugin,
+  );
+  assert.equal(staleUpgradePlan.kind, "stale");
+
+  // 4. Install fails and plugin is removed from catalog -> stale
+  assert.equal(
+    resolvePluginFailureRetry(installFailure, undefined).kind,
+    "stale",
+  );
+
+  // 5. Uninstall fails -> re-confirms if still installed, stale if already removed
+  const uninstallFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("remove_plugin_dir"),
+    request: { action: "uninstall", plugin_id: "gemini-cli" },
+    okMessage: "已卸载",
+    busyKey: `uninstall:${ONLINE_DEVICE.device_id}:gemini-cli`,
+  };
+  assert.equal(
+    resolvePluginFailureRetry(uninstallFailure, v3UpgradablePlugin).kind,
+    "confirm-uninstall",
+  );
+  assert.equal(
+    resolvePluginFailureRetry(uninstallFailure, v3CatalogPlugin).kind,
+    "stale",
+  );
+
+  // 6. Toggle fails -> direct run-action retry
+  const toggleFailure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: translatePluginActionError("runner_offline"),
+    request: { action: "toggle", plugin_id: "gemini-cli", enabled: false },
+    okMessage: "已停用",
+    busyKey: "toggle:gemini-cli",
+  };
+  const togglePlan = resolvePluginFailureRetry(
+    toggleFailure,
+    v3UpgradablePlugin,
+  );
+  assert.equal(togglePlan.kind, "run-action");
+  assert.equal(togglePlan.failure, toggleFailure);
+
+  // 7. omitPluginFailure removes stale failure key without mutating original map
+  const key = `${ONLINE_DEVICE.device_id}:gemini-cli`;
+  const failures = { [key]: installFailure };
+  assert.equal(omitPluginFailure(failures, "missing"), failures);
+  const cleared = omitPluginFailure(failures, key);
+  assert.equal(key in cleared, false);
+  assert.equal(key in failures, true);
+});
+
+test("upgrading a disabled plugin preserves disabled intent in confirm copy, request payload, receipt, and reconciled card", async () => {
+  const disabledV1 = makePlugin({
+    installed: true,
+    enabled: false,
+    runtimeStatus: "disabled",
+    installedVersion: "1.0.0",
+    version: "2.0.0",
+  });
+  assert.equal(hasPluginUpgradeAvailable(disabledV1), true);
+
+  const pending = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    disabledV1,
+    "upgrade",
+    DEFAULT_PLUGIN_REGISTRY_URL,
+    [ONLINE_DEVICE],
+  );
+  assert.ok(pending);
+  assert.equal(pending.enabled, false);
+
+  const copy = getPluginInstallConfirmCopy(pending, false);
+  assert.match(copy.description, /v1\.0\.0 -> v2\.0\.0/);
+  assert.match(copy.description, /升级后将保持停用状态/);
+
+  // Flipping enabled state while confirmation is open invalidates the pending upgrade
+  assert.equal(
+    isPendingPluginInstallValid(pending, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [disabledV1],
+      registryUrl: DEFAULT_PLUGIN_REGISTRY_URL,
+    }),
+    true,
+  );
+  assert.equal(
+    isPendingPluginInstallValid(pending, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...disabledV1, enabled: true }],
+      registryUrl: DEFAULT_PLUGIN_REGISTRY_URL,
+    }),
+    false,
+  );
+
+  // Action request explicitly sends enabled: false and receipt reflects disabled preservation
+  const req = buildPluginInstallActionRequest(pending);
+  assert.deepEqual(req, {
+    action: "install",
+    plugin_id: "gemini-cli",
+    enabled: false,
+  });
+  assert.match(
+    getPluginInstallSuccessMessage(pending),
+    /升级至 v2\.0\.0（仍保持停用）/,
+  );
+
+  // End-to-end sendPluginAction + reconciliation keeps the upgraded plugin disabled in UI
+  const originalFetch = globalThis.fetch;
+  let capturedBody: Record<string, unknown> | undefined;
+  try {
+    const upgradedDisabled = makePlugin({
+      installed: true,
+      enabled: false,
+      runtimeStatus: "disabled",
+      installedVersion: "2.0.0",
+      version: "2.0.0",
+    });
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          runner: ONLINE_DEVICE.device_id,
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          plugins: [upgradedDisabled],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const res = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      ONLINE_DEVICE.device_id,
+      req,
+    );
+    assert.equal(capturedBody?.action, "install");
+    assert.equal(capturedBody?.plugin_id, "gemini-cli");
+    assert.equal(capturedBody?.enabled, false);
+    assert.equal(res.ok, true);
+
+    const prev: RemotePluginsResponse = {
+      plugins: [disabledV1],
+      runners: [
+        {
+          runner: ONLINE_DEVICE.device_id,
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          updated_at: "2026-01-01T00:00:00.000Z",
+          plugins: [disabledV1],
+        },
+      ],
+    };
+    const reconciled = reconcileRemotePluginsResponse(
+      prev,
+      ONLINE_DEVICE.device_id,
+      res,
+    );
+    const afterCardPlugin = reconciled.runners[0]!.plugins[0]!;
+    assert.equal(afterCardPlugin.installedVersion, "2.0.0");
+    assert.equal(afterCardPlugin.enabled, false);
+    assert.equal(afterCardPlugin.runtimeStatus, "disabled");
+    assert.equal(hasPluginUpgradeAvailable(afterCardPlugin), false);
+    assert.deepEqual(getPluginBadgeState(afterCardPlugin), {
+      tone: "disabled",
+      label: "已停用",
+    });
+
+    const cardMarkup = renderToStaticMarkup(
+      createElement(InstalledPluginCard, {
+        plugin: afterCardPlugin,
+        busyKey: null,
+        selectedRunner: ONLINE_DEVICE.device_id,
+        isSelectedRunnerOffline: false,
+        onToggle: () => {},
+        onRequestUninstall: () => {},
+        onRequestUpgrade: () => {},
+      }),
+    );
+    assert.match(cardMarkup, /v2\.0\.0/);
+    assert.match(cardMarkup, />已停用</);
+    assert.match(cardMarkup, />启用<\/button>/);
+    assert.doesNotMatch(cardMarkup, />升级<\/button>/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

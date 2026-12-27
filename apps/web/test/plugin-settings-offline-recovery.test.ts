@@ -12,11 +12,11 @@ import {
   OFFLINE_ACTION_TOOLTIP,
   OFFLINE_RUNNER_NOTICE,
   PluginSettingsSection,
-  buildInstallAndEnablePluginAction,
   getPluginActionBlockReason,
   getPluginBadgeState,
 } from "../src/components/PluginSettingsSection";
 import { sendPluginAction } from "../src/lib/api";
+import { buildPluginInstallActionRequest } from "../src/components/settings/plugin-lifecycle-helpers";
 import type { PanelConfig } from "../src/lib/config";
 import type { DeviceRecord } from "../src/lib/types";
 
@@ -263,7 +263,11 @@ test("InstalledPluginCard renders verbose probe error once in card body, keeps b
 });
 
 test("PluginSettingsSection install-and-enable button sends enabled: true and surfaces enabled snapshot", async () => {
-  const payload = buildInstallAndEnablePluginAction("grok_build");
+  const payload = buildPluginInstallActionRequest({
+    mode: "install",
+    pluginId: "grok_build",
+    enabled: false,
+  });
   assert.deepEqual(payload, {
     action: "install",
     plugin_id: "grok_build",
@@ -277,7 +281,7 @@ test("PluginSettingsSection install-and-enable button sends enabled: true and su
   const source = readFileSync(componentPath, "utf8");
   assert.match(
     source,
-    /buildInstallAndEnablePluginAction\(plugin\.id\)[\s\S]{0,200}安装并启用/,
+    /buildPluginInstallActionRequest\(target\)/,
   );
 
   const originalFetch = globalThis.fetch;

@@ -22,132 +22,45 @@ import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { PluginsIcon } from "./settings-constants";
 import { Confirm } from "./Confirm";
 import { SectionErrorBanner } from "./settings/SectionErrorBanner";
+import {
+  DEFAULT_PLUGIN_REGISTRY_URL,
+  OFFLINE_ACTION_TOOLTIP,
+  OFFLINE_RUNNER_NOTICE,
+  buildPluginInstallActionRequest,
+  createPendingPluginInstall,
+  createPendingPluginUninstall,
+  getPluginActionBlockReason,
+  getPluginBadgeState,
+  getPluginCapabilityLabels,
+  getPluginInstallConfirmCopy,
+  getPluginInstallSuccessMessage,
+  getPluginUninstallConfirmCopy,
+  hasPluginUpgradeAvailable,
+  isPendingPluginInstallValid,
+  isPendingPluginUninstallValid,
+  omitPluginFailure,
+  reconcileRemotePluginsResponse,
+  resolvePluginFailureRetry,
+  translatePluginActionError,
+  type PendingPluginInstall,
+  type PendingPluginUninstall,
+  type PluginActionFailure,
+} from "./settings/plugin-lifecycle-helpers";
+import {
+  CatalogPluginCard,
+  PluginInlineFailureNotice,
+} from "./settings/PluginCatalogCard";
 
-export const OFFLINE_ACTION_TOOLTIP = "目标电脑当前离线，请上线后再操作";
-export const OFFLINE_RUNNER_NOTICE =
-  "目标电脑当前离线，刷新目录、保存仓库、安装、启用/停用与卸载等插件管理操作均需电脑上线后执行。";
-
-export function buildInstallAndEnablePluginAction(pluginId: string): {
-  action: "install";
-  plugin_id: string;
-  enabled: true;
-} {
-  return {
-    action: "install",
-    plugin_id: pluginId,
-    enabled: true,
-  };
-}
-
-export function getPluginActionBlockReason(
-  targetRunner: string,
-  activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[],
-): string | undefined {
-  if (!targetRunner) {
-    return "请先选择一台在线电脑。";
-  }
-  const dev = activeDevices.find((d) => d.device_id === targetRunner);
-  if (dev !== undefined && !dev.online) {
-    return OFFLINE_RUNNER_NOTICE;
-  }
-  return undefined;
-}
-
-export function getPluginBadgeState(
-  plugin: Pick<
-    AgentPlugin,
-    "enabled" | "runtimeStatus" | "available" | "error"
-  >,
-): {
-  tone: "disabled" | "downloading" | "error" | "ready";
-  label: string;
-} {
-  if (!plugin.enabled) {
-    return { tone: "disabled", label: "已停用" };
-  }
-  if (plugin.runtimeStatus === "downloading") {
-    return { tone: "downloading", label: "下载校验中…" };
-  }
-  if (plugin.available === false) {
-    return { tone: "error", label: "已启用 · 缺少本机运行程序" };
-  }
-  if (plugin.runtimeStatus === "error" || Boolean(plugin.error)) {
-    return { tone: "error", label: "已启用 · 异常" };
-  }
-  if (plugin.runtimeStatus === "ready") {
-    return { tone: "ready", label: "就绪 · 已启用" };
-  }
-  return { tone: "ready", label: "已启用" };
-}
-
-export interface PendingPluginUninstall {
-  runnerId: string;
-  runnerLabel: string;
-  pluginId: string;
-  pluginName: string;
-}
-
-export function createPendingPluginUninstall(
-  runnerId: string,
-  plugin: Pick<AgentPlugin, "id" | "displayName" | "name">,
-  activeDevices: readonly Pick<
-    DeviceRecord,
-    "device_id" | "display_name" | "online"
-  >[],
-): PendingPluginUninstall | undefined {
-  if (!runnerId) return undefined;
-  const dev = activeDevices.find((d) => d.device_id === runnerId);
-  if (dev && !dev.online) return undefined;
-  return {
-    runnerId,
-    runnerLabel: getDeviceLabel(
-      runnerId,
-      dev ? { device_name: dev.display_name } : null,
-    ),
-    pluginId: plugin.id,
-    pluginName: plugin.displayName || plugin.name,
-  };
-}
-
-export function isPendingPluginUninstallValid(
-  pending: PendingPluginUninstall,
-  state: {
-    selectedRunner: string;
-    runnerIds: readonly string[];
-    activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[];
-    installedPluginIds: readonly string[];
-  },
-): boolean {
-  if (!pending.runnerId || state.selectedRunner !== pending.runnerId) {
-    return false;
-  }
-  if (!state.runnerIds.includes(pending.runnerId)) {
-    return false;
-  }
-  const dev = state.activeDevices.find((d) => d.device_id === pending.runnerId);
-  if (dev && !dev.online) {
-    return false;
-  }
-  return state.installedPluginIds.includes(pending.pluginId);
-}
-
-export function getPluginUninstallConfirmCopy(
-  target: Pick<PendingPluginUninstall, "pluginName" | "runnerLabel">,
-  busy: boolean,
-): {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  cancelLabel: string;
-} {
-  const runner = target.runnerLabel || "当前电脑";
-  return {
-    title: `卸载插件 "${target.pluginName}"？`,
-    description: `将从 ${runner} 卸载 "${target.pluginName}"，之后无法通过该插件发起或恢复会话；如需继续使用可从可用目录重新安装。`,
-    confirmLabel: busy ? "卸载中…" : "确认卸载",
-    cancelLabel: "取消",
-  };
-}
+export {
+  OFFLINE_ACTION_TOOLTIP,
+  OFFLINE_RUNNER_NOTICE,
+  createPendingPluginUninstall,
+  getPluginActionBlockReason,
+  getPluginBadgeState,
+  getPluginUninstallConfirmCopy,
+  isPendingPluginUninstallValid,
+  type PendingPluginUninstall,
+};
 
 export interface PluginSettingsSectionProps {
   config: PanelConfig;
@@ -159,17 +72,6 @@ export interface PluginSettingsSectionProps {
   preferredRunnerId?: string | undefined;
 }
 
-const CAP_LABELS: ReadonlyArray<
-  readonly [keyof NonNullable<AgentPlugin["capabilities"]>, string]
-> = [
-  ["discover", "发现会话"],
-  ["launch", "远程启动"],
-  ["resume", "恢复会话"],
-  ["models", "模型列表"],
-  ["history", "历史消息"],
-  ["approvals", "审批交互"],
-];
-
 export interface InstalledPluginCardProps {
   plugin: AgentPlugin;
   busyKey: string | null;
@@ -177,6 +79,9 @@ export interface InstalledPluginCardProps {
   isSelectedRunnerOffline: boolean;
   onToggle: (plugin: AgentPlugin) => void;
   onRequestUninstall: (plugin: AgentPlugin) => void;
+  onRequestUpgrade?: (plugin: AgentPlugin) => void;
+  actionFailure?: PluginActionFailure | undefined;
+  onRetryFailure?: (failure: PluginActionFailure) => void;
 }
 
 export function InstalledPluginCard({
@@ -186,12 +91,15 @@ export function InstalledPluginCard({
   isSelectedRunnerOffline,
   onToggle,
   onRequestUninstall,
+  onRequestUpgrade,
+  actionFailure,
+  onRetryFailure,
 }: InstalledPluginCardProps) {
   const isToggling = busyKey === `toggle:${plugin.id}`;
+  const isUpgrading = busyKey === `upgrade:${selectedRunner}:${plugin.id}`;
   const isUninstalling = busyKey === `uninstall:${selectedRunner}:${plugin.id}`;
-  const caps = CAP_LABELS.filter(
-    ([k]) => plugin.capabilities?.[k] !== false,
-  ).map(([, label]) => label);
+  const upgradeAvailable = hasPluginUpgradeAvailable(plugin);
+  const caps = getPluginCapabilityLabels(plugin.capabilities, true);
   const badge = getPluginBadgeState(plugin);
   return (
     <div className="settings-plugin-card">
@@ -203,8 +111,26 @@ export function InstalledPluginCard({
           <span className="settings-plugin-version">
             v{plugin.installedVersion || plugin.version}
           </span>
+          {upgradeAvailable && (
+            <span className="settings-plugin-upgrade-version">
+              可升级至 v{plugin.version}
+            </span>
+          )}
         </div>
         <div className="settings-plugin-actions">
+          {upgradeAvailable && (
+            <button
+              type="button"
+              className="primary"
+              disabled={busyKey !== null || isSelectedRunnerOffline}
+              title={
+                isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined
+              }
+              onClick={() => onRequestUpgrade?.(plugin)}
+            >
+              {isUpgrading ? "升级中…" : "升级"}
+            </button>
+          )}
           <button
             type="button"
             className={plugin.enabled ? "secondary" : "primary"}
@@ -236,6 +162,14 @@ export function InstalledPluginCard({
         <p className="error-text" style={{ margin: "4px 0" }}>
           {plugin.error}
         </p>
+      )}
+      {actionFailure && (
+        <PluginInlineFailureNotice
+          failure={actionFailure}
+          busyKey={busyKey}
+          isSelectedRunnerOffline={isSelectedRunnerOffline}
+          onRetryFailure={onRetryFailure}
+        />
       )}
       <div className="settings-plugin-footer">
         <span className={`settings-plugin-badge ${badge.tone}`}>
@@ -284,6 +218,12 @@ export function PluginSettingsSection({
   const [pendingUninstall, setPendingUninstall] = useState<
     PendingPluginUninstall | undefined
   >(undefined);
+  const [pendingInstall, setPendingInstall] = useState<
+    PendingPluginInstall | undefined
+  >(undefined);
+  const [pluginFailures, setPluginFailures] = useState<
+    Record<string, PluginActionFailure>
+  >({});
   const [pluginsLoadError, setPluginsLoadError] = useState<string | undefined>(
     undefined,
   );
@@ -402,35 +342,34 @@ export function PluginSettingsSection({
         targetRunner,
         action,
       );
-      setResponse((prev) => {
-        const nextRunners = [...(prev?.runners ?? [])];
-        const idx = nextRunners.findIndex((r) => r.runner === targetRunner);
-        const snap = {
-          runner: targetRunner,
-          ...(res.registry_url ? { registry_url: res.registry_url } : {}),
-          updated_at: new Date().toISOString(),
-          plugins: res.plugins,
-        };
-        if (idx >= 0) nextRunners[idx] = snap;
-        else nextRunners.push(snap);
-        const byId = new Map<string, AgentPlugin>();
-        for (const r of nextRunners) {
-          for (const p of r.plugins) {
-            const cur = byId.get(p.id);
-            if (
-              !cur ||
-              (!cur.installed && p.installed) ||
-              (!cur.enabled && p.enabled)
-            ) {
-              byId.set(p.id, p);
-            }
-          }
+      if (Array.isArray(res.plugins)) {
+        setResponse((prev) =>
+          reconcileRemotePluginsResponse(prev, targetRunner, res),
+        );
+      }
+      if (res.ok === false) {
+        const message = translatePluginActionError(res.error);
+        if (action.plugin_id) {
+          const failureKey = `${targetRunner}:${action.plugin_id}`;
+          setPluginFailures((prev) => ({
+            ...prev,
+            [failureKey]: {
+              pluginId: action.plugin_id!,
+              message,
+              request: action,
+              okMessage,
+              busyKey: key,
+            },
+          }));
+        } else {
+          setActionError(message);
         }
-        return {
-          plugins: [...byId.values()],
-          runners: nextRunners,
-        };
-      });
+        return;
+      }
+      if (action.plugin_id) {
+        const failureKey = `${targetRunner}:${action.plugin_id}`;
+        setPluginFailures((prev) => omitPluginFailure(prev, failureKey));
+      }
       setReceipt(okMessage);
     } catch (err) {
       setActionError(describeApiError(err));
@@ -502,19 +441,110 @@ export function PluginSettingsSection({
     }
     await runAction(
       `uninstall:${target.runnerId}:${target.pluginId}`,
-      {
-        action: "uninstall",
-        plugin_id: target.pluginId,
-      },
+      { action: "uninstall", plugin_id: target.pluginId },
       `已从 ${target.runnerLabel} 卸载插件 ${target.pluginName}。`,
       target.runnerId,
       () => setPendingUninstall(undefined),
     );
   };
 
+  const currentRegistryUrl = currentRunnerSnap?.registry_url ?? registryInput;
+  const pendingInstallValidationState = {
+    selectedRunner,
+    runnerIds,
+    activeDevices,
+    plugins: currentPlugins,
+    registryUrl: currentRegistryUrl,
+  };
+  const isInstallBusy =
+    pendingInstall !== undefined &&
+    busyKey ===
+      `${pendingInstall.mode}:${pendingInstall.runnerId}:${pendingInstall.pluginId}`;
+
+  const isPendingInstallTargetValid =
+    pendingInstall !== undefined &&
+    isPendingPluginInstallValid(pendingInstall, pendingInstallValidationState);
+
+  useEffect(() => {
+    if (pendingInstall === undefined || isInstallBusy) return;
+    if (!isPendingInstallTargetValid) {
+      setPendingInstall(undefined);
+      setActionError(
+        `目标电脑（${pendingInstall.runnerLabel}）状态、版本或来源已变化，已取消${pendingInstall.mode === "upgrade" ? "升级" : "安装"}确认，请重新确认。`,
+      );
+    }
+  }, [pendingInstall, isInstallBusy, isPendingInstallTargetValid]);
+
+  const requestInstall = (plugin: AgentPlugin, mode: "install" | "upgrade") => {
+    const target = createPendingPluginInstall(
+      selectedRunner,
+      plugin,
+      mode,
+      currentRegistryUrl,
+      activeDevices,
+    );
+    if (!target) {
+      setActionError(
+        isSelectedRunnerOffline
+          ? OFFLINE_RUNNER_NOTICE
+          : "请先选择一台在线电脑。",
+      );
+      return;
+    }
+    setActionError(undefined);
+    setPendingUninstall(undefined);
+    setPendingInstall(target);
+  };
+
+  const confirmInstall = async () => {
+    if (pendingInstall === undefined || isInstallBusy) return;
+    const target = pendingInstall;
+    if (!isPendingPluginInstallValid(target, pendingInstallValidationState)) {
+      setPendingInstall(undefined);
+      setActionError(
+        `目标电脑（${target.runnerLabel}）状态、版本或来源已变化，已取消${target.mode === "upgrade" ? "升级" : "安装"}确认，请重新确认。`,
+      );
+      return;
+    }
+    await runAction(
+      `${target.mode}:${target.runnerId}:${target.pluginId}`,
+      buildPluginInstallActionRequest(target),
+      getPluginInstallSuccessMessage(target),
+      target.runnerId,
+      () => setPendingInstall(undefined),
+    );
+  };
+
+  const retryPluginFailure = (failure: PluginActionFailure) => {
+    const plan = resolvePluginFailureRetry(
+      failure,
+      currentPlugins.find((p) => p.id === failure.pluginId),
+    );
+    if (plan.kind === "confirm-install") {
+      requestInstall(plan.plugin, plan.mode);
+    } else if (plan.kind === "confirm-uninstall") {
+      requestUninstall(plan.plugin);
+    } else if (plan.kind === "stale") {
+      const failureKey = `${selectedRunner}:${failure.pluginId}`;
+      setPluginFailures((prev) => omitPluginFailure(prev, failureKey));
+      setActionError(plan.message);
+    } else {
+      void runAction(
+        plan.failure.busyKey,
+        plan.failure.request,
+        plan.failure.okMessage,
+        selectedRunner,
+      );
+    }
+  };
+
   const uninstallConfirmCopy =
     pendingUninstall !== undefined
       ? getPluginUninstallConfirmCopy(pendingUninstall, isUninstallBusy)
+      : undefined;
+  const installConfirmCopy =
+    pendingInstall !== undefined
+      ? getPluginInstallConfirmCopy(pendingInstall, isInstallBusy)
       : undefined;
 
   return (
@@ -608,7 +638,7 @@ export function PluginSettingsSection({
           <input
             value={registryInput}
             onChange={(e) => setRegistryInput(e.target.value)}
-            placeholder="https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json"
+            placeholder={DEFAULT_PLUGIN_REGISTRY_URL}
             aria-label="插件仓库地址"
             disabled={isSelectedRunnerOffline}
             title={isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined}
@@ -699,6 +729,9 @@ export function PluginSettingsSection({
                   )
                 }
                 onRequestUninstall={requestUninstall}
+                onRequestUpgrade={(target) => requestInstall(target, "upgrade")}
+                actionFailure={pluginFailures[`${selectedRunner}:${plugin.id}`]}
+                onRetryFailure={retryPluginFailure}
               />
             ))
           )}
@@ -713,52 +746,36 @@ export function PluginSettingsSection({
                 : '点击上方"刷新目录"获取最新可用插件列表。'}
             </p>
           ) : (
-            catalogPlugins.map((plugin) => {
-              const isInstalling =
-                busyKey === `install:${plugin.id}` ||
-                plugin.runtimeStatus === "downloading";
-              return (
-                <div className="settings-plugin-card" key={plugin.id}>
-                  <div className="settings-plugin-header">
-                    <div className="settings-plugin-info">
-                      <h4 className="settings-plugin-title">
-                        {plugin.displayName || plugin.name}
-                      </h4>
-                      <span className="settings-plugin-version">
-                        v{plugin.version}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={
-                        busyKey !== null ||
-                        isInstalling ||
-                        isSelectedRunnerOffline
-                      }
-                      title={
-                        isSelectedRunnerOffline
-                          ? OFFLINE_ACTION_TOOLTIP
-                          : undefined
-                      }
-                      onClick={() =>
-                        void runAction(
-                          `install:${plugin.id}`,
-                          buildInstallAndEnablePluginAction(plugin.id),
-                          `已在电脑上安装并启用插件 ${plugin.displayName || plugin.name}。`,
-                        )
-                      }
-                    >
-                      {isInstalling ? "下载安装中…" : "安装并启用"}
-                    </button>
-                  </div>
-                  <p className="settings-plugin-desc">{plugin.description}</p>
-                </div>
-              );
-            })
+            catalogPlugins.map((plugin) => (
+              <CatalogPluginCard
+                key={plugin.id}
+                plugin={plugin}
+                busyKey={busyKey}
+                selectedRunner={selectedRunner}
+                isSelectedRunnerOffline={isSelectedRunnerOffline}
+                actionFailure={pluginFailures[`${selectedRunner}:${plugin.id}`]}
+                onRequestInstall={(target) => requestInstall(target, "install")}
+                onRetryFailure={retryPluginFailure}
+              />
+            ))
           )}
         </>
       )}
+      <Confirm
+        open={pendingInstall !== undefined}
+        title={installConfirmCopy?.title ?? "安装插件？"}
+        {...(installConfirmCopy !== undefined
+          ? { description: installConfirmCopy.description }
+          : {})}
+        confirmLabel={installConfirmCopy?.confirmLabel ?? "确认安装"}
+        cancelLabel={installConfirmCopy?.cancelLabel ?? "取消"}
+        danger={false}
+        busy={isInstallBusy}
+        onConfirm={() => void confirmInstall()}
+        onCancel={() => {
+          if (!isInstallBusy) setPendingInstall(undefined);
+        }}
+      />
       <Confirm
         open={pendingUninstall !== undefined}
         title={uninstallConfirmCopy?.title ?? "卸载插件？"}
