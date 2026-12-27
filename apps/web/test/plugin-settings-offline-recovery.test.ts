@@ -279,10 +279,7 @@ test("PluginSettingsSection install-and-enable button sends enabled: true and su
     "../src/components/PluginSettingsSection.tsx",
   );
   const source = readFileSync(componentPath, "utf8");
-  assert.match(
-    source,
-    /buildPluginInstallActionRequest\(target\)/,
-  );
+  assert.match(source, /buildPluginInstallActionRequest\(target\)/);
 
   const originalFetch = globalThis.fetch;
   let capturedUrl = "";

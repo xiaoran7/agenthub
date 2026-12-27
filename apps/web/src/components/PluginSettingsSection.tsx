@@ -21,9 +21,9 @@ import type { DeviceRecord } from "../lib/types";
 import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { PluginsIcon } from "./settings-constants";
 import { Confirm } from "./Confirm";
+import { evaluatePluginCompatibility } from "../lib/plugin-compatibility";
 import { SectionErrorBanner } from "./settings/SectionErrorBanner";
 import {
-
   OFFLINE_ACTION_TOOLTIP,
   OFFLINE_RUNNER_NOTICE,
   buildPluginInstallActionRequest,
@@ -31,11 +31,9 @@ import {
   createPendingPluginUninstall,
   getPluginActionBlockReason,
   getPluginBadgeState,
-
   getPluginInstallConfirmCopy,
   getPluginInstallSuccessMessage,
   getPluginUninstallConfirmCopy,
-
   isPendingPluginInstallValid,
   isPendingPluginUninstallValid,
   omitPluginFailure,
@@ -50,9 +48,18 @@ import {
   CatalogPluginCard,
   InstalledPluginCard,
 } from "./settings/PluginCardViews";
-export { InstalledPluginCard, type InstalledPluginCardProps } from "./settings/PluginCardViews";
+export {
+  InstalledPluginCard,
+  type InstalledPluginCardProps,
+} from "./settings/PluginCardViews";
 import { PluginCatalogToolbar } from "./settings/PluginCatalogToolbar";
-import { classifyPluginRegistryUrl, countPluginsByCategory, filterPlugins, OFFICIAL_PLUGIN_REGISTRY_URL, type PluginCategoryFilter } from "./settings/plugin-catalog-model";
+import {
+  classifyPluginRegistryUrl,
+  countPluginsByCategory,
+  filterPlugins,
+  OFFICIAL_PLUGIN_REGISTRY_URL,
+  type PluginCategoryFilter,
+} from "./settings/plugin-catalog-model";
 
 export {
   OFFLINE_ACTION_TOOLTIP,
@@ -384,6 +391,14 @@ export function PluginSettingsSection({
   }, [pendingInstall, isInstallBusy, isPendingInstallTargetValid]);
 
   const requestInstall = (plugin: AgentPlugin, mode: "install" | "upgrade") => {
+    const compatibility = evaluatePluginCompatibility(
+      selectedDevice?.runner_version,
+      plugin.minRunnerVersion,
+    );
+    if (compatibility.status === "incompatible") {
+      setActionError(compatibility.upgradeHint);
+      return;
+    }
     const target = createPendingPluginInstall(
       selectedRunner,
       plugin,
@@ -656,6 +671,7 @@ export function PluginSettingsSection({
                 busyKey={busyKey}
                 selectedRunner={selectedRunner}
                 isSelectedRunnerOffline={isSelectedRunnerOffline}
+                runnerVersion={selectedDevice?.runner_version}
                 onToggle={(target) =>
                   void runAction(
                     `toggle:${target.id}`,
@@ -692,7 +708,9 @@ export function PluginSettingsSection({
             <p className="settings-hint">没有匹配当前筛选条件的可用插件。</p>
           ) : (
             filteredCatalog.map((plugin) => (
-              <CatalogPluginCard activeRegistryUrl={activeRegistryUrl}
+              <CatalogPluginCard
+                activeRegistryUrl={activeRegistryUrl}
+                runnerVersion={selectedDevice?.runner_version}
                 key={plugin.id}
                 plugin={plugin}
                 busyKey={busyKey}

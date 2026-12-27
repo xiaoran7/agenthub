@@ -27,7 +27,12 @@ export function getPluginActionBlockReason(
   return undefined;
 }
 
-export {createPendingPluginUninstall, getPluginUninstallConfirmCopy, isPendingPluginUninstallValid, type PendingPluginUninstall} from "./plugin-catalog-model";
+export {
+  createPendingPluginUninstall,
+  getPluginUninstallConfirmCopy,
+  isPendingPluginUninstallValid,
+  type PendingPluginUninstall,
+} from "./plugin-catalog-model";
 
 export const PLUGIN_CAPABILITY_LABELS: ReadonlyArray<
   readonly [keyof NonNullable<AgentPlugin["capabilities"]>, string]

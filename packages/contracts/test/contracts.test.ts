@@ -1081,3 +1081,63 @@ test("validateRemotePluginsPayload enforces A1 plugin categories and capability 
     );
   }
 });
+
+test("validateRemotePluginsPayload accepts compatibility/provenance metadata and legacy payloads, and enforces bounds", () => {
+  validateRemotePluginsPayload([
+    {
+      id: "sample_acp",
+      name: "Sample ACP",
+      displayName: "Sample ACP",
+      category: "agent",
+      description: "ACP adapter",
+      version: "1.2.0",
+      installedVersion: "1.1.0",
+      installed: true,
+      enabled: true,
+      runtimeStatus: "ready",
+      minRunnerVersion: "2.8.80",
+      author: "Tanner",
+      license: "MIT",
+      homepage: "https://example.com/sample",
+      sourceUrl:
+        "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json",
+      updatedAt: "2026-12-26T00:00:00Z",
+    },
+  ]);
+
+  validateRemotePluginsPayload([
+    {
+      id: "legacy_acp",
+      name: "Legacy",
+      version: "1.0.0",
+      installed: false,
+      enabled: false,
+      runtimeStatus: "not_installed",
+      updatedAt: "2026-12-26T00:00:00Z",
+    },
+  ]);
+
+  validateRemotePluginsPayload([
+    {
+      id: "snake_acp",
+      min_runner_version: "2.9.0",
+      author: "Community",
+      license: "Apache-2.0",
+      homepage: "http://example.org/docs",
+    },
+  ]);
+
+  for (const bad of [
+    { id: "bad_min", minRunnerVersion: "1".repeat(129) },
+    { id: "bad_min_snake", min_runner_version: "1".repeat(129) },
+    { id: "bad_author", author: "a".repeat(257) },
+    { id: "bad_license", license: "l".repeat(129) },
+    { id: "bad_homepage", homepage: `https://example.com/${"x".repeat(2040)}` },
+  ]) {
+    assert.throws(
+      () => validateRemotePluginsPayload([bad]),
+      (err: unknown) =>
+        err instanceof ContractError && err.code === "invalid_field",
+    );
+  }
+});

@@ -137,6 +137,33 @@ function normalizeCapabilities(raw: unknown): PluginCapabilities | null {
   };
 }
 
+function normalizeOptionalTrimmedString(
+  raw: unknown,
+  maxLen: number,
+): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+function normalizeHttpHomepage(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return undefined;
+  }
+  const normalized = parsed.toString();
+  return normalized.length <= 2048 ? normalized : undefined;
+}
+
 export function normalizePluginItem(
   raw: unknown,
   runner?: string,
@@ -205,6 +232,12 @@ export function normalizePluginItem(
       : typeof obj.source_url === "string"
         ? obj.source_url.slice(0, 2048)
         : undefined;
+  const minRunnerVersion =
+    normalizeOptionalTrimmedString(obj.minRunnerVersion, 128) ??
+    normalizeOptionalTrimmedString(obj.min_runner_version, 128);
+  const author = normalizeOptionalTrimmedString(obj.author, 256);
+  const license = normalizeOptionalTrimmedString(obj.license, 128);
+  const homepage = normalizeHttpHomepage(obj.homepage);
   const updatedAt = (
     typeof obj.updatedAt === "string" && obj.updatedAt.trim()
       ? obj.updatedAt
@@ -250,6 +283,10 @@ export function normalizePluginItem(
     ...(typeof obj.available === "boolean" ? { available: obj.available } : {}),
     ...(binaryPath !== undefined ? { binaryPath } : {}),
     ...(sourceUrl !== undefined ? { sourceUrl } : {}),
+    ...(minRunnerVersion !== undefined ? { minRunnerVersion } : {}),
+    ...(author !== undefined ? { author } : {}),
+    ...(license !== undefined ? { license } : {}),
+    ...(homepage !== undefined ? { homepage } : {}),
     updatedAt,
     ...(runner ? { runner } : {}),
   };

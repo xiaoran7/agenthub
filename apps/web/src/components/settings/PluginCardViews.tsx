@@ -1,12 +1,24 @@
 import type { AgentPlugin } from "@agent-pulse/contracts";
+import { evaluatePluginCompatibility } from "../../lib/plugin-compatibility";
 import {
-  OFFLINE_ACTION_TOOLTIP, getPluginBadgeState, hasPluginUpgradeAvailable,
+  PluginCompatibilityBadge,
+  PluginProvenanceRow,
+} from "../PluginCardMeta";
+import {
+  OFFLINE_ACTION_TOOLTIP,
+  getPluginBadgeState,
+  hasPluginUpgradeAvailable,
   type PluginActionFailure,
 } from "./plugin-lifecycle-helpers";
 
-import { getPluginCapabilityChips, getPluginCategoryMeta, classifyPluginSource } from "./plugin-catalog-model";
+import {
+  getPluginCapabilityChips,
+  getPluginCategoryMeta,
+  classifyPluginSource,
+} from "./plugin-catalog-model";
 
 export interface InstalledPluginCardProps {
+  runnerVersion?: string | undefined;
   plugin: AgentPlugin;
   busyKey: string | null;
   selectedRunner: string;
@@ -19,6 +31,7 @@ export interface InstalledPluginCardProps {
 }
 
 export function InstalledPluginCard({
+  runnerVersion,
   plugin,
   busyKey,
   selectedRunner,
@@ -33,6 +46,10 @@ export function InstalledPluginCard({
   const isUpgrading = busyKey === `upgrade:${selectedRunner}:${plugin.id}`;
   const isUninstalling = busyKey === `uninstall:${selectedRunner}:${plugin.id}`;
   const upgradeAvailable = hasPluginUpgradeAvailable(plugin);
+  const compatibility = evaluatePluginCompatibility(
+    runnerVersion,
+    plugin.minRunnerVersion,
+  );
   const caps = getPluginCapabilityChips(plugin);
   const categoryMeta = getPluginCategoryMeta(plugin.category);
   const badge = getPluginBadgeState(plugin);
@@ -60,7 +77,11 @@ export function InstalledPluginCard({
             <button
               type="button"
               className="primary"
-              disabled={busyKey !== null || isSelectedRunnerOffline}
+              disabled={
+                busyKey !== null ||
+                isSelectedRunnerOffline ||
+                compatibility.status === "incompatible"
+              }
               title={
                 isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined
               }
@@ -96,6 +117,12 @@ export function InstalledPluginCard({
         </div>
       </div>
       <p className="settings-plugin-desc">{plugin.description}</p>
+      <PluginProvenanceRow plugin={plugin} />
+      {compatibility.status === "incompatible" && (
+        <p className="settings-plugin-compat-hint">
+          {compatibility.upgradeHint}
+        </p>
+      )}
       {plugin.error && (
         <p className="error-text" style={{ margin: "4px 0" }}>
           {plugin.error}
@@ -113,6 +140,9 @@ export function InstalledPluginCard({
         <span className={`settings-plugin-badge ${badge.tone}`}>
           {badge.label}
         </span>
+        {plugin.minRunnerVersion && (
+          <PluginCompatibilityBadge compatibility={compatibility} />
+        )}
         {caps.length > 0 && (
           <div className="settings-plugin-caps" aria-label="支持能力">
             {caps.map((cap) => (
@@ -156,6 +186,7 @@ export function PluginInlineFailureNotice({
 }
 
 export function CatalogPluginCard({
+  runnerVersion,
   activeRegistryUrl,
   plugin,
   busyKey,
@@ -166,6 +197,7 @@ export function CatalogPluginCard({
   onRetryFailure,
 }: {
   activeRegistryUrl?: string | undefined;
+  runnerVersion?: string | undefined;
   plugin: AgentPlugin;
   busyKey: string | null;
   selectedRunner: string;
@@ -175,6 +207,11 @@ export function CatalogPluginCard({
   onRetryFailure: (failure: PluginActionFailure) => void;
 }) {
   const sourceTrust = classifyPluginSource(plugin, activeRegistryUrl);
+  const compatibility = evaluatePluginCompatibility(
+    runnerVersion,
+    plugin.minRunnerVersion,
+  );
+  const incompatible = compatibility.status === "incompatible";
   const caps = getPluginCapabilityChips(plugin);
   const categoryMeta = getPluginCategoryMeta(plugin.category);
   const isInstalling =
@@ -195,14 +232,29 @@ export function CatalogPluginCard({
         <button
           type="button"
           className="primary"
-          disabled={busyKey !== null || isInstalling || isSelectedRunnerOffline}
-          title={isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined}
+          disabled={
+            busyKey !== null ||
+            isInstalling ||
+            isSelectedRunnerOffline ||
+            incompatible
+          }
+          title={
+            isSelectedRunnerOffline
+              ? OFFLINE_ACTION_TOOLTIP
+              : compatibility.upgradeHint
+          }
           onClick={() => onRequestInstall(plugin)}
         >
           {isInstalling ? "下载安装中…" : "安装并启用"}
         </button>
       </div>
       <p className="settings-plugin-desc">{plugin.description}</p>
+      <PluginProvenanceRow plugin={plugin} />
+      {incompatible && (
+        <p className="settings-plugin-compat-hint">
+          {compatibility.upgradeHint}
+        </p>
+      )}
       {actionFailure && (
         <PluginInlineFailureNotice
           failure={actionFailure}
@@ -217,6 +269,7 @@ export function CatalogPluginCard({
             ? `${sourceTrust.label} · ${sourceTrust.host}`
             : sourceTrust.label}
         </span>
+        <PluginCompatibilityBadge compatibility={compatibility} />
         {caps.length > 0 && (
           <div className="settings-plugin-caps" aria-label="支持能力">
             {caps.map((cap) => (

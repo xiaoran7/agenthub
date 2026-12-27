@@ -13,7 +13,9 @@ import {
 } from "../src/remote-plugin-ssrf.js";
 import {
   PendingPluginCommandBroker,
+  normalizePluginItem,
   normalizePluginList,
+  parsePluginStateFrame,
 } from "../src/remote-plugins.js";
 import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
 import { InMemoryGatewayStore } from "../src/store.js";
@@ -1064,4 +1066,84 @@ test("plugin install action forwards explicit enabled flag and preserves omitted
     content.close();
     await app.close();
   }
+});
+
+test("normalizePluginItem and parsePluginStateFrame normalize compatibility/provenance metadata, drop unsafe homepage schemes, and accept legacy payloads", () => {
+  const camel = normalizePluginItem({
+    id: "rich_plugin",
+    name: "Rich",
+    version: "1.2.0",
+    minRunnerVersion: "  2.9.0  ",
+    author: "  Tanner  ",
+    license: " MIT ",
+    homepage: "https://example.com/plugins/rich",
+    sourceUrl: "https://example.com/registry.json",
+  });
+  assert.ok(camel);
+  assert.equal(camel.minRunnerVersion, "2.9.0");
+  assert.equal(camel.author, "Tanner");
+  assert.equal(camel.license, "MIT");
+  assert.equal(camel.homepage, "https://example.com/plugins/rich");
+  assert.equal(camel.sourceUrl, "https://example.com/registry.json");
+
+  const snake = normalizePluginItem({
+    id: "snake_plugin",
+    name: "Snake",
+    version: "1.0.0",
+    min_runner_version: "2.8.80",
+    author: "Community",
+    license: "Apache-2.0",
+    homepage: "http://example.org/snake",
+  });
+  assert.ok(snake);
+  assert.equal(snake.minRunnerVersion, "2.8.80");
+  assert.equal(snake.author, "Community");
+  assert.equal(snake.license, "Apache-2.0");
+  assert.equal(snake.homepage, "http://example.org/snake");
+
+  // Unsafe or malformed homepage schemes are dropped
+  for (const unsafeHomepage of [
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "file:///etc/passwd",
+    "ftp://example.com/plugin",
+    "not a url",
+    `https://example.com/${"a".repeat(2040)}`,
+  ]) {
+    const normalized = normalizePluginItem({
+      id: "unsafe_hp",
+      homepage: unsafeHomepage,
+    });
+    assert.ok(normalized);
+    assert.equal(
+      normalized.homepage,
+      undefined,
+      `expected homepage to be dropped for ${unsafeHomepage}`,
+    );
+  }
+
+  // Legacy payload without new fields remains accepted
+  const frame = parsePluginStateFrame(
+    {
+      type: "plugin_state",
+      ok: true,
+      plugins: [
+        {
+          id: "legacy_plugin",
+          name: "Legacy",
+          version: "1.0.0",
+          installed: false,
+          enabled: false,
+          runtimeStatus: "not_installed",
+          updatedAt: "2026-12-26T00:00:00Z",
+        },
+      ],
+    },
+    "dev_legacy",
+  );
+  assert.equal(frame.plugins.length, 1);
+  assert.equal(frame.plugins[0]!.minRunnerVersion, undefined);
+  assert.equal(frame.plugins[0]!.author, undefined);
+  assert.equal(frame.plugins[0]!.license, undefined);
+  assert.equal(frame.plugins[0]!.homepage, undefined);
 });

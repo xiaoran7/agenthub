@@ -197,7 +197,9 @@ test("InstalledPluginCard and CatalogPluginCard render category badges, strict c
       activeRegistryUrl: OFFICIAL_PLUGIN_REGISTRY_URL,
       busyKey: null,
       isSelectedRunnerOffline: false,
-      selectedRunner: "test", onRetryFailure: () => {}, onRequestInstall: () => {},
+      selectedRunner: "test",
+      onRetryFailure: () => {},
+      onRequestInstall: () => {},
     }),
   );
   assert.match(
@@ -229,7 +231,9 @@ test("InstalledPluginCard and CatalogPluginCard render category badges, strict c
       activeRegistryUrl: "https://plugins.thirdparty.example/registry.json",
       busyKey: null,
       isSelectedRunnerOffline: false,
-      selectedRunner: "test", onRetryFailure: () => {}, onRequestInstall: () => {},
+      selectedRunner: "test",
+      onRetryFailure: () => {},
+      onRequestInstall: () => {},
     }),
   );
   assert.match(
@@ -356,7 +360,9 @@ test("classifyPluginRegistryUrl and classifyPluginSource distinguish unknown, of
       activeRegistryUrl: undefined,
       busyKey: null,
       isSelectedRunnerOffline: false,
-      selectedRunner: "test", onRetryFailure: () => {}, onRequestInstall: () => {},
+      selectedRunner: "test",
+      onRetryFailure: () => {},
+      onRequestInstall: () => {},
     }),
   );
   assert.match(

@@ -49,6 +49,13 @@ fn plugin_mutation_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+fn clean_opt_string(opt: Option<String>) -> Option<String> {
+    opt.and_then(|s| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
+}
+
 pub struct PluginManager {
     store: PluginStore,
     lock: Mutex<()>,
@@ -177,7 +184,10 @@ impl PluginManager {
         };
         let reg_url = self.store.effective_registry_url(&state);
         let stale = self.store.load_stale_cached_registry(&reg_url);
-        (self.build_plugins_view(state, stale, false), reg_url)
+        (
+            self.build_plugins_view(state, stale, &reg_url, false),
+            reg_url,
+        )
     }
 
     pub fn list_plugins_view(
@@ -190,7 +200,7 @@ impl PluginManager {
         };
         let (reg_opt, reg_url, reg_err) = self.load_registry_for_view(&state, force_refresh);
         (
-            self.build_plugins_view(state, reg_opt, true),
+            self.build_plugins_view(state, reg_opt, &reg_url, true),
             reg_url,
             reg_err,
         )
@@ -200,10 +210,12 @@ impl PluginManager {
         &self,
         state: PluginStateFile,
         reg_opt: Option<RegistryDocument>,
+        reg_url: &str,
         probe_live: bool,
     ) -> Vec<PluginView> {
         let mut by_id: BTreeMap<String, PluginView> = BTreeMap::new();
         let now = Utc::now().to_rfc3339();
+        let catalog_source_url = (!reg_url.trim().is_empty()).then(|| reg_url.trim().to_string());
 
         if let Some(reg) = reg_opt {
             for entry in reg.plugins {
@@ -242,7 +254,11 @@ impl PluginManager {
                         capabilities: entry.capabilities,
                         available: None,
                         binary_path: None,
-                        source_url: None,
+                        source_url: catalog_source_url.clone(),
+                        min_runner_version: clean_opt_string(entry.min_runner_version),
+                        author: clean_opt_string(entry.author),
+                        license: clean_opt_string(entry.license),
+                        homepage: clean_opt_string(entry.homepage),
                         updated_at: now.clone(),
                     },
                 );
@@ -312,6 +328,10 @@ impl PluginManager {
                     available,
                     binary_path,
                     source_url: rec.source_url.clone(),
+                    min_runner_version: clean_opt_string(rec.manifest.min_runner_version.clone()),
+                    author: clean_opt_string(rec.manifest.author.clone()),
+                    license: clean_opt_string(rec.manifest.license.clone()),
+                    homepage: clean_opt_string(rec.manifest.homepage.clone()),
                     updated_at: rec.installed_at.clone(),
                 },
             );
@@ -584,7 +604,7 @@ impl PluginManager {
         } else {
             self.store.load_stale_cached_registry(&registry_url)
         };
-        let plugins = self.build_plugins_view(state, reg_opt, probe_live);
+        let plugins = self.build_plugins_view(state, reg_opt, &registry_url, probe_live);
         PluginCommandOutcome {
             ok: err.is_none(),
             plugins,
