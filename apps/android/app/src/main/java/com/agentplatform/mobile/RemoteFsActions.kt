@@ -119,37 +119,3 @@ internal fun mergeRunnerPluginActionState(
     }
     return nextRunners to byId.values.toList()
 }
-
-internal fun mergeToggledPluginList(
-    currentPlugins: List<AgentPlugin>,
-    pluginId: String,
-    enabled: Boolean,
-    plugin: AgentPlugin?,
-): List<AgentPlugin> =
-    if (plugin != null) {
-        if (currentPlugins.any { it.id == plugin.id }) {
-            currentPlugins.map { if (it.id == plugin.id) plugin else it }
-        } else {
-            currentPlugins + plugin
-        }
-    } else {
-        currentPlugins.map { if (it.id == pluginId) it.copy(enabled = enabled) else it }
-    }
-
-internal fun syncToggledPluginRunners(
-    runners: List<RunnerPluginSnapshot>,
-    pluginId: String,
-    enabled: Boolean,
-    updatedList: List<AgentPlugin>,
-): List<RunnerPluginSnapshot> {
-    val updatedById = updatedList.associateBy { it.id }
-    return runners.map { snap ->
-        snap.copy(
-            plugins =
-                snap.plugins.map { existing ->
-                    updatedById[existing.id]
-                        ?: if (existing.id == pluginId) existing.copy(enabled = enabled) else existing
-                },
-        )
-    }
-}

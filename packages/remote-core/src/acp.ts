@@ -5,7 +5,14 @@
  * Author: Tanner
  */
 
-import { isValidAgentType } from "./protocol.js";
+import {
+  PLUGIN_CATEGORIES,
+  isValidAgentType,
+  isValidPluginCategory,
+  validatePluginCapabilities,
+  type PluginCapabilities,
+  type PluginCategory,
+} from "./protocol.js";
 
 export const ACP_SCHEMA_VERSION = 1 as const;
 
@@ -18,6 +25,7 @@ export const ACP_STANDARD_METHODS = [
 ] as const;
 
 export const ACP_EXTENSION_METHODS = [
+  "agenthub/probe",
   "agenthub/discover",
   "agenthub/history",
   "agenthub/models",
@@ -36,10 +44,16 @@ export interface AcpPluginManifest {
   schema_version: 1;
   id: string;
   name: string;
+  display_name?: string | undefined;
   version: string;
+  category?: PluginCategory | undefined;
   author?: string | undefined;
+  min_runner_version?: string | undefined;
   session_prefix?: string | undefined;
+  session_prefixes?: string[] | undefined;
+  aliases?: string[] | undefined;
   description?: string | undefined;
+  capabilities?: Partial<PluginCapabilities> | undefined;
   runtime: {
     protocol: "acp";
     command: string;
@@ -85,8 +99,46 @@ export function validateAcpPluginManifest(input: unknown): AcpValidationResult {
   if (typeof m.name !== "string" || !m.name.trim()) {
     errors.push("name must be a non-empty string");
   }
+  if (
+    m.display_name !== undefined &&
+    (typeof m.display_name !== "string" || !m.display_name.trim())
+  ) {
+    errors.push("display_name must be a non-empty string when present");
+  }
   if (typeof m.version !== "string" || !m.version.trim()) {
     errors.push("version must be a non-empty string");
+  }
+  if (m.category !== undefined && !isValidPluginCategory(m.category)) {
+    errors.push(`category must be one of ${PLUGIN_CATEGORIES.join(", ")}`);
+  }
+  if (
+    m.min_runner_version !== undefined &&
+    (typeof m.min_runner_version !== "string" || !m.min_runner_version.trim())
+  ) {
+    errors.push("min_runner_version must be a non-empty string when present");
+  }
+  if (
+    m.session_prefixes !== undefined &&
+    (!Array.isArray(m.session_prefixes) ||
+      !m.session_prefixes.every(
+        (item) => typeof item === "string" && item.trim().length > 0,
+      ))
+  ) {
+    errors.push(
+      "session_prefixes must be an array of non-empty strings when present",
+    );
+  }
+  if (
+    m.aliases !== undefined &&
+    (!Array.isArray(m.aliases) ||
+      !m.aliases.every(
+        (item) => typeof item === "string" && item.trim().length > 0,
+      ))
+  ) {
+    errors.push("aliases must be an array of non-empty strings when present");
+  }
+  if (m.capabilities !== undefined) {
+    errors.push(...validatePluginCapabilities(m.capabilities));
   }
   const rt = m.runtime;
   if (!rt || typeof rt !== "object" || Array.isArray(rt)) {

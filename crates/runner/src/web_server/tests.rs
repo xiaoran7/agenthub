@@ -1016,3 +1016,92 @@ fn dashboard_css_tokens_and_dynamic_assets_stay_intact() {
         );
     }
 }
+
+#[test]
+fn dashboard_summary_excludes_gateway_plugins_and_emits_category() {
+    let make_plugin = |id: &str,
+                       category: &str,
+                       capabilities: crate::plugins::PluginCapabilities|
+     -> crate::plugins::PluginView {
+        crate::plugins::PluginView {
+            id: id.to_string(),
+            name: id.to_string(),
+            display_name: id.to_string(),
+            category: category.to_string(),
+            description: String::new(),
+            version: "1.0.0".to_string(),
+            installed_version: Some("1.0.0".to_string()),
+            installed: true,
+            enabled: true,
+            runtime_status: "ready".to_string(),
+            error: None,
+            session_prefix: format!("{id}_"),
+            session_prefixes: vec![format!("{id}_")],
+            aliases: Vec::new(),
+            icon: None,
+            capabilities,
+            available: Some(true),
+            binary_path: None,
+            source_url: None,
+            min_runner_version: None,
+            author: None,
+            license: None,
+            homepage: None,
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    };
+
+    let legacy_agent = make_plugin(
+        "legacy_acp",
+        "agent",
+        crate::plugins::PluginCapabilities::default(),
+    );
+    let readonly_tool = make_plugin(
+        "readonly_tool",
+        "tool",
+        crate::plugins::PluginCapabilities {
+            discover: true,
+            launch: false,
+            resume: false,
+            models: false,
+            history: true,
+            approvals: false,
+        },
+    );
+    let gateway_plugin = make_plugin(
+        "feishu_gateway",
+        "gateway",
+        crate::plugins::PluginCapabilities {
+            discover: false,
+            launch: false,
+            resume: false,
+            models: false,
+            history: false,
+            approvals: false,
+        },
+    );
+
+    let stats = aggregate_dashboard_sessions(&crate::daemon_protocol::DaemonResponse::Discovery(
+        json!({ "candidates": [] }),
+    ));
+    let mut agents = Vec::new();
+    let mut active_count = 0usize;
+    append_dashboard_plugin_agents(
+        &mut agents,
+        &mut active_count,
+        &stats,
+        &[legacy_agent, readonly_tool, gateway_plugin],
+    );
+
+    assert_eq!(active_count, 2);
+    assert_eq!(agents.len(), 2);
+    let by_id: std::collections::HashMap<&str, &Value> = agents
+        .iter()
+        .filter_map(|v| Some((v.get("id")?.as_str()?, v)))
+        .collect();
+    assert!(!by_id.contains_key("feishu_gateway"));
+    assert_eq!(by_id["legacy_acp"]["category"], "agent");
+    assert_eq!(by_id["readonly_tool"]["category"], "tool");
+}
+
+mod icons;
