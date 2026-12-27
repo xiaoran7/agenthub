@@ -59,6 +59,7 @@ pub(crate) use process::*;
 pub mod provider_binary;
 pub use provider_binary::*;
 pub(crate) mod stdio_transport;
+pub(crate) mod stream_json_process;
 pub mod stream_parser;
 pub(crate) use stream_parser::*;
 pub mod workspace;

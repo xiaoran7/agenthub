@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn gateway_plugin_probes_health_and_readonly_tool_marks_sessions_non_resumable() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
 
@@ -170,6 +172,8 @@ rl.on("line", (line) => {{
 
 #[test]
 fn resumable_upper_bound_clamps_explicit_true_on_readonly_tool_and_unavailable_plugin() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
 
@@ -296,6 +300,8 @@ rl.on("line", (line) => {{
 
 #[test]
 fn gateway_with_legacy_default_capabilities_is_excluded_from_session_discovery() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
 

@@ -189,6 +189,13 @@ fn install_synthetic_plugin_in_manager(root: &Path, plugin_id: &str) -> PluginMa
 
 #[test]
 fn toggle_disable_and_uninstall_bump_generation_and_wake_runner() {
+    let _env_lock = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = crate::plugins::tests::EnvVarGuard::set(
+        "AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY",
+        Some("1"),
+    );
     let tmp = tempfile::tempdir().unwrap();
     let manager = install_synthetic_plugin_in_manager(tmp.path(), "synth_wake");
 
@@ -230,14 +237,15 @@ fn revocation_sweep_terminates_owned_acp_sessions_on_generation_advance() {
         .insert("req_1".to_string(), "revoked_sess_1".to_string());
 
     // Simulate a state_generation bump from disabling/uninstalling a plugin.
-    transport.last_plugin_state_gen = crate::plugins::state_generation().saturating_sub(1);
+    let before_sweep = crate::plugins::state_generation();
+    transport.last_plugin_state_gen = before_sweep.saturating_sub(1);
 
     let mut events = Vec::new();
     let swept = transport.sweep_revoked_plugin_sessions_if_stale(&mut events);
     assert_eq!(swept, 1);
-    assert_eq!(
-        transport.last_plugin_state_gen,
-        crate::plugins::state_generation()
+    assert!(
+        (before_sweep..=crate::plugins::state_generation())
+            .contains(&transport.last_plugin_state_gen)
     );
     assert!(!transport.acp_servers.contains_key("revoked_sess_1"));
     assert!(!transport.acp_session_plugins.contains_key("revoked_sess_1"));

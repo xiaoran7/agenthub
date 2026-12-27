@@ -59,6 +59,9 @@ fn desktop_discovery_prefers_explicit_claude_settings_over_magpie() {
 
 #[test]
 fn desktop_discovery_falls_back_to_magpie_when_claude_settings_unusable_or_unreachable() {
+    let _env_lock = GATEWAY_TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let appdata = dir.path().join("appdata");
