@@ -120,7 +120,7 @@ export function resolveAvailableLaunchAgents(
     catalog: readonly string[];
   }> = [...CORE_LAUNCH_AGENTS];
   const seen = new Set<string>(list.map((item) => item.value));
-  for (const plugin of scopedPlugins) {
+  for (const plugin of pluginById.values()) {
     if (isLaunchablePlugin(plugin) && !seen.has(plugin.id)) {
       seen.add(plugin.id);
       list.push({
