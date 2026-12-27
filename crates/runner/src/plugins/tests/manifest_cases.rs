@@ -361,6 +361,7 @@ fn legacy_custom_category_is_rejected_on_install_and_isolated_in_plugin_views() 
             source_url: None,
             runtime_status: "ready".to_string(),
             error: None,
+            allowed_workspaces: Vec::new(),
             manifest: legacy_manifest,
         },
     );

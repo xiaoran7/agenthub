@@ -40,6 +40,7 @@ fn synthetic_record(id: &str, capabilities: PluginCapabilities) -> InstalledPlug
         source_url: None,
         runtime_status: "ready".to_string(),
         error: None,
+        allowed_workspaces: Vec::new(),
         manifest: PluginManifest {
             schema_version: 1,
             id: id.to_string(),
@@ -629,4 +630,169 @@ fn revocation_reap_flushes_active_and_background_tools_for_custom_session_prefix
             && e["params"]["threadId"] == "demo_s2"
             && e["params"]["status"]["type"] == "idle"
     }));
+}
+
+#[test]
+fn thread_start_requires_explicit_non_empty_non_dot_cwd() {
+    let rec = synthetic_record("explicit", PluginCapabilities::default());
+    let policy = SyntheticPolicy::new(vec![rec.clone()]);
+    let mut transport = MultiProviderTransport::new(None);
+
+    for params in [
+        json!({}),
+        json!({ "cwd": "" }),
+        json!({ "cwd": "   " }),
+        json!({ "cwd": "." }),
+        json!({ "cwd": " . " }),
+    ] {
+        let err = transport
+            .handle_plugin_request_for_record(rec.clone(), "thread/start", params.clone(), &policy)
+            .expect_err("thread/start must reject missing, blank, or '.' cwd");
+        assert_eq!(err.code, "workspace_cwd_required", "params={params}");
+    }
+}
+
+#[test]
+fn thread_read_enforces_gateway_and_workspace_guards_before_caching_cwd() {
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed_root = tmp.path().join("allowed_root");
+    let allowed_sub = allowed_root.join("project");
+    let outside_dir = tmp.path().join("outside");
+    let forbidden_ssh = allowed_root.join(".ssh");
+    fs::create_dir_all(&allowed_sub).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::create_dir_all(&forbidden_ssh).unwrap();
+
+    let mut gateway = synthetic_record("gw_read", PluginCapabilities::default());
+    gateway.manifest.category = "gateway".to_string();
+    let mut scoped = synthetic_record("scoped_read", PluginCapabilities::default());
+    scoped.allowed_workspaces = vec![
+        dunce::canonicalize(&allowed_root)
+            .unwrap()
+            .to_string_lossy()
+            .to_string(),
+    ];
+    let policy = SyntheticPolicy::new(vec![gateway.clone(), scoped.clone()]);
+    let mut transport = MultiProviderTransport::new(None);
+
+    // Gateway plugin is rejected on thread/read even if an in-memory turn exists.
+    transport
+        .acp_active_turns
+        .insert("gw_read_s1".to_string(), "turn_gw".to_string());
+    let gw_err = transport
+        .handle_plugin_request_for_record(
+            gateway,
+            "thread/read",
+            json!({ "threadId": "gw_read_s1", "cwd": allowed_sub.to_string_lossy() }),
+            &policy,
+        )
+        .expect_err("gateway plugin must be rejected on thread/read");
+    assert_eq!(gw_err.code, "plugin_gateway_session_unsupported");
+    assert!(!transport.acp_cached_cwds.contains_key("gw_read_s1"));
+
+    // Mark session in memory via acp_active_turns (without cached cwd) so thread/read evaluates params.cwd.
+    transport
+        .acp_active_turns
+        .insert("scoped_read_s1".to_string(), "turn_1".to_string());
+
+    // Forbidden directory inside allowed_root is still rejected and never cached.
+    let forb_err = transport
+        .handle_plugin_request_for_record(
+            scoped.clone(),
+            "thread/read",
+            json!({ "threadId": "scoped_read_s1", "cwd": forbidden_ssh.to_string_lossy() }),
+            &policy,
+        )
+        .expect_err("forbidden cwd must be rejected on thread/read");
+    assert_eq!(forb_err.code, "workspace_path_forbidden");
+    assert!(!transport.acp_cached_cwds.contains_key("scoped_read_s1"));
+
+    // Out-of-scope directory is rejected and never cached.
+    let out_err = transport
+        .handle_plugin_request_for_record(
+            scoped.clone(),
+            "thread/read",
+            json!({ "threadId": "scoped_read_s1", "cwd": outside_dir.to_string_lossy() }),
+            &policy,
+        )
+        .expect_err("out-of-scope cwd must be rejected on thread/read");
+    assert_eq!(out_err.code, "workspace_path_not_allowed");
+    assert!(!transport.acp_cached_cwds.contains_key("scoped_read_s1"));
+
+    // Valid in-scope subdirectory succeeds and caches canonical cwd.
+    let ok = transport
+        .handle_plugin_request_for_record(
+            scoped,
+            "thread/read",
+            json!({ "threadId": "scoped_read_s1", "cwd": allowed_sub.to_string_lossy() }),
+            &policy,
+        )
+        .expect("in-scope thread/read must succeed");
+    assert_eq!(ok["thread"]["id"], "scoped_read_s1");
+    assert_eq!(
+        transport.acp_cached_cwds.get("scoped_read_s1"),
+        Some(&dunce::canonicalize(&allowed_sub).unwrap())
+    );
+}
+
+#[test]
+fn validate_workspace_cwd_enforces_per_plugin_allowlist_and_global_denylist() {
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed_root = tmp.path().join("root_a");
+    let allowed_child = allowed_root.join("sub");
+    let sibling_prefix = tmp.path().join("root_a_evil");
+    let outside_dir = tmp.path().join("root_b");
+    let forbidden_inside = allowed_root.join(".ssh");
+    fs::create_dir_all(&allowed_child).unwrap();
+    fs::create_dir_all(&sibling_prefix).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::create_dir_all(&forbidden_inside).unwrap();
+
+    let mut scoped = synthetic_record("scoped_policy", PluginCapabilities::default());
+    scoped.allowed_workspaces = vec![
+        dunce::canonicalize(&allowed_root)
+            .unwrap()
+            .to_string_lossy()
+            .to_string(),
+    ];
+    let unscoped = synthetic_record("unscoped_policy", PluginCapabilities::default());
+    let policy = SyntheticPolicy::new(vec![scoped.clone(), unscoped.clone()]);
+
+    // Allowed root and nested subdirectory succeed.
+    assert!(
+        policy
+            .validate_workspace_cwd(&scoped, &allowed_root, None)
+            .is_ok()
+    );
+    assert!(
+        policy
+            .validate_workspace_cwd(&scoped, &allowed_child, None)
+            .is_ok()
+    );
+
+    // Outside, sibling-prefix, and lexical traversal paths are rejected.
+    let traversal = allowed_root.join("..").join("root_b_nonexistent");
+    for bad in [&outside_dir, &sibling_prefix, &traversal] {
+        let err = policy
+            .validate_workspace_cwd(&scoped, bad, None)
+            .expect_err("path outside allowlist must be rejected");
+        assert_eq!(err.code, "workspace_path_not_allowed", "path={bad:?}");
+    }
+
+    // Forbidden directories are always rejected even inside an allowed root.
+    let forb = policy
+        .validate_workspace_cwd(&scoped, &forbidden_inside, None)
+        .expect_err("forbidden dir inside allowed root must be rejected");
+    assert_eq!(forb.code, "workspace_path_forbidden");
+
+    // Empty allowlist remains backward compatible under global denylist.
+    assert!(
+        policy
+            .validate_workspace_cwd(&unscoped, &outside_dir, None)
+            .is_ok()
+    );
+    let unscoped_forb = policy
+        .validate_workspace_cwd(&unscoped, &forbidden_inside, None)
+        .expect_err("global denylist still applies when allowlist is empty");
+    assert_eq!(unscoped_forb.code, "workspace_path_forbidden");
 }
