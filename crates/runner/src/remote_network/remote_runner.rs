@@ -328,7 +328,7 @@ pub fn run_with_local_control_and_endpoints(
                                 | crate::remote_host::RemoteAction::DetachSession
                         );
                         let result = durable
-                            .handle_local_command(command)
+                            .handle_local_command(command, current_server.is_some())
                             .map_err(|err| err.to_string());
                         if changes_catalog
                             && result
