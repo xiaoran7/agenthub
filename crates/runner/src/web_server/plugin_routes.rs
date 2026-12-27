@@ -107,10 +107,10 @@ pub(crate) fn handle_plugin_route(
                     return Ok(true);
                 }
             };
-            match crate::plugins::install_plugin(
+            match crate::plugins::install_plugin_with_option(
                 &req.plugin_id,
                 req.source_url.as_deref(),
-                req.enable_after.unwrap_or(true),
+                req.enable_after,
             ) {
                 Ok(record) => {
                     refresh_after_plugin_mutation();

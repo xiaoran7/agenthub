@@ -316,14 +316,34 @@ impl MultiProviderTransport {
             messages.push(evt);
         }
 
+        self.sweep_revoked_plugin_sessions_if_stale(&mut messages);
+        self.drain_acp_servers_with_policy(
+            &super::plugin_auth::HostPluginAuthPolicy,
+            &mut messages,
+        );
+
+        Ok(messages)
+    }
+
+    pub(crate) fn drain_acp_servers_with_policy(
+        &mut self,
+        policy: &dyn super::plugin_auth::PluginAuthPolicy,
+        messages: &mut Vec<Value>,
+    ) {
         let mut dead_acp_sessions: Vec<(String, String)> = Vec::new();
         for (session_id, server) in self.acp_servers.iter_mut() {
-            if let Some(plugin_id) = self.acp_session_plugins.get(session_id)
-                && !crate::plugins::is_plugin_enabled(plugin_id)
-            {
-                dead_acp_sessions.push((session_id.clone(), "插件已禁用，会话已终止".to_string()));
-                continue;
-            }
+            let plugin_rec = if let Some(plugin_id) = self.acp_session_plugins.get(session_id) {
+                let Some(rec) = policy.resolve_enabled_plugin(plugin_id) else {
+                    dead_acp_sessions.push((
+                        session_id.clone(),
+                        super::plugin_auth::PLUGIN_REVOKED_MESSAGE.to_string(),
+                    ));
+                    continue;
+                };
+                Some(rec)
+            } else {
+                None
+            };
             match server.drain_messages() {
                 Ok(acp_msgs) => {
                     for mut msg in acp_msgs {
@@ -333,6 +353,20 @@ impl MultiProviderTransport {
                         if let Some(req_id_str) = msg.get("id").and_then(Value::as_str)
                             && let Some(actual_id) = req_id_str.strip_prefix("acp_req_")
                         {
+                            if super::plugin_auth::is_acp_approval_request(&msg)
+                                && let Some(ref rec) = plugin_rec
+                                && !policy.allows_approvals(rec)
+                            {
+                                if let Err(err) =
+                                    server.respond_permission(json!(req_id_str), "decline")
+                                {
+                                    eprintln!(
+                                        "[MultiProviderTransport] acp auto-decline failed for {}: {:?}",
+                                        session_id, err
+                                    );
+                                }
+                                continue;
+                            }
                             self.acp_pending_requests
                                 .insert(actual_id.to_string(), session_id.clone());
                         }
@@ -366,70 +400,7 @@ impl MultiProviderTransport {
             }
         }
         for (sid, err_msg) in dead_acp_sessions {
-            let mut had_acp_bg = false;
-            if let Some(mut dead_server) = self.acp_servers.remove(&sid) {
-                let raw_sid = sid.strip_prefix("acp_").unwrap_or(&sid);
-                had_acp_bg = dead_server
-                    .active_tools
-                    .values()
-                    .any(|t| (t.session_id == raw_sid || t.session_id == sid) && t.background);
-                for mut evt in crate::collectors::acp_app_server::flush_acp_session_tools(
-                    &mut dead_server.active_tools,
-                    raw_sid,
-                    true,
-                ) {
-                    if let Some(params) = evt.get_mut("params") {
-                        params["threadId"] = json!(&sid);
-                    }
-                    messages.push(evt);
-                }
-            }
-            self.acp_session_plugins.remove(&sid);
-            let orphaned_reqs: Vec<String> = self
-                .acp_pending_requests
-                .iter()
-                .filter(|(_, owner)| *owner == &sid)
-                .map(|(req_id, _)| req_id.clone())
-                .collect();
-            for req_id in orphaned_reqs {
-                self.acp_pending_requests.remove(&req_id);
-                messages.push(json!({
-                    "method": "serverRequest/resolved",
-                    "params": {
-                        "threadId": &sid,
-                        "requestId": format!("acp_req_{req_id}")
-                    }
-                }));
-            }
-            if let Some(turn_id) = self.acp_active_turns.remove(&sid) {
-                messages.push(json!({
-                    "method": "error",
-                    "params": {
-                        "threadId": sid,
-                        "turnId": turn_id,
-                        "willRetry": false,
-                        "error": { "message": &err_msg }
-                    }
-                }));
-                messages.push(json!({
-                    "method": "turn/completed",
-                    "params": {
-                        "threadId": sid,
-                        "turn": {
-                            "id": turn_id,
-                            "status": "failed",
-                            "error": err_msg
-                        }
-                    }
-                }));
-            } else if had_acp_bg {
-                messages.push(json!({
-                    "method": "thread/status/changed",
-                    "params": { "threadId": sid, "status": { "type": "idle" } }
-                }));
-            }
+            self.reap_acp_session(&sid, &err_msg, messages);
         }
-
-        Ok(messages)
     }
 }
