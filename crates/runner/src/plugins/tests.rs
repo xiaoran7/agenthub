@@ -1042,15 +1042,33 @@ fn validates_min_runner_version_semver_rules() {
     assert!(validate_min_runner_version(Some(""), "2.8.81").is_ok());
     assert!(validate_min_runner_version(Some("   \t\n "), "2.8.81").is_ok());
 
-    // Equal and lower versions pass.
-    for min in ["0.0.0", "1.99.99", "2.8.80", "2.8.81", " 2.8.81 "] {
+    // Equal and lower versions pass (including optional leading v/V prefix).
+    for min in [
+        "0.0.0",
+        "1.99.99",
+        "2.8.80",
+        "2.8.81",
+        " 2.8.81 ",
+        "v2.8.80",
+        "v2.8.81",
+        "V2.8.81",
+        " v2.8.81 ",
+    ] {
         assert!(
             validate_min_runner_version(Some(min), "2.8.81").is_ok(),
             "expected {min} to pass against 2.8.81"
         );
+        assert!(
+            validate_min_runner_version(Some(min), "v2.8.81").is_ok(),
+            "expected {min} to pass against v2.8.81"
+        );
+        assert!(
+            validate_min_runner_version(Some(min), "V2.8.81").is_ok(),
+            "expected {min} to pass against V2.8.81"
+        );
     }
 
-    // Higher versions fail with runner_version_too_old.
+    // Higher versions fail with runner_version_too_old (v/V stripped in diagnostic).
     for min in ["2.8.82", "2.9.0", "3.0.0", "99.0.0"] {
         let err = validate_min_runner_version(Some(min), "2.8.81").unwrap_err();
         assert_eq!(
@@ -1058,6 +1076,14 @@ fn validates_min_runner_version_semver_rules() {
             format!("runner_version_too_old: requires >= {min}, current 2.8.81")
         );
     }
+    assert_eq!(
+        validate_min_runner_version(Some("v2.8.82"), "v2.8.81").unwrap_err(),
+        "runner_version_too_old: requires >= 2.8.82, current 2.8.81"
+    );
+    assert_eq!(
+        validate_min_runner_version(Some("V2.9.0"), "2.8.81").unwrap_err(),
+        "runner_version_too_old: requires >= 2.9.0, current 2.8.81"
+    );
 
     // SemVer 2.0.0 prerelease precedence.
     assert!(validate_min_runner_version(Some("2.8.81-rc.1"), "2.8.81").is_ok());
@@ -1085,7 +1111,10 @@ fn validates_min_runner_version_semver_rules() {
         "not-a-semver",
         "1.2",
         "1.2.3.4",
-        "v2.8.81",
+        "v",
+        "V",
+        "vv2.8.81",
+        "v 2.8.81",
         "01.2.3",
         "1.02.3",
         "1.2.03",
@@ -1110,8 +1139,8 @@ fn validates_min_runner_version_semver_rules() {
         "invalid_runner_version:not-a-semver"
     );
     assert_eq!(
-        validate_min_runner_version(Some("1.0.0"), "v2.8.81").unwrap_err(),
-        "invalid_runner_version:v2.8.81"
+        validate_min_runner_version(Some("1.0.0"), "vv2.8.81").unwrap_err(),
+        "invalid_runner_version:vv2.8.81"
     );
 }
 
@@ -1220,12 +1249,12 @@ fn enforces_min_runner_version_on_registry_fail_fast_and_manifest_mismatch() {
     assert!(manager.get_installed("mismatch_new").is_none());
     assert!(!state_dir.join("installed").join("mismatch_new").exists());
 
-    let reg_invalid = write_mismatch_registry("repo_invalid", "mismatch_bad", "v2.8.81");
+    let reg_invalid = write_mismatch_registry("repo_invalid", "mismatch_bad", "vv2.8.81");
     manager.set_registry_url(Some(&reg_invalid)).unwrap();
     let err = manager
         .install_plugin("mismatch_bad", None, false)
         .unwrap_err();
-    assert_eq!(err, "invalid_min_runner_version:v2.8.81");
+    assert_eq!(err, "invalid_min_runner_version:vv2.8.81");
     assert!(manager.get_installed("mismatch_bad").is_none());
     assert!(!state_dir.join("installed").join("mismatch_bad").exists());
 
@@ -1270,4 +1299,11 @@ fn enforces_min_runner_version_on_registry_fail_fast_and_manifest_mismatch() {
         .unwrap();
     assert_eq!(rec.id, "local_ok");
     assert!(manager.get_installed("local_ok").is_some());
+
+    let local_v_ok = write_local("local_v_ok", &format!("v{}", env!("CARGO_PKG_VERSION")));
+    let rec = manager
+        .install_plugin("local_v_ok", Some(&local_v_ok), false)
+        .unwrap();
+    assert_eq!(rec.id, "local_v_ok");
+    assert!(manager.get_installed("local_v_ok").is_some());
 }

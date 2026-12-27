@@ -137,10 +137,15 @@ fn is_valid_semver_ident_chars(ident: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+fn strip_leading_v(input: &str) -> &str {
+    input.strip_prefix(['v', 'V']).unwrap_or(input)
+}
+
 fn parse_semver(input: &str) -> Option<SemVer<'_>> {
-    let (before_build, build) = match input.split_once('+') {
+    let normalized = strip_leading_v(input);
+    let (before_build, build) = match normalized.split_once('+') {
         Some((head, meta)) => (head, Some(meta)),
-        None => (input, None),
+        None => (normalized, None),
     };
     if let Some(meta) = build {
         if meta.is_empty() || !meta.split('.').all(is_valid_semver_ident_chars) {
@@ -203,8 +208,10 @@ pub fn validate_min_runner_version(
     let current = parse_semver(current_str)
         .ok_or_else(|| format!("invalid_runner_version:{current_version}"))?;
     if current < required {
+        let required_display = strip_leading_v(required_str);
+        let current_display = strip_leading_v(current_str);
         return Err(format!(
-            "runner_version_too_old: requires >= {required_str}, current {current_str}"
+            "runner_version_too_old: requires >= {required_display}, current {current_display}"
         ));
     }
     Ok(())

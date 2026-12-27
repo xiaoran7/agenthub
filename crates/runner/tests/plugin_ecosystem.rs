@@ -434,10 +434,10 @@ fn enforces_min_runner_version_across_registry_and_local_installs() {
         (manifest_bytes, adapter_bytes)
     };
 
-    let (mismatch_manifest, mismatch_adapter) = write_bundle("mismatch_future", Some("99.0.0"));
+    let (mismatch_manifest, mismatch_adapter) = write_bundle("mismatch_future", Some("v99.0.0"));
     let (compat_manifest, compat_adapter) = write_bundle(
         "compat_plug",
-        Some(&format!("{}-rc.1", env!("CARGO_PKG_VERSION"))),
+        Some(&format!("v{}-rc.1", env!("CARGO_PKG_VERSION"))),
     );
 
     let registry_doc = json!({
