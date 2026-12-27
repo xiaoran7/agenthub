@@ -329,6 +329,15 @@ impl RemoteJournal {
         receipt: &CommandReceipt,
         sessions: &[SessionBinding],
     ) -> Result<i64> {
+        self.finish_local_command_with_events(receipt, sessions, &[])
+    }
+
+    pub(crate) fn finish_local_command_with_events(
+        &mut self,
+        receipt: &CommandReceipt,
+        sessions: &[SessionBinding],
+        events_batch: &[BatchedAppend<'_>],
+    ) -> Result<i64> {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "UPDATE remote_commands SET receipt_json=?2 WHERE cmd_id=?1",
@@ -348,14 +357,47 @@ impl RemoteJournal {
             delete_binding(&transaction, &receipt.hub_session_id)?;
         }
         let payload = json!({"type":"receipt","receipt":receipt});
-        let cursor = append_local_event(
+        let receipt_cursor = retention::insert_local_event_row(&transaction, &payload)?;
+        let mut last_cursor = receipt_cursor;
+        let mut cached_pushes: Vec<(i64, Value, usize)> = Vec::with_capacity(events_batch.len());
+        if !events_batch.is_empty() {
+            let mut ins_outbox = transaction
+                .prepare_cached("INSERT INTO remote_outbox(payload_json) VALUES (?1)")?;
+            for item in events_batch {
+                for binding in item.bindings {
+                    persist_binding(&transaction, binding)?;
+                }
+                if let Some(remote) = item.remote {
+                    let owned;
+                    let json_str = match item.remote_json {
+                        Some(pre) => pre,
+                        None => {
+                            owned = serde_json::to_string(remote)?;
+                            owned.as_str()
+                        }
+                    };
+                    let len = json_str.len();
+                    ins_outbox.execute([json_str])?;
+                    let ev_seq = transaction.last_insert_rowid();
+                    cached_pushes.push((ev_seq, remote.clone(), len));
+                }
+                last_cursor = retention::insert_local_event_row(&transaction, item.local)?;
+            }
+        }
+        retention::trim_local_events_retained(
             &transaction,
-            &payload,
+            last_cursor,
             self.max_local_events,
             self.max_local_event_bytes,
         )?;
         transaction.commit()?;
-        Ok(cursor)
+        for (ev_seq, val, len) in cached_pushes {
+            self.push_outbox_cache(ev_seq, val, len);
+        }
+        if !events_batch.is_empty() {
+            self.maybe_reclaim_freelist();
+        }
+        Ok(receipt_cursor)
     }
 
     pub fn append_projected(
