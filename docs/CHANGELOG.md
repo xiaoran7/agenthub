@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 统一 Web 端语义徽章与代码块复制按钮的亮/暗双主题对比度令牌，确保默认、悬停与选中态均满足 WCAG 2.2 AA 文本（>= 4.5:1）与非文本边框（>= 3.0:1）对比度：在 `cds-tokens.css` 与 `tokens.css` 新增配对不透明背景、前景与边框令牌（`--cds-tag-*`、`--remote-code-header-*`、`--remote-code-copy-*`、`--remote-diff-badge-bg`、`--remote-badge-*`、`--remote-tool-running-*`）；将 `.remote-code-copy-btn` 移出通用按钮覆写并移除 `09-markdown.css`/`desktop-content.css` 中的硬编码 `#cbd5e1`/`#f8fafc` 与 `!important` 颜色锁；将审批差异徽章（`.remote-approval-diff-badge`、`.remote-diff-stat-add`/`.remote-diff-stat-del`）、Provider 选择标签（`.cds-select-tag`）、命令面板标签（`.remote-palette-tag`，移除 `color-mix()`）及运行中工具状态徽章（`.remote-tool-status.running`）迁移至配对语义令牌；扩展 `apps/web/test/css-contrast.test.ts` 补齐令牌对校验及按 `remote.css` 层叠顺序执行的组件样式表亮/暗主题对比度回归审计（`apps/web/src/components/cds-tokens.css`, `apps/web/src/styles/tokens.css`, `apps/web/src/components/remote/styles/{01-sidebar-shell,05-tool-cards,06-interventions,09-markdown,11-controls-responsive,15-ux-overhaul,desktop-content,desktop-sidebar}.css`, `apps/web/test/css-contrast.test.ts`）。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
 - 修复 Runner 启动时一次回收全部 SQLite 空闲页，导致大日志库长期停留在 `daemon_starting` 的问题。每次打开最多回收 512 页，余量沿用运行时分批回收。事件保留规则不变。
 - 修复本地状态探测排在会话读写之后导致宿主误判离线的问题。状态由主循环刷新，连接标志实时读取，主循环超过 25 秒没有进展或已退出时返回错误。
