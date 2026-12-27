@@ -56,6 +56,29 @@
   );
   box-shadow: var(--cds-shadow-composer-focus, 0 8px 28px rgba(0, 0, 0, 0.1));
 }
+.remote-composer-card:has(
+  .remote-composer-input-wrapper textarea:focus-visible
+) {
+  outline: var(--cds-focus-ring-width, 2px) solid
+    var(--cds-focus-ring-color, var(--cds-clay));
+  outline-offset: var(--cds-focus-ring-offset, 2px);
+}
+.remote-composer-card:has(
+    .remote-composer-input-wrapper textarea:focus-visible
+  )::before {
+  bottom: calc(
+    100% + var(--cds-focus-ring-width, 2px) + var(--cds-focus-ring-offset, 2px)
+  );
+  height: 20px;
+}
+@media (forced-colors: active) {
+  .remote-composer-card:has(
+    .remote-composer-input-wrapper textarea:focus-visible
+  ) {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 .remote-composer-input-wrapper {
   width: 100%;
 }
@@ -69,7 +92,6 @@
 .remote-composer-input-wrapper textarea:focus-visible {
   width: 100%;
   border: none !important;
-  outline: none !important;
   box-shadow: none !important;
   background: transparent;
   resize: none;
@@ -83,6 +105,13 @@
   overflow-y: hidden;
   scrollbar-width: thin;
   scrollbar-color: var(--remote-line-strong) transparent;
+}
+@supports selector(:has(*)) {
+  .remote-composer-input-wrapper textarea,
+  .remote-composer-input-wrapper textarea:focus,
+  .remote-composer-input-wrapper textarea:focus-visible {
+    outline: none !important;
+  }
 }
 .remote-composer-input-wrapper textarea::-webkit-scrollbar {
   width: 4px;
