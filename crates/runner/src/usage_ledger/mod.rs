@@ -60,6 +60,9 @@ pub(crate) use collector_extra::*;
 
 pub mod collector_magpie;
 pub(crate) use collector_magpie::*;
+pub use collector_magpie::{
+    MAGPIE_LEDGER_DISABLE_ENV, is_magpie_ledger_disabled, set_magpie_ledger_disabled,
+};
 
 pub mod collector_claude;
 pub(crate) use collector_claude::*;

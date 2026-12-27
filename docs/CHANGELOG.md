@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 为 Runner 内置 Magpie 用量账本新增显式宿主禁用门禁（环境变量 `AGENTHUB_DISABLE_MAGPIE_LEDGER` 与进程内原子开关 `set_magpie_ledger_disabled` / `is_magpie_ledger_disabled`，未设置时默认启用）：禁用时 `update_magpie_gateway_calls` 在任何文件系统探测前短路并驱逐 `LedgerCache.magpie_gateway` 缓存（触发 `generation` 递增与摘要/热力图缓存失效）；将 `lookup_local_magpie_price` 与 `bare_model_key` 从 `types.rs` 抽离至 `collector_magpie.rs`，统一受同一宿主门禁控制并在禁用时清空本地 `settings.json` 价格覆写缓存以回退内置费率，同时补齐隔离临时目录单测验证禁用零读取、禁用驱逐、重新启用与 Claude/Codex 正常采集（`crates/runner/src/usage_ledger/{collector_magpie,types,mod,tests}.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
