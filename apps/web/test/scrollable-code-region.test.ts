@@ -208,7 +208,7 @@ test("RemoteApprovalCard wraps command preview, target path, and diff body in Sc
   );
 });
 
-test("RemoteQuestionCard keeps option preview inside button non-focusable", () => {
+test("RemoteQuestionCard renders option preview as a sibling ScrollableCodeRegion outside button inside .remote-option-card", () => {
   const question: RemotePendingQuestion = {
     question_id: "q-1",
     hub_session_id: "hub-1",
@@ -220,6 +220,9 @@ test("RemoteQuestionCard keeps option preview inside button non-focusable", () =
         label: "默认配置",
         description: "推荐",
         preview: "port: 4200\nmode: local",
+      },
+      {
+        label: "仅标题选项",
       },
     ],
   };
@@ -234,11 +237,17 @@ test("RemoteQuestionCard keeps option preview inside button non-focusable", () =
   );
   assert.match(
     markup,
-    /<pre class="remote-option-preview">port: 4200\nmode: local<\/pre>/,
+    /<div class="remote-option-card"><button type="button" class="remote-option-btn"><div class="remote-option-top-row"><strong>默认配置<\/strong><\/div><span class="remote-option-desc">推荐<\/span><\/button><pre class="remote-scrollable-region remote-option-preview" role="region" aria-label="选项预览" tabindex="0">port: 4200\nmode: local<\/pre><\/div>/,
   );
-  assert.doesNotMatch(markup, /remote-scrollable-region/);
-  assert.doesNotMatch(markup, /<pre[^>]*tabindex=/i);
-  assert.doesNotMatch(markup, /<pre[^>]*role="region"/i);
+  assert.match(
+    markup,
+    /<div class="remote-option-card"><button type="button" class="remote-option-btn"><div class="remote-option-top-row"><strong>仅标题选项<\/strong><\/div><\/button><\/div>/,
+  );
+  const buttonBlocks = markup.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
+  assert.ok(buttonBlocks.length > 0);
+  for (const block of buttonBlocks) {
+    assert.doesNotMatch(block, /<pre\b/);
+  }
 });
 
 test("shared .remote-scrollable-region:focus-visible rule uses focus ring tokens with inset offset and forced-colors fallback", () => {
