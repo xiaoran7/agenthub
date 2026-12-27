@@ -1172,11 +1172,132 @@ fn build_plugins_view_projects_compatibility_provenance_and_omits_absent_fields(
 
     let installed = views.iter().find(|v| v.id == "installed_fallback").unwrap();
     let installed_json = serde_json::to_value(installed).unwrap();
+    let installed_obj = installed_json.as_object().unwrap();
     assert_eq!(installed_json["version"], "1.5.0");
     assert_eq!(installed_json["installedVersion"], "1.4.0");
-    assert_eq!(installed_json["minRunnerVersion"], "2.8.80");
+    assert!(!installed_obj.contains_key("minRunnerVersion"));
     assert_eq!(installed_json["author"], "Manifest Author");
     assert_eq!(installed_json["license"], "BSD-3-Clause");
     assert_eq!(installed_json["homepage"], "https://example.com/manifest");
     assert_eq!(installed_json["sourceUrl"], reg_url);
+}
+
+#[test]
+fn build_plugins_view_distinguishes_installed_and_catalog_min_runner_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    let reg_url = "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json";
+
+    let make_registry_entry =
+        |id: &str, version: &str, min_runner: Option<&str>| RegistryPluginEntry {
+            id: id.into(),
+            name: id.into(),
+            display_name: None,
+            version: version.into(),
+            category: "agent".into(),
+            description: "Catalog target entry".into(),
+            author: None,
+            license: None,
+            homepage: None,
+            min_runner_version: min_runner.map(str::to_string),
+            session_prefix: None,
+            session_prefixes: vec![],
+            icon: None,
+            aliases: vec![],
+            capabilities: PluginCapabilities::default(),
+            runtime: None,
+            files: vec![],
+        };
+
+    let make_installed_record =
+        |id: &str, version: &str, min_runner: Option<&str>| InstalledPluginRecord {
+            id: id.into(),
+            version: version.into(),
+            enabled: true,
+            install_dir: dir.path().join(id).to_string_lossy().into(),
+            installed_at: "2026-12-26T00:00:00Z".into(),
+            source_url: Some(reg_url.into()),
+            runtime_status: "ready".into(),
+            error: None,
+            manifest: PluginManifest {
+                schema_version: 1,
+                id: id.into(),
+                name: id.into(),
+                display_name: None,
+                version: version.into(),
+                category: "agent".into(),
+                description: "Installed manifest".into(),
+                author: None,
+                license: None,
+                homepage: None,
+                min_runner_version: min_runner.map(str::to_string),
+                session_prefix: None,
+                session_prefixes: vec![],
+                icon: None,
+                aliases: vec![],
+                capabilities: PluginCapabilities::default(),
+                runtime: PluginRuntimeSpec {
+                    protocol: "acp".into(),
+                    command: "node".into(),
+                    args: vec!["adapter.mjs".into()],
+                    binary_hints: vec![],
+                    env: BTreeMap::new(),
+                },
+            },
+        };
+
+    let reg = RegistryDocument {
+        schema_version: 1,
+        name: Some("Official".into()),
+        generated_at: None,
+        plugins: vec![
+            make_registry_entry("installed_undeclared", "2.0.0", Some("3.0.0")),
+            make_registry_entry("installed_older_min", "2.0.0", Some("3.0.0")),
+            make_registry_entry("catalog_only_v2", "2.0.0", Some("3.0.0")),
+        ],
+    };
+
+    let mut state = PluginStateFile::default();
+    state.installed.insert(
+        "installed_undeclared".into(),
+        make_installed_record("installed_undeclared", "1.0.0", None),
+    );
+    state.installed.insert(
+        "installed_older_min".into(),
+        make_installed_record("installed_older_min", "1.0.0", Some("2.8.0")),
+    );
+
+    let views = manager.build_plugins_view(state, Some(reg), reg_url, false);
+
+    // Installed v1 without min_runner_version must not inherit catalog v2's 3.0.0 requirement.
+    let undeclared = views
+        .iter()
+        .find(|v| v.id == "installed_undeclared")
+        .unwrap();
+    let undeclared_json = serde_json::to_value(undeclared).unwrap();
+    assert_eq!(undeclared_json["installedVersion"], "1.0.0");
+    assert_eq!(undeclared_json["version"], "2.0.0");
+    assert!(
+        !undeclared_json
+            .as_object()
+            .unwrap()
+            .contains_key("minRunnerVersion")
+    );
+
+    // Installed v1 declaring 2.8.0 keeps its own requirement instead of catalog v2's 3.0.0.
+    let older_min = views
+        .iter()
+        .find(|v| v.id == "installed_older_min")
+        .unwrap();
+    let older_min_json = serde_json::to_value(older_min).unwrap();
+    assert_eq!(older_min_json["installedVersion"], "1.0.0");
+    assert_eq!(older_min_json["version"], "2.0.0");
+    assert_eq!(older_min_json["minRunnerVersion"], "2.8.0");
+
+    // Uninstalled catalog v2 still projects its 3.0.0 requirement for install compatibility checks.
+    let catalog_only = views.iter().find(|v| v.id == "catalog_only_v2").unwrap();
+    let catalog_only_json = serde_json::to_value(catalog_only).unwrap();
+    assert_eq!(catalog_only_json["installed"], false);
+    assert_eq!(catalog_only_json["version"], "2.0.0");
+    assert_eq!(catalog_only_json["minRunnerVersion"], "3.0.0");
 }

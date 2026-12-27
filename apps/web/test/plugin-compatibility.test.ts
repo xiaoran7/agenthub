@@ -206,4 +206,25 @@ test("InstalledPluginCard renders provenance metadata and compatibility badge wh
   assert.match(markup, /作者：.*Tanner/);
   assert.match(markup, /协议：.*MIT/);
   assert.match(markup, /href="https:\/\/example\.com\/demo"/);
+
+  const undeclaredMarkup = renderToStaticMarkup(
+    createElement(InstalledPluginCard, {
+      plugin: makePlugin({
+        installed: true,
+        installedVersion: "1.0.0",
+        version: "2.0.0",
+        enabled: true,
+        runtimeStatus: "ready",
+      }),
+      busyKey: null,
+      selectedRunner: "dev_1",
+      isSelectedRunnerOffline: false,
+      runnerVersion: "2.8.80",
+      onToggle: () => {},
+      onRequestUninstall: () => {},
+    }),
+  );
+  assert.match(undeclaredMarkup, /v1\.0\.0/);
+  assert.doesNotMatch(undeclaredMarkup, /不兼容/);
+  assert.doesNotMatch(undeclaredMarkup, /settings-plugin-compat-hint/);
 });

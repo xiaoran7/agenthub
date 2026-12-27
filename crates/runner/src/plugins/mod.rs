@@ -292,12 +292,10 @@ impl PluginManager {
                 )
             };
 
-            let catalog_entry = by_id.get(&id);
-            let remote_version = catalog_entry
+            let remote_version = by_id
+                .get(&id)
                 .map(|v| v.version.clone())
                 .unwrap_or_else(|| rec.version.clone());
-            let min_runner_version = clean_opt_string(rec.manifest.min_runner_version.clone())
-                .or_else(|| catalog_entry.and_then(|v| v.min_runner_version.clone()));
 
             by_id.insert(
                 id.clone(),
@@ -321,7 +319,7 @@ impl PluginManager {
                     available,
                     binary_path,
                     source_url: rec.source_url.clone(),
-                    min_runner_version,
+                    min_runner_version: clean_opt_string(rec.manifest.min_runner_version.clone()),
                     author: clean_opt_string(rec.manifest.author.clone()),
                     license: clean_opt_string(rec.manifest.license.clone()),
                     homepage: clean_opt_string(rec.manifest.homepage.clone()),
