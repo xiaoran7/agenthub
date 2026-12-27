@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Runner 用量账本冷归档聚合路径重复计入 Magpie 网关记录的问题：在 `collector_magpie.rs` 抽离共享内存去重与冷库 SQLite 查重辅助函数，在 `index_db.rs` 新增 `idx_usage_records_dedup(agent, input, output, cache_read)` 复合索引与薄委托方法，令 `collect_hot_only_records()` 在保留热区/待删路径排除及空网关零额外查询的前提下对未命中热区的网关记录复核冷库，并在只读打开冷库失败时经 `gateway_cold_ok` 阻止缓存不完整摘要；同步替换 `cache.rs` 中重复去重循环并补齐隔离单测（`crates/runner/src/usage_ledger/{collector_magpie,index_db,cold_rollup_digest,cache,tests}.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
