@@ -18,6 +18,7 @@ import {
 import { CatalogPluginCard } from "../src/components/settings/PluginCatalogCard";
 import {
   DEFAULT_PLUGIN_REGISTRY_URL,
+  comparePluginVersions,
   createPendingPluginInstall,
   formatPluginCategory,
   formatPluginRegistryOrigin,
@@ -178,6 +179,55 @@ test("install and upgrade confirmation helpers format category, version transiti
     }),
     false,
   );
+  // Candidate version changing after dialog opens invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...catalogPlugin, version: "3.0.0" }],
+      registryUrl: "",
+    }),
+    false,
+  );
+  // Same official origin ("" vs DEFAULT_PLUGIN_REGISTRY_URL) remains valid
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [catalogPlugin],
+      registryUrl: DEFAULT_PLUGIN_REGISTRY_URL,
+    }),
+    true,
+  );
+  // Registry origin changing after dialog opens invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [catalogPlugin],
+      registryUrl: "https://custom.example.test/registry.json",
+    }),
+    false,
+  );
+  // Plugin sourceUrl changing after dialog opens invalidates pending install
+  assert.equal(
+    isPendingPluginInstallValid(pendingInstall, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [
+        {
+          ...catalogPlugin,
+          sourceUrl: "https://mirror.example.test/gemini-cli.tar.gz",
+        },
+      ],
+      registryUrl: "",
+    }),
+    false,
+  );
 
   // Upgrade mode includes version transition and custom registry URL
   const upgradablePlugin = makePlugin({
@@ -185,6 +235,7 @@ test("install and upgrade confirmation helpers format category, version transiti
     installedVersion: "1.2.0",
     version: "1.4.0",
     category: "gateway",
+    sourceUrl: "https://registry.example.test/gemini-cli-1.4.0.tar.gz",
   });
   const pendingUpgrade = createPendingPluginInstall(
     ONLINE_DEVICE.device_id,
@@ -194,6 +245,47 @@ test("install and upgrade confirmation helpers format category, version transiti
     [ONLINE_DEVICE],
   );
   assert.ok(pendingUpgrade);
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [upgradablePlugin],
+      registryUrl: "https://registry.example.test/plugins.json",
+    }),
+    true,
+  );
+  // Changing target version, installed version, or registry origin invalidates pending upgrade
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...upgradablePlugin, version: "1.5.0" }],
+      registryUrl: "https://registry.example.test/plugins.json",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...upgradablePlugin, installedVersion: "1.3.0" }],
+      registryUrl: "https://registry.example.test/plugins.json",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingPluginInstallValid(pendingUpgrade, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [upgradablePlugin],
+      registryUrl: "https://other.example.test/plugins.json",
+    }),
+    false,
+  );
   const upgradeCopy = getPluginInstallConfirmCopy(pendingUpgrade, false);
   assert.match(upgradeCopy.title, /升级插件 "Gemini CLI"/);
   assert.match(upgradeCopy.description, /v1\.2\.0 -> v1\.4\.0/);
@@ -231,9 +323,17 @@ test("PluginSettingsSection gates catalog install and installed upgrade behind n
   assert.match(sectionSrc, /requestInstall\(target, "install"\)/);
   assert.match(sectionSrc, /requestInstall\(target, "upgrade"\)/);
   assert.match(sectionSrc, /isPendingPluginInstallValid\(/);
+  assert.match(sectionSrc, /registryUrl:\s*currentRegistryUrl/);
 });
 
 test("hasPluginUpgradeAvailable and InstalledPluginCard surface available upgrades and disable upgrade offline or busy", () => {
+  assert.equal(comparePluginVersions("1.10.0", "1.9.0"), 1);
+  assert.equal(comparePluginVersions("1.9.0", "2.0.0"), -1);
+  assert.equal(comparePluginVersions("2.0.0", "2.0.0-rc.1"), 1);
+  assert.equal(comparePluginVersions("2.0.0-alpha.10", "2.0.0-alpha.2"), 1);
+  assert.equal(comparePluginVersions("2.0.0+build.1", "2.0.0+build.2"), 0);
+  assert.equal(comparePluginVersions("dev", "2.0.0"), undefined);
+
   assert.equal(
     hasPluginUpgradeAvailable({
       installed: true,
@@ -241,6 +341,55 @@ test("hasPluginUpgradeAvailable and InstalledPluginCard surface available upgrad
       version: "1.4.0",
     }),
     true,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "1.9.0",
+      version: "1.10.0",
+    }),
+    true,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "v1.2.0",
+      version: "v1.4.0",
+    }),
+    true,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0-beta.1",
+      version: "2.0.0",
+    }),
+    true,
+  );
+  // Downgrade must not be prompted as an upgrade
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0",
+      version: "1.9.0",
+    }),
+    false,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0",
+      version: "2.0.0-beta.1",
+    }),
+    false,
+  );
+  assert.equal(
+    hasPluginUpgradeAvailable({
+      installed: true,
+      installedVersion: "2.0.0",
+      version: "dev",
+    }),
+    false,
   );
   assert.equal(
     hasPluginUpgradeAvailable({

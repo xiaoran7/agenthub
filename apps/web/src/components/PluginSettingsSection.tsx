@@ -452,6 +452,14 @@ export function PluginSettingsSection({
     );
   };
 
+  const currentRegistryUrl = currentRunnerSnap?.registry_url ?? registryInput;
+  const pendingInstallValidationState = {
+    selectedRunner,
+    runnerIds,
+    activeDevices,
+    plugins: currentPlugins,
+    registryUrl: currentRegistryUrl,
+  };
   const isInstallBusy =
     pendingInstall !== undefined &&
     busyKey ===
@@ -459,19 +467,14 @@ export function PluginSettingsSection({
 
   const isPendingInstallTargetValid =
     pendingInstall !== undefined &&
-    isPendingPluginInstallValid(pendingInstall, {
-      selectedRunner,
-      runnerIds,
-      activeDevices,
-      plugins: currentPlugins,
-    });
+    isPendingPluginInstallValid(pendingInstall, pendingInstallValidationState);
 
   useEffect(() => {
     if (pendingInstall === undefined || isInstallBusy) return;
     if (!isPendingInstallTargetValid) {
       setPendingInstall(undefined);
       setActionError(
-        `目标电脑（${pendingInstall.runnerLabel}）状态已变化，已取消${pendingInstall.mode === "upgrade" ? "升级" : "安装"}确认，请重新确认。`,
+        `目标电脑（${pendingInstall.runnerLabel}）状态、版本或来源已变化，已取消${pendingInstall.mode === "upgrade" ? "升级" : "安装"}确认，请重新确认。`,
       );
     }
   }, [pendingInstall, isInstallBusy, isPendingInstallTargetValid]);
@@ -481,7 +484,7 @@ export function PluginSettingsSection({
       selectedRunner,
       plugin,
       mode,
-      currentRunnerSnap?.registry_url ?? registryInput,
+      currentRegistryUrl,
       activeDevices,
     );
     if (!target) {
@@ -500,17 +503,10 @@ export function PluginSettingsSection({
   const confirmInstall = async () => {
     if (pendingInstall === undefined || isInstallBusy) return;
     const target = pendingInstall;
-    if (
-      !isPendingPluginInstallValid(target, {
-        selectedRunner,
-        runnerIds,
-        activeDevices,
-        plugins: currentPlugins,
-      })
-    ) {
+    if (!isPendingPluginInstallValid(target, pendingInstallValidationState)) {
       setPendingInstall(undefined);
       setActionError(
-        `目标电脑（${target.runnerLabel}）状态已变化，已取消${target.mode === "upgrade" ? "升级" : "安装"}确认，请重新确认。`,
+        `目标电脑（${target.runnerLabel}）状态、版本或来源已变化，已取消${target.mode === "upgrade" ? "升级" : "安装"}确认，请重新确认。`,
       );
       return;
     }

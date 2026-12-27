@@ -125,6 +125,7 @@ export interface PendingPluginInstall {
   targetVersion: string;
   installedVersion?: string;
   registryUrl?: string;
+  sourceUrl?: string;
   capabilities: string[];
 }
 
@@ -166,13 +167,76 @@ export function getPluginBadgeState(
   return { tone: "ready", label: "已启用" };
 }
 
+interface ParsedPluginVersion {
+  core: number[];
+  prerelease: string[];
+}
+
+function parsePluginVersion(raw: string): ParsedPluginVersion | undefined {
+  const trimmed = raw.trim().replace(/^[vV]/, "");
+  if (!trimmed) return undefined;
+  const withoutBuild = trimmed.split("+", 1)[0] ?? "";
+  if (!withoutBuild) return undefined;
+  const dashIdx = withoutBuild.indexOf("-");
+  const corePart = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
+  const prereleasePart = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : "";
+  if (!/^\d+(?:\.\d+)*$/.test(corePart)) return undefined;
+  const core = corePart.split(".").map((part) => Number.parseInt(part, 10));
+  if (core.some((part) => !Number.isSafeInteger(part))) return undefined;
+  if (dashIdx >= 0 && !prereleasePart) return undefined;
+  const prerelease = prereleasePart ? prereleasePart.split(".") : [];
+  if (prerelease.some((id) => id.length === 0)) return undefined;
+  return { core, prerelease };
+}
+
+export function comparePluginVersions(
+  left: string,
+  right: string,
+): number | undefined {
+  const a = parsePluginVersion(left);
+  const b = parsePluginVersion(right);
+  if (!a || !b) return undefined;
+  const maxLen = Math.max(a.core.length, b.core.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const av = a.core[i] ?? 0;
+    const bv = b.core[i] ?? 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  const aPre = a.prerelease;
+  const bPre = b.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  const preLen = Math.max(aPre.length, bPre.length);
+  for (let i = 0; i < preLen; i += 1) {
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const an = Number.parseInt(ai, 10);
+      const bn = Number.parseInt(bi, 10);
+      if (an !== bn) return an > bn ? 1 : -1;
+      continue;
+    }
+    if (aNum !== bNum) return aNum ? -1 : 1;
+    return ai > bi ? 1 : -1;
+  }
+  return 0;
+}
+
 export function hasPluginUpgradeAvailable(
   plugin: Pick<AgentPlugin, "installed" | "installedVersion" | "version">,
 ): boolean {
   if (plugin.installed === false) return false;
   const installed = plugin.installedVersion?.trim() ?? "";
   const latest = plugin.version?.trim() ?? "";
-  return installed.length > 0 && latest.length > 0 && installed !== latest;
+  if (!installed || !latest) return false;
+  const cmp = comparePluginVersions(latest, installed);
+  return cmp !== undefined && cmp > 0;
 }
 
 export function getPluginCapabilityLabels(
@@ -203,12 +267,20 @@ export function formatPluginCategory(category?: string): string {
   }
 }
 
-export function formatPluginRegistryOrigin(registryUrl?: string): string {
+function normalizePluginRegistryOrigin(registryUrl?: string): string {
   const trimmed = registryUrl?.trim() ?? "";
   if (!trimmed || trimmed === DEFAULT_PLUGIN_REGISTRY_URL) {
+    return DEFAULT_PLUGIN_REGISTRY_URL;
+  }
+  return trimmed;
+}
+
+export function formatPluginRegistryOrigin(registryUrl?: string): string {
+  const normalized = normalizePluginRegistryOrigin(registryUrl);
+  if (normalized === DEFAULT_PLUGIN_REGISTRY_URL) {
     return "官方默认插件仓库";
   }
-  return `自定义仓库（${trimmed}）`;
+  return `自定义仓库（${normalized}）`;
 }
 
 export function createPendingPluginInstall(
@@ -221,6 +293,7 @@ export function createPendingPluginInstall(
     | "category"
     | "version"
     | "installedVersion"
+    | "sourceUrl"
     | "capabilities"
   >,
   mode: "install" | "upgrade",
@@ -235,6 +308,7 @@ export function createPendingPluginInstall(
   if (dev && !dev.online) return undefined;
   const trimmedRegistry = registryUrl?.trim();
   const trimmedInstalled = plugin.installedVersion?.trim();
+  const trimmedSourceUrl = plugin.sourceUrl?.trim();
   return {
     mode,
     runnerId,
@@ -245,9 +319,10 @@ export function createPendingPluginInstall(
     pluginId: plugin.id,
     pluginName: plugin.displayName || plugin.name,
     category: plugin.category,
-    targetVersion: plugin.version,
+    targetVersion: plugin.version.trim(),
     ...(trimmedInstalled ? { installedVersion: trimmedInstalled } : {}),
     ...(trimmedRegistry ? { registryUrl: trimmedRegistry } : {}),
+    ...(trimmedSourceUrl ? { sourceUrl: trimmedSourceUrl } : {}),
     capabilities: getPluginCapabilityLabels(plugin.capabilities, false),
   };
 }
@@ -260,8 +335,9 @@ export function isPendingPluginInstallValid(
     activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[];
     plugins: readonly Pick<
       AgentPlugin,
-      "id" | "installed" | "installedVersion" | "version"
+      "id" | "installed" | "installedVersion" | "version" | "sourceUrl"
     >[];
+    registryUrl?: string | undefined;
   },
 ): boolean {
   if (!pending.runnerId || state.selectedRunner !== pending.runnerId) {
@@ -274,12 +350,28 @@ export function isPendingPluginInstallValid(
   if (dev && !dev.online) {
     return false;
   }
+  if (
+    normalizePluginRegistryOrigin(state.registryUrl) !==
+    normalizePluginRegistryOrigin(pending.registryUrl)
+  ) {
+    return false;
+  }
   const current = state.plugins.find((p) => p.id === pending.pluginId);
   if (!current) return false;
+  if (current.version.trim() !== pending.targetVersion.trim()) {
+    return false;
+  }
+  if ((current.sourceUrl?.trim() ?? "") !== (pending.sourceUrl?.trim() ?? "")) {
+    return false;
+  }
   if (pending.mode === "install") {
     return current.installed === false;
   }
-  return hasPluginUpgradeAvailable(current);
+  return (
+    hasPluginUpgradeAvailable(current) &&
+    (current.installedVersion?.trim() ?? "") ===
+      (pending.installedVersion?.trim() ?? "")
+  );
 }
 
 export function getPluginInstallConfirmCopy(
