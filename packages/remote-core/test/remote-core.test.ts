@@ -5,6 +5,7 @@ import type * as ContractsInsights from "../../contracts/src/insights.js";
 import type * as ContractsPlugins from "../../contracts/src/plugins.js";
 import type * as ContractsRemote from "../../contracts/src/remote.js";
 import {
+  ACP_EXTENSION_METHODS,
   ACP_SCHEMA_VERSION,
   REMOTE_PROTOCOL_VERSION,
   buildCommandAttemptKey,
@@ -32,6 +33,8 @@ import {
   validateAcpSessionUpdateNotification,
   type AgentPlugin,
   type ConversationItem,
+  type PluginCapabilities,
+  type PluginCategory,
   type RemoteBinding,
   type RemoteCommand,
   type RemoteCommandRecord,
@@ -61,12 +64,15 @@ const _parityChecks: [
     ContractsInsights.RemoteUsageSummaryResponse
   >,
   AssertEqual<AgentPlugin, ContractsPlugins.AgentPlugin>,
-] = [true, true, true, true, true, true, true, true];
+  AssertEqual<PluginCategory, ContractsPlugins.PluginCategory>,
+  AssertEqual<PluginCapabilities, ContractsPlugins.PluginCapabilities>,
+] = [true, true, true, true, true, true, true, true, true, true];
 
 test("protocol parity and constants remain aligned with @agent-pulse/contracts", () => {
   assert.equal(REMOTE_PROTOCOL_VERSION, "v3");
   assert.equal(ACP_SCHEMA_VERSION, 1);
-  assert.equal(_parityChecks.length, 8);
+  assert.equal(_parityChecks.length, 10);
+  assert.ok(ACP_EXTENSION_METHODS.includes("agenthub/probe"));
   assert.equal(emptyRemoteUsageDigest("7d").period, "7d");
 });
 
@@ -295,6 +301,7 @@ test("createRafBatcher flushes via microtask without relying on rAF when hidden"
 });
 
 test("ACP contract validators verify manifests, JSON-RPC responses, and session updates", () => {
+  // Legacy ACP manifest omitting category and capabilities remains valid
   assert.equal(
     validateAcpPluginManifest({
       schema_version: 1,
@@ -309,6 +316,88 @@ test("ACP contract validators verify manifests, JSON-RPC responses, and session 
     }).ok,
     true,
   );
+  // Read-only tool manifest
+  assert.equal(
+    validateAcpPluginManifest({
+      schema_version: 1,
+      id: "ro_tool",
+      name: "Read-only Tool",
+      version: "1.0.0",
+      category: "tool",
+      capabilities: {
+        discover: true,
+        history: true,
+        launch: false,
+        resume: false,
+        models: false,
+        approvals: false,
+      },
+      runtime: {
+        protocol: "acp",
+        command: "node",
+        args: ["adapter.mjs"],
+      },
+    }).ok,
+    true,
+  );
+  // Non-session gateway manifest
+  assert.equal(
+    validateAcpPluginManifest({
+      schema_version: 1,
+      id: "gw_bridge",
+      name: "Gateway Bridge",
+      version: "1.0.0",
+      category: "gateway",
+      capabilities: {
+        discover: false,
+        history: false,
+        launch: false,
+        resume: false,
+        models: false,
+        approvals: false,
+      },
+      runtime: {
+        protocol: "acp",
+        command: "node",
+        args: ["adapter.mjs"],
+      },
+    }).ok,
+    true,
+  );
+  // Reject unknown capability keys
+  const unknownCap = validateAcpPluginManifest({
+    schema_version: 1,
+    id: "bad_cap_plugin",
+    name: "Bad Cap Plugin",
+    version: "1.0.0",
+    category: "agent",
+    capabilities: {
+      discover: true,
+      unknown_cap: true,
+    },
+    runtime: {
+      protocol: "acp",
+      command: "node",
+      args: ["adapter.mjs"],
+    },
+  });
+  assert.equal(unknownCap.ok, false);
+  assert.ok(unknownCap.errors.some((e) => e.includes("unknown_cap")));
+  // Reject invalid category
+  const invalidCategory = validateAcpPluginManifest({
+    schema_version: 1,
+    id: "bad_cat_plugin",
+    name: "Bad Category Plugin",
+    version: "1.0.0",
+    category: "unknown",
+    runtime: {
+      protocol: "acp",
+      command: "node",
+      args: ["adapter.mjs"],
+    },
+  });
+  assert.equal(invalidCategory.ok, false);
+  assert.ok(invalidCategory.errors.some((e) => e.includes("category")));
   assert.equal(
     validateAcpPluginManifest({ schema_version: 2, id: "BAD", name: "" }).ok,
     false,
