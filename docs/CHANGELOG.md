@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 补齐 Android 端插件操作（`SettingsPluginActions`、`AppDevicePluginActions` 与 `AgentGateway.performPluginAction`）的隔离 JVM 单元测试与契约加固：在 `SettingsPlugins.kt` 抽取内部 `PluginActionDispatcher` 接缝（保留 `AppController` 构造重载与现有界面签名）并新增按 Runner 作用域隔离的 `syncRunner`/卸载确认态辅助方法（切电脑清理状态、丢弃滞后回调、断线关闭卸载确认、重连清错并强制刷新目录，接入 `HostDetailScreen.kt`）；在 `AppDevicePluginActions.kt` 抽取纯 Kotlin 内部执行器 `executePerformPluginAction` / `executeTogglePlugin`（`AppController.kt` 保持 800 行不变）；在 `AgentGateway.performPluginAction` 中对 `ok: false` 与缺失 `plugins` 数组抛出 `GatewayException`，并在 `GatewayErrors.kt` 补齐 `plugin_busy` 中文错误映射；新增 `SettingsPluginsTest.kt`、`AppDevicePluginActionsTest.kt` 并扩展 `AgentGatewayTest.kt` 回环 `ServerSocket` 用例。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

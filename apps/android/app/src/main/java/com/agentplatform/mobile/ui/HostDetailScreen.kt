@@ -80,9 +80,14 @@ fun HostDetailScreen(
     var capError by remember(host.runnerId) { mutableStateOf<String?>(null) }
 
     val pluginActions = remember(controller) { SettingsPluginActions(controller) }
-    var pendingUninstall by remember { mutableStateOf<AgentPlugin?>(null) }
+    var pendingUninstall by remember(host.runnerId) { mutableStateOf<AgentPlugin?>(null) }
     val preloadedUsage = controller.cachedRunnerUsage(host.runnerId, period)
     val usageResp = usageByPeriod[period] ?: preloadedUsage
+
+    LaunchedEffect(host.runnerId, host.online) {
+        pluginActions.syncRunner(host.runnerId, host.online)
+        if (!host.online) pendingUninstall = null
+    }
 
     fun loadUsage(targetPeriod: UsagePeriod, force: Boolean) {
         usageJob?.cancel()
