@@ -312,3 +312,132 @@ fn local_source_url_install_requires_insecure_opt_in() {
     assert_eq!(rec.id, "local_dir_plug");
     assert!(!rec.enabled);
 }
+
+#[test]
+fn runtime_entrypoint_rejects_symlinks_and_escaping_subdirs() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_native = EnvVarGuard::set("AGENTHUB_ALLOW_NATIVE_PLUGINS", Some("1"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let install_dir = dir.path().join("plugin_install");
+    let nested_dir = install_dir.join("nested");
+    fs::create_dir_all(&nested_dir).unwrap();
+    fs::write(install_dir.join("adapter.mjs"), "export {};\n").unwrap();
+    fs::write(nested_dir.join("adapter.mjs"), "export {};\n").unwrap();
+    fs::write(nested_dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+    fs::create_dir_all(install_dir.join("dir_entry.mjs")).unwrap();
+
+    let make_manifest = |command: &str, args: Vec<&str>| PluginManifest {
+        schema_version: 1,
+        id: "contain_test".into(),
+        name: "Contain Test".into(),
+        display_name: None,
+        version: "1.0.0".into(),
+        category: "agent".into(),
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
+        min_runner_version: None,
+        session_prefix: Some("ctst_".into()),
+        session_prefixes: vec![],
+        icon: None,
+        aliases: vec![],
+        capabilities: PluginCapabilities::default(),
+        runtime: PluginRuntimeSpec {
+            protocol: "acp".into(),
+            command: command.into(),
+            args: args.into_iter().map(str::to_string).collect(),
+            binary_hints: vec![],
+            env: Default::default(),
+        },
+    };
+
+    let canon_root = dunce::canonicalize(&install_dir).unwrap();
+
+    // Regular Node and native entrypoints inside install_dir succeed and resolve canonically.
+    let node_manifest = make_manifest("node", vec!["nested/adapter.mjs", "--verbose"]);
+    assert!(installer::validate_runtime_spec(&node_manifest.runtime, &install_dir).is_ok());
+    let (_, resolved_args) =
+        runtime::resolve_runtime_command(&node_manifest, &install_dir).unwrap();
+    assert_eq!(
+        PathBuf::from(&resolved_args[0]),
+        canon_root.join("nested").join("adapter.mjs")
+    );
+    assert_eq!(resolved_args[1], "--verbose");
+
+    let native_manifest = make_manifest("nested/run.sh", vec!["--flag"]);
+    assert!(installer::validate_runtime_spec(&native_manifest.runtime, &install_dir).is_ok());
+    let (resolved_bin, native_args) =
+        runtime::resolve_runtime_command(&native_manifest, &install_dir).unwrap();
+    assert_eq!(resolved_bin, canon_root.join("nested").join("run.sh"));
+    assert_eq!(native_args, vec!["--flag"]);
+
+    // Non-file directory entrypoint must be rejected.
+    let dir_manifest = make_manifest("node", vec!["dir_entry.mjs"]);
+    assert_eq!(
+        installer::validate_runtime_spec(&dir_manifest.runtime, &install_dir).unwrap_err(),
+        "missing_plugin_entrypoint:dir_entry.mjs"
+    );
+    assert_eq!(
+        runtime::resolve_runtime_command(&dir_manifest, &install_dir).unwrap_err(),
+        "missing_plugin_entrypoint:dir_entry.mjs"
+    );
+
+    #[cfg(unix)]
+    {
+        let outside_dir = dir.path().join("outside");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_js = outside_dir.join("escape.mjs");
+        let outside_sh = outside_dir.join("escape.sh");
+        fs::write(&outside_js, "export {};\n").unwrap();
+        fs::write(&outside_sh, "#!/bin/sh\n").unwrap();
+
+        // Direct symlinked Node and native entrypoints must be rejected.
+        std::os::unix::fs::symlink(&outside_js, install_dir.join("link.mjs")).unwrap();
+        std::os::unix::fs::symlink(&outside_sh, install_dir.join("link.sh")).unwrap();
+
+        let sym_node = make_manifest("node", vec!["link.mjs"]);
+        assert_eq!(
+            installer::validate_runtime_spec(&sym_node.runtime, &install_dir).unwrap_err(),
+            "missing_plugin_entrypoint:link.mjs"
+        );
+        assert_eq!(
+            runtime::resolve_runtime_command(&sym_node, &install_dir).unwrap_err(),
+            "missing_plugin_entrypoint:link.mjs"
+        );
+
+        let sym_native = make_manifest("link.sh", vec![]);
+        assert_eq!(
+            installer::validate_runtime_spec(&sym_native.runtime, &install_dir).unwrap_err(),
+            "forbidden_runtime_command:link.sh"
+        );
+        assert_eq!(
+            runtime::resolve_runtime_command(&sym_native, &install_dir).unwrap_err(),
+            "forbidden_runtime_command:link.sh"
+        );
+
+        // Symlinked subdirectory escaping install_dir must be rejected for both Node and native.
+        std::os::unix::fs::symlink(&outside_dir, install_dir.join("escape_sub")).unwrap();
+
+        let subdir_node = make_manifest("node", vec!["escape_sub/escape.mjs"]);
+        assert_eq!(
+            installer::validate_runtime_spec(&subdir_node.runtime, &install_dir).unwrap_err(),
+            "missing_plugin_entrypoint:escape_sub/escape.mjs"
+        );
+        assert_eq!(
+            runtime::resolve_runtime_command(&subdir_node, &install_dir).unwrap_err(),
+            "missing_plugin_entrypoint:escape_sub/escape.mjs"
+        );
+
+        let subdir_native = make_manifest("escape_sub/escape.sh", vec![]);
+        assert_eq!(
+            installer::validate_runtime_spec(&subdir_native.runtime, &install_dir).unwrap_err(),
+            "forbidden_runtime_command:escape_sub/escape.sh"
+        );
+        assert_eq!(
+            runtime::resolve_runtime_command(&subdir_native, &install_dir).unwrap_err(),
+            "forbidden_runtime_command:escape_sub/escape.sh"
+        );
+    }
+}
