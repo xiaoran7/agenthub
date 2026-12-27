@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 全链路透传插件兼容性与来源元信息（Runner、共享契约、Gateway API 与 Web）：`PluginView` 与 `AgentPlugin` 新增可选字段 `minRunnerVersion`、`author`、`license` 与 `homepage`，`build_plugins_view` 在目录项上以当前有效仓库地址填充 `sourceUrl` 并为已安装插件回退目录 `minRunnerVersion`；`validateRemotePluginsPayload` 补充字段长度上限（保持 32 键对象上限），`normalizePluginItem` 兼容 camelCase/snake_case 并仅接受 `http://`/`https://` 的 `homepage`；Web 端新增 `plugin-compatibility.ts` 防御式 SemVer 比较与 `PluginCardMeta.tsx` 卡片组件，展示兼容状态徽章、不兼容安装拦截与升级提示及作者/协议/主页/来源信息，同时将 `PluginSettingsSection.tsx` 控制在 800 行以内并补齐三端单测。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

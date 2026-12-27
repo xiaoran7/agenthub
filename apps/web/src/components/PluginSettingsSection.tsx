@@ -21,7 +21,13 @@ import type { DeviceRecord } from "../lib/types";
 import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { PluginsIcon } from "./settings-constants";
 import { Confirm } from "./Confirm";
+import {
+  CatalogPluginCard,
+  PluginCompatibilityBadge,
+  PluginProvenanceRow,
+} from "./PluginCardMeta";
 import { SectionErrorBanner } from "./settings/SectionErrorBanner";
+import { evaluatePluginCompatibility } from "../lib/plugin-compatibility";
 
 export const OFFLINE_ACTION_TOOLTIP = "目标电脑当前离线，请上线后再操作";
 export const OFFLINE_RUNNER_NOTICE =
@@ -163,6 +169,7 @@ export interface InstalledPluginCardProps {
   busyKey: string | null;
   selectedRunner: string;
   isSelectedRunnerOffline: boolean;
+  runnerVersion?: string | undefined;
   onToggle: (plugin: AgentPlugin) => void;
   onRequestUninstall: (plugin: AgentPlugin) => void;
 }
@@ -172,6 +179,7 @@ export function InstalledPluginCard({
   busyKey,
   selectedRunner,
   isSelectedRunnerOffline,
+  runnerVersion,
   onToggle,
   onRequestUninstall,
 }: InstalledPluginCardProps) {
@@ -181,6 +189,9 @@ export function InstalledPluginCard({
     ([k]) => plugin.capabilities?.[k] !== false,
   ).map(([, label]) => label);
   const badge = getPluginBadgeState(plugin);
+  const compatibility = plugin.minRunnerVersion
+    ? evaluatePluginCompatibility(runnerVersion, plugin.minRunnerVersion)
+    : undefined;
   return (
     <div className="settings-plugin-card">
       <div className="settings-plugin-header">
@@ -220,15 +231,27 @@ export function InstalledPluginCard({
         </div>
       </div>
       <p className="settings-plugin-desc">{plugin.description}</p>
+      <PluginProvenanceRow plugin={plugin} />
+      {compatibility?.status === "incompatible" &&
+        compatibility.upgradeHint && (
+          <p className="settings-plugin-compat-hint" role="status">
+            {compatibility.upgradeHint}
+          </p>
+        )}
       {plugin.error && (
         <p className="error-text" style={{ margin: "4px 0" }}>
           {plugin.error}
         </p>
       )}
       <div className="settings-plugin-footer">
-        <span className={`settings-plugin-badge ${badge.tone}`}>
-          {badge.label}
-        </span>
+        <div className="settings-plugin-badges">
+          <span className={`settings-plugin-badge ${badge.tone}`}>
+            {badge.label}
+          </span>
+          {compatibility && (
+            <PluginCompatibilityBadge compatibility={compatibility} />
+          )}
+        </div>
         {caps.length > 0 && (
           <span className="settings-hint" style={{ margin: 0 }}>
             {caps.join(" · ")}
@@ -673,6 +696,7 @@ export function PluginSettingsSection({
                 busyKey={busyKey}
                 selectedRunner={selectedRunner}
                 isSelectedRunnerOffline={isSelectedRunnerOffline}
+                runnerVersion={selectedDevice?.runner_version}
                 onToggle={(target) =>
                   void runAction(
                     `toggle:${target.id}`,
@@ -701,52 +725,35 @@ export function PluginSettingsSection({
                 : '点击上方"刷新目录"获取最新可用插件列表。'}
             </p>
           ) : (
-            catalogPlugins.map((plugin) => {
-              const isInstalling =
-                busyKey === `install:${plugin.id}` ||
-                plugin.runtimeStatus === "downloading";
-              return (
-                <div className="settings-plugin-card" key={plugin.id}>
-                  <div className="settings-plugin-header">
-                    <div className="settings-plugin-info">
-                      <h4 className="settings-plugin-title">
-                        {plugin.displayName || plugin.name}
-                      </h4>
-                      <span className="settings-plugin-version">
-                        v{plugin.version}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={
-                        busyKey !== null ||
-                        isInstalling ||
-                        isSelectedRunnerOffline
-                      }
-                      title={
-                        isSelectedRunnerOffline
-                          ? OFFLINE_ACTION_TOOLTIP
-                          : undefined
-                      }
-                      onClick={() =>
-                        void runAction(
-                          `install:${plugin.id}`,
-                          {
-                            action: "install",
-                            plugin_id: plugin.id,
-                          },
-                          `已在电脑上安装并启用插件 ${plugin.displayName || plugin.name}。`,
-                        )
-                      }
-                    >
-                      {isInstalling ? "下载安装中…" : "安装并启用"}
-                    </button>
-                  </div>
-                  <p className="settings-plugin-desc">{plugin.description}</p>
-                </div>
-              );
-            })
+            catalogPlugins.map((plugin) => (
+              <CatalogPluginCard
+                key={plugin.id}
+                plugin={plugin}
+                busyKey={busyKey}
+                isSelectedRunnerOffline={isSelectedRunnerOffline}
+                offlineTooltip={OFFLINE_ACTION_TOOLTIP}
+                runnerVersion={selectedDevice?.runner_version}
+                onInstall={(target) => {
+                  const compat = evaluatePluginCompatibility(
+                    selectedDevice?.runner_version,
+                    target.minRunnerVersion,
+                  );
+                  if (compat.status === "incompatible") {
+                    setReceipt(undefined);
+                    setActionError(compat.upgradeHint);
+                    return;
+                  }
+                  void runAction(
+                    `install:${target.id}`,
+                    {
+                      action: "install",
+                      plugin_id: target.id,
+                    },
+                    `已在电脑上安装并启用插件 ${target.displayName || target.name}。`,
+                  );
+                }}
+              />
+            ))
           )}
         </>
       )}

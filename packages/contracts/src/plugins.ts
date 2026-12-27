@@ -54,6 +54,10 @@ export interface AgentPlugin {
   available?: boolean;
   binaryPath?: string;
   sourceUrl?: string;
+  minRunnerVersion?: string;
+  author?: string;
+  license?: string;
+  homepage?: string;
   updatedAt: string;
   runner?: string;
 }

@@ -1034,3 +1034,149 @@ fn concurrent_plugin_mutations_serialize_without_lost_updates() {
     assert!(verify.is_plugin_enabled("plug_one"));
     assert!(verify.is_plugin_enabled("plug_two"));
 }
+
+#[test]
+fn build_plugins_view_projects_compatibility_provenance_and_omits_absent_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    let reg_url = "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json";
+
+    let reg = RegistryDocument {
+        schema_version: 1,
+        name: Some("Official".into()),
+        generated_at: None,
+        plugins: vec![
+            RegistryPluginEntry {
+                id: "rich_plugin".into(),
+                name: "Rich Plugin".into(),
+                display_name: Some("Rich Plugin Display".into()),
+                version: "2.1.0".into(),
+                category: "agent".into(),
+                description: "Has full metadata".into(),
+                author: Some("Tanner".into()),
+                license: Some("MIT".into()),
+                homepage: Some("https://example.com/rich-plugin".into()),
+                min_runner_version: Some("2.9.0".into()),
+                session_prefix: None,
+                session_prefixes: vec![],
+                icon: None,
+                aliases: vec![],
+                capabilities: PluginCapabilities::default(),
+                runtime: None,
+                files: vec![],
+            },
+            RegistryPluginEntry {
+                id: "sparse_plugin".into(),
+                name: "Sparse Plugin".into(),
+                display_name: None,
+                version: "1.0.0".into(),
+                category: "agent".into(),
+                description: "No optional metadata".into(),
+                author: Some("   ".into()),
+                license: None,
+                homepage: None,
+                min_runner_version: None,
+                session_prefix: None,
+                session_prefixes: vec![],
+                icon: None,
+                aliases: vec![],
+                capabilities: PluginCapabilities::default(),
+                runtime: None,
+                files: vec![],
+            },
+            RegistryPluginEntry {
+                id: "installed_fallback".into(),
+                name: "Installed Fallback".into(),
+                display_name: None,
+                version: "1.5.0".into(),
+                category: "agent".into(),
+                description: "Catalog provides min_runner_version".into(),
+                author: Some("Catalog Author".into()),
+                license: Some("Apache-2.0".into()),
+                homepage: Some("https://example.com/catalog".into()),
+                min_runner_version: Some("2.8.80".into()),
+                session_prefix: None,
+                session_prefixes: vec![],
+                icon: None,
+                aliases: vec![],
+                capabilities: PluginCapabilities::default(),
+                runtime: None,
+                files: vec![],
+            },
+        ],
+    };
+
+    let mut state = PluginStateFile::default();
+    state.installed.insert(
+        "installed_fallback".into(),
+        InstalledPluginRecord {
+            id: "installed_fallback".into(),
+            version: "1.4.0".into(),
+            enabled: false,
+            install_dir: dir
+                .path()
+                .join("installed_fallback")
+                .to_string_lossy()
+                .into(),
+            installed_at: "2026-12-26T00:00:00Z".into(),
+            source_url: Some(reg_url.into()),
+            runtime_status: "disabled".into(),
+            error: None,
+            manifest: PluginManifest {
+                schema_version: 1,
+                id: "installed_fallback".into(),
+                name: "Installed Fallback".into(),
+                display_name: None,
+                version: "1.4.0".into(),
+                category: "agent".into(),
+                description: "Installed manifest without min_runner_version".into(),
+                author: Some("Manifest Author".into()),
+                license: Some("BSD-3-Clause".into()),
+                homepage: Some("https://example.com/manifest".into()),
+                min_runner_version: None,
+                session_prefix: None,
+                session_prefixes: vec![],
+                icon: None,
+                aliases: vec![],
+                capabilities: PluginCapabilities::default(),
+                runtime: PluginRuntimeSpec {
+                    protocol: "acp".into(),
+                    command: "node".into(),
+                    args: vec!["adapter.mjs".into()],
+                    binary_hints: vec![],
+                    env: BTreeMap::new(),
+                },
+            },
+        },
+    );
+
+    let views = manager.build_plugins_view(state, Some(reg), reg_url, false);
+    assert_eq!(views.len(), 3);
+
+    let rich = views.iter().find(|v| v.id == "rich_plugin").unwrap();
+    let rich_json = serde_json::to_value(rich).unwrap();
+    assert_eq!(rich_json["minRunnerVersion"], "2.9.0");
+    assert_eq!(rich_json["author"], "Tanner");
+    assert_eq!(rich_json["license"], "MIT");
+    assert_eq!(rich_json["homepage"], "https://example.com/rich-plugin");
+    assert_eq!(rich_json["sourceUrl"], reg_url);
+
+    let sparse = views.iter().find(|v| v.id == "sparse_plugin").unwrap();
+    let sparse_json = serde_json::to_value(sparse).unwrap();
+    let sparse_obj = sparse_json.as_object().unwrap();
+    assert!(!sparse_obj.contains_key("minRunnerVersion"));
+    assert!(!sparse_obj.contains_key("author"));
+    assert!(!sparse_obj.contains_key("license"));
+    assert!(!sparse_obj.contains_key("homepage"));
+    assert_eq!(sparse_json["sourceUrl"], reg_url);
+
+    let installed = views.iter().find(|v| v.id == "installed_fallback").unwrap();
+    let installed_json = serde_json::to_value(installed).unwrap();
+    assert_eq!(installed_json["version"], "1.5.0");
+    assert_eq!(installed_json["installedVersion"], "1.4.0");
+    assert_eq!(installed_json["minRunnerVersion"], "2.8.80");
+    assert_eq!(installed_json["author"], "Manifest Author");
+    assert_eq!(installed_json["license"], "BSD-3-Clause");
+    assert_eq!(installed_json["homepage"], "https://example.com/manifest");
+    assert_eq!(installed_json["sourceUrl"], reg_url);
+}
