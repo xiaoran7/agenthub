@@ -200,10 +200,18 @@ enum class EngineKind(
         ): List<LaunchAgentOption> {
             val probed = host?.hello?.availableAgents.orEmpty()
             if (probed.isNotEmpty()) {
+                val hostPluginById =
+                    (plugins + host?.hello?.plugins.orEmpty()).associateBy { it.id }
                 val out = LinkedHashMap<String, LaunchAgentOption>()
                 for (agent in probed) {
                     if (!agent.available || !agent.launchable) continue
                     val isPlugin = agent.kind == "plugin"
+                    val matchedPlugin =
+                        hostPluginById[agent.id]
+                            ?: hostPluginById[agent.id.removePrefix("plugin:")]
+                    if (matchedPlugin != null && !isLaunchablePlugin(matchedPlugin)) {
+                        continue
+                    }
                     val engine =
                         if (isPlugin) PLUGIN
                         else fromWire(agent.id) ?: PLUGIN

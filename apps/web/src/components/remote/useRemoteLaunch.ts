@@ -58,6 +58,16 @@ export interface AvailableLaunchAgent {
   catalog: readonly string[];
 }
 
+function isLaunchablePlugin(plugin: AgentPlugin): boolean {
+  return (
+    plugin.installed !== false &&
+    plugin.enabled &&
+    plugin.available !== false &&
+    (plugin.category ?? "").toLowerCase() !== "gateway" &&
+    plugin.capabilities?.launch !== false
+  );
+}
+
 export function resolveAvailableLaunchAgents(
   runnerInfo: RemoteRunner | undefined,
   plugins: AgentPlugin[],
@@ -75,11 +85,12 @@ export function resolveAvailableLaunchAgents(
     for (const agent of probed) {
       if (!agent.launchable || !agent.id || seen.has(agent.id)) continue;
       const core = coreByValue.get(agent.id);
-      const plugin = pluginById.get(agent.id);
-      if (
-        plugin &&
-        (plugin.category === "gateway" || plugin.capabilities?.launch === false)
-      ) {
+      const plugin =
+        pluginById.get(agent.id) ??
+        (agent.id.startsWith("plugin:")
+          ? pluginById.get(agent.id.slice("plugin:".length))
+          : undefined);
+      if (plugin && !isLaunchablePlugin(plugin)) {
         continue;
       }
       seen.add(agent.id);
@@ -103,14 +114,7 @@ export function resolveAvailableLaunchAgents(
   const list: AvailableLaunchAgent[] = [...CORE_LAUNCH_AGENTS];
   const seen = new Set<string>(list.map((item) => item.value));
   for (const plugin of plugins) {
-    if (
-      plugin.installed !== false &&
-      plugin.enabled &&
-      plugin.available !== false &&
-      plugin.category !== "gateway" &&
-      plugin.capabilities?.launch !== false &&
-      !seen.has(plugin.id)
-    ) {
+    if (isLaunchablePlugin(plugin) && !seen.has(plugin.id)) {
       seen.add(plugin.id);
       list.push({
         value: plugin.id,

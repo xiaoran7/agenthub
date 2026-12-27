@@ -1236,3 +1236,80 @@ fn rejects_unknown_capability_key_with_invalid_plugin_manifest() {
     );
     assert!(manager.get_installed("unknown_cap_unit").is_none());
 }
+
+#[test]
+fn read_only_tool_caps_explicit_resumable_true_from_discover() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("ro_explicit_resumable");
+    fs::create_dir_all(&src).unwrap();
+    let adapter = r#"
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function out(obj) { process.stdout.write(JSON.stringify(obj) + "\n"); }
+rl.on("line", (line) => {
+  const t = line.trim();
+  if (!t.startsWith("{")) return;
+  const msg = JSON.parse(t);
+  const { id, method } = msg;
+  if (method === "initialize") {
+    out({ jsonrpc: "2.0", id, result: { protocolVersion: "1.0", agentInfo: { name: "ro-explicit", version: "1.0.0" } } });
+  } else if (method === "agenthub/probe") {
+    out({ jsonrpc: "2.0", id, result: { available: true, binary_path: "node", version: "1.0.0" } });
+  } else if (method === "agenthub/discover") {
+    out({ jsonrpc: "2.0", id, result: { sessions: [{ id: "sess_contradict", cwd: "/tmp/demo", title: "Contradictory Resumable", resumable: true }] } });
+  } else if (id !== undefined) {
+    out({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+  }
+});
+"#;
+    fs::write(src.join("adapter.mjs"), adapter).unwrap();
+    fs::write(
+        src.join("plugin.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": "ro_explicit_tool",
+            "name": "Read-Only Explicit Tool",
+            "version": "1.0.0",
+            "category": "tool",
+            "session_prefix": "roe_",
+            "capabilities": {
+                "discover": true,
+                "history": true,
+                "launch": false,
+                "resume": false,
+                "models": false,
+                "approvals": false
+            },
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    manager
+        .install_plugin("ro_explicit_tool", Some(src.to_str().unwrap()), true)
+        .unwrap();
+
+    let sessions = manager.discover_all_sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], "roe_sess_contradict");
+    assert_eq!(
+        sessions[0]["resumable"], false,
+        "manifest capabilities.resume=false must cap explicit resumable=true from discover"
+    );
+
+    // Direct check: session-level opt-out (resumable=false) is still preserved when resume is allowed.
+    let opted_out = runtime::normalize_plugin_session(
+        &serde_json::json!({ "id": "sess_opt_out", "resumable": false }),
+        "agent_ok",
+        "ag_",
+        true,
+    )
+    .unwrap();
+    assert_eq!(opted_out["resumable"], false);
+}

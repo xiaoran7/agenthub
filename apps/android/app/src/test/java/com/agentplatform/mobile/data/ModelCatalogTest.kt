@@ -410,6 +410,20 @@ class ModelCatalogTest {
                     ),
             )
 
+        val disabledPlugin =
+            AgentPlugin(
+                id = "disabled_agent",
+                name = "Disabled Agent",
+                version = "1.0.0",
+                description = "",
+                category = "agent",
+                enabled = false,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+            )
+
         val probedHello = requireNotNull(probedHost.hello)
         val probedWithPlugins =
             probedHost.copy(
@@ -417,16 +431,19 @@ class ModelCatalogTest {
                     probedHello.copy(
                         availableAgents =
                             probedHello.availableAgents +
-                                AvailableAgent("ro_tool", "Read-Only Tool", "plugin", available = true, launchable = false),
-                        plugins = listOf(agentPlugin, readOnlyToolPlugin, gatewayPlugin),
+                                AvailableAgent("ro_tool", "Read-Only Tool", "plugin", available = true, launchable = true) +
+                                AvailableAgent("gw_bridge", "Gateway Bridge", "plugin", available = true, launchable = true) +
+                                AvailableAgent("disabled_agent", "Disabled Agent", "plugin", available = true, launchable = true),
+                        plugins = listOf(agentPlugin, disabledPlugin, readOnlyToolPlugin, gatewayPlugin),
                     ),
             )
         val probedResolved =
             EngineKind.resolveAvailableAgents(
                 probedWithPlugins,
-                plugins = listOf(agentPlugin, readOnlyToolPlugin, gatewayPlugin),
+                plugins = listOf(agentPlugin, disabledPlugin, readOnlyToolPlugin, gatewayPlugin),
             )
         assertTrue(probedResolved.any { it.wire == "plugin:opencode" || it.wire == "opencode" })
+        assertFalse(probedResolved.any { it.wire == "disabled_agent" })
         assertFalse(probedResolved.any { it.wire == "ro_tool" })
         assertFalse(probedResolved.any { it.wire == "gw_bridge" })
 

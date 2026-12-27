@@ -139,3 +139,85 @@ test("resolveAvailableLaunchAgents excludes gateway and non-launchable tool plug
   assert.ok(!ids.includes("ro_tool"));
   assert.ok(!ids.includes("gw_bridge"));
 });
+
+test("resolveAvailableLaunchAgents caps stale launchable probe with disabled plugin state and manifest permissions", () => {
+  const disabledPlugin = makePlugin({
+    id: "disabled_agent",
+    name: "Disabled Agent",
+    displayName: "Disabled Agent",
+    category: "agent",
+    enabled: false,
+  });
+  const unavailablePlugin = makePlugin({
+    id: "offline_agent",
+    name: "Offline Agent",
+    displayName: "Offline Agent",
+    category: "agent",
+    available: false,
+  });
+  const runner: RemoteRunner = {
+    runner_id: "runner-stale-probe",
+    online: true,
+    revoked: false,
+    hello: {
+      host_generation: "gen-2",
+      workspaces: ["/repo"],
+      available_agents: [
+        {
+          id: "codex",
+          label: "Codex",
+          kind: "native",
+          available: true,
+          launchable: true,
+        },
+        {
+          id: "opencode",
+          label: "OpenCode",
+          kind: "plugin",
+          available: true,
+          launchable: true,
+        },
+        {
+          id: "disabled_agent",
+          label: "Disabled Agent",
+          kind: "plugin",
+          available: true,
+          launchable: true,
+        },
+        {
+          id: "offline_agent",
+          label: "Offline Agent",
+          kind: "plugin",
+          available: true,
+          launchable: true,
+        },
+        {
+          id: "ro_tool",
+          label: "Read-Only Tool",
+          kind: "plugin",
+          available: true,
+          launchable: true,
+        },
+        {
+          id: "gw_bridge",
+          label: "Gateway Bridge",
+          kind: "plugin",
+          available: true,
+          launchable: true,
+        },
+      ],
+    },
+  };
+
+  const agents = resolveAvailableLaunchAgents(runner, [
+    AGENT_PLUGIN,
+    disabledPlugin,
+    unavailablePlugin,
+    READ_ONLY_TOOL_PLUGIN,
+    GATEWAY_PLUGIN,
+  ]);
+  assert.deepEqual(
+    agents.map((a) => a.value),
+    ["codex", "opencode"],
+  );
+});
