@@ -20,7 +20,7 @@ pub use types::{
     DEFAULT_PLUGIN_REGISTRY_URL, InstalledPluginRecord, NATIVE_CORE_AGENTS, PluginCapabilities,
     PluginCommandOutcome, PluginManifest, PluginRuntimeSpec, PluginStateFile, PluginView,
     RegistryDocument, RegistryFileEntry, RegistryPluginEntry, RemotePluginCommand,
-    is_reserved_native_agent, validate_plugin_id,
+    is_gateway_category, is_reserved_native_agent, validate_plugin_id,
 };
 
 use self::{
@@ -603,7 +603,7 @@ impl PluginManager {
         let enabled = self.list_installed_enabled();
         let mut sessions = Vec::new();
         for rec in enabled {
-            if !rec.manifest.capabilities.discover {
+            if is_gateway_category(&rec.manifest.category) || !rec.manifest.capabilities.discover {
                 continue;
             }
             let snap = query_plugin_metadata(&rec);
