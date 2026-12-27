@@ -46,6 +46,7 @@ import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.Snapshot
 import com.agentplatform.mobile.data.displayEngineLabel
 import com.agentplatform.mobile.data.engineOfSession
+import com.agentplatform.mobile.data.requiresFullReview
 
 internal const val DEST_ACTIVE = "active"
 
@@ -479,7 +480,8 @@ internal fun ActiveSessionsScreen(
                     item = item,
                     resolving = resolvingApprovalId != null && resolvingApprovalId == item.approval?.approvalId,
                     onOpen = { onOpenEntry(item.entry) },
-                    onApprove = item.approval?.takeIf { it.canApprove }?.let { approval -> { onResolveApproval(item.entry, approval, true) } },
+                    onApprove = item.approval?.takeIf { it.canApprove && !it.requiresFullReview() }
+                        ?.let { approval -> { onResolveApproval(item.entry, approval, true) } },
                     onDecline = item.approval?.takeIf { it.canDecline }?.let { approval -> { onResolveApproval(item.entry, approval, false) } },
                 )
             }

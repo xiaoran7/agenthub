@@ -199,6 +199,8 @@ fn rejects_unknown_capability_key_with_invalid_plugin_manifest() {
 
 #[test]
 fn read_only_tool_caps_explicit_resumable_true_from_discover() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("ro_explicit_resumable");
     fs::create_dir_all(&src).unwrap();
@@ -276,6 +278,8 @@ rl.on("line", (line) => {
 
 #[test]
 fn legacy_custom_category_is_rejected_on_install_and_isolated_in_plugin_views() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let bad_src = dir.path().join("bad-cat-plugin");
     fs::create_dir_all(&bad_src).unwrap();
@@ -361,6 +365,7 @@ fn legacy_custom_category_is_rejected_on_install_and_isolated_in_plugin_views() 
             source_url: None,
             runtime_status: "ready".to_string(),
             error: None,
+            allowed_workspaces: Vec::new(),
             manifest: legacy_manifest,
         },
     );

@@ -285,6 +285,36 @@
   flex-direction: column;
   gap: 4px;
 }
+.remote-attention-approval-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.remote-attention-approval-head .remote-approval-badge {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  line-height: 1.45;
+}
+.remote-attention-diff-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  padding: 1px 7px;
+  border-radius: var(--df-radius-pill, 999px);
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  background: color-mix(
+    in srgb,
+    var(--cds-border-strong, var(--remote-line-strong)) 26%,
+    transparent
+  );
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--cds-border-strong, var(--remote-line-strong)) 50%,
+      transparent
+    );
+}
 /* 左竖线 + 等宽字，而不是一条铺满宽度的实心代码条。
  *
  * 实心底色把每一行审批变成一块米色砖：两条审批就是两块，压在深色侧栏里
@@ -317,6 +347,7 @@
  * Hover is what fills them in. 26px is the sidebar's own compact scale: the
  * timeline's 38px buttons belong to a full-width column, not a 300px rail. */
 .remote-attention-approve,
+.remote-attention-review,
 .remote-attention-decline {
   display: inline-flex !important;
   align-items: center;
@@ -337,7 +368,8 @@
     color 0.14s ease,
     transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.remote-attention-approve {
+.remote-attention-approve,
+.remote-attention-review {
   border: 1px solid
     color-mix(
       in srgb,
@@ -349,7 +381,8 @@
 }
 /* 悬停时填成深陶土而不是品牌陶土：#d97757 配白字只有 3.1:1，hover 一压上去
  * 反而比静止态更难读。深一档的底色配白字是 5.8:1，且仍是同一个色相。 */
-.remote-attention-approve:hover:not(:disabled) {
+.remote-attention-approve:hover:not(:disabled),
+.remote-attention-review:hover:not(:disabled) {
   border-color: transparent !important;
   background: var(--cds-clay-ink, var(--remote-terracotta)) !important;
   color: #ffffff !important;
@@ -359,11 +392,13 @@
  * 配白字只剩 2.8:1，比静止态更糊。深色界面里按钮本来就该是"发光"而不是"压暗"，
  * 所以这里填一层半透明陶土、文字继续用提亮的陶土色：合成底 rgb(64,43,36) 上
  * 5.5:1，既亮又不刺眼。 */
-:root[data-theme="dark"] .remote-attention-approve:hover:not(:disabled) {
+:root[data-theme="dark"] .remote-attention-approve:hover:not(:disabled),
+:root[data-theme="dark"] .remote-attention-review:hover:not(:disabled) {
   background: color-mix(in srgb, var(--cds-clay) 22%, transparent) !important;
   color: var(--cds-clay-ink, var(--remote-terracotta-hover)) !important;
 }
-.remote-attention-approve:active:not(:disabled) {
+.remote-attention-approve:active:not(:disabled),
+.remote-attention-review:active:not(:disabled) {
   transform: scale(0.97);
 }
 /* Decline keeps the red the timeline's own decline button uses, so "no" reads
@@ -402,6 +437,7 @@
   transform: scale(0.97);
 }
 .remote-attention-approve:disabled,
+.remote-attention-review:disabled,
 .remote-attention-decline:disabled {
   opacity: 0.45;
   cursor: default;
@@ -414,6 +450,9 @@
   .remote-attention-approve,
   .remote-attention-approve:hover:not(:disabled),
   .remote-attention-approve:active:not(:disabled),
+  .remote-attention-review,
+  .remote-attention-review:hover:not(:disabled),
+  .remote-attention-review:active:not(:disabled),
   .remote-attention-decline,
   .remote-attention-decline:active:not(:disabled) {
     transform: none;

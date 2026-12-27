@@ -24,6 +24,10 @@ import { buildSendPromptPayload } from "../../lib/remote-command-helpers";
 import { DEFAULT_CONTINUE_PROMPT } from "../../lib/remote-ux-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";
 import {
+  LONG_CLIPBOARD_TEXT_THRESHOLD,
+  pasteFromRemoteClipboard,
+} from "./remote-clipboard";
+import {
   attachmentsFit,
   readSelectedAttachments,
   sessionKey,
@@ -359,50 +363,31 @@ export function useRemoteComposer({
   };
 
   const handlePasteFromClipboardMenu = async () => {
-    setAttachMenuOpen(false);
-    setAttachQuickPromptsOpen(false);
-    if (typeof navigator === "undefined" || !navigator.clipboard) {
-      setError("当前浏览器环境不支持直接读取剪贴板，请使用 Ctrl+V 粘贴。");
-      return;
-    }
-    try {
-      if (typeof navigator.clipboard.read === "function") {
-        const items = await navigator.clipboard.read();
-        const files: File[] = [];
-        for (const clipItem of items) {
-          const imgType = clipItem.types.find((t) => t.startsWith("image/"));
-          if (imgType) {
-            const blob = await clipItem.getType(imgType);
-            const ext = imgType.split("/")[1] || "png";
-            files.push(
-              new File([blob], `clipboard-${Date.now()}.${ext}`, {
-                type: imgType,
-              }),
-            );
-          }
-        }
-        if (files.length > 0) {
-          await handleFilesSelected(files);
-          textareaRef.current?.focus();
-          return;
-        }
-      }
-      const clipText = await navigator.clipboard.readText();
-      if (clipText) {
-        if (clipText.length > 8192) {
-          const textFile = new File([clipText], `clipboard-${Date.now()}.txt`, {
-            type: "text/plain",
-          });
-          await handleFilesSelected([textFile]);
-        } else {
-          setText((prev) => (prev ? `${prev}\n${clipText}` : clipText));
-          requestAnimationFrame(adjustTextareaHeight);
-        }
+    await pasteFromRemoteClipboard({
+      clipboard:
+        typeof navigator !== "undefined" ? navigator.clipboard : undefined,
+      onBeforeRead: () => {
+        setAttachMenuOpen(false);
+        setAttachQuickPromptsOpen(false);
+      },
+      onFilesSelected: handleFilesSelected,
+      onTextPaste: (clipText) => {
+        setText((prev) => (prev ? `${prev}\n${clipText}` : clipText));
+        requestAnimationFrame(adjustTextareaHeight);
+      },
+      longTextFileThreshold: LONG_CLIPBOARD_TEXT_THRESHOLD,
+      onAfterImagePaste: () => {
         textareaRef.current?.focus();
-      }
-    } catch {
-      setError("浏览器未授权读取剪贴板，请直接在输入框按 Ctrl+V 粘贴。");
-    }
+      },
+      onAfterTextPaste: () => {
+        textareaRef.current?.focus();
+      },
+      onError: setError,
+      unsupportedErrorMessage:
+        "当前浏览器环境不支持直接读取剪贴板，请使用 Ctrl+V 粘贴。",
+      readErrorMessage:
+        "浏览器未授权读取剪贴板，请直接在输入框按 Ctrl+V 粘贴。",
+    });
   };
 
   const handleInsertCodeSnippet = () => {
