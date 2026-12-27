@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 抽取 `crates/runner` 共享 ACP 请求辅助模块 `crates/runner/src/remote_host/multi_request_acp_shared.rs`：保留 `handle_acp_request` 与 `handle_plugin_request` 独立路由，在 `MultiProviderTransport` 上统一 `turn/start` 提示参数解析、回合派发与失败清理/`turn/started` 缓冲（按原生 ACP 与插件参数化 `set_session_model`/`set_session_mode` 与错误前缀）、过期回合中断守卫与 `session_cancel`（保留原生 ACP 无 `interrupted` 与插件含 `interrupted` 响应形态）、`thread/unsubscribe` 四表清理以及 `thread/read`/`thread/resume` 线程载荷构建，并补齐单元测试（`crates/runner/src/remote_host/{mod,multi_request_acp,multi_request_acp_shared,multi_request_plugin}.rs`）。
+- 为 SQLite `sync_events` 表新增覆盖索引 `idx_sync_events_observed_at(observed_at, device_id, sequence)`，将 `pruneSqliteExpiredData` 定期清理查询由全表扫描（`SCAN e`）优化为索引范围检索（`USING COVERING INDEX idx_sync_events_observed_at`），显著降低大数据量下的同步清理阻塞耗时，并补齐执行计划、清理语义与存量库自动建索引回归单测（`services/api/src/store-schemas.ts`, `services/api/test/sqlite-stores.test.ts`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
