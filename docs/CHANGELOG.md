@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Android 多工作站插件管理跨设备串扰与全局回退问题：在 `SettingsPlugins.kt` 新增工作站作用域状态管理与共享解析辅助函数（`selectablePluginHosts`、`resolveSelectedPluginHost`、`resolveRunnerPlugins`、`rememberWorkstationPluginActions`），`SettingsPluginActions` 按 `runnerId` 隔离 `pendingAction`/`error`/`pendingUninstall` 并通过单调递增代际令牌丢弃切机或过期请求的迟到回调，移除无作用域的 `controller.togglePlugin` 回退分支；`SettingsScreen.kt` 移除跨会话共享的 `SettingsPluginActions` 实例，`SettingsPluginsSubScreen` 新增非吊销工作站选择器（展示 `deviceLabel` 与在线状态，默认选中首个在线工作站并保持用户选择），与 `HostDetailScreen` 共同严格按 `runnerId` 从 `pluginRunners` 或 `host.hello?.plugins` 解析插件列表、移除全局 `controller.state.plugins` 回退并在离线时禁用安装、启停、卸载与目录刷新；清理 `AppDevicePluginActions.kt` 与 `RemoteFsActions.kt` 中跨工作站改写所有快照的 `togglePlugin`/`syncToggledPluginRunners`，并补齐 `WorkstationPluginStateTest.kt` 单元回归测试。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.BuildConfig
-import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.AppConfig
 import com.agentplatform.mobile.data.AppearancePreferences
 import com.agentplatform.mobile.notify.NotificationSettings
@@ -196,15 +197,34 @@ internal fun SettingsNotificationsSubScreen(
 @Composable
 internal fun SettingsPluginsSubScreen(
     controller: AppController,
-    actions: SettingsPluginActions,
 ) {
-    val plugins = controller.state.plugins
-    val onlineRunnerId = controller.state.snapshot.hosts.firstOrNull { it.online && !it.revoked }?.runnerId
+    val visibleHosts =
+        remember(controller.state.snapshot.hosts) {
+            selectablePluginHosts(controller.state.snapshot.hosts)
+        }
+    var selectedRunnerId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedHost =
+        remember(visibleHosts, selectedRunnerId) {
+            resolveSelectedPluginHost(visibleHosts, selectedRunnerId)
+        }
+    val activeRunnerId = selectedHost?.runnerId
+    val isSelectedHostOnline = selectedHost?.online == true
+    val actions = rememberWorkstationPluginActions(controller, activeRunnerId)
+    val plugins =
+        remember(activeRunnerId, controller.state.pluginRunners, selectedHost) {
+            resolveRunnerPlugins(activeRunnerId, controller.state.pluginRunners, selectedHost)
+        }
+    val isLoadingPlugins = selectedHost != null && plugins.isEmpty() && controller.state.plugins == null
     val pendingAction = actions.pendingAction
-    var pendingUninstall by remember { mutableStateOf<Pair<AgentPlugin, String?>?>(null) }
 
     LaunchedEffect(controller) {
         controller.loadPlugins(force = false)
+    }
+
+    LaunchedEffect(isSelectedHostOnline) {
+        if (!isSelectedHostOnline) {
+            actions.dismissUninstall()
+        }
     }
 
     LazyColumn(
@@ -212,15 +232,59 @@ internal fun SettingsPluginsSubScreen(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
     ) {
-        if (onlineRunnerId != null) {
+        if (visibleHosts.isNotEmpty()) {
+            item(key = "host_picker") {
+                OrcaSectionHeader("目标电脑")
+                OrcaListGroup(modifier = Modifier.selectableGroup()) {
+                    visibleHosts.forEachIndexed { idx, host ->
+                        if (idx > 0) OrcaRowDivider()
+                        val selected = host.runnerId == activeRunnerId
+                        OrcaRow(
+                            title = deviceLabel(host.runnerId, host.hello?.deviceName),
+                            meta = host.runnerId.takeLast(8),
+                            statusColor = if (host.online) OrcaColors.accentGreen else OrcaColors.textMuted,
+                            statusText = if (host.online) "在线" else "离线",
+                            trailing = {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = null,
+                                )
+                            },
+                            onClick = { selectedRunnerId = host.runnerId },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (selectedHost != null) {
             item(key = "refresh_action") {
                 OrcaListGroup {
                     OrcaRow(
-                        title = if (pendingAction == "refresh_catalog") "正在刷新插件目录…" else "刷新插件目录",
-                        titleColor = OrcaColors.accentBlue,
-                        leading = { OrcaRefreshIcon(OrcaColors.accentBlue, 18.dp) },
-                        enabled = pendingAction == null,
-                        onClick = { actions.run("refresh_catalog", onlineRunnerId) },
+                        title =
+                            when {
+                                pendingAction == "refresh_catalog" -> "正在刷新插件目录…"
+                                !isSelectedHostOnline -> "刷新插件目录（当前电脑离线）"
+                                else -> "刷新插件目录"
+                            },
+                        titleColor =
+                            if (isSelectedHostOnline) OrcaColors.accentBlue
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        leading = {
+                            OrcaRefreshIcon(
+                                if (isSelectedHostOnline) OrcaColors.accentBlue
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                18.dp,
+                            )
+                        },
+                        enabled = pendingAction == null && isSelectedHostOnline,
+                        onClick = {
+                            actions.run(
+                                action = "refresh_catalog",
+                                runnerId = activeRunnerId,
+                                online = isSelectedHostOnline,
+                            )
+                        },
                     )
                 }
             }
@@ -231,14 +295,26 @@ internal fun SettingsPluginsSubScreen(
         }
 
         item(key = "plugin_list") {
-            OrcaSectionHeader("已发现插件")
+            OrcaSectionHeader(
+                if (selectedHost != null) "已发现插件 (${plugins.size})" else "已发现插件",
+            )
             OrcaListGroup {
                 when {
-                    plugins == null -> OrcaRow(title = "正在读取插件清单…")
-                    plugins.isEmpty() -> OrcaRow(title = "暂无扩展插件", subtitle = "连接电脑端 Runner 后将自动同步可用插件")
+                    selectedHost == null ->
+                        OrcaRow(
+                            title = "暂无已配对电脑",
+                            subtitle = "配对并连接电脑端 Runner 后将自动同步可用插件",
+                        )
+                    isLoadingPlugins -> OrcaRow(title = "正在读取插件清单…")
+                    plugins.isEmpty() ->
+                        OrcaRow(
+                            title = "暂无扩展插件",
+                            subtitle =
+                                if (isSelectedHostOnline) "刷新目录后可在这台电脑上直接安装与启停插件"
+                                else "这台电脑当前离线且暂无已同步的扩展插件",
+                        )
                     else -> plugins.forEachIndexed { idx, plugin ->
                         if (idx > 0) OrcaRowDivider()
-                        val runnerId = plugin.runnerId ?: onlineRunnerId
                         val updating = pendingAction == plugin.id
 
                         OrcaRow(
@@ -269,18 +345,35 @@ internal fun SettingsPluginsSubScreen(
                             if (!plugin.installed) {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else "安装",
-                                    enabled = pendingAction == null && runnerId != null,
-                                ) { actions.run("install", runnerId, plugin) }
+                                    enabled = pendingAction == null && isSelectedHostOnline,
+                                ) {
+                                    actions.run(
+                                        action = "install",
+                                        runnerId = activeRunnerId,
+                                        plugin = plugin,
+                                        online = isSelectedHostOnline,
+                                    )
+                                }
                             } else {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
-                                    enabled = pendingAction == null,
-                                ) { actions.run("toggle", runnerId, plugin, !plugin.enabled) }
+                                    enabled = pendingAction == null && isSelectedHostOnline,
+                                ) {
+                                    actions.run(
+                                        action = "toggle",
+                                        runnerId = activeRunnerId,
+                                        plugin = plugin,
+                                        enabled = !plugin.enabled,
+                                        online = isSelectedHostOnline,
+                                    )
+                                }
                                 OrcaTextAction(
                                     label = "卸载",
-                                    enabled = pendingAction == null && runnerId != null,
+                                    enabled = pendingAction == null && isSelectedHostOnline,
                                     color = MaterialTheme.colorScheme.error,
-                                ) { pendingUninstall = plugin to runnerId }
+                                ) {
+                                    actions.requestUninstall(plugin, activeRunnerId, isSelectedHostOnline)
+                                }
                             }
                         }
                     }
@@ -289,14 +382,11 @@ internal fun SettingsPluginsSubScreen(
         }
     }
 
-    pendingUninstall?.let { (plugin, runnerId) ->
+    actions.pendingUninstall?.let { plugin ->
         UninstallPluginConfirmSheet(
             pluginLabel = plugin.label,
-            onConfirm = {
-                pendingUninstall = null
-                actions.run("uninstall", runnerId, plugin)
-            },
-            onDismiss = { pendingUninstall = null },
+            onConfirm = { actions.confirmUninstall(online = isSelectedHostOnline) },
+            onDismiss = { actions.dismissUninstall() },
         )
     }
 }
