@@ -541,3 +541,104 @@ fn plugin_requests_enforce_resume_capability_and_forbidden_workspaces() {
         .expect("thread/resume must accept valid workspace cwd");
     assert_eq!(resume_ok["thread"]["id"], "full_s1");
 }
+
+#[test]
+fn revocation_reap_flushes_active_and_background_tools_for_custom_session_prefix() {
+    use crate::collectors::acp_app_server::AcpPendingTool;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut server, _log) = spawn_synthetic_acp_server(tmp.path(), false);
+    // Custom plugin prefix `demo_` with raw ACP session ID `s1` -> outer threadId `demo_s1`.
+    server.active_tools.insert(
+        "tool_fg_1".to_string(),
+        AcpPendingTool {
+            id: "tool_fg_1".to_string(),
+            session_id: "s1".to_string(),
+            turn_id: "turn_demo_1".to_string(),
+            item_type: "commandExecution".to_string(),
+            name: "Run command".to_string(),
+            command: Some("echo hi".to_string()),
+            path: None,
+            input: None,
+            background: false,
+        },
+    );
+
+    let mut transport = MultiProviderTransport::new(None);
+    transport.acp_servers.insert("demo_s1".to_string(), server);
+    transport
+        .acp_session_plugins
+        .insert("demo_s1".to_string(), "demo".to_string());
+    transport
+        .acp_active_turns
+        .insert("demo_s1".to_string(), "turn_demo_1".to_string());
+
+    // Disable the custom-prefix plugin while a tool is running.
+    let disabled_policy = SyntheticPolicy::new(vec![]);
+    let mut events = Vec::new();
+    let swept = transport.sweep_revoked_plugin_sessions_with_policy(&disabled_policy, &mut events);
+    assert_eq!(swept, 1);
+    assert!(!transport.acp_servers.contains_key("demo_s1"));
+    assert!(!transport.acp_session_plugins.contains_key("demo_s1"));
+    assert!(!transport.acp_active_turns.contains_key("demo_s1"));
+
+    let completed_tool = events
+        .iter()
+        .find(|e| {
+            e["method"] == "item/completed"
+                && e.pointer("/params/itemId") == Some(&json!("tool_fg_1"))
+        })
+        .expect("active tool for custom-prefix session must be flushed on disable");
+    assert_eq!(completed_tool["params"]["threadId"], "demo_s1");
+    assert_eq!(completed_tool["params"]["turnId"], "turn_demo_1");
+    assert_eq!(completed_tool["params"]["item"]["status"], "failed");
+    assert!(events.iter().any(|e| {
+        e["method"] == "turn/completed"
+            && e["params"]["threadId"] == "demo_s1"
+            && e["params"]["turn"]["status"] == "failed"
+    }));
+
+    // Also verify background-only active tool (no active turn) under custom prefix `demo_`:
+    // must flush the tool as failed with outer threadId and emit idle status change.
+    let (mut bg_server, _log2) = spawn_synthetic_acp_server(tmp.path(), false);
+    bg_server.active_tools.insert(
+        "tool_bg_1".to_string(),
+        AcpPendingTool {
+            id: "tool_bg_1".to_string(),
+            session_id: "s2".to_string(),
+            turn_id: "turn_demo_bg".to_string(),
+            item_type: "commandExecution".to_string(),
+            name: "Background server".to_string(),
+            command: Some("sleep 60".to_string()),
+            path: None,
+            input: None,
+            background: true,
+        },
+    );
+    transport
+        .acp_servers
+        .insert("demo_s2".to_string(), bg_server);
+    transport
+        .acp_session_plugins
+        .insert("demo_s2".to_string(), "demo".to_string());
+
+    let mut bg_events = Vec::new();
+    let bg_swept =
+        transport.sweep_revoked_plugin_sessions_with_policy(&disabled_policy, &mut bg_events);
+    assert_eq!(bg_swept, 1);
+    let completed_bg = bg_events
+        .iter()
+        .find(|e| {
+            e["method"] == "item/completed"
+                && e.pointer("/params/itemId") == Some(&json!("tool_bg_1"))
+        })
+        .expect("background tool for custom-prefix session must be flushed on disable");
+    assert_eq!(completed_bg["params"]["threadId"], "demo_s2");
+    assert_eq!(completed_bg["params"]["item"]["status"], "failed");
+    assert_eq!(completed_bg["params"]["item"]["background"], false);
+    assert!(bg_events.iter().any(|e| {
+        e["method"] == "thread/status/changed"
+            && e["params"]["threadId"] == "demo_s2"
+            && e["params"]["status"]["type"] == "idle"
+    }));
+}
