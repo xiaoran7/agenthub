@@ -5,13 +5,13 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::TEST_ENV_LOCK as PLUGIN_ENV_LOCK;
 
-struct EnvVarGuard {
+pub(crate) struct EnvVarGuard {
     key: &'static str,
     prev: Option<OsString>,
 }
 
 impl EnvVarGuard {
-    fn set(key: &'static str, value: Option<&str>) -> Self {
+    pub(crate) fn set(key: &'static str, value: Option<&str>) -> Self {
         let prev = std::env::var_os(key);
         unsafe {
             match value {
@@ -163,6 +163,8 @@ fn rejects_native_agent_ids_and_unsafe_paths() {
 
 #[test]
 fn rejects_sha256_tampering_on_install() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle(dir.path(), "tamper_test", "tamp_");
     let adapter_path = dir
@@ -189,6 +191,8 @@ fn rejects_sha256_tampering_on_install() {
 
 #[test]
 fn installs_verifies_persists_queries_and_uninstalls_live_acp_plugin() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle(dir.path(), "sample_acp", "samp_");
     let state_dir = dir.path().join("runner-plugins");
@@ -934,7 +938,11 @@ fn remote_registry_trust_enforces_repo_prefix_and_revalidates_on_remote_commands
     // Even if a local file or untrusted URL was configured locally, remote install and
     // refresh_catalog must re-validate against the trusted allowlist before fetching.
     let reg_path = write_test_plugin_bundle(dir.path(), "local_only", "locl_");
-    manager.set_registry_url(Some(&reg_path)).unwrap();
+    {
+        let _allow_insecure =
+            EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+        manager.set_registry_url(Some(&reg_path)).unwrap();
+    }
 
     let refresh_outcome = manager.handle_remote_command(&RemotePluginCommand {
         request_id: Some("req-refresh".into()),
@@ -1999,3 +2007,5 @@ rl.on("line", (line) => {{
 }
 
 mod versions;
+
+mod trust;

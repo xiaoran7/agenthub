@@ -1017,6 +1017,7 @@ fn dashboard_css_tokens_and_dynamic_assets_stay_intact() {
     }
 }
 
+
 #[test]
 fn dashboard_summary_excludes_gateway_plugins_and_emits_category() {
     let make_plugin = |id: &str,
@@ -1099,3 +1100,5 @@ fn dashboard_summary_excludes_gateway_plugins_and_emits_category() {
     assert_eq!(by_id["legacy_acp"]["category"], "agent");
     assert_eq!(by_id["readonly_tool"]["category"], "tool");
 }
+
+mod icons;
