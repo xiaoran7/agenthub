@@ -345,6 +345,7 @@ fn rejects_unsafe_runtime_commands_node_flags_env_and_svg_scripts() {
         source_url: None,
         runtime_status: "ready".into(),
         error: None,
+        allowed_workspaces: Vec::new(),
         manifest: PluginManifest {
             schema_version: 1,
             id: "svg_xss".into(),

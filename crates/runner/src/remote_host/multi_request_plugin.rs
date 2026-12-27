@@ -45,7 +45,12 @@ impl MultiProviderTransport {
         match method {
             "thread/start" => {
                 validate_plugin_session_method(&rec, method, false)?;
-                let cwd_str = params["cwd"].as_str().unwrap_or(".");
+                let cwd_str = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != ".")
+                    .ok_or_else(|| NativeError::rejected("workspace_cwd_required"))?;
                 let cwd_path = PathBuf::from(cwd_str);
                 policy.authorize_launch(&rec, &cwd_path)?;
                 let model = params
@@ -91,6 +96,7 @@ impl MultiProviderTransport {
                 }))
             }
             "thread/read" => {
+                validate_plugin_session_method(&rec, method, false)?;
                 let raw_id = session_id_param
                     .strip_prefix(&prefix)
                     .unwrap_or(session_id_param);
@@ -100,18 +106,26 @@ impl MultiProviderTransport {
                 let in_memory = self.acp_servers.contains_key(session_id_param)
                     || self.acp_active_turns.contains_key(session_id_param)
                     || self.acp_cached_cwds.contains_key(session_id_param);
-                if !in_memory {
+                let discovered_cwd_opt = if !in_memory {
                     let discovered_cwd =
                         self.find_discovered_plugin_session_cwd(&rec, session_id_param, raw_id);
                     let Some(cwd_opt) = discovered_cwd else {
                         return Err(NativeError::rejected("native_session_not_found"));
                     };
-                    if let Some(discovered) = cwd_opt {
-                        self.acp_cached_cwds
-                            .insert(session_id_param.to_string(), discovered);
-                    }
-                }
-                let cwd = self.resolve_plugin_cwd(session_id_param, &params);
+                    cwd_opt
+                } else {
+                    None
+                };
+                let cwd = discovered_cwd_opt
+                    .filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."))
+                    .unwrap_or_else(|| self.resolve_plugin_cwd(session_id_param, &params));
+                let raw_param_cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(Path::new);
+                policy.validate_workspace_cwd(&rec, &cwd, raw_param_cwd)?;
                 self.acp_cached_cwds
                     .insert(session_id_param.to_string(), cwd.clone());
                 Ok(self.build_acp_thread_payload(
@@ -313,6 +327,7 @@ mod tests {
             source_url: None,
             runtime_status: "ready".to_string(),
             error: None,
+            allowed_workspaces: Vec::new(),
             manifest: crate::plugins::PluginManifest {
                 schema_version: 1,
                 id: id.to_string(),
@@ -387,13 +402,18 @@ mod tests {
 
         // Legacy agent passes all session methods
         assert!(validate_plugin_session_method(&legacy_agent, "thread/start", false).is_ok());
+        assert!(validate_plugin_session_method(&legacy_agent, "thread/read", false).is_ok());
         assert!(validate_plugin_session_method(&legacy_agent, "thread/resume", false).is_ok());
         assert!(validate_plugin_session_method(&legacy_agent, "turn/start", false).is_ok());
         assert!(validate_plugin_session_method(&legacy_agent, "turn/start", true).is_ok());
 
-        // Non-session gateway is rejected on thread/start, thread/resume, and turn/start
+        // Read-only tool is still allowed on thread/read
+        assert!(validate_plugin_session_method(&readonly_tool, "thread/read", false).is_ok());
+
+        // Non-session gateway is rejected on thread/start, thread/read, thread/resume, and turn/start
         for (method, active) in [
             ("thread/start", false),
+            ("thread/read", false),
             ("thread/resume", false),
             ("turn/start", false),
             ("turn/start", true),

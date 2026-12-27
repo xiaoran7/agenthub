@@ -384,6 +384,34 @@ impl PluginManager {
         Ok(())
     }
 
+    pub fn set_allowed_workspaces<I, S>(
+        &self,
+        plugin_id: &str,
+        workspaces: I,
+    ) -> Result<InstalledPluginRecord, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        validate_plugin_id(plugin_id)?;
+        let normalized = security::normalize_allowed_workspaces(workspaces)?;
+        let _mutation_guard = plugin_mutation_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.store.load_state_for_write()?;
+        let rec = state
+            .installed
+            .get_mut(plugin_id)
+            .ok_or_else(|| format!("plugin_not_installed:{plugin_id}"))?;
+        rec.allowed_workspaces = normalized;
+        let out = rec.clone();
+        self.store.save_state(&state)?;
+        bump_state_generation();
+        crate::remote_host::wake::notify();
+        Ok(out)
+    }
+
     pub fn handle_remote_command(&self, cmd: &RemotePluginCommand) -> PluginCommandOutcome {
         self.handle_remote_command_with_policy(cmd, true)
     }
@@ -524,6 +552,9 @@ impl PluginManager {
         let Some(rec) = self.get_enabled_plugin(plugin_id) else {
             return Vec::new();
         };
+        if !security::is_plugin_history_allowed(&rec, workspace) {
+            return Vec::new();
+        }
         query_plugin_history(&rec, session_id, workspace)
     }
 
@@ -647,6 +678,13 @@ pub fn toggle_plugin(
     enabled: Option<bool>,
 ) -> Result<InstalledPluginRecord, String> {
     global_manager().toggle_plugin(plugin_id, enabled)
+}
+
+pub fn set_plugin_allowed_workspaces(
+    plugin_id: &str,
+    workspaces: &[String],
+) -> Result<InstalledPluginRecord, String> {
+    global_manager().set_allowed_workspaces(plugin_id, workspaces)
 }
 
 pub fn set_registry_url(url: Option<&str>) -> Result<String, String> {
