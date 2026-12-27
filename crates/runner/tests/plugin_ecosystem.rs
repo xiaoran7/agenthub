@@ -2,13 +2,30 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
+
+static ECOSYSTEM_TEST_LOCK: Mutex<()> = Mutex::new(());
+static SHARED_PLUGINS_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+
+fn ensure_global_plugins_env() -> PathBuf {
+    let dir = SHARED_PLUGINS_DIR.get_or_init(|| {
+        let tmp = tempfile::tempdir().expect("create shared plugins tempdir");
+        let plugins_dir = tmp.path().join("runner-plugins");
+        unsafe {
+            std::env::set_var("AGENTHUB_PLUGINS_DIR", &plugins_dir);
+            std::env::set_var("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", "1");
+        }
+        tmp
+    });
+    dir.path().join("runner-plugins")
+}
 
 use agenthub_runner::{
     plugins,
@@ -248,8 +265,11 @@ fn spawn_mock_http_registry(
 
 #[test]
 fn runner_plugin_ecosystem_end_to_end() {
+    let _test_guard = ECOSYSTEM_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
-    let plugins_dir = tmp.path().join("runner-plugins");
+    let plugins_dir = ensure_global_plugins_env();
     let workspace_dir = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
@@ -261,12 +281,6 @@ fn runner_plugin_ecosystem_end_to_end() {
         ),
         "arbitrary raw.githubusercontent.com repo must be rejected"
     );
-
-    // Must be set before first access to plugins::global_manager().
-    unsafe {
-        std::env::set_var("AGENTHUB_PLUGINS_DIR", &plugins_dir);
-        std::env::set_var("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", "1");
-    }
 
     let mut routes = HashMap::new();
     let demo_entry = add_plugin_routes(&mut routes, "demo_acp", "demo_", false);
@@ -681,3 +695,6 @@ fn runner_plugin_ecosystem_end_to_end() {
 
 #[path = "plugin_ecosystem/versions.rs"]
 mod versions;
+
+#[path = "plugin_ecosystem/activation.rs"]
+mod activation;

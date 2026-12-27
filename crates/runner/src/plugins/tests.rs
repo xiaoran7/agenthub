@@ -2009,3 +2009,5 @@ rl.on("line", (line) => {{
 mod versions;
 
 mod trust;
+
+mod activation;

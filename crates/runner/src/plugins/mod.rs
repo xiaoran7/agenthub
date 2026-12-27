@@ -27,8 +27,9 @@ pub use types::{
 use self::{
     installer::{
         commit_staged_dir, fetch_registry_document, fetch_remote_registry_document,
-        has_scheme_prefix, install_from_local_directory, remove_installed_dir,
-        stage_from_registry_with_policy, validate_trusted_remote_registry_url,
+        has_scheme_prefix, remove_installed_dir, resolve_effective_enabled,
+        stage_from_local_directory, stage_from_registry_with_policy,
+        validate_trusted_remote_registry_url,
     },
     runtime::{
         cached_plugin_metadata, invalidate_runtime_cache, query_plugin_history,
@@ -365,70 +366,78 @@ impl PluginManager {
         source_url: Option<&str>,
         enable_after: bool,
     ) -> Result<InstalledPluginRecord, String> {
-        self.install_plugin_internal(plugin_id, source_url, enable_after, false)
+        self.install_plugin_internal(plugin_id, source_url, Some(enable_after), true, false)
+    }
+
+    pub fn install_plugin_with_option(
+        &self,
+        plugin_id: &str,
+        source_url: Option<&str>,
+        enable_after: Option<bool>,
+    ) -> Result<InstalledPluginRecord, String> {
+        self.install_plugin_internal(plugin_id, source_url, enable_after, true, false)
     }
 
     fn install_plugin_internal(
         &self,
         plugin_id: &str,
         source_url: Option<&str>,
-        enable_after: bool,
+        enable_after: Option<bool>,
+        default_on_first_install: bool,
         enforce_remote_policy: bool,
     ) -> Result<InstalledPluginRecord, String> {
         let _mutation_guard = plugin_mutation_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(src) = source_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let (staging, manifest, resolved_source) = if let Some(src) =
+            source_url.map(str::trim).filter(|s| !s.is_empty())
+        {
             if enforce_remote_policy {
                 return Err("remote_source_url_unsupported".into());
             }
             let expected_id = (!plugin_id.trim().is_empty()).then_some(plugin_id.trim());
-            let record = {
-                let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-                let mut state = self.store.load_state_for_write()?;
-                let record =
-                    install_from_local_directory(&self.store, src, expected_id, enable_after)?;
-                state.installed.insert(record.id.clone(), record.clone());
-                self.store.save_state(&state)?;
-                invalidate_runtime_cache(Some(&record.id));
-                record
-            };
-            drop(_mutation_guard);
-            if enable_after {
-                let _ = query_plugin_metadata(&record);
-            }
-            bump_state_generation();
-            return Ok(record);
-        }
-
-        validate_plugin_id(plugin_id)?;
-        let reg_url = self.registry_url();
-        let doc = if enforce_remote_policy {
-            fetch_remote_registry_document(&reg_url)?
+            let (staging, manifest) = stage_from_local_directory(&self.store, src, expected_id)?;
+            (staging, manifest, src.to_string())
         } else {
-            fetch_registry_document(&reg_url)?
+            validate_plugin_id(plugin_id)?;
+            let reg_url = self.registry_url();
+            let doc = if enforce_remote_policy {
+                fetch_remote_registry_document(&reg_url)?
+            } else {
+                fetch_registry_document(&reg_url)?
+            };
+            {
+                let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = self.store.save_cached_registry(&reg_url, &doc);
+            }
+            let entry = doc
+                .plugins
+                .iter()
+                .find(|p| p.id == plugin_id)
+                .ok_or_else(|| format!("plugin_not_found_in_registry:{plugin_id}"))?;
+            let (staging, manifest) = stage_from_registry_with_policy(
+                &self.store,
+                &reg_url,
+                entry,
+                enforce_remote_policy,
+            )?;
+            (staging, manifest, reg_url)
         };
-        {
-            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = self.store.save_cached_registry(&reg_url, &doc);
-        }
-        let entry = doc
-            .plugins
-            .iter()
-            .find(|p| p.id == plugin_id)
-            .ok_or_else(|| format!("plugin_not_found_in_registry:{plugin_id}"))?;
-        let (staging, manifest) =
-            stage_from_registry_with_policy(&self.store, &reg_url, entry, enforce_remote_policy)?;
 
         let record = {
             let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut state = self.store.load_state_for_write()?;
+            let effective_enabled = resolve_effective_enabled(
+                state.installed.get(&manifest.id),
+                enable_after,
+                default_on_first_install,
+            );
             let record = commit_staged_dir(
                 &self.store,
                 staging.keep(),
                 &manifest,
-                Some(&reg_url),
-                enable_after,
+                Some(&resolved_source),
+                effective_enabled,
             )?;
             state.installed.insert(record.id.clone(), record.clone());
             self.store.save_state(&state)?;
@@ -436,7 +445,7 @@ impl PluginManager {
             record
         };
         drop(_mutation_guard);
-        if enable_after {
+        if record.enabled {
             let _ = query_plugin_metadata(&record);
         }
         bump_state_generation();
@@ -496,6 +505,14 @@ impl PluginManager {
     }
 
     pub fn handle_remote_command(&self, cmd: &RemotePluginCommand) -> PluginCommandOutcome {
+        self.handle_remote_command_with_policy(cmd, true)
+    }
+
+    fn handle_remote_command_with_policy(
+        &self,
+        cmd: &RemotePluginCommand,
+        enforce_remote_policy: bool,
+    ) -> PluginCommandOutcome {
         let mut err: Option<String> = None;
         let mut refreshed_doc: Option<RegistryDocument> = None;
         let mut fetch_catalog = false;
@@ -504,17 +521,19 @@ impl PluginManager {
             "list" => {}
             "catalog" | "refresh_catalog" => {
                 fetch_catalog = true;
-                match self.refresh_remote_registry() {
+                match self.refresh_registry_internal(enforce_remote_policy) {
                     Ok((doc, _)) => refreshed_doc = Some(doc),
                     Err(e) => err = Some(e),
                 }
             }
             "set_registry" => {
                 fetch_catalog = true;
-                if let Err(e) = self.set_remote_registry_url(cmd.registry_url.as_deref()) {
+                if let Err(e) = self
+                    .set_registry_url_internal(cmd.registry_url.as_deref(), enforce_remote_policy)
+                {
                     err = Some(e);
                 } else {
-                    match self.refresh_remote_registry() {
+                    match self.refresh_registry_internal(enforce_remote_policy) {
                         Ok((doc, _)) => refreshed_doc = Some(doc),
                         Err(e) => err = Some(e),
                     }
@@ -529,9 +548,15 @@ impl PluginManager {
                     err = Some("remote_source_url_unsupported".into());
                 } else {
                     let pid = cmd.plugin_id.as_deref().unwrap_or("");
-                    probe_live = true;
-                    if let Err(e) = self.install_plugin_internal(pid, None, true, true) {
-                        err = Some(e);
+                    match self.install_plugin_internal(
+                        pid,
+                        None,
+                        cmd.enabled,
+                        false,
+                        enforce_remote_policy,
+                    ) {
+                        Ok(record) => probe_live = record.enabled,
+                        Err(e) => err = Some(e),
                     }
                 }
             }
@@ -723,6 +748,14 @@ pub fn install_plugin(
     enable_after: bool,
 ) -> Result<InstalledPluginRecord, String> {
     global_manager().install_plugin(plugin_id, source_url, enable_after)
+}
+
+pub fn install_plugin_with_option(
+    plugin_id: &str,
+    source_url: Option<&str>,
+    enable_after: Option<bool>,
+) -> Result<InstalledPluginRecord, String> {
+    global_manager().install_plugin_internal(plugin_id, source_url, enable_after, false, false)
 }
 
 pub fn uninstall_plugin(plugin_id: &str) -> Result<(), String> {
