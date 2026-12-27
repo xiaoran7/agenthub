@@ -47,7 +47,7 @@ const BUILTIN_MAGPIE_MIGRATION_NOTICE: MagpieMigrationNotice = MagpieMigrationNo
 };
 
 #[cfg(test)]
-pub(crate) static GATEWAY_TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) use crate::TEST_ENV_LOCK as GATEWAY_TEST_ENV_LOCK;
 
 pub(crate) fn is_disable_toggle_active(raw: Option<&str>) -> bool {
     raw.map(str::trim).is_some_and(|v| {
