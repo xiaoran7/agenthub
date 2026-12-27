@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::DateTime;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -56,6 +56,66 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .filter(|value| !value.is_empty())
         .or_else(|| env::var_os("HOME").filter(|value| !value.is_empty()))
         .map(PathBuf::from)
+}
+
+pub(crate) struct ToolItemFields<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) item_type: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) command: Option<&'a str>,
+    pub(crate) path: Option<&'a str>,
+    pub(crate) input: Option<&'a str>,
+    pub(crate) description: Option<&'a str>,
+    pub(crate) background: bool,
+}
+
+pub(crate) fn build_tool_item(
+    fields: &ToolItemFields<'_>,
+    status: &str,
+    output: Option<&str>,
+) -> Value {
+    let mut item = json!({
+        "id": fields.id,
+        "type": fields.item_type,
+        "status": status,
+    });
+    if let Some(desc) = fields.description {
+        item["description"] = json!(desc);
+    }
+    if fields.background && status == "running" {
+        item["background"] = json!(true);
+    }
+    match fields.item_type {
+        "commandExecution" => {
+            if let Some(cmd) = fields.command {
+                item["command"] = json!(cmd);
+            }
+            if !fields.name.is_empty() {
+                item["toolName"] = json!(fields.name);
+            }
+        }
+        "fileChange" => {
+            if let Some(path) = fields.path {
+                item["path"] = json!(path);
+            }
+            if !fields.name.is_empty() {
+                item["name"] = json!(fields.name);
+            }
+        }
+        _ => {
+            if !fields.name.is_empty() {
+                item["name"] = json!(fields.name);
+                item["tool"] = json!(fields.name);
+            }
+            if let Some(inp) = fields.input {
+                item["input"] = json!(inp);
+            }
+        }
+    }
+    if let Some(out) = output {
+        item["output"] = json!(out);
+    }
+    item
 }
 
 /// Truncates `text` in-place to at most `max_bytes` on a UTF-8 char boundary.

@@ -1,5 +1,6 @@
 import {
-  extractCommandAttachmentImages,
+  findAndClaimSnapshotUser,
+  formatCommandPromptContent,
   matchesRecentCommandUserItem,
   parseWireMessageImages,
   stripRedundantDehydratedImageLabels,
@@ -54,6 +55,8 @@ export interface ConversationFold {
   historyIndex: number;
   history: Array<Record<string, unknown>> | undefined;
   historyItemCount: number;
+  historyTurnId?: string | null | undefined;
+  claimedSnapshotUserIndices?: Set<number> | undefined;
   frozen: WeakSet<ConversationItem>;
   trailingPromptIds: string[];
   planSteps: PlanStepEntry[];
@@ -316,13 +319,7 @@ export function foldEventsInto(
             ? action.initial_prompt
             : undefined;
       if (command && prompt) {
-        const { images, nonImageLabels } = extractCommandAttachmentImages(
-          prompt.attachments,
-        );
-        const attNames = nonImageLabels.join(" ");
-        const fullText = [attNames, prompt.text]
-          .filter((part) => part && part.trim().length > 0)
-          .join("\n");
+        const { text: fullText, images } = formatCommandPromptContent(prompt);
         if (
           (fullText || images) &&
           !(turnId && items.has(`user:${turnId}`)) &&
@@ -330,17 +327,20 @@ export function foldEventsInto(
         ) {
           renderedPromptCmdIds.add(command.command.client_cmd_id);
           if (turnId) fold.promptedTurnIds.add(turnId);
-          result.push({
-            id: command.command.client_cmd_id,
-            kind: "user",
-            text: fullText,
-            ...(images ? { images } : {}),
-          });
+          if (findAndClaimSnapshotUser(fold, turnId, fullText, images) < 0) {
+            result.push({
+              id: command.command.client_cmd_id,
+              kind: "user",
+              text: fullText,
+              ...(images ? { images } : {}),
+            });
+          }
         }
       }
     } else if (native.kind === "turn/completed") {
       fold.currentTurnId = null;
       fold.lastCompletedTurnId = evtTurnId ?? null;
+      fold.historyTurnId = null;
       closeOpenThinkingAndToolsOnTurnComplete(fold);
     } else if (native.kind === "turn/plan/updated") {
       const rawPlan = Array.isArray(p.plan)
