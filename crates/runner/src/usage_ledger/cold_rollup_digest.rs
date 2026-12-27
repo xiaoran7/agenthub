@@ -215,8 +215,10 @@ pub(crate) fn collect_hot_only_records() -> (Vec<LedgerRecord>, HashSet<PathBuf>
             exclude_hot.insert(path.clone());
             records.extend(recs.iter().cloned());
         }
-        for (_, recs) in guard.magpie_gateway.values() {
-            gateway_candidates.extend(recs.iter().cloned());
+        if is_builtin_magpie_enabled() {
+            for (_, recs) in guard.magpie_gateway.values() {
+                gateway_candidates.extend(recs.iter().cloned());
+            }
         }
     }
     let mut gateway_cold_ok = true;
