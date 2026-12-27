@@ -651,3 +651,213 @@ test("PendingPluginCommandBroker caps per-runner at 8, cleans up on abort, avoid
     await app.close();
   }
 });
+
+test("plugin install action forwards explicit enabled flag and preserves omitted enabled for reinstall state from request body to response snapshot", async () => {
+  const devices = new InMemoryGatewayStore();
+  const content = new RemoteContentStore(":memory:");
+  const dev = makeDevice("plugins-install-enabled-dev");
+  const token = "e".repeat(32);
+  const owner = "owner-install-enabled";
+  await devices.registerDevice(owner, dev.deviceId, dev.publicKey);
+
+  const app = createGatewayApp({
+    store: devices,
+    remoteContent: content,
+    authenticator: new BearerTokenAuthenticator(owner, token),
+  });
+  let ws: WebSocket | undefined;
+  try {
+    const addr = await app.listen({ host: "127.0.0.1", port: 0 });
+    const authHeaders = { authorization: `Bearer ${token}` };
+    const conn = await connectRunnerWs(
+      addr,
+      dev.deviceId,
+      "gen-install",
+      ["plugins", "plugins_v2"],
+      dev.privateKey,
+    );
+    ws = conn.ws;
+
+    const grokBase = {
+      id: "grok_build",
+      name: "Grok",
+      displayName: "Grok",
+      category: "agent",
+      description: "ACP Grok adapter",
+      version: "1.0.0",
+      updatedAt: "2026-12-26T00:00:00Z",
+    };
+
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 1,
+        payload: {
+          type: "ready",
+          host_generation: "gen-install",
+          workspaces: [],
+          sessions: [],
+          plugins: [
+            {
+              ...grokBase,
+              installed: false,
+              enabled: false,
+              runtimeStatus: "not_installed",
+            },
+          ],
+        },
+      }),
+    );
+    await conn.nextFrame("ack");
+
+    // 1. Web "安装并启用" sends explicit enabled: true -> Runner receives enabled: true -> response & cached snapshot enabled.
+    const installEnabledPromise = app.inject({
+      method: "POST",
+      url: `/v3/remote/runners/${dev.deviceId}/plugins/action`,
+      headers: authHeaders,
+      payload: { action: "install", plugin_id: "grok_build", enabled: true },
+    });
+    const cmdInstallEnabled = await conn.nextFrame("plugin_command");
+    assert.equal(cmdInstallEnabled.action, "install");
+    assert.equal(cmdInstallEnabled.plugin_id, "grok_build");
+    assert.equal(cmdInstallEnabled.enabled, true);
+
+    ws.send(
+      JSON.stringify({
+        type: "plugin_state",
+        request_id: cmdInstallEnabled.request_id,
+        ok: true,
+        plugins: [
+          {
+            ...grokBase,
+            installed: true,
+            installedVersion: "1.0.0",
+            enabled: true,
+            runtimeStatus: "ready",
+            available: true,
+          },
+        ],
+      }),
+    );
+    const installEnabledRes = await installEnabledPromise;
+    assert.equal(installEnabledRes.statusCode, 200);
+    const installEnabledBody = installEnabledRes.json() as {
+      ok: boolean;
+      plugins: Array<{
+        id: string;
+        installed: boolean;
+        enabled: boolean;
+        runtimeStatus: string;
+      }>;
+    };
+    assert.equal(installEnabledBody.ok, true);
+    assert.equal(installEnabledBody.plugins[0]?.installed, true);
+    assert.equal(installEnabledBody.plugins[0]?.enabled, true);
+    assert.equal(installEnabledBody.plugins[0]?.runtimeStatus, "ready");
+
+    const snapAfterEnable = (
+      await app.inject({
+        method: "GET",
+        url: `/v3/remote/plugins?runner=${dev.deviceId}`,
+        headers: authHeaders,
+      })
+    ).json() as RemotePluginsResponse;
+    assert.equal(snapAfterEnable.plugins[0]?.enabled, true);
+    assert.equal(snapAfterEnable.plugins[0]?.runtimeStatus, "ready");
+
+    // 2. Reinstall omitting enabled -> Gateway does NOT inject enabled -> Runner preserves disabled state in response & snapshot.
+    const reinstallOmittedPromise = app.inject({
+      method: "POST",
+      url: `/v3/remote/runners/${dev.deviceId}/plugins/action`,
+      headers: authHeaders,
+      payload: { action: "install", plugin_id: "grok_build" },
+    });
+    const cmdReinstall = await conn.nextFrame("plugin_command");
+    assert.equal(cmdReinstall.action, "install");
+    assert.equal(cmdReinstall.plugin_id, "grok_build");
+    assert.equal("enabled" in cmdReinstall, false);
+
+    ws.send(
+      JSON.stringify({
+        type: "plugin_state",
+        request_id: cmdReinstall.request_id,
+        ok: true,
+        plugins: [
+          {
+            ...grokBase,
+            installed: true,
+            installedVersion: "1.0.1",
+            enabled: false,
+            runtimeStatus: "disabled",
+          },
+        ],
+      }),
+    );
+    const reinstallRes = await reinstallOmittedPromise;
+    assert.equal(reinstallRes.statusCode, 200);
+    const reinstallBody = reinstallRes.json() as {
+      ok: boolean;
+      plugins: Array<{
+        id: string;
+        installed: boolean;
+        enabled: boolean;
+        runtimeStatus: string;
+      }>;
+    };
+    assert.equal(reinstallBody.ok, true);
+    assert.equal(reinstallBody.plugins[0]?.installed, true);
+    assert.equal(reinstallBody.plugins[0]?.enabled, false);
+    assert.equal(reinstallBody.plugins[0]?.runtimeStatus, "disabled");
+
+    const snapAfterReinstall = (
+      await app.inject({
+        method: "GET",
+        url: `/v3/remote/plugins?runner=${dev.deviceId}`,
+        headers: authHeaders,
+      })
+    ).json() as RemotePluginsResponse;
+    assert.equal(snapAfterReinstall.plugins[0]?.enabled, false);
+    assert.equal(snapAfterReinstall.plugins[0]?.runtimeStatus, "disabled");
+
+    // 3. Explicit enabled: false -> forwarded as false to Runner and reflected in snapshot.
+    const installDisabledPromise = app.inject({
+      method: "POST",
+      url: `/v3/remote/runners/${dev.deviceId}/plugins/action`,
+      headers: authHeaders,
+      payload: { action: "install", plugin_id: "grok_build", enabled: false },
+    });
+    const cmdInstallDisabled = await conn.nextFrame("plugin_command");
+    assert.equal(cmdInstallDisabled.action, "install");
+    assert.equal(cmdInstallDisabled.plugin_id, "grok_build");
+    assert.equal(cmdInstallDisabled.enabled, false);
+
+    ws.send(
+      JSON.stringify({
+        type: "plugin_state",
+        request_id: cmdInstallDisabled.request_id,
+        ok: true,
+        plugins: [
+          {
+            ...grokBase,
+            installed: true,
+            installedVersion: "1.0.1",
+            enabled: false,
+            runtimeStatus: "disabled",
+          },
+        ],
+      }),
+    );
+    const installDisabledRes = await installDisabledPromise;
+    assert.equal(installDisabledRes.statusCode, 200);
+    const installDisabledBody = installDisabledRes.json() as {
+      ok: boolean;
+      plugins: Array<{ enabled: boolean; runtimeStatus: string }>;
+    };
+    assert.equal(installDisabledBody.plugins[0]?.enabled, false);
+    assert.equal(installDisabledBody.plugins[0]?.runtimeStatus, "disabled");
+  } finally {
+    ws?.terminate();
+    content.close();
+    await app.close();
+  }
+});

@@ -27,6 +27,18 @@ export const OFFLINE_ACTION_TOOLTIP = "目标电脑当前离线，请上线后�
 export const OFFLINE_RUNNER_NOTICE =
   "目标电脑当前离线，刷新目录、保存仓库、安装、启用/停用与卸载等插件管理操作均需电脑上线后执行。";
 
+export function buildInstallAndEnablePluginAction(pluginId: string): {
+  action: "install";
+  plugin_id: string;
+  enabled: true;
+} {
+  return {
+    action: "install",
+    plugin_id: pluginId,
+    enabled: true,
+  };
+}
+
 export function getPluginActionBlockReason(
   targetRunner: string,
   activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[],
@@ -732,10 +744,7 @@ export function PluginSettingsSection({
                       onClick={() =>
                         void runAction(
                           `install:${plugin.id}`,
-                          {
-                            action: "install",
-                            plugin_id: plugin.id,
-                          },
+                          buildInstallAndEnablePluginAction(plugin.id),
                           `已在电脑上安装并启用插件 ${plugin.displayName || plugin.name}。`,
                         )
                       }
