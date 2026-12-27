@@ -1455,7 +1455,7 @@ fn restored_codex_binding_does_not_resume_on_runner_startup() {
     let command = connect(&dir, "hub", host.generation());
     let mut durable = DurableHost::new(host, RemoteJournal::open(&path).unwrap()).unwrap();
     assert_eq!(
-        durable.handle_local_command(command).unwrap().status,
+        durable.handle_local_command(command, false).unwrap().status,
         "accepted"
     );
     drop(durable);

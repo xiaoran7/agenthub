@@ -1,4 +1,3 @@
-import { Suspense, lazy } from "react";
 import type { AccountView } from "../../lib/account";
 import type { PanelConfig } from "../../lib/config";
 import { saveConfig } from "../../lib/config";
@@ -13,20 +12,19 @@ import {
   type AttentionEntry,
   type DeviceGroup,
 } from "../../lib/session-tree";
+import { LazyModalShell } from "./LazyModalShell";
 import { RemoteCommandPalette } from "./RemoteCommandPalette";
 import { RemoteFolderBrowserModal } from "./RemoteFolderBrowserModal";
 import { RemoteInAppToast } from "./RemoteInAppToast";
 import type { SettingsSectionKey } from "../settings-constants";
 import type { useRemoteLaunch } from "./useRemoteLaunch";
 
-const SettingsPage = lazy(() =>
-  import("../SettingsPage").then((m) => ({ default: m.SettingsPage })),
-);
-const RunnerInsightsPanel = lazy(() =>
+const loadSettingsPage = () =>
+  import("../SettingsPage").then((m) => ({ default: m.SettingsPage }));
+const loadRunnerInsightsPanel = () =>
   import("./RunnerInsightsPanel").then((m) => ({
     default: m.RunnerInsightsPanel,
-  })),
-);
+  }));
 
 export interface RemoteConsoleModalsProps {
   paletteOpen: boolean;
@@ -180,43 +178,55 @@ export function RemoteConsoleModals({
       />
 
       {insightsOpen && (
-        <Suspense fallback={null}>
-          <RunnerInsightsPanel
-            open={insightsOpen}
-            initialRunnerId={insightsRunnerId}
-            runners={runners}
-            requestWithIdentity={requestWithIdentity}
-            panelConfig={panelConfig}
-            identity={
-              account?.user ? { userId: account.user.user_id } : { userId: "" }
-            }
-            onClose={() => setInsightsOpen(false)}
-          />
-        </Suspense>
+        <LazyModalShell
+          title="电脑用量与能力洞察"
+          loader={loadRunnerInsightsPanel}
+          onClose={() => setInsightsOpen(false)}
+          render={(RunnerInsightsPanel) => (
+            <RunnerInsightsPanel
+              open={insightsOpen}
+              initialRunnerId={insightsRunnerId}
+              runners={runners}
+              requestWithIdentity={requestWithIdentity}
+              panelConfig={panelConfig}
+              identity={
+                account?.user
+                  ? { userId: account.user.user_id }
+                  : { userId: "" }
+              }
+              onClose={() => setInsightsOpen(false)}
+            />
+          )}
+        />
       )}
 
       {settingsOpen && panelConfig !== undefined && (
-        <Suspense fallback={null}>
-          <SettingsPage
-            account={account ?? undefined}
-            config={panelConfig}
-            initialSection={settingsSection}
-            notificationPresentedAt={notificationPresentedAt}
-            onAccountUpdated={onAccountUpdated}
-            onClose={onCloseSettings}
-            onLoggedOut={() => {
-              onCloseSettings();
-              onLoggedOut?.();
-            }}
-            onSave={(next) => {
-              saveConfig(window.localStorage, next);
-              setPanelConfig(next);
-              onCloseSettings();
-              onRefresh();
-            }}
-            onWorkspaceChanged={onRefresh}
-          />
-        </Suspense>
+        <LazyModalShell
+          title="设置"
+          loader={loadSettingsPage}
+          onClose={onCloseSettings}
+          render={(SettingsPage) => (
+            <SettingsPage
+              account={account ?? undefined}
+              config={panelConfig}
+              initialSection={settingsSection}
+              notificationPresentedAt={notificationPresentedAt}
+              onAccountUpdated={onAccountUpdated}
+              onClose={onCloseSettings}
+              onLoggedOut={() => {
+                onCloseSettings();
+                onLoggedOut?.();
+              }}
+              onSave={(next) => {
+                saveConfig(window.localStorage, next);
+                setPanelConfig(next);
+                onCloseSettings();
+                onRefresh();
+              }}
+              onWorkspaceChanged={onRefresh}
+            />
+          )}
+        />
       )}
     </>
   );

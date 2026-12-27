@@ -129,10 +129,6 @@ impl StubGatewayServer {
     fn hits(&self) -> usize {
         self.hits.load(Ordering::SeqCst)
     }
-
-    fn reset_hits(&self) {
-        self.hits.store(0, Ordering::SeqCst);
-    }
 }
 
 impl Drop for StubGatewayServer {
@@ -219,15 +215,22 @@ fn magpie_discovery_runs_when_unset_and_skips_all_probes_when_disabled() {
     }
 
     // 2. Disabled: neither discover_magpie_provider nor discover_claude_desktop_gateway_uncached
-    // probes the endpoint or reads Magpie providers.
-    server.reset_hits();
+    // probes the endpoint or reads Magpie providers. Use a fresh server on a new ephemeral port
+    // so any unaccepted reachability-probe socket from step 1 cannot race into step 2's hit count.
+    drop(server);
+    let disabled_server = StubGatewayServer::start("claude-sonnet-4-5");
+    write_magpie_fixture(
+        dir.path(),
+        Some(&disabled_server.base_url),
+        "sk-magpie-secret-test-key",
+    );
     {
         let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
         assert!(is_builtin_magpie_discovery_disabled());
         assert!(discover_magpie_provider().is_none());
         assert!(discover_claude_desktop_gateway_uncached().is_none());
         assert_eq!(
-            server.hits(),
+            disabled_server.hits(),
             0,
             "disabled Magpie discovery must not probe endpoints"
         );
