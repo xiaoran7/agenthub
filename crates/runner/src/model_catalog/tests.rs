@@ -165,6 +165,9 @@ fn save_disk_cache_to_writes_atomically_without_leaving_temp_files() {
 
 #[test]
 fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
+    let _env_lock = crate::claude_gateway::GATEWAY_TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     fs::create_dir_all(home.join(".claude")).unwrap();
