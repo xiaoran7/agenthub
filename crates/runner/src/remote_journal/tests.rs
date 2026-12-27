@@ -2147,4 +2147,110 @@ mod inbound_journal_tests {
             "must not emit duplicate host_lost in local_events"
         );
     }
+
+    #[test]
+    fn handle_local_command_rolls_back_atomically_on_host_lost_write_failure_and_replays_indeterminate()
+     {
+        let (_dir, mut durable, generation, _) =
+            setup_dual_running_sessions(Some("native_write_failed"), None);
+
+        // Inject a failure specifically when appending to remote_outbox so that a
+        // non-atomic two-transaction implementation would commit receipt_json and
+        // converged sessions before failing on the host_lost append.
+        durable
+            .journal
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER fail_host_lost_outbox
+                 BEFORE INSERT ON remote_outbox
+                 BEGIN
+                     SELECT RAISE(ABORT, 'inject_outbox_failure');
+                 END;",
+            )
+            .unwrap();
+
+        let cmd = interrupt_cmd("local-atomic-loss", "hub-a", &generation);
+        let err = durable
+            .handle_local_command(cmd.clone(), true)
+            .expect_err("expected injected remote_outbox insert failure");
+        assert!(
+            matches!(
+                err,
+                JournalError::Sqlite(ref sqlite_err)
+                    if sqlite_err.to_string().contains("inject_outbox_failure")
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        // The whole finish_local_command_with_events transaction must have rolled back:
+        // receipt_json stays NULL, neither local_events nor remote_outbox recorded the
+        // receipt or host_lost, and persisted session bindings remain untouched.
+        let stored_receipt: Option<String> = durable
+            .journal
+            .connection
+            .query_row(
+                "SELECT receipt_json FROM remote_commands WHERE cmd_id=?1",
+                [&cmd.client_cmd_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            stored_receipt.is_none(),
+            "receipt_json must remain NULL when host_lost write fails"
+        );
+        assert!(
+            collect_host_lost_outbox(&durable.journal).is_empty(),
+            "remote_outbox must not contain host_lost after rollback"
+        );
+        assert!(
+            collect_host_lost_local(&durable.journal).is_empty(),
+            "local_events must not contain host_lost after rollback"
+        );
+        let local_receipts_for_cmd: Vec<Value> = match durable.journal.events_after(0, 64).unwrap()
+        {
+            EventsAfter::Events { events, .. } => events
+                .into_iter()
+                .map(|event| event.payload)
+                .filter(|payload| {
+                    payload["type"] == "receipt"
+                        && payload["receipt"]["client_cmd_id"] == cmd.client_cmd_id
+                })
+                .collect(),
+            EventsAfter::SnapshotRequired { .. } => panic!("expected local events"),
+        };
+        assert!(
+            local_receipts_for_cmd.is_empty(),
+            "local_events must not contain receipt after rollback"
+        );
+        for binding in durable.journal.stored_bindings(false).unwrap() {
+            assert!(
+                binding.control_connected,
+                "{} binding must not be partially updated on rollback",
+                binding.hub_session_id
+            );
+            assert_eq!(
+                binding.execution_state,
+                crate::remote_host::ExecutionState::Running
+            );
+        }
+
+        // Clear the injected fault and replay the same command idempotently:
+        // it must hit BeginCommand::Existing with previous_execution_unconfirmed
+        // rather than replaying a committed receipt that dropped host_lost.
+        durable
+            .journal
+            .connection
+            .execute_batch("DROP TRIGGER fail_host_lost_outbox;")
+            .unwrap();
+
+        let replayed = durable.handle_local_command(cmd.clone(), true).unwrap();
+        assert_eq!(replayed.client_cmd_id, cmd.client_cmd_id);
+        assert_eq!(replayed.status, "indeterminate");
+        assert_eq!(
+            replayed.code.as_deref(),
+            Some("previous_execution_unconfirmed")
+        );
+        assert!(collect_host_lost_outbox(&durable.journal).is_empty());
+        assert!(collect_host_lost_local(&durable.journal).is_empty());
+    }
 }

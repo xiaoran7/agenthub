@@ -194,21 +194,22 @@ impl<T: NativeTransport> DurableHost<T> {
                 let hub_id = command.hub_session_id.clone();
                 let was_alive = self.host.is_alive();
                 let receipt = self.host.handle_command(command);
-                let host_lost_now = was_alive && !self.host.is_alive();
-                let affected: Vec<SessionBinding> = if host_lost_now {
-                    self.host.sessions()
-                } else {
-                    self.host.session_binding(&hub_id).into_iter().collect()
-                };
-                self.journal.finish_local_command(&receipt, &affected)?;
-                if host_lost_now {
+                if was_alive && !self.host.is_alive() {
                     let code = receipt.code.as_deref().unwrap_or("native_host_lost");
                     let payload = self.host_lost_payload(code);
-                    if remote_enabled {
-                        self.journal.append(&payload, &[])?;
-                    } else {
-                        self.journal.append_local(&payload, &[])?;
-                    }
+                    let sessions = self.host.sessions();
+                    let batch = [BatchedAppend {
+                        local: &payload,
+                        remote: remote_enabled.then_some(&payload),
+                        remote_json: None,
+                        bindings: &[],
+                    }];
+                    self.journal
+                        .finish_local_command_with_events(&receipt, &sessions, &batch)?;
+                } else {
+                    let affected: Vec<SessionBinding> =
+                        self.host.session_binding(&hub_id).into_iter().collect();
+                    self.journal.finish_local_command(&receipt, &affected)?;
                 }
                 Ok(receipt)
             }
