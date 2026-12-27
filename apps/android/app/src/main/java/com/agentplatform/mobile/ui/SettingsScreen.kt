@@ -103,7 +103,6 @@ fun SettingsScreen(
     var showConnectionStatus by rememberSaveable { mutableStateOf(false) }
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
 
-    val pluginActions = remember(controller) { SettingsPluginActions(controller) }
     val prefs = controller.state.appearancePrefs
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -226,7 +225,6 @@ fun SettingsScreen(
                 SettingsRoute.PLUGINS ->
                     SettingsPluginsSubScreen(
                         controller = controller,
-                        actions = pluginActions,
                     )
 
                 SettingsRoute.PRIVACY -> SettingsPrivacySubScreen()

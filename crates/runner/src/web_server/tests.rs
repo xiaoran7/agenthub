@@ -1043,6 +1043,10 @@ fn dashboard_summary_excludes_gateway_plugins_and_emits_category() {
             available: Some(true),
             binary_path: None,
             source_url: None,
+            min_runner_version: None,
+            author: None,
+            license: None,
+            homepage: None,
             updated_at: "2026-01-01T00:00:00Z".to_string(),
         }
     };
@@ -1099,3 +1103,5 @@ fn dashboard_summary_excludes_gateway_plugins_and_emits_category() {
     assert_eq!(by_id["legacy_acp"]["category"], "agent");
     assert_eq!(by_id["readonly_tool"]["category"], "tool");
 }
+
+mod icons;

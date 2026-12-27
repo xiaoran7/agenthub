@@ -543,6 +543,7 @@ data class HostDevice(
     val remoteFs: Boolean = false,
     val sessionRelease: Boolean = false,
     val connectInitialPrompt: Boolean = false,
+    val pluginsV2: Boolean? = null,
 ) {
     val hostGeneration: String
         get() = hello?.hostGeneration.orEmpty()
@@ -561,6 +562,12 @@ data class HostDevice(
         fun parse(json: JSONObject): HostDevice? {
             val runnerId = json.optStringOrEmpty("runner_id")
             if (runnerId.isBlank()) return null
+            val pluginsV2 =
+                if (json.has("plugins_v2") && !json.isNull("plugins_v2")) {
+                    json.opt("plugins_v2") as? Boolean
+                } else {
+                    null
+                }
             return HostDevice(
                 runnerId = runnerId,
                 online = json.optBoolean("online"),
@@ -571,6 +578,7 @@ data class HostDevice(
                 remoteFs = json.optBoolean("remote_fs"),
                 sessionRelease = json.optBoolean("session_release"),
                 connectInitialPrompt = json.optBoolean("connect_initial_prompt"),
+                pluginsV2 = pluginsV2,
             )
         }
     }
