@@ -352,14 +352,7 @@ class ModelCatalogTest {
         assertEquals(listOf("codex", "plugin:opencode"), probed.map { it.wire })
         assertEquals(listOf("Codex", "OpenCode"), probed.map { it.label })
 
-        val legacyHost =
-            HostDevice(
-                runnerId = "runner-legacy",
-                online = true,
-                revoked = false,
-                hello = HostHello.Empty.copy(hostGeneration = "gen-1"),
-            )
-        val plugin =
+        val agentPlugin =
             AgentPlugin(
                 id = "opencode",
                 name = "OpenCode",
@@ -372,10 +365,105 @@ class ModelCatalogTest {
                 runtimeStatus = "ready",
                 error = null,
             )
-        val fallback = EngineKind.resolveAvailableAgents(legacyHost, plugins = listOf(plugin))
+        val readOnlyToolPlugin =
+            AgentPlugin(
+                id = "ro_tool",
+                name = "Read-Only Tool",
+                version = "1.0.0",
+                description = "",
+                category = "tool",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities =
+                    PluginCapabilities(
+                        discover = true,
+                        launch = false,
+                        resume = false,
+                        models = false,
+                        history = true,
+                        approvals = false,
+                    ),
+            )
+        val gatewayPlugin =
+            AgentPlugin(
+                id = "gw_bridge",
+                name = "Gateway Bridge",
+                version = "1.0.0",
+                description = "",
+                category = "gateway",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities =
+                    PluginCapabilities(
+                        discover = false,
+                        launch = false,
+                        resume = false,
+                        models = false,
+                        history = false,
+                        approvals = false,
+                    ),
+            )
+
+        val disabledPlugin =
+            AgentPlugin(
+                id = "disabled_agent",
+                name = "Disabled Agent",
+                version = "1.0.0",
+                description = "",
+                category = "agent",
+                enabled = false,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+            )
+
+        val probedHello = requireNotNull(probedHost.hello)
+        val probedWithPlugins =
+            probedHost.copy(
+                hello =
+                    probedHello.copy(
+                        availableAgents =
+                            probedHello.availableAgents +
+                                AvailableAgent("ro_tool", "Read-Only Tool", "plugin", available = true, launchable = true) +
+                                AvailableAgent("gw_bridge", "Gateway Bridge", "plugin", available = true, launchable = true) +
+                                AvailableAgent("disabled_agent", "Disabled Agent", "plugin", available = true, launchable = true),
+                        plugins = listOf(agentPlugin, disabledPlugin, readOnlyToolPlugin, gatewayPlugin),
+                    ),
+            )
+        val probedResolved =
+            EngineKind.resolveAvailableAgents(
+                probedWithPlugins,
+                plugins = listOf(agentPlugin, disabledPlugin, readOnlyToolPlugin, gatewayPlugin),
+            )
+        assertTrue(probedResolved.any { it.wire == "plugin:opencode" || it.wire == "opencode" })
+        assertFalse(probedResolved.any { it.wire == "disabled_agent" })
+        assertFalse(probedResolved.any { it.wire == "ro_tool" })
+        assertFalse(probedResolved.any { it.wire == "gw_bridge" })
+
+        val legacyHost =
+            HostDevice(
+                runnerId = "runner-legacy",
+                online = true,
+                revoked = false,
+                hello = HostHello.Empty.copy(hostGeneration = "gen-1"),
+            )
+        val fallback =
+            EngineKind.resolveAvailableAgents(
+                legacyHost,
+                plugins = listOf(agentPlugin, readOnlyToolPlugin, gatewayPlugin),
+            )
         assertTrue(fallback.any { it.wire == "codex" })
         assertTrue(fallback.any { it.wire == "claude_code" })
         assertTrue(fallback.any { it.wire == "opencode" })
+        assertFalse(fallback.any { it.wire == "ro_tool" })
+        assertFalse(fallback.any { it.wire == "gw_bridge" })
     }
 
     @Test

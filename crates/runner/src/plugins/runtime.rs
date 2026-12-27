@@ -28,18 +28,35 @@ pub struct PluginMetadataSnapshot {
     pub models: Vec<Value>,
 }
 
-fn metadata_cache() -> &'static Mutex<HashMap<String, (String, PluginMetadataSnapshot)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (String, PluginMetadataSnapshot)>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct MetadataCacheState {
+    entries: HashMap<String, (String, PluginMetadataSnapshot)>,
+    plugin_epochs: HashMap<String, u64>,
+    global_epoch: u64,
+}
+
+impl MetadataCacheState {
+    fn epoch_for(&self, plugin_id: &str) -> (u64, u64) {
+        (
+            self.global_epoch,
+            self.plugin_epochs.get(plugin_id).copied().unwrap_or(0),
+        )
+    }
+}
+
+fn metadata_cache() -> &'static Mutex<MetadataCacheState> {
+    static CACHE: OnceLock<Mutex<MetadataCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(MetadataCacheState::default()))
 }
 
 pub fn invalidate_runtime_cache(plugin_id: Option<&str>) {
     if let Ok(mut guard) = metadata_cache().lock() {
         if let Some(id) = plugin_id {
-            guard.remove(id);
+            guard.entries.remove(id);
+            *guard.plugin_epochs.entry(id.to_string()).or_insert(0) += 1;
         } else {
-            guard.clear();
+            guard.entries.clear();
+            guard.global_epoch += 1;
         }
     }
 }
@@ -64,14 +81,14 @@ pub fn resolve_runtime_command(
     }
 }
 
-pub fn spawn_plugin_server(
-    record: &InstalledPluginRecord,
+fn spawn_plugin_server_at(
+    plugin_id: &str,
+    manifest: &PluginManifest,
+    install_dir: &Path,
     timeout: Duration,
 ) -> Result<AcpAppServer, String> {
-    let install_dir = Path::new(&record.install_dir);
-    let (program, args) = resolve_runtime_command(&record.manifest, install_dir)?;
-    let safe_env: std::collections::BTreeMap<String, String> = record
-        .manifest
+    let (program, args) = resolve_runtime_command(manifest, install_dir)?;
+    let safe_env: std::collections::BTreeMap<String, String> = manifest
         .runtime
         .env
         .iter()
@@ -80,25 +97,32 @@ pub fn spawn_plugin_server(
         .collect();
     // Avoid holding an open CWD directory handle on Windows while running Node scripts,
     // which would otherwise block uninstall/reinstall with OS error 32 sharing violations.
-    let working_dir = if record
-        .manifest
-        .runtime
-        .command
-        .trim()
-        .eq_ignore_ascii_case("node")
-    {
+    let working_dir = if manifest.runtime.command.trim().eq_ignore_ascii_case("node") {
         None
     } else {
         Some(install_dir)
     };
     AcpAppServer::start_with_options(&program, &args, working_dir, &safe_env, false, timeout)
-        .map_err(|e| format!("plugin_start_failed:{}: {e}", record.id))
+        .map_err(|e| format!("plugin_start_failed:{plugin_id}: {e}"))
+}
+
+pub fn spawn_plugin_server(
+    record: &InstalledPluginRecord,
+    timeout: Duration,
+) -> Result<AcpAppServer, String> {
+    spawn_plugin_server_at(
+        &record.id,
+        &record.manifest,
+        Path::new(&record.install_dir),
+        timeout,
+    )
 }
 
 pub fn cached_plugin_metadata(record: &InstalledPluginRecord) -> Option<PluginMetadataSnapshot> {
     let cache_key_version = format!("{}:{}", record.version, record.install_dir);
     metadata_cache().lock().ok().and_then(|guard| {
         guard
+            .entries
             .get(&record.id)
             .filter(|(ver, _)| *ver == cache_key_version)
             .map(|(_, snap)| snap.clone())
@@ -113,39 +137,11 @@ fn is_method_not_found(err: &crate::collectors::CollectorError) -> bool {
     )
 }
 
-pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
-    let cache_key_version = format!("{}:{}", record.version, record.install_dir);
-    if let Ok(guard) = metadata_cache().lock()
-        && let Some((ver, snap)) = guard.get(&record.id)
-        && *ver == cache_key_version
-    {
-        let ttl = if snap.available == Some(false) && snap.error.is_some() {
-            NEGATIVE_METADATA_CACHE_TTL
-        } else {
-            METADATA_CACHE_TTL
-        };
-        if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
-            return snap.clone();
-        }
-    }
-
-    let mut snapshot = PluginMetadataSnapshot {
-        fetched_at: Some(Instant::now()),
-        ..Default::default()
-    };
-
-    let mut server = match spawn_plugin_server(record, PLUGIN_RPC_TIMEOUT) {
-        Ok(srv) => srv,
-        Err(err) => {
-            snapshot.available = Some(false);
-            snapshot.error = Some(err);
-            if let Ok(mut guard) = metadata_cache().lock() {
-                guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
-            }
-            return snapshot;
-        }
-    };
-
+fn run_probe_rpc(
+    server: &mut AcpAppServer,
+    manifest: &PluginManifest,
+    snapshot: &mut PluginMetadataSnapshot,
+) -> Result<(), String> {
     match server.request_raw("agenthub/probe", json!({})) {
         Ok(val) => {
             snapshot.available = val.get("available").and_then(Value::as_bool);
@@ -162,16 +158,26 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string);
+            Ok(())
         }
         Err(err) if is_method_not_found(&err) => {
             snapshot.available = Some(true);
+            Ok(())
         }
         Err(err) => {
+            let msg = err.to_string();
             snapshot.available = Some(false);
-            snapshot.error = Some(err.to_string());
+            snapshot.error = Some(msg.clone());
+            Err(format!("plugin_probe_failed:{}: {msg}", manifest.id))
         }
     }
+}
 
+fn collect_secondary_metadata(
+    server: &mut AcpAppServer,
+    record: &InstalledPluginRecord,
+    snapshot: &mut PluginMetadataSnapshot,
+) {
     if !is_gateway_category(&record.manifest.category) && record.manifest.capabilities.discover {
         match server.request_raw("agenthub/discover", json!({})) {
             Ok(val) => {
@@ -224,16 +230,82 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
             Err(_) => {}
         }
     }
+}
 
+/// Probes a staged plugin directory using ACP `initialize` + `agenthub/probe`
+/// without touching `metadata_cache`.
+pub(crate) fn probe_staged_plugin(
+    manifest: &PluginManifest,
+    staged_dir: &Path,
+) -> Result<(), String> {
+    let mut server = spawn_plugin_server_at(&manifest.id, manifest, staged_dir, PLUGIN_RPC_TIMEOUT)
+        .map_err(|err| format!("plugin_probe_failed:{}: {err}", manifest.id))?;
+    let mut snapshot = PluginMetadataSnapshot::default();
+    let res = run_probe_rpc(&mut server, manifest, &mut snapshot);
     drop(server);
+    res
+}
 
-    if let Ok(mut guard) = metadata_cache().lock() {
-        guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
+/// Probes an activated plugin at its final `install_dir`, caching metadata on
+/// success and returning an explicit error on failure.
+pub(crate) fn probe_installed_plugin(record: &InstalledPluginRecord) -> Result<(), String> {
+    let mut server = spawn_plugin_server(record, PLUGIN_RPC_TIMEOUT)
+        .map_err(|err| format!("plugin_probe_failed:{}: {err}", record.id))?;
+    run_probe_rpc(
+        &mut server,
+        &record.manifest,
+        &mut PluginMetadataSnapshot::default(),
+    )
+}
+
+pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
+    let cache_key_version = format!("{}:{}", record.version, record.install_dir);
+    let expected_epoch = metadata_cache()
+        .lock()
+        .ok()
+        .map(|guard| guard.epoch_for(&record.id));
+    if let Ok(guard) = metadata_cache().lock()
+        && let Some((ver, snap)) = guard.entries.get(&record.id)
+        && *ver == cache_key_version
+    {
+        let ttl = if snap.available == Some(false) && snap.error.is_some() {
+            NEGATIVE_METADATA_CACHE_TTL
+        } else {
+            METADATA_CACHE_TTL
+        };
+        if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
+            return snap.clone();
+        }
+    }
+
+    let mut snapshot = PluginMetadataSnapshot {
+        fetched_at: Some(Instant::now()),
+        ..Default::default()
+    };
+
+    match spawn_plugin_server(record, PLUGIN_RPC_TIMEOUT) {
+        Ok(mut server) => {
+            let _ = run_probe_rpc(&mut server, &record.manifest, &mut snapshot);
+            collect_secondary_metadata(&mut server, record, &mut snapshot);
+        }
+        Err(err) => {
+            snapshot.available = Some(false);
+            snapshot.error = Some(err);
+        }
+    }
+
+    if let Some(expected) = expected_epoch
+        && let Ok(mut guard) = metadata_cache().lock()
+        && guard.epoch_for(&record.id) == expected
+    {
+        guard
+            .entries
+            .insert(record.id.clone(), (cache_key_version, snapshot.clone()));
     }
     snapshot
 }
 
-fn normalize_plugin_session(
+pub(super) fn normalize_plugin_session(
     raw: &Value,
     plugin_id: &str,
     prefix: &str,

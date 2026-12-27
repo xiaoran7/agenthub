@@ -455,6 +455,33 @@ internal class FastJsonReader(
 
     fun readLong(default: Long = 0L): Long = readLongOrNull() ?: default
 
+    fun readNullableBoolean(): Boolean? {
+        skipWhitespace()
+        val p = pos
+        if (p >= end) return null
+        val c = buf[p].toInt()
+        if (c == 't'.code && p + 4 <= end &&
+            buf[p + 1] == 'r'.code.toByte() &&
+            buf[p + 2] == 'u'.code.toByte() &&
+            buf[p + 3] == 'e'.code.toByte()
+        ) {
+            pos = p + 4
+            return true
+        }
+        if (c == 'f'.code && p + 5 <= end &&
+            buf[p + 1] == 'a'.code.toByte() &&
+            buf[p + 2] == 'l'.code.toByte() &&
+            buf[p + 3] == 's'.code.toByte() &&
+            buf[p + 4] == 'e'.code.toByte()
+        ) {
+            pos = p + 5
+            return false
+        }
+        if (c == 'n'.code && readNull()) return null
+        skipValue()
+        return null
+    }
+
     fun readBoolean(default: Boolean = false): Boolean {
         skipWhitespace()
         val p = pos
