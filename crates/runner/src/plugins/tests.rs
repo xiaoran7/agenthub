@@ -1,10 +1,9 @@
-use std::{ffi::OsString, fs, sync::Mutex};
+use std::{ffi::OsString, fs};
 
 use sha2::{Digest, Sha256};
 
 use super::*;
-
-static PLUGIN_ENV_LOCK: Mutex<()> = Mutex::new(());
+use crate::TEST_ENV_LOCK as PLUGIN_ENV_LOCK;
 
 struct EnvVarGuard {
     key: &'static str,
