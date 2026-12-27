@@ -160,7 +160,13 @@ export function RemoteComposer({
         {activeQueuedPrompt && (
           <QueuedPromptBar
             queued={activeQueuedPrompt}
-            canSendNow={Boolean(connected && canSend && !isTurnExecuting)}
+            canSendNow={Boolean(
+              (connected || canTakeControl) && canSend && !isTurnExecuting,
+            )}
+            connected={connected}
+            canTakeControl={canTakeControl}
+            isReadOnlyExternal={isReadOnlyExternal}
+            isTurnExecuting={isTurnExecuting}
             onSendNow={onSendQueuedNow}
             onEdit={onEditQueued}
             onCancel={onCancelQueued}

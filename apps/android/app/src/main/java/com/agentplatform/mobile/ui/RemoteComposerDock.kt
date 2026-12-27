@@ -142,6 +142,7 @@ internal fun mergeQueuedPrompt(
     existing: QueuedPromptDraft?,
     nextText: String,
     nextAttachments: List<RemoteAttachment>,
+    isDeclineFeedback: Boolean = false,
 ): QueuedPromptDraft? {
     val trimmed = nextText.trim()
     if (trimmed.isEmpty() && nextAttachments.isEmpty()) return existing
@@ -152,6 +153,7 @@ internal fun mergeQueuedPrompt(
             text = trimmed,
             attachments = merged.attachments,
             count = 1,
+            isDeclineFeedback = isDeclineFeedback,
         )
     }
     val mergedText =
@@ -167,6 +169,7 @@ internal fun mergeQueuedPrompt(
         text = mergedText,
         attachments = merged.attachments,
         count = existing.count + 1,
+        isDeclineFeedback = existing.isDeclineFeedback || isDeclineFeedback,
     )
 }
 
@@ -176,12 +179,13 @@ internal fun shouldAutoDispatchQueue(
     sending: Boolean,
     manualInterruptPending: Boolean,
     hasTurnFailure: Boolean,
-): Boolean =
-    wasBusy &&
-        mode == ComposerMode.READY &&
-        !sending &&
-        !manualInterruptPending &&
-        !hasTurnFailure
+    isDeclineFeedback: Boolean = false,
+    hasFailedPreviously: Boolean = false,
+): Boolean {
+    if (mode != ComposerMode.READY || sending || manualInterruptPending) return false
+    if (isDeclineFeedback) return !hasFailedPreviously
+    return wasBusy && !hasTurnFailure
+}
 
 @Composable
 private fun ComposerOptionChip(

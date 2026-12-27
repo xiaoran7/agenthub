@@ -20,6 +20,7 @@ internal data class QueuedPromptDraft(
     val clientCmdId: String = UUID.randomUUID().toString(),
     val submission: JSONObject? = null,
     val sendWhenConnected: Boolean = false,
+    val isDeclineFeedback: Boolean = false,
 )
 
 /**
@@ -86,6 +87,7 @@ class DraftStore(context: Context) {
             clientCmdId = saved.getString("id"),
             submission = submission,
             sendWhenConnected = saved.optBoolean("send_when_connected"),
+            isDeclineFeedback = saved.optBoolean("is_decline_feedback"),
         )
     }
 
@@ -111,6 +113,7 @@ class DraftStore(context: Context) {
             .put("text", prompt.text)
             .put("count", prompt.count)
             .put("send_when_connected", prompt.sendWhenConnected)
+            .put("is_decline_feedback", prompt.isDeclineFeedback)
         if (prompt.submission != null) {
             value.put("submission", prompt.submission)
         } else {

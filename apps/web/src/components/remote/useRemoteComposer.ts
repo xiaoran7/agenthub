@@ -21,6 +21,12 @@ import {
   type BoundedSessionState,
 } from "@xiaoran7/agenthub-remote-core/transport";
 import { buildSendPromptPayload } from "../../lib/remote-command-helpers";
+import {
+  buildDeclineFeedbackRecoveryEntry,
+  mergeQueuedPromptEntry,
+  reconcileDeclineFeedbackCommands,
+  shouldAutoDispatchQueuedPrompt,
+} from "../../lib/decline-feedback";
 import { DEFAULT_CONTINUE_PROMPT } from "../../lib/remote-ux-helpers";
 import type { QueuedPrompt } from "../QueuedPromptBar";
 import {
@@ -134,6 +140,9 @@ export function useRemoteComposer({
   const draftsBySessionRef = useRef<Record<string, ComposerDraft>>({});
   const wasInterruptedBySessionRef = useRef<Record<string, boolean>>({});
   const wasTurnExecutingBySessionRef = useRef<Record<string, boolean>>({});
+  const inFlightDeclineFeedbackRef = useRef<
+    Record<string, { sessionKey: string; text: string }>
+  >({});
   const prevSelectedSessionRef = useRef("");
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -321,6 +330,35 @@ export function useRemoteComposer({
     return () => clearInterval(timer);
   }, [selected, settledItems, commands, optimisticPrompts, sessionSeeded]);
 
+  const restoreDeclineFeedbackToQueue = (
+    targetKey: string,
+    feedbackText: string,
+    reason: string,
+  ) => {
+    setQueuedPrompts((prev) => ({
+      ...prev,
+      [targetKey]: buildDeclineFeedbackRecoveryEntry(
+        prev[targetKey],
+        feedbackText,
+        reason,
+      ),
+    }));
+  };
+
+  useEffect(() => {
+    const rejected = reconcileDeclineFeedbackCommands(
+      inFlightDeclineFeedbackRef.current,
+      commands,
+    );
+    for (const entry of rejected) {
+      restoreDeclineFeedbackToQueue(
+        entry.sessionKey,
+        entry.text,
+        "跟进意见被拒绝，已保留完整内容，可重试发送或编辑。",
+      );
+    }
+  }, [commands]);
+
   useEffect(() => {
     const draft = takeoverDrafts[selected];
     if (!draft) return;
@@ -439,9 +477,11 @@ export function useRemoteComposer({
     rawText: string,
     rawAttachments: RemoteAttachment[],
     acquireControl = false,
+    options?: { isDeclineFeedback?: boolean },
   ) => {
     if (!session || (!rawText.trim() && rawAttachments.length === 0)) return;
     const targetKey = sessionKey(session);
+    const isDeclineFeedback = Boolean(options?.isDeclineFeedback);
     wasInterruptedBySessionRef.current[targetKey] = false;
     setRecentlyInterruptedBySession((prev) =>
       prev[targetKey] ? { ...prev, [targetKey]: false } : prev,
@@ -488,10 +528,27 @@ export function useRemoteComposer({
     onPromptSubmitted();
     setDismissedFailure(null);
 
-    void submitRef.current(command, session, clientCmdId, {
-      text: rawText,
-      attachments: sentAttachments,
-    });
+    if (isDeclineFeedback) {
+      inFlightDeclineFeedbackRef.current[clientCmdId] = {
+        sessionKey: targetKey,
+        text: rawText,
+      };
+    }
+    const rollbackDraft = isDeclineFeedback
+      ? undefined
+      : { text: rawText, attachments: sentAttachments };
+    void submitRef
+      .current(command, session, clientCmdId, rollbackDraft)
+      .then((ok) => {
+        if (!ok && isDeclineFeedback) {
+          delete inFlightDeclineFeedbackRef.current[clientCmdId];
+          restoreDeclineFeedbackToQueue(
+            targetKey,
+            rawText,
+            "拒绝意见发送未成功，已保留完整内容，可一键重试或编辑。",
+          );
+        }
+      });
   };
 
   const dispatchPromptPayloadRef = useRef(dispatchPromptPayload);
@@ -500,28 +557,22 @@ export function useRemoteComposer({
   const enqueuePromptText = (
     draftText: string,
     draftAttachments: RemoteAttachment[] = [],
+    options?: { isDeclineFeedback?: boolean },
   ) => {
-    if (!selected || (!draftText.trim() && draftAttachments.length === 0)) {
+    if (!selected || (!draftText.trim() && draftAttachments.length === 0))
       return;
-    }
-    wasTurnExecutingBySessionRef.current[selected] = true;
-    setQueuedPrompts((prev) => {
-      const existing = prev[selected];
-      const mergedText = existing
-        ? [existing.text.trim(), draftText.trim()].filter(Boolean).join("\n")
-        : draftText;
-      const mergedAttachments = existing
-        ? [...existing.attachments, ...draftAttachments]
-        : draftAttachments;
-      return {
-        ...prev,
-        [selected]: {
-          text: mergedText,
-          attachments: mergedAttachments,
-          queuedAt: Date.now(),
-        },
-      };
-    });
+    const isDecline = Boolean(options?.isDeclineFeedback);
+    if (isDecline) wasInterruptedBySessionRef.current[selected] = false;
+    else wasTurnExecutingBySessionRef.current[selected] = true;
+    setQueuedPrompts((prev) => ({
+      ...prev,
+      [selected]: mergeQueuedPromptEntry(
+        prev[selected],
+        draftText,
+        draftAttachments,
+        isDecline,
+      ),
+    }));
   };
 
   const enqueueCurrentPrompt = () => {
@@ -559,14 +610,15 @@ export function useRemoteComposer({
     dispatchPromptPayload(DEFAULT_CONTINUE_PROMPT, [], canTakeControl);
   };
 
-  const queueOrSendFeedback = (feedbackPrompt: string) => {
+  const queueOrSendFeedback = (feedbackPrompt: string): boolean => {
     const clean = feedbackPrompt.trim();
-    if (!clean || !selected) return;
-    if (connected && !isTurnExecuting && canSend) {
-      dispatchPromptPayload(clean, [], false);
-      return;
+    if (!clean || !selected) return false;
+    if (connected && !isTurnExecuting && canSend && !queuedPrompts[selected]) {
+      dispatchPromptPayload(clean, [], false, { isDeclineFeedback: true });
+      return true;
     }
-    enqueuePromptText(clean, []);
+    enqueuePromptText(clean, [], { isDeclineFeedback: true });
+    return true;
   };
 
   const activeQueuedPrompt = selected ? queuedPrompts[selected] : undefined;
@@ -579,9 +631,10 @@ export function useRemoteComposer({
       wasTurnExecutingBySessionRef.current[selected] = true;
       return;
     }
-    if (!previouslyExecuting) return;
     if (!activeQueuedPrompt) {
-      wasTurnExecutingBySessionRef.current[selected] = false;
+      if (previouslyExecuting) {
+        wasTurnExecutingBySessionRef.current[selected] = false;
+      }
       return;
     }
     if (!session) return;
@@ -589,13 +642,29 @@ export function useRemoteComposer({
       Boolean(turnFailure && !turnFailure.retrying) ||
       session.binding.execution_state === "error" ||
       session.binding.execution_state === "failed" ||
-      session.binding.execution_state === "interrupted" ||
+      session.binding.execution_state === "interrupted";
+    const wasManuallyInterrupted =
       wasInterruptedBySessionRef.current[selected] === true;
-    if (hasFailed) {
-      wasTurnExecutingBySessionRef.current[selected] = false;
+    const canDispatch = shouldAutoDispatchQueuedPrompt({
+      isDeclineFeedback: Boolean(activeQueuedPrompt.isDeclineFeedback),
+      autoDispatchBlocked: Boolean(activeQueuedPrompt.autoDispatchBlocked),
+      previouslyExecuting,
+      isTurnExecuting,
+      hasFailedTurn: hasFailed,
+      wasManuallyInterrupted,
+      connected,
+      canSend,
+    });
+    if (!canDispatch) {
+      if (
+        !activeQueuedPrompt.isDeclineFeedback &&
+        previouslyExecuting &&
+        (hasFailed || wasManuallyInterrupted)
+      ) {
+        wasTurnExecutingBySessionRef.current[selected] = false;
+      }
       return;
     }
-    if (!connected || !canSend) return;
     wasTurnExecutingBySessionRef.current[selected] = false;
     const queued = activeQueuedPrompt;
     setQueuedPrompts((prev) => {
@@ -603,7 +672,9 @@ export function useRemoteComposer({
       delete next[selected];
       return next;
     });
-    dispatchPromptPayloadRef.current(queued.text, queued.attachments);
+    dispatchPromptPayloadRef.current(queued.text, queued.attachments, false, {
+      isDeclineFeedback: Boolean(queued.isDeclineFeedback),
+    });
   }, [
     selected,
     isTurnExecuting,
@@ -615,14 +686,22 @@ export function useRemoteComposer({
   ]);
 
   const sendQueuedNow = () => {
-    if (!selected || !connected || !canSend || !activeQueuedPrompt) return;
+    if (!selected || (!connected && !canTakeControl) || !canSend) return;
     const queued = activeQueuedPrompt;
+    if (!queued) return;
     setQueuedPrompts((prev) => {
       const next = { ...prev };
       delete next[selected];
       return next;
     });
-    dispatchPromptPayload(queued.text, queued.attachments);
+    dispatchPromptPayload(
+      queued.text,
+      queued.attachments,
+      !connected && canTakeControl,
+      {
+        isDeclineFeedback: Boolean(queued.isDeclineFeedback),
+      },
+    );
   };
 
   const editQueuedPrompt = () => {

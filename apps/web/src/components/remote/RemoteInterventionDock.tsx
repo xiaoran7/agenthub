@@ -2,6 +2,7 @@ import type {
   RemotePendingApproval,
   RemotePendingQuestion,
 } from "@agent-pulse/contracts/remote";
+import type { DeclineFeedbackResult } from "../../lib/decline-feedback";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { RemoteApprovalCard } from "./RemoteApprovalCard";
 import { RemoteQuestionCard } from "./RemoteQuestionCard";
@@ -16,7 +17,11 @@ export interface RemoteInterventionDockProps {
   submittingQuestionId: string | null;
   onResolveApproval: (approvalId: string, approved: boolean) => void;
   onDeclineWithFeedback?:
-    ((approval: RemotePendingApproval, feedback: string) => void) | undefined;
+    | ((
+        approval: RemotePendingApproval,
+        feedback: string,
+      ) => Promise<DeclineFeedbackResult | boolean> | boolean | void)
+    | undefined;
   onAnswerQuestion: (
     questionId: string,
     answer: string | string[],

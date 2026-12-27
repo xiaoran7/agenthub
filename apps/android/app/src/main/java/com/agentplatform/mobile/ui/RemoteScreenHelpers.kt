@@ -177,6 +177,7 @@ internal fun RemoteSessionLayout(
     dismissedFailure: String?,
     approvals: List<PendingApproval>,
     questions: List<PendingQuestion>,
+    submittingApprovalIds: Set<String> = emptySet(),
     submittingQuestionIds: Set<String>,
     seeded: Boolean,
     seedError: String,
@@ -188,8 +189,11 @@ internal fun RemoteSessionLayout(
     isWaitingFirstAssistant: Boolean,
     activeTurnKey: String = "",
     eventPlanSteps: List<PlanStepEntry> = emptyList(),
+    queuedPrompt: QueuedPromptDraft? = null,
+    failedQueueIds: Set<String> = emptySet(),
     queuedBubble: InlineQueuedBubble?,
     queueRecoveryGeneration: String?,
+    declineFeedbackRecovery: DeclineFeedbackRecoveryState? = null,
     attachments: List<RemoteAttachment>,
     attachmentNotice: String?,
     draft: String,
@@ -205,7 +209,10 @@ internal fun RemoteSessionLayout(
     onRetryConnection: (() -> Unit)? = null,
     showContinueChip: Boolean = false,
     onContinueInterrupted: () -> Unit = {},
-    onDeclineApprovalWithFeedback: ((PendingApproval, String) -> Unit)? = null,
+    onDeclineApprovalWithFeedback: ((PendingApproval, String, (Boolean, String?) -> Unit) -> Unit)? = null,
+    onRetryDeclineFeedbackQueue: () -> Unit = {},
+    onAppendDeclineFeedbackToDraft: () -> Unit = {},
+    onDismissDeclineFeedbackRecovery: () -> Unit = {},
     onBack: () -> Unit,
     onSwitchSession: (String) -> Unit,
     onToggleUsage: () -> Unit,
@@ -399,6 +406,7 @@ internal fun RemoteSessionLayout(
                 approvals = approvals,
                 questions = questions,
                 enabled = render.connected && !sending,
+                submittingApprovalIds = submittingApprovalIds,
                 submittingQuestionIds = submittingQuestionIds,
                 onResolveApproval = onResolveApproval,
                 onDeclineWithFeedback = onDeclineApprovalWithFeedback,
@@ -408,6 +416,26 @@ internal fun RemoteSessionLayout(
             ContinueInterruptedBar(
                 visible = showContinueChip && approvals.isEmpty() && questions.isEmpty(),
                 onContinue = onContinueInterrupted,
+            )
+
+            val declineQueueNotice =
+                resolveDeclineQueueBannerNotice(
+                    queued = queuedPrompt,
+                    mode = mode,
+                    queueRecoveryGeneration = queueRecoveryGeneration,
+                    failedQueueIds = failedQueueIds,
+                )
+            DeclineFeedbackRecoveryBanner(
+                recovery = declineFeedbackRecovery,
+                queuedPrompt = queuedPrompt,
+                queuedNotice = declineQueueNotice,
+                canSendQueuedNow = canSendQueuedNow,
+                onRetryQueue = onRetryDeclineFeedbackQueue,
+                onAppendToDraft = onAppendDeclineFeedbackToDraft,
+                onDismissRecovery = onDismissDeclineFeedbackRecovery,
+                onSendQueuedNow = onSendQueueNow,
+                onEditQueue = onEditQueue,
+                onCancelQueue = onCancelQueue,
             )
 
             RemoteBottomConsoleDock(

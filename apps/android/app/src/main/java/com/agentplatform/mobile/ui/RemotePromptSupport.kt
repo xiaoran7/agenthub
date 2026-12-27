@@ -111,10 +111,18 @@ internal class RemotePromptQueue(
             .onFailure { onError("无法读取待发队列。") }
     }
 
-    fun replace(next: QueuedPromptDraft?, afterSave: () -> Unit = {}) {
-        if (updating) return
+    fun replace(
+        next: QueuedPromptDraft?,
+        onFailure: ((String) -> Unit)? = null,
+        afterSave: () -> Unit = {},
+    ) {
+        if (updating) {
+            onFailure?.invoke("待发队列正在更新，请稍后重试。")
+            return
+        }
         if (key == null || store == null || !loaded) {
-            onError("待发队列尚未就绪，请重新打开会话。")
+            val msg = "待发队列尚未就绪，请重新打开会话。"
+            if (onFailure != null) onFailure(msg) else onError(msg)
             return
         }
         val previous = current
@@ -138,7 +146,8 @@ internal class RemotePromptQueue(
                 afterSave()
             }.onFailure {
                 current = previous
-                onError((it as? IOException)?.message ?: "无法保存待发队列。")
+                val msg = (it as? IOException)?.message ?: "无法保存待发队列。"
+                if (onFailure != null) onFailure(msg) else onError(msg)
             }
         }
     }
