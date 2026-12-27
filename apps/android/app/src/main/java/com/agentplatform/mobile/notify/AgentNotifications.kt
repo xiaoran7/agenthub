@@ -22,7 +22,9 @@ import com.agentplatform.mobile.AgentHubApplication
 import com.agentplatform.mobile.R
 import com.agentplatform.mobile.data.AppConfig
 import com.agentplatform.mobile.data.AppIconManager
+import com.agentplatform.mobile.data.ApprovalNotificationPrimaryAction
 import com.agentplatform.mobile.data.SecureConfigStore
+import com.agentplatform.mobile.data.buildApprovalNotificationPlan
 
 private typealias ActiveNotificationFactory = (presetId: String, silentUpdate: Boolean) -> Notification
 
@@ -360,13 +362,15 @@ object AgentNotifications {
         body: String,
         canApprove: Boolean = true,
         canDecline: Boolean = true,
+        riskLevel: String? = null,
+        hasDiff: Boolean = false,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
         val sessionKey = "$runnerId/$hubSessionId"
         val tag = "approval:$approvalId"
         val notifId = approvalNotificationId(approvalId)
-        val cleanTitle = title.ifBlank { "等待审批放行" }
+        val plan = buildApprovalNotificationPlan(title, canApprove, canDecline, riskLevel, hasDiff)
         val cleanBody = toPlainNotificationText(body)
         val postedAtMs = System.currentTimeMillis()
         val openSession = openSessionPendingIntent(context, sessionKey, tag, notifId)
@@ -377,7 +381,7 @@ object AgentNotifications {
                     context = context,
                     channelId = CHANNEL_REQUESTS,
                     category = NotificationCompat.CATEGORY_MESSAGE,
-                    title = cleanTitle,
+                    title = plan.title,
                     body = cleanBody,
                     openIntent = openSession,
                     publicTitle = "AgentHub 等待授权",
@@ -387,18 +391,28 @@ object AgentNotifications {
                     postedAtMs = postedAtMs,
                     silentUpdate = silentUpdate,
                 )
-            if (canApprove) {
-                builder.addAction(
-                    NotificationCompat.Action.Builder(
-                        0,
-                        "批准放行",
-                        approvalActionIntent(context, runnerId, hubSessionId, hostGeneration, approvalId, true, notifId, notifId * 2 + 1),
+            when (plan.primaryAction) {
+                ApprovalNotificationPrimaryAction.INLINE_APPROVE -> {
+                    builder.addAction(
+                        NotificationCompat.Action.Builder(
+                            0,
+                            "批准放行",
+                            approvalActionIntent(context, runnerId, hubSessionId, hostGeneration, approvalId, true, notifId, notifId * 2 + 1),
+                        )
+                            .setAuthenticationRequired(true)
+                            .build(),
                     )
-                        .setAuthenticationRequired(true)
-                        .build(),
-                )
+                }
+                ApprovalNotificationPrimaryAction.REVIEW_IN_SESSION -> {
+                    builder.addAction(
+                        NotificationCompat.Action.Builder(0, "查看详情", openSession)
+                            .setAuthenticationRequired(true)
+                            .build(),
+                    )
+                }
+                ApprovalNotificationPrimaryAction.NONE -> Unit
             }
-            if (canDecline) {
+            if (plan.showDeclineAction) {
                 builder.addAction(
                     NotificationCompat.Action.Builder(
                         0,

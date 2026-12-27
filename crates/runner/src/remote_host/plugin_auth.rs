@@ -40,15 +40,15 @@ pub(crate) trait PluginAuthPolicy {
 
     fn validate_workspace_cwd(
         &self,
+        rec: &InstalledPluginRecord,
         cwd: &Path,
         raw_param_cwd: Option<&Path>,
     ) -> Result<(), NativeError> {
         let check_path = |path: &Path| -> Result<(), NativeError> {
-            let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            if self.is_workspace_forbidden(&canonical) || self.is_workspace_forbidden(path) {
-                return Err(NativeError::rejected("workspace_path_forbidden"));
-            }
-            Ok(())
+            crate::plugins::security::validate_plugin_workspace_path(rec, path, &|p| {
+                self.is_workspace_forbidden(p)
+            })
+            .map_err(NativeError::rejected)
         };
         if let Some(raw) = raw_param_cwd
             && !raw.as_os_str().is_empty()
@@ -62,7 +62,7 @@ pub(crate) trait PluginAuthPolicy {
         if !self.allows_launch(rec) {
             return Err(NativeError::rejected("plugin_launch_unsupported"));
         }
-        self.validate_workspace_cwd(cwd, None)
+        self.validate_workspace_cwd(rec, cwd, None)
     }
 
     fn authorize_resume(
@@ -74,7 +74,7 @@ pub(crate) trait PluginAuthPolicy {
         if !self.allows_resume(rec) {
             return Err(NativeError::rejected("plugin_resume_unsupported"));
         }
-        self.validate_workspace_cwd(cwd, raw_param_cwd)
+        self.validate_workspace_cwd(rec, cwd, raw_param_cwd)
     }
 
     fn authorize_turn_start(
@@ -87,7 +87,7 @@ pub(crate) trait PluginAuthPolicy {
         if needs_lazy_spawn && !self.allows_resume(rec) {
             return Err(NativeError::rejected("plugin_resume_unsupported"));
         }
-        self.validate_workspace_cwd(cwd, raw_param_cwd)
+        self.validate_workspace_cwd(rec, cwd, raw_param_cwd)
     }
 
     fn authorize_approval_response(

@@ -614,6 +614,8 @@ class SessionNotificationMonitor(private val context: Context) {
                         body = body,
                         canApprove = approval.canApprove,
                         canDecline = approval.canDecline,
+                        riskLevel = approval.riskLevel,
+                        hasDiff = !approval.diff.isNullOrBlank(),
                     )
                 }
             },

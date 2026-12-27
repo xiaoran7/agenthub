@@ -386,6 +386,12 @@ const BORDER_CHECKS: ContrastCheck[] = [
     bgToken: "--remote-code-header-bg",
     minRatio: 3.0,
   })),
+  ...["--remote-bg", "--remote-composer-bg"].map((bg) => ({
+    label: `--cds-focus-ring-color against ${bg}`,
+    fgToken: "--cds-focus-ring-color",
+    bgToken: bg,
+    minRatio: 3.0,
+  })),
 ];
 
 function evaluateChecks(theme: ThemeName, checks: ContrastCheck[]): string[] {
@@ -866,4 +872,124 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
   }
 
   assert.deepEqual(failures, []);
+});
+
+test("shared .remote-composer-card defines keyboard and forced-colors focus rings without conflicting desktop-content.css overrides", () => {
+  const normalizeParenSpacing = (sel: string) =>
+    sel.replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
+
+  const composerCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/07-composer-base.css"),
+    "utf8",
+  );
+  const composerRules = collectStyleRules(composerCss, {
+    includeAtRules: true,
+  });
+
+  const targetSelector =
+    ".remote-composer-card:has(.remote-composer-input-wrapper textarea:focus-visible)";
+
+  const cardFocusRule = composerRules.find(
+    (rule) =>
+      rule.atRules.length === 0 &&
+      rule.selectors.some(
+        (sel) => normalizeParenSpacing(sel) === targetSelector,
+      ),
+  );
+  assert.ok(
+    cardFocusRule,
+    `Expected top-level ${targetSelector} rule in 07-composer-base.css`,
+  );
+  assert.match(
+    cardFocusRule.declarations.get("outline") ?? "",
+    /var\(--cds-focus-ring-width\b.*solid\s+var\(--cds-focus-ring-color\b/,
+  );
+  assert.match(
+    cardFocusRule.declarations.get("outline-offset") ?? "",
+    /var\(--cds-focus-ring-offset\b/,
+  );
+
+  const forcedColorsFocusRule = composerRules.find(
+    (rule) =>
+      rule.atRules.some((at) =>
+        /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/i.test(at),
+      ) &&
+      rule.selectors.some(
+        (sel) => normalizeParenSpacing(sel) === targetSelector,
+      ),
+  );
+  assert.ok(
+    forcedColorsFocusRule,
+    `Expected @media (forced-colors: active) ${targetSelector} rule in 07-composer-base.css`,
+  );
+  assert.match(
+    forcedColorsFocusRule.declarations.get("outline") ?? "",
+    /2px\s+solid\s+Highlight/i,
+  );
+  assert.equal(forcedColorsFocusRule.declarations.get("outline-offset"), "2px");
+
+  const unguardedTextareaOutlineRule = composerRules.find(
+    (rule) =>
+      rule.atRules.length === 0 &&
+      rule.selectors.some(
+        (sel) =>
+          !sel.includes(":has(") &&
+          sel.includes(".remote-composer-input-wrapper textarea"),
+      ) &&
+      /^none\b/i.test(rule.declarations.get("outline") ?? ""),
+  );
+  assert.equal(
+    unguardedTextareaOutlineRule,
+    undefined,
+    "07-composer-base.css must not unconditionally suppress textarea:focus-visible outline outside @supports selector(:has(*))",
+  );
+
+  const guardedTextareaOutlineRule = composerRules.find(
+    (rule) =>
+      rule.atRules.some((at) =>
+        /@supports\s+selector\(\s*:has\(\s*\*\s*\)\s*\)/i.test(at),
+      ) &&
+      rule.selectors.some(
+        (sel) =>
+          sel === ".remote-composer-input-wrapper textarea:focus-visible",
+      ) &&
+      /^none\b/i.test(rule.declarations.get("outline") ?? ""),
+  );
+  assert.ok(
+    guardedTextareaOutlineRule,
+    "07-composer-base.css must guard inner textarea outline suppression inside @supports selector(:has(*))",
+  );
+
+  const desktopContentCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/desktop-content.css"),
+    "utf8",
+  );
+  const desktopContentRules = collectStyleRules(desktopContentCss, {
+    includeAtRules: true,
+  });
+
+  const conflictingCardFocusWithin = desktopContentRules.find((rule) =>
+    rule.selectors.some((sel) =>
+      sel.includes(".remote-composer-card:focus-within"),
+    ),
+  );
+  assert.equal(
+    conflictingCardFocusWithin,
+    undefined,
+    "desktop-content.css must not override .remote-composer-card:focus-within",
+  );
+
+  const conflictingTextareaOutline = desktopContentRules.find(
+    (rule) =>
+      rule.selectors.some((sel) =>
+        sel.includes(".remote-composer-input-wrapper textarea"),
+      ) &&
+      /outline/i.test([...rule.declarations.keys()].join(",")) &&
+      /!important/i.test(rule.declarations.get("outline") ?? ""),
+  );
+  assert.equal(
+    conflictingTextareaOutline,
+    undefined,
+    "desktop-content.css must not suppress .remote-composer-input-wrapper textarea outline with !important",
+  );
 });

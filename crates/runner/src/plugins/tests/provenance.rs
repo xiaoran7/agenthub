@@ -87,6 +87,7 @@ fn build_plugins_view_projects_compatibility_provenance_and_omits_absent_fields(
             source_url: Some(reg_url.into()),
             runtime_status: "disabled".into(),
             error: None,
+            allowed_workspaces: Vec::new(),
             manifest: PluginManifest {
                 schema_version: 1,
                 id: "installed_fallback".into(),
@@ -184,6 +185,7 @@ fn build_plugins_view_distinguishes_installed_and_catalog_min_runner_version() {
             source_url: Some(reg_url.into()),
             runtime_status: "ready".into(),
             error: None,
+            allowed_workspaces: Vec::new(),
             manifest: PluginManifest {
                 schema_version: 1,
                 id: id.into(),

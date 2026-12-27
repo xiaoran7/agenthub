@@ -1,6 +1,6 @@
 use std::{
     net::{IpAddr, ToSocketAddrs},
-    path::Path,
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -16,8 +16,8 @@ use ureq::{
 use url::{Host, Url};
 
 use super::types::{
-    DEFAULT_PLUGIN_REGISTRY_URL, PluginManifest, PluginRuntimeSpec, is_reserved_native_agent,
-    validate_relative_path,
+    DEFAULT_PLUGIN_REGISTRY_URL, InstalledPluginRecord, PluginManifest, PluginRuntimeSpec,
+    is_gateway_category, is_reserved_native_agent, validate_relative_path,
 };
 
 pub(crate) fn allow_insecure_plugin_urls() -> bool {
@@ -507,4 +507,136 @@ pub fn validate_manifest_identifiers(manifest: &PluginManifest) -> Result<(), St
         validate_plugin_identifier_token(alias, "invalid_plugin_alias")?;
     }
     Ok(())
+}
+
+/// Resolves a workspace path to a canonical form suitable for prefix containment
+/// checks. Existing paths are canonicalized directly; non-existent children are
+/// resolved from their deepest existing ancestor while rejecting `..` traversal
+/// or relative paths so lexical segments cannot bypass allowlist roots.
+pub(crate) fn canonicalize_workspace_for_scope(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = dunce::canonicalize(path) {
+        return Some(canonical);
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut missing_tail = Vec::new();
+    let mut cursor = path;
+    loop {
+        if let Ok(canonical_ancestor) = dunce::canonicalize(cursor) {
+            let mut out = canonical_ancestor;
+            for part in missing_tail.into_iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        let name = cursor.file_name()?;
+        if name == "." || name == ".." {
+            return None;
+        }
+        missing_tail.push(name.to_os_string());
+        cursor = cursor.parent()?;
+    }
+}
+
+/// Canonicalizes and validates operator-configured `allowed_workspaces` entries
+/// before persisting them to `state.json`.
+pub(crate) fn normalize_allowed_workspaces<I, S>(workspaces: I) -> Result<Vec<String>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = Vec::new();
+    for entry in workspaces {
+        let trimmed = entry.as_ref().trim();
+        if trimmed.is_empty() || trimmed == "." {
+            return Err("invalid_allowed_workspace".into());
+        }
+        let raw_path = Path::new(trimmed);
+        if crate::remote_network::is_forbidden_workspace_dir(raw_path) {
+            return Err("workspace_path_forbidden".into());
+        }
+        let canonical =
+            dunce::canonicalize(raw_path).map_err(|_| "invalid_allowed_workspace".to_string())?;
+        if !canonical.is_dir() {
+            return Err("invalid_allowed_workspace".into());
+        }
+        if crate::remote_network::is_forbidden_workspace_dir(&canonical) {
+            return Err("workspace_path_forbidden".into());
+        }
+        let normalized = canonical.to_string_lossy().to_string();
+        if !out.iter().any(|existing| existing == &normalized) {
+            out.push(normalized);
+        }
+    }
+    Ok(out)
+}
+
+/// Validates a workspace path against the global denylist and, when configured,
+/// the plugin record's optional `allowed_workspaces` roots.
+pub(crate) fn validate_plugin_workspace_path(
+    rec: &InstalledPluginRecord,
+    path: &Path,
+    is_forbidden: &dyn Fn(&Path) -> bool,
+) -> Result<(), &'static str> {
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if is_forbidden(&canonical) || is_forbidden(path) {
+        return Err("workspace_path_forbidden");
+    }
+    if rec.allowed_workspaces.is_empty() {
+        return Ok(());
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        && dunce::canonicalize(path).is_err()
+    {
+        return Err("workspace_path_not_allowed");
+    }
+    let Some(scoped_target) = canonicalize_workspace_for_scope(path) else {
+        return Err("workspace_path_not_allowed");
+    };
+    if is_forbidden(&scoped_target) {
+        return Err("workspace_path_forbidden");
+    }
+    for root_raw in &rec.allowed_workspaces {
+        let trimmed = root_raw.trim();
+        if trimmed.is_empty() || trimmed == "." {
+            continue;
+        }
+        let root_path = Path::new(trimmed);
+        let Some(scoped_root) = canonicalize_workspace_for_scope(root_path) else {
+            continue;
+        };
+        if is_forbidden(&scoped_root) || is_forbidden(root_path) {
+            continue;
+        }
+        if scoped_target.starts_with(&scoped_root) {
+            return Ok(());
+        }
+    }
+    Err("workspace_path_not_allowed")
+}
+
+/// Returns `true` when `record` is allowed to read conversation history for
+/// `workspace` without violating gateway or workspace boundary policies.
+pub(crate) fn is_plugin_history_allowed(
+    record: &InstalledPluginRecord,
+    workspace: Option<&Path>,
+) -> bool {
+    if is_gateway_category(&record.manifest.category) || !record.manifest.capabilities.history {
+        return false;
+    }
+    match workspace {
+        Some(path) => {
+            if path.as_os_str().is_empty() {
+                return record.allowed_workspaces.is_empty();
+            }
+            validate_plugin_workspace_path(
+                record,
+                path,
+                &crate::remote_network::is_forbidden_workspace_dir,
+            )
+            .is_ok()
+        }
+        None => record.allowed_workspaces.is_empty(),
+    }
 }
