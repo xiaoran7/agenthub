@@ -14,6 +14,7 @@ import {
   computeFrozenVisibleCount,
   ensureAnchorVisibleCount,
   getGroupAnchorKey,
+  hasGroupAnchorKey,
   type CapturedAnchor,
   type TimelineAnchorSnapshot,
 } from "../../lib/timeline-anchor";
@@ -135,48 +136,67 @@ export function RemoteTimeline({
   );
   const lastSessionKeyRef = useRef(sessionKey);
 
+  let effectiveVisibleCount = visibleCount;
+  const armSavedAnchor = () => {
+    if (isPinnedBottomRef.current || !sessionKey) return;
+    const saved = anchorCacheRef?.current.get(sessionKey);
+    if (!saved || saved.isPinnedBottom || !saved.anchorItemKey) return;
+    const ensured = ensureAnchorVisibleCount(
+      itemGroups,
+      effectiveVisibleCount,
+      saved.anchorItemKey,
+    );
+    if (ensured !== effectiveVisibleCount) {
+      effectiveVisibleCount = ensured;
+      setVisibleCount(ensured);
+    }
+    pendingAnchorRef.current = {
+      anchorItemKey: saved.anchorItemKey,
+      offsetTop: saved.offsetTop,
+    };
+  };
+
+  let shouldArmAnchor = false;
   if (itemGroups.length !== prevGroupCount) {
     const prevCount = prevGroupCount;
     setPrevGroupCount(itemGroups.length);
     const nextVisible = computeFrozenVisibleCount(
       prevCount,
       itemGroups.length,
-      visibleCount,
+      effectiveVisibleCount,
       isPinnedBottomRef.current,
     );
-    if (nextVisible !== visibleCount) {
+    if (nextVisible !== effectiveVisibleCount) {
+      effectiveVisibleCount = nextVisible;
       setVisibleCount(nextVisible);
+    }
+    const prevHiddenCount = Math.max(0, prevCount - visibleCount);
+    if (
+      !isPinnedBottomRef.current &&
+      prevHiddenCount > 0 &&
+      itemGroups.length < prevCount
+    ) {
+      shouldArmAnchor = true;
     }
   }
 
   if (snapshotEpoch !== prevSnapshotEpoch) {
     setPrevSnapshotEpoch(snapshotEpoch);
-    if (!isPinnedBottomRef.current && sessionKey) {
-      const saved = anchorCacheRef?.current.get(sessionKey);
-      if (saved && !saved.isPinnedBottom && saved.anchorItemKey) {
-        const ensured = ensureAnchorVisibleCount(
-          itemGroups,
-          visibleCount,
-          saved.anchorItemKey,
-        );
-        if (ensured !== visibleCount) {
-          setVisibleCount(ensured);
-        }
-        pendingAnchorRef.current = {
-          anchorItemKey: saved.anchorItemKey,
-          offsetTop: saved.offsetTop,
-        };
-      }
-    }
+    shouldArmAnchor = true;
+  }
+
+  if (shouldArmAnchor) {
+    armSavedAnchor();
   }
 
   if (pendingAnchorRef.current && itemGroups.length > 0) {
     const ensured = ensureAnchorVisibleCount(
       itemGroups,
-      visibleCount,
+      effectiveVisibleCount,
       pendingAnchorRef.current.anchorItemKey,
     );
-    if (ensured !== visibleCount) {
+    if (ensured !== effectiveVisibleCount) {
+      effectiveVisibleCount = ensured;
       setVisibleCount(ensured);
     }
   }
@@ -338,6 +358,10 @@ export function RemoteTimeline({
       pendingAnchorRef.current = null;
       viewportStage.syncScrollPosition();
       persistAnchor(container, false);
+    } else if (!hasGroupAnchorKey(itemGroups, pending.anchorItemKey)) {
+      pendingAnchorRef.current = null;
+      viewportStage.syncScrollPosition();
+      persistAnchor(container, isPinnedBottomRef.current);
     }
   }, [
     visibleCount,
@@ -386,12 +410,25 @@ export function RemoteTimeline({
     persistAnchor(timelineRef.current, true);
   }, [viewportStage, persistAnchor, timelineRef]);
 
+  const canObserveLiveSession = Boolean(
+    session?.online && (connected || isReadOnlyExternal),
+  );
+  const hasLiveTurn = Boolean(
+    canObserveLiveSession && session?.binding.current_turn_id,
+  );
+  const canShowLiveRunning = Boolean(
+    canObserveLiveSession &&
+    (session?.binding.current_turn_id ||
+      session?.binding.execution_state === "running" ||
+      isTurnExecuting),
+  );
+
   const renderGroupNode = (group: ConversationGroup) => {
     const anchorKey = getGroupAnchorKey(group);
     if (group.type === "activity_group") {
       const last = group.entries.at(-1);
       const activeThinkingId =
-        session?.binding.current_turn_id &&
+        hasLiveTurn &&
         last?.type === "thinking" &&
         last.unclosed &&
         group === lastGroup
@@ -402,6 +439,7 @@ export function RemoteTimeline({
           <RemoteActivityGroup
             entries={group.entries}
             activeThinkingId={activeThinkingId}
+            allowLiveRunning={canShowLiveRunning}
             anchorKey={anchorKey}
           />
         </ErrorBoundary>
@@ -411,15 +449,17 @@ export function RemoteTimeline({
     if (item.kind === "tool") {
       return (
         <ErrorBoundary key={anchorKey} scope="item" resetKey={anchorKey}>
-          <RemoteToolCard item={item} anchorKey={anchorKey} />
+          <RemoteToolCard
+            item={item}
+            allowLiveRunning={canShowLiveRunning}
+            anchorKey={anchorKey}
+          />
         </ErrorBoundary>
       );
     }
 
     const isStreamingThis = Boolean(
-      item.kind === "assistant" &&
-      session?.binding.current_turn_id &&
-      item === lastVisibleItem,
+      item.kind === "assistant" && hasLiveTurn && item === lastVisibleItem,
     );
     const providerName = item.kind !== "user" ? sessionProviderName : undefined;
 
@@ -457,8 +497,7 @@ export function RemoteTimeline({
         })}
         hasPendingInterventions={hasPendingInterventions}
         isStreamingAssistant={Boolean(
-          lastVisibleItem?.kind === "assistant" &&
-          session?.binding.current_turn_id,
+          lastVisibleItem?.kind === "assistant" && hasLiveTurn,
         )}
         retryingText={retryingText}
         activeTurnKey={`${sessionKey}:${session?.binding.current_turn_id ?? latestUserTurnIndex}`}

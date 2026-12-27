@@ -230,12 +230,13 @@ pub(crate) fn stage_from_registry_with_policy(
     if entry.files.len() > MAX_PLUGIN_FILES {
         return Err(format!("plugin_too_many_files:{}", entry.files.len()));
     }
-    let parsed_reg = if enforce_remote_trust {
+    let enforce_trust = enforce_remote_trust || !super::security::allow_insecure_plugin_urls();
+    let parsed_reg = if enforce_trust {
         Some(validate_trusted_remote_registry_url(registry_url)?)
     } else {
         Url::parse(registry_url.trim()).ok()
     };
-    let enforce_child_trust = enforce_remote_trust
+    let enforce_child_trust = enforce_trust
         || parsed_reg
             .as_ref()
             .is_some_and(|u| u.scheme() == "https" && is_trusted_remote_registry_url(u));
