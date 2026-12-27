@@ -132,11 +132,15 @@
   border-color: var(--remote-line-strong);
 }
 .remote-tool-summary,
-.remote-tool-summary:hover,
-.remote-code-header {
+.remote-tool-summary:hover {
   background: var(--remote-raised);
   color: var(--remote-secondary);
   border-color: var(--remote-line);
+}
+.remote-code-header {
+  background: var(--remote-code-header-bg);
+  color: var(--remote-secondary);
+  border-color: var(--remote-code-header-border);
 }
 .remote-tool-title,
 .remote-question-prompt {
@@ -533,15 +537,6 @@
 }
 .remote-md-content th {
   background: var(--remote-raised);
-}
-.remote-code-copy-btn {
-  border-color: rgba(255, 255, 255, 0.16) !important;
-  color: #cbd5e1 !important;
-}
-.remote-code-copy-btn:hover {
-  background: rgba(255, 255, 255, 0.12) !important;
-  border-color: rgba(255, 255, 255, 0.3) !important;
-  color: #f8fafc !important;
 }
 /* Text selection falls back to a cold system blue that fights the warm
    palette, so it is themed here. */
