@@ -1481,3 +1481,152 @@ rl.on("line", (line) => {
     .unwrap();
     assert_eq!(opted_out["resumable"], false);
 }
+
+#[test]
+fn legacy_custom_category_is_rejected_on_install_and_isolated_in_plugin_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad_src = dir.path().join("bad-cat-plugin");
+    fs::create_dir_all(&bad_src).unwrap();
+    fs::write(bad_src.join("adapter.mjs"), "console.log('ok');\n").unwrap();
+    fs::write(
+        bad_src.join("plugin.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": "custom_cat",
+            "name": "Custom Cat",
+            "version": "1.0.0",
+            "category": "custom",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let state_root = dir.path().join("state");
+    let manager = PluginManager::with_dir(state_root.clone());
+    let err = manager
+        .install_plugin("custom_cat", Some(bad_src.to_str().unwrap()), true)
+        .unwrap_err();
+    assert!(
+        err.contains("invalid_plugin_category:custom"),
+        "expected invalid_plugin_category:custom, got: {err}"
+    );
+
+    // Install a valid agent plugin, then inject legacy `category: "custom"` entries into
+    // both state.json and registry-cache.json alongside valid plugins.
+    let good_src = dir.path().join("good-agent");
+    fs::create_dir_all(&good_src).unwrap();
+    fs::write(good_src.join("adapter.mjs"), "console.log('ok');\n").unwrap();
+    fs::write(
+        good_src.join("plugin.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": "valid_agent",
+            "name": "Valid Agent",
+            "version": "1.0.0",
+            "category": "agent",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    manager
+        .install_plugin("valid_agent", Some(good_src.to_str().unwrap()), true)
+        .unwrap();
+
+    let state_path = state_root.join("state.json");
+    let mut state: PluginStateFile =
+        serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    let legacy_manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "legacy_custom_installed",
+        "name": "Legacy Custom Installed",
+        "version": "0.9.0",
+        "category": "custom",
+        "runtime": {
+            "protocol": "acp",
+            "command": "node",
+            "args": ["adapter.mjs"]
+        }
+    }))
+    .unwrap();
+    state.installed.insert(
+        "legacy_custom_installed".to_string(),
+        InstalledPluginRecord {
+            id: "legacy_custom_installed".to_string(),
+            version: "0.9.0".to_string(),
+            enabled: true,
+            install_dir: bad_src.to_string_lossy().to_string(),
+            installed_at: "2026-01-01T00:00:00Z".to_string(),
+            source_url: None,
+            runtime_status: "ready".to_string(),
+            error: None,
+            manifest: legacy_manifest,
+        },
+    );
+    fs::write(&state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+    let reg_url = manager.registry_url();
+    let cache = serde_json::json!({
+        "fetched_at_ms": chrono::Utc::now().timestamp_millis(),
+        "registry_url": reg_url,
+        "document": {
+            "schema_version": 1,
+            "plugins": [
+                {
+                    "id": "valid_catalog_tool",
+                    "name": "Valid Catalog Tool",
+                    "version": "1.0.0",
+                    "category": "tool"
+                },
+                {
+                    "id": "legacy_custom_catalog",
+                    "name": "Legacy Custom Catalog",
+                    "version": "0.8.0",
+                    "category": "custom"
+                },
+                {
+                    "id": "legacy_custom_installed",
+                    "name": "Shadowed Catalog Entry",
+                    "version": "1.0.0",
+                    "category": "agent"
+                }
+            ]
+        }
+    });
+    fs::write(
+        state_root.join("registry-cache.json"),
+        serde_json::to_vec_pretty(&cache).unwrap(),
+    )
+    .unwrap();
+
+    let (views, _) = manager.list_local_plugins_view();
+    let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
+    assert!(ids.contains(&"valid_agent"), "valid installed plugin kept");
+    assert!(
+        ids.contains(&"valid_catalog_tool"),
+        "valid catalog plugin kept"
+    );
+    assert!(
+        !ids.contains(&"legacy_custom_installed"),
+        "legacy custom installed plugin (and shadowed catalog entry) must be isolated"
+    );
+    assert!(
+        !ids.contains(&"legacy_custom_catalog"),
+        "legacy custom catalog plugin must be isolated"
+    );
+    assert!(
+        views
+            .iter()
+            .all(|v| crate::plugins::is_valid_plugin_category(&v.category)),
+        "every projected PluginView must satisfy the A1 category contract"
+    );
+}

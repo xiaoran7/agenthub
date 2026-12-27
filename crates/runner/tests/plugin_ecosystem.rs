@@ -366,6 +366,25 @@ fn runner_plugin_ecosystem_end_to_end() {
         }),
         false,
     );
+    let legacy_custom_entry = add_plugin_routes_with_manifest(
+        &mut routes,
+        "custom_cat_acp",
+        "cust_",
+        json!({
+            "schema_version": 1,
+            "id": "custom_cat_acp",
+            "name": "Legacy Custom Category ACP",
+            "version": "0.9.0",
+            "category": "custom",
+            "session_prefix": "cust_",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+        false,
+    );
     let registry_doc = json!({
         "schema_version": 1,
         "plugins": [
@@ -374,7 +393,8 @@ fn runner_plugin_ecosystem_end_to_end() {
             legacy_entry,
             tool_entry,
             gateway_entry,
-            bad_cap_entry
+            bad_cap_entry,
+            legacy_custom_entry
         ]
     });
     routes.insert(
@@ -602,6 +622,57 @@ fn runner_plugin_ecosystem_end_to_end() {
     assert!(plugins::discover_all_plugin_sessions().is_empty());
     assert!(plugins::collect_plugin_models().is_empty());
     plugins::uninstall_plugin("gw_bridge").unwrap();
+
+    // 8d. Legacy custom category in registry or on-disk state.json is rejected on install and
+    //     isolated from outbound ready_plugins_payload while valid plugins remain intact.
+    let bad_cat_err = plugins::install_plugin("custom_cat_acp", None, true).unwrap_err();
+    assert!(
+        bad_cat_err.contains("invalid_plugin_category:custom"),
+        "expected invalid_plugin_category:custom, got: {bad_cat_err}"
+    );
+    let _valid_installed = plugins::install_plugin("legacy_acp", None, true).unwrap();
+    let state_path = plugins_dir.join("state.json");
+    let mut state_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    state_json["installed"]["legacy_custom_state"] = json!({
+        "id": "legacy_custom_state",
+        "version": "0.8.0",
+        "enabled": true,
+        "install_dir": plugins_dir.join("installed").join("legacy_custom_state").to_string_lossy(),
+        "installed_at": "2026-01-01T00:00:00Z",
+        "runtime_status": "ready",
+        "manifest": {
+            "schema_version": 1,
+            "id": "legacy_custom_state",
+            "name": "Legacy Custom State",
+            "version": "0.8.0",
+            "category": "custom",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }
+    });
+    std::fs::write(&state_path, serde_json::to_vec_pretty(&state_json).unwrap()).unwrap();
+    let ready_plugins = plugins::ready_plugins_payload();
+    let ready_ids: Vec<&str> = ready_plugins
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert!(
+        ready_ids.contains(&"legacy_acp"),
+        "valid installed plugin must stay in ready_plugins_payload: {ready_ids:?}"
+    );
+    assert!(
+        ready_ids.contains(&"ro_tool") && ready_ids.contains(&"gw_bridge"),
+        "valid catalog plugins must stay in ready_plugins_payload: {ready_ids:?}"
+    );
+    assert!(
+        !ready_ids.contains(&"custom_cat_acp") && !ready_ids.contains(&"legacy_custom_state"),
+        "legacy custom category entries must be isolated from ready_plugins_payload: {ready_ids:?}"
+    );
+    plugins::uninstall_plugin("legacy_acp").unwrap();
 
     stop.store(true, Ordering::Release);
     let _ = TcpStream::connect(base_url.trim_start_matches("http://"));

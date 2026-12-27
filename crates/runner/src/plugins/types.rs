@@ -74,6 +74,20 @@ fn default_true() -> bool {
     true
 }
 
+pub const VALID_PLUGIN_CATEGORIES: [&str; 3] = ["agent", "tool", "gateway"];
+
+pub fn is_valid_plugin_category(category: &str) -> bool {
+    VALID_PLUGIN_CATEGORIES.contains(&category)
+}
+
+pub fn validate_plugin_category(category: &str) -> Result<(), String> {
+    if is_valid_plugin_category(category) {
+        Ok(())
+    } else {
+        Err(format!("invalid_plugin_category:{category}"))
+    }
+}
+
 fn default_category() -> String {
     "agent".to_string()
 }

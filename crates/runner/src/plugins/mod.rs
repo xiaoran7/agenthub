@@ -20,7 +20,8 @@ pub use types::{
     DEFAULT_PLUGIN_REGISTRY_URL, InstalledPluginRecord, NATIVE_CORE_AGENTS, PluginCapabilities,
     PluginCommandOutcome, PluginManifest, PluginRuntimeSpec, PluginStateFile, PluginView,
     RegistryDocument, RegistryFileEntry, RegistryPluginEntry, RemotePluginCommand,
-    is_reserved_native_agent, validate_plugin_id,
+    VALID_PLUGIN_CATEGORIES, is_reserved_native_agent, is_valid_plugin_category,
+    validate_plugin_category, validate_plugin_id,
 };
 
 use self::{
@@ -204,7 +205,9 @@ impl PluginManager {
 
         if let Some(reg) = reg_opt {
             for entry in reg.plugins {
-                if validate_plugin_id(&entry.id).is_err() {
+                if validate_plugin_id(&entry.id).is_err()
+                    || !is_valid_plugin_category(&entry.category)
+                {
                     continue;
                 }
                 let display_name = entry
@@ -245,6 +248,10 @@ impl PluginManager {
         }
 
         for (id, rec) in state.installed {
+            if !is_valid_plugin_category(&rec.manifest.category) {
+                by_id.remove(&id);
+                continue;
+            }
             let meta = if rec.enabled {
                 if probe_live {
                     Some(query_plugin_metadata(&rec))
@@ -743,6 +750,7 @@ pub fn downloading_plugin_state_frame(
 ) -> Value {
     let patched: Vec<PluginView> = plugins
         .iter()
+        .filter(|p| is_valid_plugin_category(&p.category))
         .cloned()
         .map(|mut p| {
             if p.id == plugin_id {

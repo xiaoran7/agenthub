@@ -164,7 +164,9 @@ pub(crate) fn probe_available_agents(
         if !plugin.installed || !plugin.enabled {
             continue;
         }
-        if plugin.category.eq_ignore_ascii_case("gateway") {
+        if !crate::plugins::is_valid_plugin_category(&plugin.category)
+            || plugin.category.eq_ignore_ascii_case("gateway")
+        {
             continue;
         }
         if !crate::domain::AgentType::is_valid_slug(&plugin.id)
@@ -253,6 +255,11 @@ pub(crate) fn clamp_ready_payload_limits(payload: &mut Value) {
     }
     const MAX_READY_PLUGINS: usize = 128;
     if let Some(plugins) = payload.get_mut("plugins").and_then(Value::as_array_mut) {
+        plugins.retain(|plugin| match plugin.get("category") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(cat)) => crate::plugins::is_valid_plugin_category(cat),
+            Some(_) => false,
+        });
         plugins.truncate(MAX_READY_PLUGINS);
     }
     const MAX_READY_DISCOVERY_CANDIDATES: usize = 1024;
