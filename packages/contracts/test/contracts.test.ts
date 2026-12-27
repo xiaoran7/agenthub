@@ -18,6 +18,7 @@ import {
   parseSyncBatch,
   unsignedAuthSyncBatchJson,
   unsignedDeviceHeartbeatJson,
+  validateRemotePluginsPayload,
   verifyAuthSyncBatch,
   verifySyncBatch,
   type AuthSyncBatch,
@@ -1004,4 +1005,139 @@ test("connect accepts atomic initial_prompt on create/resume and rejects on prev
       }),
     ContractError,
   );
+});
+
+test("validateRemotePluginsPayload enforces A1 plugin categories and capability keys", () => {
+  assert.doesNotThrow(() =>
+    validateRemotePluginsPayload([
+      {
+        id: "legacy_acp",
+        name: "Legacy ACP",
+      },
+      {
+        id: "agent_plugin",
+        name: "Agent Plugin",
+        category: "agent",
+        capabilities: {
+          discover: true,
+          launch: true,
+          resume: true,
+          models: true,
+          history: true,
+          approvals: false,
+        },
+      },
+      {
+        id: "ro_tool",
+        name: "Read-only Tool",
+        category: "tool",
+        capabilities: {
+          discover: true,
+          history: true,
+          launch: false,
+          resume: false,
+          models: false,
+          approvals: false,
+        },
+      },
+      {
+        id: "gw_bridge",
+        name: "Gateway Bridge",
+        category: "gateway",
+        capabilities: {
+          discover: false,
+          history: false,
+          launch: false,
+          resume: false,
+          models: false,
+          approvals: false,
+        },
+      },
+    ]),
+  );
+
+  for (const invalid of [
+    [{ id: "bad_cat", category: "invalid_category" }],
+    [
+      {
+        id: "bad_cap_key",
+        category: "agent",
+        capabilities: { unknown_cap: true },
+      },
+    ],
+    [
+      {
+        id: "bad_cap_val",
+        category: "tool",
+        capabilities: { launch: "false" },
+      },
+    ],
+    [{ id: "bad_cap_shape", category: "gateway", capabilities: ["launch"] }],
+  ]) {
+    assert.throws(
+      () => validateRemotePluginsPayload(invalid),
+      (error: unknown) =>
+        error instanceof ContractError && error.code === "invalid_field",
+    );
+  }
+});
+
+test("validateRemotePluginsPayload accepts compatibility/provenance metadata and legacy payloads, and enforces bounds", () => {
+  validateRemotePluginsPayload([
+    {
+      id: "sample_acp",
+      name: "Sample ACP",
+      displayName: "Sample ACP",
+      category: "agent",
+      description: "ACP adapter",
+      version: "1.2.0",
+      installedVersion: "1.1.0",
+      installed: true,
+      enabled: true,
+      runtimeStatus: "ready",
+      minRunnerVersion: "2.8.80",
+      author: "Tanner",
+      license: "MIT",
+      homepage: "https://example.com/sample",
+      sourceUrl:
+        "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json",
+      updatedAt: "2026-12-26T00:00:00Z",
+    },
+  ]);
+
+  validateRemotePluginsPayload([
+    {
+      id: "legacy_acp",
+      name: "Legacy",
+      version: "1.0.0",
+      installed: false,
+      enabled: false,
+      runtimeStatus: "not_installed",
+      updatedAt: "2026-12-26T00:00:00Z",
+    },
+  ]);
+
+  validateRemotePluginsPayload([
+    {
+      id: "snake_acp",
+      min_runner_version: "2.9.0",
+      author: "Community",
+      license: "Apache-2.0",
+      homepage: "http://example.org/docs",
+    },
+  ]);
+
+  for (const bad of [
+    { id: "bad_min", minRunnerVersion: "1".repeat(129) },
+    { id: "bad_min_snake", min_runner_version: "1".repeat(129) },
+    { id: "bad_author", author: "a".repeat(257) },
+    { id: "bad_license", license: "l".repeat(129) },
+    { id: "bad_homepage", homepage: `https://example.com/${"x".repeat(2040)}` },
+  ]) {
+    assert.throws(
+      () => validateRemotePluginsPayload([bad]),
+      (err: unknown) =>
+        err instanceof ContractError && err.code === "invalid_field",
+    );
+  }
 });

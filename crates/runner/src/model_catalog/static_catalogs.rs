@@ -198,6 +198,9 @@ pub fn agent_model_catalogs() -> Vec<(String, Vec<Value>)> {
     {
         let cfg_lib_models = crate::claude_gateway::discover_config_library_models();
         let profile = crate::claude_gateway::discover_claude_desktop_gateway();
+        if profile.is_none() {
+            super::discovery::log_magpie_migration_notice_once(false);
+        }
         let route_models = if cfg_lib_models.is_empty() {
             profile
                 .as_ref()
