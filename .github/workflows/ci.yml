@@ -78,6 +78,9 @@ jobs:
       - name: Check Repo Hygiene
         run: npm run lint:hygiene
 
+      - name: Run Repo Hygiene Unit Tests
+        run: npm run test:hygiene
+
       - name: Check Formatting
         run: npm run format:check
 
