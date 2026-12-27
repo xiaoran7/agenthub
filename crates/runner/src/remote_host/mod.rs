@@ -34,6 +34,7 @@ pub mod multi_drain_claude;
 mod multi_drain_claude_tests;
 pub mod multi_request;
 pub mod multi_request_acp;
+mod multi_request_acp_shared;
 pub mod multi_request_antigravity;
 pub mod multi_request_claude;
 pub mod multi_request_plugin;
