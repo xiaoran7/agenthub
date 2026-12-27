@@ -62,6 +62,20 @@
   --cds-green: var(--remote-green, #1f7a5a);
   --cds-blue: var(--remote-blue, #267861);
 
+  /* 选择器标签配对语义令牌 (WCAG 2.2 AA >= 4.5:1, 不透明背景防行高亮冲淡对比度) */
+  --cds-tag-bg: #eaf2ee;
+  --cds-tag-fg: var(--cds-text-secondary);
+  --cds-tag-claude-bg: var(--cds-clay-light);
+  --cds-tag-claude-fg: var(--cds-clay-ink);
+  --cds-tag-claude-desktop-bg: #f7eee4;
+  --cds-tag-claude-desktop-fg: var(--remote-amber);
+  --cds-tag-codex-bg: #e6f5ee;
+  --cds-tag-codex-fg: var(--remote-green);
+  --cds-tag-zcode-bg: #e7f2f8;
+  --cds-tag-zcode-fg: #1d5b8c;
+  --cds-tag-antigravity-bg: #f1ecfe;
+  --cds-tag-antigravity-fg: #5b34b8;
+
   /* 8. 圆角阶梯 (Qoder Modern Soft Radius Hierarchy) */
   --radius-xs: 4px;
   --radius-sm: 6px;
@@ -127,6 +141,20 @@
   --cds-text-secondary: #b4bcb7;
   --cds-text-muted: #97a29b;
   --cds-bg-tint-blue: #1a2b22;
+
+  /* 选择器标签配对语义令牌 (暗色模式) */
+  --cds-tag-bg: #262e29;
+  --cds-tag-fg: var(--cds-text-secondary);
+  --cds-tag-claude-bg: var(--cds-clay-light);
+  --cds-tag-claude-fg: var(--cds-clay-ink);
+  --cds-tag-claude-desktop-bg: #2b2116;
+  --cds-tag-claude-desktop-fg: var(--remote-amber);
+  --cds-tag-codex-bg: #13261b;
+  --cds-tag-codex-fg: var(--remote-green);
+  --cds-tag-zcode-bg: #162433;
+  --cds-tag-zcode-fg: #8cc8ff;
+  --cds-tag-antigravity-bg: #241b38;
+  --cds-tag-antigravity-fg: #c8b3ff;
 }
 
 /* ==========================================================================
