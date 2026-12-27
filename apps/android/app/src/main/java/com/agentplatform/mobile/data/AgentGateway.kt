@@ -158,7 +158,12 @@ class AgentGateway(
                 "/v3/remote/runners/${encode(runnerId)}/plugins/action",
                 body,
             )
-        return reply.optJSONArray("plugins").objects().mapNotNull(AgentPlugin::parse)
+        if (reply.has("ok") && !reply.optBoolean("ok", true)) {
+            val code = reply.optNullableString("error")?.trim()?.ifEmpty { null } ?: "remote_request_failed"
+            throw GatewayException(500, code)
+        }
+        val pluginsArray = reply.optJSONArray("plugins") ?: throw GatewayException(500, "invalid_response")
+        return pluginsArray.objects().mapNotNull(AgentPlugin::parse)
     }
 
     fun createDeviceBinding(): DeviceBinding =

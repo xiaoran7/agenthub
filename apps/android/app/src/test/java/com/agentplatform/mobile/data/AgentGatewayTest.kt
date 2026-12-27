@@ -273,6 +273,7 @@ class AgentGatewayTest {
                 "runner_not_ready",
                 "provider_rejected",
                 "plugin_not_found",
+                "plugin_busy",
                 "plugin_action_timeout",
                 "plugin_sha256_mismatch",
                 "antigravity_not_available",
@@ -752,5 +753,184 @@ class AgentGatewayTest {
             assertEquals(1, requestCount.get())
             worker.join(3_000)
         }
+    }
+
+    // --------------------------------------------------------- plugin actions
+
+    private fun withPluginActionServer(
+        responses: List<Pair<Int, String>>,
+        block: (AgentGateway, List<Pair<String, String>>) -> Unit,
+    ) {
+        val captured = mutableListOf<Pair<String, String>>()
+        ServerSocket(0, responses.size.coerceAtLeast(1), InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val worker =
+                Thread {
+                    for ((status, bodyText) in responses) {
+                        server.accept().use { sock ->
+                            val reader = sock.getInputStream().bufferedReader()
+                            val reqLine = reader.readLine().orEmpty()
+                            var contentLength = 0
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            var reqBody = ""
+                            if (contentLength > 0) {
+                                val chars = CharArray(contentLength)
+                                var read = 0
+                                while (read < contentLength) {
+                                    val n = reader.read(chars, read, contentLength - read)
+                                    if (n < 0) break
+                                    read += n
+                                }
+                                reqBody = String(chars, 0, read)
+                            }
+                            synchronized(captured) {
+                                captured += reqLine to reqBody
+                            }
+                            val bodyBytes = bodyText.toByteArray()
+                            val reason = if (status == 200) "OK" else "Error"
+                            val resp =
+                                "HTTP/1.1 $status $reason\r\nContent-Type: application/json\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+                                    .toByteArray() + bodyBytes
+                            sock.getOutputStream().use { out ->
+                                out.write(resp)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            worker.isDaemon = true
+            worker.start()
+
+            val gw = AgentGateway(AppConfig(gatewayBase = "http://127.0.0.1:$port", accessToken = "tok"))
+            block(gw, captured)
+            worker.join(3_000)
+        }
+    }
+
+    @Test
+    fun `performPluginAction verifies enable, disable, install, and uninstall receipts`() {
+        val responses =
+            listOf(
+                200 to """{"ok":true,"plugins":[{"id":"gemini","name":"Gemini","version":"1.2.0","description":"ACP","category":"acp","installed":true,"enabled":true,"available":true,"runtime_status":"ready"}]}""",
+                200 to """{"ok":true,"plugins":[{"id":"gemini","name":"Gemini","version":"1.2.0","description":"ACP","category":"acp","installed":true,"enabled":false,"available":true,"runtime_status":"disabled"}]}""",
+                200 to """{"ok":true,"plugins":[{"id":"grok","name":"Grok","version":"1.0.0","description":"ACP","category":"acp","installed":true,"enabled":true,"available":true,"runtime_status":"ready"}]}""",
+                200 to """{"ok":true,"plugins":[{"id":"grok","name":"Grok","version":"1.0.0","description":"ACP","category":"acp","installed":false,"enabled":false,"available":false,"runtime_status":"not_installed"}]}""",
+            )
+        withPluginActionServer(responses) { gw, captured ->
+            val enabledList = gw.performPluginAction("dev_1", "toggle", pluginId = "gemini", enabled = true)
+            assertEquals(1, enabledList.size)
+            assertTrue(enabledList[0].enabled)
+
+            val disabledList = gw.performPluginAction("dev_1", "toggle", pluginId = "gemini", enabled = false)
+            assertEquals(1, disabledList.size)
+            assertFalse(disabledList[0].enabled)
+
+            val installedList = gw.performPluginAction("dev_1", "install", pluginId = "grok")
+            assertEquals(1, installedList.size)
+            assertTrue(installedList[0].installed)
+
+            val uninstalledList = gw.performPluginAction("dev_1", "uninstall", pluginId = "grok")
+            assertEquals(1, uninstalledList.size)
+            assertFalse(uninstalledList[0].installed)
+
+            assertEquals(4, captured.size)
+            assertTrue(captured[0].first.startsWith("POST /v3/remote/runners/dev_1/plugins/action "))
+            val enableBody = JSONObject(captured[0].second)
+            assertEquals("toggle", enableBody.getString("action"))
+            assertEquals("gemini", enableBody.getString("plugin_id"))
+            assertEquals(true, enableBody.getBoolean("enabled"))
+
+            val disableBody = JSONObject(captured[1].second)
+            assertEquals("toggle", disableBody.getString("action"))
+            assertEquals(false, disableBody.getBoolean("enabled"))
+
+            val installBody = JSONObject(captured[2].second)
+            assertEquals("install", installBody.getString("action"))
+            assertEquals("grok", installBody.getString("plugin_id"))
+
+            val uninstallBody = JSONObject(captured[3].second)
+            assertEquals("uninstall", uninstallBody.getString("action"))
+            assertEquals("grok", uninstallBody.getString("plugin_id"))
+        }
+    }
+
+    @Test
+    fun `performPluginAction rejects ok false and missing plugins array with GatewayException`() {
+        val responses =
+            listOf(
+                200 to """{"ok":false,"error":"plugin_busy"}""",
+                200 to """{"ok":false}""",
+                200 to """{"ok":true}""",
+            )
+        withPluginActionServer(responses) { gw, _ ->
+            val busy = assertThrows(GatewayException::class.java) {
+                gw.performPluginAction("dev_1", "install", pluginId = "gemini")
+            }
+            assertEquals(500, busy.status)
+            assertEquals("plugin_busy", busy.code)
+
+            val genericFalse = assertThrows(GatewayException::class.java) {
+                gw.performPluginAction("dev_1", "install", pluginId = "gemini")
+            }
+            assertEquals(500, genericFalse.status)
+            assertEquals("remote_request_failed", genericFalse.code)
+
+            val missingPlugins = assertThrows(GatewayException::class.java) {
+                gw.performPluginAction("dev_1", "refresh_catalog")
+            }
+            assertEquals(500, missingPlugins.status)
+            assertEquals("invalid_response", missingPlugins.code)
+        }
+    }
+
+    @Test
+    fun `performPluginAction surfaces HTTP 403 plugin_permission_denied and HTTP 503 runner_offline`() {
+        val responses =
+            listOf(
+                403 to """{"error":"plugin_permission_denied"}""",
+                503 to """{"error":"runner_offline"}""",
+            )
+        withPluginActionServer(responses) { gw, captured ->
+            val forbidden = assertThrows(GatewayException::class.java) {
+                gw.performPluginAction("dev_1", "uninstall", pluginId = "gemini")
+            }
+            assertEquals(403, forbidden.status)
+            assertEquals("plugin_permission_denied", forbidden.code)
+            assertEquals("当前账号没有执行该操作的权限。", describeGatewayError(forbidden))
+
+            val offline = assertThrows(GatewayException::class.java) {
+                gw.performPluginAction("dev_1", "install", pluginId = "gemini")
+            }
+            assertEquals(503, offline.status)
+            assertEquals("runner_offline", offline.code)
+            assertEquals("电脑 Runner 离线，恢复连线后可继续。", describeGatewayError(offline))
+            assertEquals(2, captured.size)
+        }
+    }
+
+    @Test
+    fun `describeGatewayError maps plugin_busy, timeout, offline, and sha256 mismatch`() {
+        assertEquals(
+            "当前电脑正在执行另一项插件操作，请稍后重试。",
+            describeGatewayError(GatewayException(409, "plugin_busy")),
+        )
+        assertEquals(
+            "插件操作等待 Runner 响应超时。",
+            describeGatewayError(GatewayException(504, "plugin_action_timeout")),
+        )
+        assertEquals(
+            "电脑 Runner 离线，恢复连线后可继续。",
+            describeGatewayError(GatewayException(503, "runner_offline")),
+        )
+        assertEquals(
+            "插件文件校验失败，已中止安装。",
+            describeGatewayError(GatewayException(422, "plugin_sha256_mismatch")),
+        )
     }
 }

@@ -49,6 +49,7 @@ fun describeGatewayError(error: Throwable): String =
                 "workspace_limit_exceeded" -> "工作区目录数量已达上限。"
                 "plugin_disabled" -> "对应扩展插件未开启，请先在设置中启用该插件。"
                 "plugin_not_found" -> "本机 Runner 上未找到该智能体插件。"
+                "plugin_busy" -> "当前电脑正在执行另一项插件操作，请稍后重试。"
                 "plugin_action_timeout" -> "插件操作等待 Runner 响应超时。"
                 "fs_action_timeout" -> "读取电脑目录超时，请稍后重试。"
                 "insights_action_timeout" -> "读取电脑用量或能力超时，请稍后重试。"
