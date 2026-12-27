@@ -132,6 +132,16 @@ fn add_plugin_routes(
             "approvals": false
         }
     });
+    add_plugin_routes_with_manifest(routes, plugin_id, prefix, manifest, tamper_adapter)
+}
+
+fn add_plugin_routes_with_manifest(
+    routes: &mut HashMap<String, Vec<u8>>,
+    plugin_id: &str,
+    prefix: &str,
+    manifest: Value,
+    tamper_adapter: bool,
+) -> Value {
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
     let adapter_bytes = build_mock_adapter_script();
     let icon_bytes =
@@ -155,13 +165,17 @@ fn add_plugin_routes(
     routes.insert(format!("/plugins/{plugin_id}/adapter.mjs"), served_adapter);
     routes.insert(format!("/plugins/{plugin_id}/icon.svg"), icon_bytes.clone());
 
+    let category = manifest
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("agent");
     json!({
         "id": plugin_id,
-        "name": format!("Name {plugin_id}"),
-        "display_name": format!("Display {plugin_id}"),
-        "version": "1.2.3",
-        "category": "agent",
-        "description": format!("ACP plugin {plugin_id}"),
+        "name": manifest.get("name").and_then(Value::as_str).unwrap_or(plugin_id),
+        "display_name": manifest.get("display_name").and_then(Value::as_str).unwrap_or(plugin_id),
+        "version": manifest.get("version").and_then(Value::as_str).unwrap_or("1.2.3"),
+        "category": category,
+        "description": manifest.get("description").and_then(Value::as_str).unwrap_or("ACP plugin"),
         "session_prefix": prefix,
         "icon": "icon.svg",
         "aliases": [format!("{plugin_id}_alias")],
@@ -257,9 +271,131 @@ fn runner_plugin_ecosystem_end_to_end() {
     let mut routes = HashMap::new();
     let demo_entry = add_plugin_routes(&mut routes, "demo_acp", "demo_", false);
     let tampered_entry = add_plugin_routes(&mut routes, "tampered_acp", "tamp_", true);
+    let legacy_entry = add_plugin_routes_with_manifest(
+        &mut routes,
+        "legacy_acp",
+        "leg_",
+        json!({
+            "schema_version": 1,
+            "id": "legacy_acp",
+            "name": "Legacy ACP",
+            "version": "1.0.0",
+            "session_prefix": "leg_",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+        false,
+    );
+    let tool_entry = add_plugin_routes_with_manifest(
+        &mut routes,
+        "ro_tool",
+        "tool_",
+        json!({
+            "schema_version": 1,
+            "id": "ro_tool",
+            "name": "Read-Only Tool",
+            "version": "1.0.0",
+            "category": "tool",
+            "session_prefix": "tool_",
+            "capabilities": {
+                "discover": true,
+                "history": true,
+                "launch": false,
+                "resume": false,
+                "models": false,
+                "approvals": false
+            },
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+        false,
+    );
+    let gateway_entry = add_plugin_routes_with_manifest(
+        &mut routes,
+        "gw_bridge",
+        "gwb_",
+        json!({
+            "schema_version": 1,
+            "id": "gw_bridge",
+            "name": "Gateway Bridge",
+            "version": "1.0.0",
+            "category": "gateway",
+            "session_prefix": "gwb_",
+            "capabilities": {
+                "discover": false,
+                "history": false,
+                "launch": false,
+                "resume": false,
+                "models": false,
+                "approvals": false
+            },
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+        false,
+    );
+    let bad_cap_entry = add_plugin_routes_with_manifest(
+        &mut routes,
+        "bad_cap_acp",
+        "bad_",
+        json!({
+            "schema_version": 1,
+            "id": "bad_cap_acp",
+            "name": "Bad Cap ACP",
+            "version": "1.0.0",
+            "category": "agent",
+            "session_prefix": "bad_",
+            "capabilities": {
+                "discover": true,
+                "unknown_cap": true
+            },
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+        false,
+    );
+    let legacy_custom_entry = add_plugin_routes_with_manifest(
+        &mut routes,
+        "custom_cat_acp",
+        "cust_",
+        json!({
+            "schema_version": 1,
+            "id": "custom_cat_acp",
+            "name": "Legacy Custom Category ACP",
+            "version": "0.9.0",
+            "category": "custom",
+            "session_prefix": "cust_",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }),
+        false,
+    );
     let registry_doc = json!({
         "schema_version": 1,
-        "plugins": [demo_entry, tampered_entry]
+        "plugins": [
+            demo_entry,
+            tampered_entry,
+            legacy_entry,
+            tool_entry,
+            gateway_entry,
+            bad_cap_entry,
+            legacy_custom_entry
+        ]
     });
     routes.insert(
         "/registry.json".to_string(),
@@ -397,6 +533,146 @@ fn runner_plugin_ecosystem_end_to_end() {
         .expect("demo_acp still visible in cached registry view");
     assert!(!after_demo.installed);
     assert!(!plugins_dir.join("installed").join("demo_acp").exists());
+
+    // 8. A1 compatibility fixtures: unknown capability rejection, legacy ACP, read-only tool, gateway.
+    let bad_cap_err = plugins::install_plugin("bad_cap_acp", None, true).unwrap_err();
+    assert!(
+        bad_cap_err.contains("invalid_plugin_manifest"),
+        "expected invalid_plugin_manifest for unknown capability, got: {bad_cap_err}"
+    );
+
+    // 8a. Legacy ACP manifest omitting category/capabilities defaults to agent and runs full lifecycle.
+    let legacy = plugins::install_plugin("legacy_acp", None, true).unwrap();
+    assert_eq!(legacy.manifest.category, "agent");
+    let legacy_sessions = plugins::discover_all_plugin_sessions();
+    assert_eq!(legacy_sessions.len(), 1);
+    assert_eq!(legacy_sessions[0]["id"], "leg_sess_1");
+    assert_eq!(legacy_sessions[0]["resumable"], true);
+    let legacy_models = plugins::collect_plugin_models();
+    assert!(legacy_models.iter().any(|(id, _)| id == "legacy_acp"));
+    let legacy_started = transport
+        .request(
+            "thread/start",
+            json!({ "agentType": "legacy_acp", "cwd": cwd }),
+        )
+        .unwrap();
+    let legacy_tid = legacy_started["thread"]["id"].as_str().unwrap().to_string();
+    assert!(legacy_tid.starts_with("leg_"));
+    let _ = transport
+        .request(
+            "turn/start",
+            json!({
+                "threadId": legacy_tid,
+                "cwd": cwd,
+                "input": [{ "type": "text", "text": "legacy hello" }]
+            }),
+        )
+        .unwrap();
+    plugins::uninstall_plugin("legacy_acp").unwrap();
+    let _ = transport.drain().unwrap();
+
+    // 8b. Read-only tool plugin: sessions non-resumable; thread/start, thread/resume, turn/start fail.
+    let ro_tool = plugins::install_plugin("ro_tool", None, true).unwrap();
+    assert_eq!(ro_tool.manifest.category, "tool");
+    let tool_sessions = plugins::discover_all_plugin_sessions();
+    assert_eq!(tool_sessions.len(), 1);
+    assert_eq!(tool_sessions[0]["id"], "tool_sess_1");
+    assert_eq!(tool_sessions[0]["resumable"], false);
+    assert!(plugins::collect_plugin_models().is_empty());
+    let tool_history = plugins::load_plugin_conversation("ro_tool", "tool_sess_1", None);
+    assert_eq!(tool_history.len(), 2);
+
+    let tool_start_err = transport
+        .request(
+            "thread/start",
+            json!({ "agentType": "ro_tool", "cwd": cwd }),
+        )
+        .unwrap_err();
+    assert_eq!(tool_start_err.code, "plugin_launch_unsupported");
+    let tool_resume_err = transport
+        .request(
+            "thread/resume",
+            json!({ "threadId": "tool_sess_1", "cwd": cwd }),
+        )
+        .unwrap_err();
+    assert_eq!(tool_resume_err.code, "plugin_resume_unsupported");
+    let tool_turn_err = transport
+        .request(
+            "turn/start",
+            json!({
+                "threadId": "tool_sess_1",
+                "cwd": cwd,
+                "input": [{ "type": "text", "text": "must fail" }]
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(tool_turn_err.code, "plugin_turn_unsupported");
+    plugins::uninstall_plugin("ro_tool").unwrap();
+
+    // 8c. Non-session gateway plugin: probe succeeds while discovery and models stay empty.
+    let gw = plugins::install_plugin("gw_bridge", None, true).unwrap();
+    assert_eq!(gw.manifest.category, "gateway");
+    let (gw_views, _) = plugins::list_local_plugins_view();
+    let gw_view = gw_views
+        .iter()
+        .find(|v| v.id == "gw_bridge")
+        .expect("gw_bridge view present");
+    assert_eq!(gw_view.runtime_status, "ready");
+    assert_eq!(gw_view.available, Some(true));
+    assert!(plugins::discover_all_plugin_sessions().is_empty());
+    assert!(plugins::collect_plugin_models().is_empty());
+    plugins::uninstall_plugin("gw_bridge").unwrap();
+
+    // 8d. Legacy custom category in registry or on-disk state.json is rejected on install and
+    //     isolated from outbound ready_plugins_payload while valid plugins remain intact.
+    let bad_cat_err = plugins::install_plugin("custom_cat_acp", None, true).unwrap_err();
+    assert!(
+        bad_cat_err.contains("invalid_plugin_category:custom"),
+        "expected invalid_plugin_category:custom, got: {bad_cat_err}"
+    );
+    let _valid_installed = plugins::install_plugin("legacy_acp", None, true).unwrap();
+    let state_path = plugins_dir.join("state.json");
+    let mut state_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    state_json["installed"]["legacy_custom_state"] = json!({
+        "id": "legacy_custom_state",
+        "version": "0.8.0",
+        "enabled": true,
+        "install_dir": plugins_dir.join("installed").join("legacy_custom_state").to_string_lossy(),
+        "installed_at": "2026-01-01T00:00:00Z",
+        "runtime_status": "ready",
+        "manifest": {
+            "schema_version": 1,
+            "id": "legacy_custom_state",
+            "name": "Legacy Custom State",
+            "version": "0.8.0",
+            "category": "custom",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            }
+        }
+    });
+    std::fs::write(&state_path, serde_json::to_vec_pretty(&state_json).unwrap()).unwrap();
+    let ready_plugins = plugins::ready_plugins_payload();
+    let ready_ids: Vec<&str> = ready_plugins
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert!(
+        ready_ids.contains(&"legacy_acp"),
+        "valid installed plugin must stay in ready_plugins_payload: {ready_ids:?}"
+    );
+    assert!(
+        ready_ids.contains(&"ro_tool") && ready_ids.contains(&"gw_bridge"),
+        "valid catalog plugins must stay in ready_plugins_payload: {ready_ids:?}"
+    );
+    assert!(
+        !ready_ids.contains(&"custom_cat_acp") && !ready_ids.contains(&"legacy_custom_state"),
+        "legacy custom category entries must be isolated from ready_plugins_payload: {ready_ids:?}"
+    );
+    plugins::uninstall_plugin("legacy_acp").unwrap();
 
     stop.store(true, Ordering::Release);
     let _ = TcpStream::connect(base_url.trim_start_matches("http://"));

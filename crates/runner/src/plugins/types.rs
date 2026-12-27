@@ -103,7 +103,7 @@ where
 {
     let category = Option::<String>::deserialize(deserializer)?;
     Ok(match category {
-        Some(cat) if is_valid_plugin_category(&cat) => cat,
+        Some(cat) if cat != "acp" => cat,
         _ => default_category(),
     })
 }

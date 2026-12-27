@@ -28,7 +28,26 @@ pub fn bump_state_generation() -> u64 {
 pub struct RegistryCacheFile {
     pub fetched_at_ms: i64,
     pub registry_url: String,
+    #[serde(deserialize_with = "read_cached_document")]
     pub document: RegistryDocument,
+}
+
+fn read_cached_document<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RegistryDocument, D::Error> {
+    let mut document = serde_json::Value::deserialize(deserializer)?;
+    if let Some(plugins) = document
+        .get_mut("plugins")
+        .and_then(|value| value.as_array_mut())
+    {
+        plugins.retain(|entry| match entry.get("category") {
+            None => true,
+            Some(category) => category
+                .as_str()
+                .is_some_and(super::is_valid_plugin_category),
+        });
+    }
+    serde_json::from_value(document).map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +183,7 @@ impl PluginStore {
         };
         // Prune records whose directory disappeared from disk so state.json stays truthful.
         parsed.installed.retain(|id, rec| {
+            rec.enabled &= super::is_valid_plugin_category(&rec.manifest.category);
             validate_plugin_id(id).is_ok() && Path::new(&rec.install_dir).is_dir()
         });
         Ok(parsed)

@@ -651,3 +651,207 @@ test("PendingPluginCommandBroker caps per-runner at 8, cleans up on abort, avoid
     await app.close();
   }
 });
+
+test("ready frame with valid A1 plugins and sessions syncs cleanly; raw legacy custom category is rejected without corrupting synced state", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-plugins-ready-a1-"));
+  const database = join(dir, "gateway.db");
+  const devices = new InMemoryGatewayStore();
+  const remoteContent = new RemoteContentStore(database);
+  const token = "b".repeat(32);
+  const owner = "test-owner-ready-a1";
+  const runnerId = "dev_" + "e".repeat(32);
+  const { keys, publicKey } = makeRunnerKeys();
+  await devices.registerDevice(owner, runnerId, publicKey);
+
+  const app = createGatewayApp({
+    store: devices,
+    authenticator: new BearerTokenAuthenticator(owner, token),
+    remoteContent,
+  });
+
+  let ws: WebSocket | undefined;
+  try {
+    const address = await app.listen({ port: 0, host: "127.0.0.1" });
+    const authHeaders = { authorization: `Bearer ${token}` };
+    const conn = await connectRunnerWs(
+      address,
+      runnerId,
+      "gen-a1-1",
+      ["plugins", "plugins_v2"],
+      keys.privateKey,
+    );
+    ws = conn.ws;
+
+    const wsId = "ws-demo-" + "a".repeat(16);
+    const validPlugins = [
+      {
+        id: "valid_agent",
+        name: "Valid Agent",
+        displayName: "Valid Agent",
+        category: "agent",
+        description: "ACP agent plugin",
+        version: "1.0.0",
+        installedVersion: "1.0.0",
+        installed: true,
+        enabled: true,
+        runtimeStatus: "ready",
+        available: true,
+        capabilities: {
+          discover: true,
+          launch: true,
+          resume: true,
+          models: true,
+          history: true,
+          approvals: false,
+        },
+        updatedAt: "2026-12-26T00:00:00Z",
+      },
+      {
+        id: "ro_tool",
+        name: "Read-Only Tool",
+        displayName: "Read-Only Tool",
+        category: "tool",
+        description: "Read-only tool plugin",
+        version: "1.0.0",
+        installedVersion: "1.0.0",
+        installed: true,
+        enabled: true,
+        runtimeStatus: "ready",
+        available: true,
+        capabilities: {
+          discover: true,
+          launch: false,
+          resume: false,
+          models: false,
+          history: true,
+          approvals: false,
+        },
+        updatedAt: "2026-12-26T00:00:00Z",
+      },
+      {
+        id: "gw_bridge",
+        name: "Gateway Bridge",
+        displayName: "Gateway Bridge",
+        category: "gateway",
+        description: "Non-session gateway plugin",
+        version: "1.0.0",
+        installedVersion: "1.0.0",
+        installed: true,
+        enabled: true,
+        runtimeStatus: "ready",
+        available: true,
+        capabilities: {
+          discover: false,
+          launch: false,
+          resume: false,
+          models: false,
+          history: false,
+          approvals: false,
+        },
+        updatedAt: "2026-12-26T00:00:00Z",
+      },
+    ];
+
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 1,
+        payload: {
+          type: "ready",
+          host_generation: "gen-a1-1",
+          workspaces: [wsId],
+          sessions: [
+            {
+              hub_session_id: "hub-valid-1",
+              provider_session_id: "codex-valid-1",
+              workspace_path: wsId,
+              host_generation: "gen-a1-1",
+              control_connected: true,
+              execution_state: "idle",
+              current_turn_id: null,
+            },
+          ],
+          plugins: validPlugins,
+        },
+      }),
+    );
+    await conn.nextFrame("ack");
+
+    const sessionsRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/sessions",
+      headers: authHeaders,
+    });
+    assert.equal(sessionsRes.statusCode, 200);
+    const sessionsBody = sessionsRes.json() as {
+      sessions: Array<{ binding: { hub_session_id: string } }>;
+    };
+    assert.ok(
+      sessionsBody.sessions.some(
+        (s) => s.binding.hub_session_id === "hub-valid-1",
+      ),
+      "valid session in ready frame must sync cleanly",
+    );
+
+    const pluginsRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/plugins",
+      headers: authHeaders,
+    });
+    assert.equal(pluginsRes.statusCode, 200);
+    const pluginsBody = pluginsRes.json() as RemotePluginsResponse;
+    assert.deepEqual(
+      pluginsBody.plugins.map((p) => `${p.id}:${p.category}`).sort(),
+      ["gw_bridge:gateway", "ro_tool:tool", "valid_agent:agent"],
+    );
+
+    // An unfiltered raw ready frame containing legacy `category: "custom"` must still be
+    // rejected by Gateway with invalid_ready without clobbering already-synced sessions/plugins.
+    assert.throws(
+      () =>
+        remoteContent.receive(
+          owner,
+          runnerId,
+          2,
+          {
+            type: "ready",
+            host_generation: "gen-a1-1",
+            workspaces: [wsId],
+            sessions: [],
+            plugins: [
+              ...validPlugins,
+              {
+                id: "legacy_custom",
+                name: "Legacy Custom",
+                category: "custom",
+              },
+            ],
+          },
+          "gen-a1-1",
+        ),
+      (err: unknown) =>
+        err instanceof RemoteStoreError && err.code === "invalid_ready",
+    );
+
+    const sessionsAfterRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/sessions",
+      headers: authHeaders,
+    });
+    assert.equal(sessionsAfterRes.statusCode, 200);
+    const sessionsAfterBody = sessionsAfterRes.json() as {
+      sessions: Array<{ binding: { hub_session_id: string } }>;
+    };
+    assert.ok(
+      sessionsAfterBody.sessions.some(
+        (s) => s.binding.hub_session_id === "hub-valid-1",
+      ),
+      "previously synced valid session must remain intact after rejected raw frame",
+    );
+  } finally {
+    ws?.terminate();
+    remoteContent.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

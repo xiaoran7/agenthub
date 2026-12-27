@@ -205,7 +205,9 @@ impl PluginManager {
 
         if let Some(reg) = reg_opt {
             for entry in reg.plugins {
-                if validate_plugin_id(&entry.id).is_err() {
+                if validate_plugin_id(&entry.id).is_err()
+                    || !is_valid_plugin_category(&entry.category)
+                {
                     continue;
                 }
                 let display_name = entry
@@ -246,6 +248,10 @@ impl PluginManager {
         }
 
         for (id, rec) in state.installed {
+            if !is_valid_plugin_category(&rec.manifest.category) {
+                by_id.remove(&id);
+                continue;
+            }
             let meta = if rec.enabled {
                 if probe_live {
                     Some(query_plugin_metadata(&rec))
@@ -453,6 +459,7 @@ impl PluginManager {
                 .installed
                 .get_mut(plugin_id)
                 .ok_or_else(|| format!("plugin_not_installed:{plugin_id}"))?;
+            validate_plugin_category(&rec.manifest.category)?;
             let next = enabled.unwrap_or(!rec.enabled);
             rec.enabled = next;
             rec.runtime_status = if next {
@@ -744,6 +751,7 @@ pub fn downloading_plugin_state_frame(
 ) -> Value {
     let patched: Vec<PluginView> = plugins
         .iter()
+        .filter(|p| is_valid_plugin_category(&p.category))
         .cloned()
         .map(|mut p| {
             if p.id == plugin_id {

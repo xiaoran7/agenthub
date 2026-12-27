@@ -233,7 +233,7 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
     snapshot
 }
 
-fn normalize_plugin_session(
+pub(super) fn normalize_plugin_session(
     raw: &Value,
     plugin_id: &str,
     prefix: &str,
