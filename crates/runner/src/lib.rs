@@ -34,3 +34,6 @@ pub mod usage_ledger;
 pub mod web_server;
 #[cfg(all(target_os = "windows", feature = "desktop-ui"))]
 pub mod window_icon;
+
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
