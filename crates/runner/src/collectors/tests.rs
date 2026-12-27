@@ -1924,3 +1924,118 @@ fn claude_jsonl_running_detector_handles_long_and_incomplete_records() {
     fs::write(&transcript, format!("{terminal}\n{{\"type\":\"user")).unwrap();
     assert!(claude::is_claude_jsonl_running(&transcript));
 }
+
+#[test]
+fn build_tool_item_covers_command_file_change_generic_and_background_gating() {
+    let cmd_fields = ToolItemFields {
+        id: "cmd-1",
+        item_type: "commandExecution",
+        name: "Bash",
+        command: Some("cargo test"),
+        path: Some("ignored.rs"),
+        input: Some("{\"command\":\"cargo test\"}"),
+        description: Some("Run workspace tests"),
+        background: true,
+    };
+    let running_cmd = build_tool_item(&cmd_fields, "running", None);
+    assert_eq!(
+        running_cmd,
+        json!({
+            "id": "cmd-1",
+            "type": "commandExecution",
+            "status": "running",
+            "description": "Run workspace tests",
+            "background": true,
+            "command": "cargo test",
+            "toolName": "Bash",
+        })
+    );
+    let completed_cmd = build_tool_item(&cmd_fields, "completed", Some("ok"));
+    assert_eq!(
+        completed_cmd,
+        json!({
+            "id": "cmd-1",
+            "type": "commandExecution",
+            "status": "completed",
+            "description": "Run workspace tests",
+            "command": "cargo test",
+            "toolName": "Bash",
+            "output": "ok",
+        })
+    );
+    assert!(completed_cmd.get("background").is_none());
+
+    let file_fields = ToolItemFields {
+        id: "file-1",
+        item_type: "fileChange",
+        name: "Edit",
+        command: Some("ignored"),
+        path: Some("src/lib.rs"),
+        input: Some("{\"file_path\":\"src/lib.rs\"}"),
+        description: None,
+        background: false,
+    };
+    let file_item = build_tool_item(&file_fields, "completed", Some("Applied"));
+    assert_eq!(
+        file_item,
+        json!({
+            "id": "file-1",
+            "type": "fileChange",
+            "status": "completed",
+            "path": "src/lib.rs",
+            "name": "Edit",
+            "output": "Applied",
+        })
+    );
+    assert!(file_item.get("input").is_none());
+    assert!(file_item.get("description").is_none());
+    assert!(file_item.get("background").is_none());
+
+    let generic_fields = ToolItemFields {
+        id: "tool-1",
+        item_type: "toolCall",
+        name: "Read",
+        command: None,
+        path: None,
+        input: Some("{\"file_path\":\"Cargo.toml\"}"),
+        description: Some("Read manifest"),
+        background: false,
+    };
+    let generic_item = build_tool_item(&generic_fields, "running", None);
+    assert_eq!(
+        generic_item,
+        json!({
+            "id": "tool-1",
+            "type": "toolCall",
+            "status": "running",
+            "description": "Read manifest",
+            "name": "Read",
+            "tool": "Read",
+            "input": "{\"file_path\":\"Cargo.toml\"}",
+        })
+    );
+
+    let unnamed_fields = ToolItemFields {
+        id: "tool-2",
+        item_type: "toolCall",
+        name: "",
+        command: None,
+        path: None,
+        input: None,
+        description: None,
+        background: true,
+    };
+    let failed_unnamed = build_tool_item(&unnamed_fields, "failed", Some("boom"));
+    assert_eq!(
+        failed_unnamed,
+        json!({
+            "id": "tool-2",
+            "type": "toolCall",
+            "status": "failed",
+            "output": "boom",
+        })
+    );
+    assert!(failed_unnamed.get("name").is_none());
+    assert!(failed_unnamed.get("tool").is_none());
+    assert!(failed_unnamed.get("background").is_none());
+}

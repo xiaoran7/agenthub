@@ -38,6 +38,21 @@ const INSIGHTS_TAB_ORDER: readonly InsightsTab[] = [
   "plugins",
 ];
 
+export function reconcileInsightsRunnerScope(
+  selectedRunner: string,
+  activeRunners: readonly Pick<RemoteRunner, "runner_id" | "online">[],
+): string {
+  if (selectedRunner === "all") return "all";
+  if (activeRunners.some((r) => r.runner_id === selectedRunner)) {
+    return selectedRunner;
+  }
+  return (
+    activeRunners.find((r) => r.online)?.runner_id ??
+    activeRunners[0]?.runner_id ??
+    "all"
+  );
+}
+
 export interface RunnerInsightsPanelProps {
   open: boolean;
   initialRunnerId?: string | undefined;
@@ -94,14 +109,22 @@ export function RunnerInsightsPanel({
   const [capLoading, setCapLoading] = useState(false);
   const [capError, setCapError] = useState<string | undefined>(undefined);
 
+  const resolvedSelectedRunner = useMemo(
+    () => reconcileInsightsRunnerScope(selectedRunner, activeRunners),
+    [selectedRunner, activeRunners],
+  );
+
   const effectiveSingleRunner = useMemo(() => {
-    if (selectedRunner !== "all") return selectedRunner;
+    if (resolvedSelectedRunner !== "all") {
+      return resolvedSelectedRunner;
+    }
     return (
       activeRunners.find((r) => r.online)?.runner_id ??
       activeRunners[0]?.runner_id ??
       ""
     );
-  }, [selectedRunner, activeRunners]);
+  }, [resolvedSelectedRunner, activeRunners]);
+  const isSingleRunnerTab = tab === "capabilities" || tab === "plugins";
 
   const deviceRecords = useMemo<DeviceRecord[]>(
     () =>
@@ -122,6 +145,12 @@ export function RunnerInsightsPanel({
     setSelectedRunner(initialRunnerId || "all");
   }, [open, initialRunnerId, initialTab]);
 
+  useEffect(() => {
+    if (resolvedSelectedRunner !== selectedRunner) {
+      setSelectedRunner(resolvedSelectedRunner);
+    }
+  }, [resolvedSelectedRunner, selectedRunner]);
+
   useDialogFocus(open, panelRef, { onEscape: onClose });
 
   const loadUsage = useCallback(
@@ -135,7 +164,7 @@ export function RunnerInsightsPanel({
       setUsageIndexing(false);
       setUsageError(undefined);
       try {
-        if (selectedRunner === "all") {
+        if (resolvedSelectedRunner === "all") {
           const data = await fetchUsageSummary(
             requestWithIdentity,
             period,
@@ -148,7 +177,7 @@ export function RunnerInsightsPanel({
         } else {
           const data = await fetchRunnerUsage(
             requestWithIdentity,
-            selectedRunner,
+            resolvedSelectedRunner,
             period,
             force,
             signal,
@@ -168,7 +197,7 @@ export function RunnerInsightsPanel({
         }
       }
     },
-    [requestWithIdentity, selectedRunner, period],
+    [requestWithIdentity, resolvedSelectedRunner, period],
   );
 
   const loadCapabilities = useCallback(
@@ -203,14 +232,14 @@ export function RunnerInsightsPanel({
     if (cached) {
       setSummaryResp(cached);
     }
-    if (selectedRunner === "all" && isCachedUsageSummaryFresh(period)) {
+    if (resolvedSelectedRunner === "all" && isCachedUsageSummaryFresh(period)) {
       setUsageLoading(false);
       setUsageError(undefined);
       return;
     }
     void loadUsage(false);
     return () => usageAbortRef.current?.abort();
-  }, [open, tab, period, selectedRunner, loadUsage]);
+  }, [open, tab, period, resolvedSelectedRunner, loadUsage]);
 
   useEffect(() => {
     if (open && (tab === "capabilities" || tab === "plugins")) {
@@ -236,7 +265,10 @@ export function RunnerInsightsPanel({
     const newlyOnline = [...current].filter((id) => !prev.has(id));
     if (newlyOnline.length === 0) return;
     if (tab === "usage") {
-      if (selectedRunner === "all" || newlyOnline.includes(selectedRunner)) {
+      if (
+        resolvedSelectedRunner === "all" ||
+        newlyOnline.includes(resolvedSelectedRunner)
+      ) {
         void loadUsage(false);
       }
     } else if (
@@ -250,7 +282,7 @@ export function RunnerInsightsPanel({
     open,
     tab,
     onlineSignature,
-    selectedRunner,
+    resolvedSelectedRunner,
     effectiveSingleRunner,
     loadUsage,
     loadCapabilities,
@@ -262,7 +294,7 @@ export function RunnerInsightsPanel({
     summaryResp && summaryResp.period === period ? summaryResp : undefined;
   const matchedRunnerUsage =
     runnerUsageResp &&
-    runnerUsageResp.runner === selectedRunner &&
+    runnerUsageResp.runner === resolvedSelectedRunner &&
     runnerUsageResp.period === period
       ? runnerUsageResp
       : undefined;
@@ -270,31 +302,34 @@ export function RunnerInsightsPanel({
     matchedSummary?.runners.some((r) => r.usage !== undefined),
   );
   const preloadedRunnerItem =
-    selectedRunner !== "all"
-      ? matchedSummary?.runners.find((r) => r.runner === selectedRunner)
+    resolvedSelectedRunner !== "all"
+      ? matchedSummary?.runners.find((r) => r.runner === resolvedSelectedRunner)
       : undefined;
   const activeDigest =
-    selectedRunner === "all"
+    resolvedSelectedRunner === "all"
       ? hasAnySummaryUsage
         ? matchedSummary?.aggregate
         : undefined
       : (matchedRunnerUsage?.usage ?? preloadedRunnerItem?.usage);
   const usageStale =
-    selectedRunner === "all"
+    resolvedSelectedRunner === "all"
       ? Boolean(matchedSummary?.runners.some((r) => r.stale && r.usage))
       : Boolean(matchedRunnerUsage?.stale);
   const usageStaleReason =
-    selectedRunner === "all"
+    resolvedSelectedRunner === "all"
       ? matchedSummary?.runners.find((r) => r.stale && r.usage)?.stale_reason
       : matchedRunnerUsage?.stale_reason;
   const usageCachedAt =
-    selectedRunner === "all"
+    resolvedSelectedRunner === "all"
       ? matchedSummary?.runners.find((r) => r.cached_at)?.cached_at
       : matchedRunnerUsage?.cached_at;
 
   const selectedRunnerObj = activeRunners.find(
     (r) => r.runner_id === effectiveSingleRunner,
   );
+  const selectedRunnerLabel = selectedRunnerObj
+    ? getDeviceLabel(selectedRunnerObj.runner_id, selectedRunnerObj.hello)
+    : undefined;
   const matchedCapResp =
     capResp && capResp.runner === effectiveSingleRunner ? capResp : undefined;
   const mergedAgents: RemoteAgentStatusItem[] =
@@ -340,10 +375,22 @@ export function RunnerInsightsPanel({
             <span className="sr-only">选择电脑</span>
             <select
               className="ri-runner-select"
-              value={selectedRunner}
+              value={
+                isSingleRunnerTab
+                  ? effectiveSingleRunner
+                  : resolvedSelectedRunner
+              }
+              disabled={isSingleRunnerTab && activeRunners.length === 0}
               onChange={(e) => setSelectedRunner(e.target.value)}
             >
-              <option value="all">全部电脑汇总 ({activeRunners.length})</option>
+              {!isSingleRunnerTab && (
+                <option value="all">
+                  全部电脑汇总 ({activeRunners.length})
+                </option>
+              )}
+              {isSingleRunnerTab && activeRunners.length === 0 && (
+                <option value="">暂无可用电脑</option>
+              )}
               {activeRunners.map((r) => (
                 <option key={r.runner_id} value={r.runner_id}>
                   {getDeviceLabel(r.runner_id, r.hello)}
@@ -386,7 +433,7 @@ export function RunnerInsightsPanel({
                 onPeriodChange={setPeriod}
                 digest={activeDigest}
                 summaryRunners={matchedSummary?.runners}
-                selectedRunnerId={selectedRunner}
+                selectedRunnerId={resolvedSelectedRunner}
                 onSelectRunner={(rid) => setSelectedRunner(rid)}
                 stale={usageStale}
                 staleReason={usageStaleReason}
@@ -402,6 +449,8 @@ export function RunnerInsightsPanel({
           {tab === "capabilities" && (
             <div {...getPanelProps("capabilities")}>
               <RunnerInsightsCapabilitiesTab
+                runnerLabel={selectedRunnerLabel}
+                runnerOnline={selectedRunnerObj?.online}
                 capabilities={effectiveCaps}
                 stale={Boolean(matchedCapResp?.stale)}
                 staleReason={matchedCapResp?.stale_reason}
@@ -456,7 +505,8 @@ export function RunnerInsightsPanel({
                     config={panelConfig}
                     identity={identity}
                     devices={deviceRecords}
-                    preferredRunnerId={effectiveSingleRunner || undefined}
+                    controlledRunnerId={effectiveSingleRunner}
+                    hideRunnerPicker
                     onEnsureDevices={() => {}}
                   />
                 </div>
