@@ -13,7 +13,9 @@ import {
 } from "../src/remote-plugin-ssrf.js";
 import {
   PendingPluginCommandBroker,
+  normalizePluginItem,
   normalizePluginList,
+  parsePluginStateFrame,
 } from "../src/remote-plugins.js";
 import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
 import { InMemoryGatewayStore } from "../src/store.js";
@@ -650,4 +652,498 @@ test("PendingPluginCommandBroker caps per-runner at 8, cleans up on abort, avoid
     content.close();
     await app.close();
   }
+});
+
+test("ready frame with valid A1 plugins and sessions syncs cleanly; raw legacy custom category is rejected without corrupting synced state", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-plugins-ready-a1-"));
+  const database = join(dir, "gateway.db");
+  const devices = new InMemoryGatewayStore();
+  const remoteContent = new RemoteContentStore(database);
+  const token = "b".repeat(32);
+  const owner = "test-owner-ready-a1";
+  const runnerId = "dev_" + "e".repeat(32);
+  const { keys, publicKey } = makeRunnerKeys();
+  await devices.registerDevice(owner, runnerId, publicKey);
+
+  const app = createGatewayApp({
+    store: devices,
+    authenticator: new BearerTokenAuthenticator(owner, token),
+    remoteContent,
+  });
+
+  let ws: WebSocket | undefined;
+  try {
+    const address = await app.listen({ port: 0, host: "127.0.0.1" });
+    const authHeaders = { authorization: `Bearer ${token}` };
+    const conn = await connectRunnerWs(
+      address,
+      runnerId,
+      "gen-a1-1",
+      ["plugins", "plugins_v2"],
+      keys.privateKey,
+    );
+    ws = conn.ws;
+
+    const wsId = "ws-demo-" + "a".repeat(16);
+    const validPlugins = [
+      {
+        id: "valid_agent",
+        name: "Valid Agent",
+        displayName: "Valid Agent",
+        category: "agent",
+        description: "ACP agent plugin",
+        version: "1.0.0",
+        installedVersion: "1.0.0",
+        installed: true,
+        enabled: true,
+        runtimeStatus: "ready",
+        available: true,
+        capabilities: {
+          discover: true,
+          launch: true,
+          resume: true,
+          models: true,
+          history: true,
+          approvals: false,
+        },
+        updatedAt: "2026-12-26T00:00:00Z",
+      },
+      {
+        id: "ro_tool",
+        name: "Read-Only Tool",
+        displayName: "Read-Only Tool",
+        category: "tool",
+        description: "Read-only tool plugin",
+        version: "1.0.0",
+        installedVersion: "1.0.0",
+        installed: true,
+        enabled: true,
+        runtimeStatus: "ready",
+        available: true,
+        capabilities: {
+          discover: true,
+          launch: false,
+          resume: false,
+          models: false,
+          history: true,
+          approvals: false,
+        },
+        updatedAt: "2026-12-26T00:00:00Z",
+      },
+      {
+        id: "gw_bridge",
+        name: "Gateway Bridge",
+        displayName: "Gateway Bridge",
+        category: "gateway",
+        description: "Non-session gateway plugin",
+        version: "1.0.0",
+        installedVersion: "1.0.0",
+        installed: true,
+        enabled: true,
+        runtimeStatus: "ready",
+        available: true,
+        capabilities: {
+          discover: false,
+          launch: false,
+          resume: false,
+          models: false,
+          history: false,
+          approvals: false,
+        },
+        updatedAt: "2026-12-26T00:00:00Z",
+      },
+    ];
+
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 1,
+        payload: {
+          type: "ready",
+          host_generation: "gen-a1-1",
+          workspaces: [wsId],
+          sessions: [
+            {
+              hub_session_id: "hub-valid-1",
+              provider_session_id: "codex-valid-1",
+              workspace_path: wsId,
+              host_generation: "gen-a1-1",
+              control_connected: true,
+              execution_state: "idle",
+              current_turn_id: null,
+            },
+          ],
+          plugins: validPlugins,
+        },
+      }),
+    );
+    await conn.nextFrame("ack");
+
+    const sessionsRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/sessions",
+      headers: authHeaders,
+    });
+    assert.equal(sessionsRes.statusCode, 200);
+    const sessionsBody = sessionsRes.json() as {
+      sessions: Array<{ binding: { hub_session_id: string } }>;
+    };
+    assert.ok(
+      sessionsBody.sessions.some(
+        (s) => s.binding.hub_session_id === "hub-valid-1",
+      ),
+      "valid session in ready frame must sync cleanly",
+    );
+
+    const pluginsRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/plugins",
+      headers: authHeaders,
+    });
+    assert.equal(pluginsRes.statusCode, 200);
+    const pluginsBody = pluginsRes.json() as RemotePluginsResponse;
+    assert.deepEqual(
+      pluginsBody.plugins.map((p) => `${p.id}:${p.category}`).sort(),
+      ["gw_bridge:gateway", "ro_tool:tool", "valid_agent:agent"],
+    );
+
+    // An unfiltered raw ready frame containing legacy `category: "custom"` must still be
+    // rejected by Gateway with invalid_ready without clobbering already-synced sessions/plugins.
+    assert.throws(
+      () =>
+        remoteContent.receive(
+          owner,
+          runnerId,
+          2,
+          {
+            type: "ready",
+            host_generation: "gen-a1-1",
+            workspaces: [wsId],
+            sessions: [],
+            plugins: [
+              ...validPlugins,
+              {
+                id: "legacy_custom",
+                name: "Legacy Custom",
+                category: "custom",
+              },
+            ],
+          },
+          "gen-a1-1",
+        ),
+      (err: unknown) =>
+        err instanceof RemoteStoreError && err.code === "invalid_ready",
+    );
+
+    const sessionsAfterRes = await app.inject({
+      method: "GET",
+      url: "/v3/remote/sessions",
+      headers: authHeaders,
+    });
+    assert.equal(sessionsAfterRes.statusCode, 200);
+    const sessionsAfterBody = sessionsAfterRes.json() as {
+      sessions: Array<{ binding: { hub_session_id: string } }>;
+    };
+    assert.ok(
+      sessionsAfterBody.sessions.some(
+        (s) => s.binding.hub_session_id === "hub-valid-1",
+      ),
+      "previously synced valid session must remain intact after rejected raw frame",
+    );
+  } finally {
+    ws?.terminate();
+    remoteContent.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plugin install action forwards explicit enabled flag and preserves omitted enabled for reinstall state from request body to response snapshot", async () => {
+  const devices = new InMemoryGatewayStore();
+  const content = new RemoteContentStore(":memory:");
+  const dev = makeDevice("plugins-install-enabled-dev");
+  const token = "e".repeat(32);
+  const owner = "owner-install-enabled";
+  await devices.registerDevice(owner, dev.deviceId, dev.publicKey);
+
+  const app = createGatewayApp({
+    store: devices,
+    remoteContent: content,
+    authenticator: new BearerTokenAuthenticator(owner, token),
+  });
+  let ws: WebSocket | undefined;
+  try {
+    const addr = await app.listen({ host: "127.0.0.1", port: 0 });
+    const authHeaders = { authorization: `Bearer ${token}` };
+    const conn = await connectRunnerWs(
+      addr,
+      dev.deviceId,
+      "gen-install",
+      ["plugins", "plugins_v2"],
+      dev.privateKey,
+    );
+    ws = conn.ws;
+
+    const grokBase = {
+      id: "grok_build",
+      name: "Grok",
+      displayName: "Grok",
+      category: "agent",
+      description: "ACP Grok adapter",
+      version: "1.0.0",
+      updatedAt: "2026-12-26T00:00:00Z",
+    };
+
+    ws.send(
+      JSON.stringify({
+        type: "data",
+        seq: 1,
+        payload: {
+          type: "ready",
+          host_generation: "gen-install",
+          workspaces: [],
+          sessions: [],
+          plugins: [
+            {
+              ...grokBase,
+              installed: false,
+              enabled: false,
+              runtimeStatus: "not_installed",
+            },
+          ],
+        },
+      }),
+    );
+    await conn.nextFrame("ack");
+
+    // 1. Web "安装并启用" sends explicit enabled: true -> Runner receives enabled: true -> response & cached snapshot enabled.
+    const installEnabledPromise = app.inject({
+      method: "POST",
+      url: `/v3/remote/runners/${dev.deviceId}/plugins/action`,
+      headers: authHeaders,
+      payload: { action: "install", plugin_id: "grok_build", enabled: true },
+    });
+    const cmdInstallEnabled = await conn.nextFrame("plugin_command");
+    assert.equal(cmdInstallEnabled.action, "install");
+    assert.equal(cmdInstallEnabled.plugin_id, "grok_build");
+    assert.equal(cmdInstallEnabled.enabled, true);
+
+    ws.send(
+      JSON.stringify({
+        type: "plugin_state",
+        request_id: cmdInstallEnabled.request_id,
+        ok: true,
+        plugins: [
+          {
+            ...grokBase,
+            installed: true,
+            installedVersion: "1.0.0",
+            enabled: true,
+            runtimeStatus: "ready",
+            available: true,
+          },
+        ],
+      }),
+    );
+    const installEnabledRes = await installEnabledPromise;
+    assert.equal(installEnabledRes.statusCode, 200);
+    const installEnabledBody = installEnabledRes.json() as {
+      ok: boolean;
+      plugins: Array<{
+        id: string;
+        installed: boolean;
+        enabled: boolean;
+        runtimeStatus: string;
+      }>;
+    };
+    assert.equal(installEnabledBody.ok, true);
+    assert.equal(installEnabledBody.plugins[0]?.installed, true);
+    assert.equal(installEnabledBody.plugins[0]?.enabled, true);
+    assert.equal(installEnabledBody.plugins[0]?.runtimeStatus, "ready");
+
+    const snapAfterEnable = (
+      await app.inject({
+        method: "GET",
+        url: `/v3/remote/plugins?runner=${dev.deviceId}`,
+        headers: authHeaders,
+      })
+    ).json() as RemotePluginsResponse;
+    assert.equal(snapAfterEnable.plugins[0]?.enabled, true);
+    assert.equal(snapAfterEnable.plugins[0]?.runtimeStatus, "ready");
+
+    // 2. Reinstall omitting enabled -> Gateway does NOT inject enabled -> Runner preserves disabled state in response & snapshot.
+    const reinstallOmittedPromise = app.inject({
+      method: "POST",
+      url: `/v3/remote/runners/${dev.deviceId}/plugins/action`,
+      headers: authHeaders,
+      payload: { action: "install", plugin_id: "grok_build" },
+    });
+    const cmdReinstall = await conn.nextFrame("plugin_command");
+    assert.equal(cmdReinstall.action, "install");
+    assert.equal(cmdReinstall.plugin_id, "grok_build");
+    assert.equal("enabled" in cmdReinstall, false);
+
+    ws.send(
+      JSON.stringify({
+        type: "plugin_state",
+        request_id: cmdReinstall.request_id,
+        ok: true,
+        plugins: [
+          {
+            ...grokBase,
+            installed: true,
+            installedVersion: "1.0.1",
+            enabled: false,
+            runtimeStatus: "disabled",
+          },
+        ],
+      }),
+    );
+    const reinstallRes = await reinstallOmittedPromise;
+    assert.equal(reinstallRes.statusCode, 200);
+    const reinstallBody = reinstallRes.json() as {
+      ok: boolean;
+      plugins: Array<{
+        id: string;
+        installed: boolean;
+        enabled: boolean;
+        runtimeStatus: string;
+      }>;
+    };
+    assert.equal(reinstallBody.ok, true);
+    assert.equal(reinstallBody.plugins[0]?.installed, true);
+    assert.equal(reinstallBody.plugins[0]?.enabled, false);
+    assert.equal(reinstallBody.plugins[0]?.runtimeStatus, "disabled");
+
+    const snapAfterReinstall = (
+      await app.inject({
+        method: "GET",
+        url: `/v3/remote/plugins?runner=${dev.deviceId}`,
+        headers: authHeaders,
+      })
+    ).json() as RemotePluginsResponse;
+    assert.equal(snapAfterReinstall.plugins[0]?.enabled, false);
+    assert.equal(snapAfterReinstall.plugins[0]?.runtimeStatus, "disabled");
+
+    // 3. Explicit enabled: false -> forwarded as false to Runner and reflected in snapshot.
+    const installDisabledPromise = app.inject({
+      method: "POST",
+      url: `/v3/remote/runners/${dev.deviceId}/plugins/action`,
+      headers: authHeaders,
+      payload: { action: "install", plugin_id: "grok_build", enabled: false },
+    });
+    const cmdInstallDisabled = await conn.nextFrame("plugin_command");
+    assert.equal(cmdInstallDisabled.action, "install");
+    assert.equal(cmdInstallDisabled.plugin_id, "grok_build");
+    assert.equal(cmdInstallDisabled.enabled, false);
+
+    ws.send(
+      JSON.stringify({
+        type: "plugin_state",
+        request_id: cmdInstallDisabled.request_id,
+        ok: true,
+        plugins: [
+          {
+            ...grokBase,
+            installed: true,
+            installedVersion: "1.0.1",
+            enabled: false,
+            runtimeStatus: "disabled",
+          },
+        ],
+      }),
+    );
+    const installDisabledRes = await installDisabledPromise;
+    assert.equal(installDisabledRes.statusCode, 200);
+    const installDisabledBody = installDisabledRes.json() as {
+      ok: boolean;
+      plugins: Array<{ enabled: boolean; runtimeStatus: string }>;
+    };
+    assert.equal(installDisabledBody.plugins[0]?.enabled, false);
+    assert.equal(installDisabledBody.plugins[0]?.runtimeStatus, "disabled");
+  } finally {
+    ws?.terminate();
+    content.close();
+    await app.close();
+  }
+});
+
+test("normalizePluginItem and parsePluginStateFrame normalize compatibility/provenance metadata, drop unsafe homepage schemes, and accept legacy payloads", () => {
+  const camel = normalizePluginItem({
+    id: "rich_plugin",
+    name: "Rich",
+    version: "1.2.0",
+    minRunnerVersion: "  2.9.0  ",
+    author: "  Tanner  ",
+    license: " MIT ",
+    homepage: "https://example.com/plugins/rich",
+    sourceUrl: "https://example.com/registry.json",
+  });
+  assert.ok(camel);
+  assert.equal(camel.minRunnerVersion, "2.9.0");
+  assert.equal(camel.author, "Tanner");
+  assert.equal(camel.license, "MIT");
+  assert.equal(camel.homepage, "https://example.com/plugins/rich");
+  assert.equal(camel.sourceUrl, "https://example.com/registry.json");
+
+  const snake = normalizePluginItem({
+    id: "snake_plugin",
+    name: "Snake",
+    version: "1.0.0",
+    min_runner_version: "2.8.80",
+    author: "Community",
+    license: "Apache-2.0",
+    homepage: "http://example.org/snake",
+  });
+  assert.ok(snake);
+  assert.equal(snake.minRunnerVersion, "2.8.80");
+  assert.equal(snake.author, "Community");
+  assert.equal(snake.license, "Apache-2.0");
+  assert.equal(snake.homepage, "http://example.org/snake");
+
+  // Unsafe or malformed homepage schemes are dropped
+  for (const unsafeHomepage of [
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "file:///etc/passwd",
+    "ftp://example.com/plugin",
+    "not a url",
+    `https://example.com/${"a".repeat(2040)}`,
+  ]) {
+    const normalized = normalizePluginItem({
+      id: "unsafe_hp",
+      homepage: unsafeHomepage,
+    });
+    assert.ok(normalized);
+    assert.equal(
+      normalized.homepage,
+      undefined,
+      `expected homepage to be dropped for ${unsafeHomepage}`,
+    );
+  }
+
+  // Legacy payload without new fields remains accepted
+  const frame = parsePluginStateFrame(
+    {
+      type: "plugin_state",
+      ok: true,
+      plugins: [
+        {
+          id: "legacy_plugin",
+          name: "Legacy",
+          version: "1.0.0",
+          installed: false,
+          enabled: false,
+          runtimeStatus: "not_installed",
+          updatedAt: "2026-12-26T00:00:00Z",
+        },
+      ],
+    },
+    "dev_legacy",
+  );
+  assert.equal(frame.plugins.length, 1);
+  assert.equal(frame.plugins[0]!.minRunnerVersion, undefined);
+  assert.equal(frame.plugins[0]!.author, undefined);
+  assert.equal(frame.plugins[0]!.license, undefined);
+  assert.equal(frame.plugins[0]!.homepage, undefined);
 });
