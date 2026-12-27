@@ -1,6 +1,7 @@
-import { useRef, type RefObject } from "react";
+import { useId, useRef, type RefObject } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../../lib/account";
+import { getDisclosureAriaProps } from "../../lib/aria-state";
 import { formatShortcutTooltip } from "../../lib/console-shortcuts";
 import { useDialogFocus } from "../../lib/dialog-focus";
 import type {
@@ -186,6 +187,8 @@ export function RemoteSidebar({
           : () => onCloseMobileDrawer(true),
   });
 
+  const searchPanelId = useId();
+  const searchExpanded = Boolean(searchOpen || sessionSearchQuery);
   const hasPairedDevices = deviceList.length > 0;
   const handleOpenDevicePairing = () => onOpenSettings("devices");
   const isSidebarHidden = isMobile ? !mobileDrawerOpen : sidebarCollapsed;
@@ -265,13 +268,14 @@ export function RemoteSidebar({
             <button
               type="button"
               className={`remote-header-icon-btn ${
-                searchOpen || sessionSearchQuery ? "active" : ""
+                searchExpanded ? "active" : ""
               }`}
               title={formatShortcutTooltip(
                 searchOpen ? "收起搜索" : "搜索会话",
                 "sidebarSearch",
               )}
               aria-label="搜索会话"
+              {...getDisclosureAriaProps(searchExpanded, searchPanelId)}
               onClick={() => setSearchOpen((prev) => !prev)}
             >
               <svg
@@ -380,8 +384,8 @@ export function RemoteSidebar({
           </div>
         </div>
 
-        {(searchOpen || sessionSearchQuery) && (
-          <div className="remote-sidebar-search-compact">
+        {searchExpanded && (
+          <div id={searchPanelId} className="remote-sidebar-search-compact">
             <svg
               className="remote-search-icon"
               width="12"

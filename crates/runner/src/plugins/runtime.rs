@@ -69,21 +69,21 @@ pub fn resolve_runtime_command(
         let program = crate::collectors::resolve_node_executable();
         let mut args = manifest.runtime.args.clone();
         if let Some(first) = args.first_mut() {
-            let resolved = super::installer::resolve_contained_plugin_entrypoint(
+            let entrypoint = super::installer::resolve_contained_entrypoint(
                 install_dir,
                 first,
                 "missing_plugin_entrypoint",
             )?;
-            *first = resolved.to_string_lossy().to_string();
+            *first = entrypoint.to_string_lossy().to_string();
         }
         Ok((program, args))
     } else {
-        let resolved = super::installer::resolve_contained_plugin_entrypoint(
+        let entrypoint = super::installer::resolve_contained_entrypoint(
             install_dir,
             cmd,
             "forbidden_runtime_command",
         )?;
-        Ok((resolved, manifest.runtime.args.clone()))
+        Ok((entrypoint, manifest.runtime.args.clone()))
     }
 }
 

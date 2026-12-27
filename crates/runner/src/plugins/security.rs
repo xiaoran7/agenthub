@@ -416,8 +416,8 @@ pub fn is_forbidden_plugin_env_key(key: &str) -> bool {
 }
 
 fn is_forbidden_node_arg(arg: &str) -> bool {
-    let t = arg.trim();
-    let flag = t.split_once('=').map_or(t, |(name, _)| name);
+    let trimmed = arg.trim();
+    let flag = trimmed.split_once('=').map_or(trimmed, |(name, _)| name);
     matches!(
         flag,
         "-e" | "--eval"
@@ -425,8 +425,6 @@ fn is_forbidden_node_arg(arg: &str) -> bool {
             | "--print"
             | "-r"
             | "--require"
-            | "-C"
-            | "--conditions"
             | "--import"
             | "--loader"
             | "--experimental-loader"
@@ -437,30 +435,32 @@ fn is_forbidden_node_arg(arg: &str) -> bool {
             | "--inspect-brk"
             | "--inspect-port"
             | "--inspect-wait"
+            | "-C"
+            | "--conditions"
     )
 }
 
-pub fn resolve_contained_plugin_entrypoint(
+pub fn resolve_contained_entrypoint(
     install_dir: &Path,
-    raw_rel: &str,
-    missing_err_prefix: &str,
+    raw_relative: &str,
+    err_prefix: &str,
 ) -> Result<PathBuf, String> {
-    let rel = validate_relative_path(raw_rel)?;
-    let full = install_dir.join(rel);
+    let rel = validate_relative_path(raw_relative)?;
+    let candidate = install_dir.join(&rel);
     let meta =
-        fs::symlink_metadata(&full).map_err(|_| format!("{missing_err_prefix}:{raw_rel}"))?;
+        fs::symlink_metadata(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
     if meta.file_type().is_symlink() {
-        return Err(format!("unsafe_plugin_entrypoint_symlink:{raw_rel}"));
+        return Err(format!("unsafe_plugin_entrypoint_symlink:{raw_relative}"));
     }
     if !meta.is_file() {
-        return Err(format!("{missing_err_prefix}:{raw_rel}"));
+        return Err(format!("{err_prefix}:{raw_relative}"));
     }
     let canonical_root =
-        fs::canonicalize(install_dir).map_err(|_| format!("{missing_err_prefix}:{raw_rel}"))?;
+        fs::canonicalize(install_dir).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
     let canonical_target =
-        fs::canonicalize(&full).map_err(|_| format!("{missing_err_prefix}:{raw_rel}"))?;
+        fs::canonicalize(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
     if !canonical_target.starts_with(&canonical_root) {
-        return Err(format!("unsafe_plugin_entrypoint_escape:{raw_rel}"));
+        return Err(format!("unsafe_plugin_entrypoint_escape:{raw_relative}"));
     }
     Ok(dunce::simplified(&canonical_target).to_path_buf())
 }
@@ -487,7 +487,7 @@ pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Re
         if !lower.ends_with(".mjs") && !lower.ends_with(".js") {
             return Err(format!("invalid_node_entrypoint:{first_arg}"));
         }
-        resolve_contained_plugin_entrypoint(install_dir, first_arg, "missing_plugin_entrypoint")?;
+        resolve_contained_entrypoint(install_dir, first_arg, "missing_plugin_entrypoint")?;
         for arg in &spec.args {
             if is_forbidden_node_arg(arg) {
                 return Err(format!("forbidden_node_runtime_arg:{arg}"));
@@ -497,7 +497,7 @@ pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Re
         if !allow_native_plugins() {
             return Err(format!("forbidden_runtime_command:{cmd}"));
         }
-        resolve_contained_plugin_entrypoint(install_dir, cmd, "forbidden_runtime_command")?;
+        resolve_contained_entrypoint(install_dir, cmd, "forbidden_runtime_command")?;
     }
     Ok(())
 }

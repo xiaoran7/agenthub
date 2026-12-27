@@ -7,6 +7,10 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  getCurrentItemAriaProps,
+  getDisclosureAriaProps,
+} from "../../lib/aria-state";
 import { useDialogFocus } from "../../lib/dialog-focus";
 import {
   remoteError,
@@ -96,6 +100,7 @@ export function RemoteFolderBrowserModal({
   onAuthorized,
 }: RemoteFolderBrowserModalProps) {
   const titleId = useId();
+  const mkdirFormId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(open, dialogRef);
 
@@ -362,6 +367,10 @@ export function RemoteFolderBrowserModal({
               <button
                 type="button"
                 className={`remote-fs-pill ${currentPath === homePath ? "active" : ""}`}
+                {...getCurrentItemAriaProps(
+                  currentPath === homePath,
+                  "location",
+                )}
                 disabled={loading || busy}
                 onClick={() => void loadDirectory(homePath)}
               >
@@ -373,6 +382,10 @@ export function RemoteFolderBrowserModal({
                 key={rootPath}
                 type="button"
                 className={`remote-fs-pill ${currentPath === rootPath ? "active" : ""}`}
+                {...getCurrentItemAriaProps(
+                  currentPath === rootPath,
+                  "location",
+                )}
                 disabled={loading || busy}
                 onClick={() => void loadDirectory(rootPath)}
               >
@@ -383,6 +396,7 @@ export function RemoteFolderBrowserModal({
           <button
             type="button"
             className="remote-fs-btn"
+            {...getDisclosureAriaProps(mkdirOpen, mkdirFormId)}
             disabled={loading || busy || !currentPath || isRootDir}
             onClick={() => {
               setMkdirOpen((prev) => !prev);
@@ -395,6 +409,7 @@ export function RemoteFolderBrowserModal({
 
         {mkdirOpen && (
           <form
+            id={mkdirFormId}
             className="remote-fs-mkdir"
             onSubmit={(event) => {
               event.preventDefault();
