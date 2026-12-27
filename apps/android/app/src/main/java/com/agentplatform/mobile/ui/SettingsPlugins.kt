@@ -15,6 +15,10 @@ internal class SettingsPluginActions(private val controller: AppController) {
     var error by mutableStateOf<String?>(null)
         private set
 
+    fun clearError() {
+        error = null
+    }
+
     fun run(
         action: String,
         runnerId: String?,

@@ -119,12 +119,14 @@ fun AppController.togglePlugin(
             onResult(Result.failure(CancellationException("session_changed")))
             return@launch
         }
-        val res = raw.map { plugin -> mergeToggledPluginList(state.plugins.orEmpty(), pluginId, enabled, plugin) }
-        res.onSuccess { list ->
-            val nextRunners = syncToggledPluginRunners(state.pluginRunners, pluginId, enabled, list)
+        raw.onSuccess { plugin ->
+            val list = mergeToggledPluginList(state.plugins.orEmpty(), plugin)
+            val nextRunners = syncToggledPluginRunners(state.pluginRunners, plugin)
             bumpPluginsFetched(list, nextRunners)
+            onResult(Result.success(list))
+        }.onFailure { err ->
+            onResult(Result.failure(err))
         }
-        onResult(res)
     }
 }
 

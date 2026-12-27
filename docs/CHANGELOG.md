@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 加固 Android 插件管理回执校验、错误码映射与宿主能力门禁：抽离 `PluginActionReceipts.kt` 严格校验 `performPluginAction`（须返回 `ok: true` 与显式 `plugins` 数组）和 `togglePlugin`（拒绝 `ok: false` 或缺少目标插件）并在 `RemoteFsActions.kt`/`AppDevicePluginActions.kt` 移除本地伪造切换；在 `GatewayErrors.kt` 补齐 `plugin_busy`、`plugin_request_conflict`、`plugin_toggle_failed`、`invalid_plugin_action`、`invalid_plugin_id`、`invalid_plugin_registry_url` 与 `remote_source_url_unsupported` 中文提示并在 `GatewayEndpoints.kt` 将 `plugin_busy`/`plugin_request_conflict` 标记为不可重试；为 `HostDevice` 与 `SessionWireFastParser` 补充可选 `plugins_v2` 解析（缺省保持 `null` 兼容现有宿主），新增共享 `PluginHostGate.kt` 接入设置与主机详情插件页以在离线、已撤销或不支持宿主上禁用操作并展示只读提示，同时补齐断线关闭卸载确认与重连清错重载及 JVM 单测。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

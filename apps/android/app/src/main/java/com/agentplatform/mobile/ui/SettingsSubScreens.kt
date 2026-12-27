@@ -199,7 +199,9 @@ internal fun SettingsPluginsSubScreen(
     actions: SettingsPluginActions,
 ) {
     val plugins = controller.state.plugins
-    val onlineRunnerId = controller.state.snapshot.hosts.firstOrNull { it.online && !it.revoked }?.runnerId
+    val hosts = controller.state.snapshot.hosts
+    val pluginRunners = controller.state.pluginRunners
+    val hostGate = remember(hosts, pluginRunners) { resolveSettingsPluginHostGate(hosts, pluginRunners) }
     val pendingAction = actions.pendingAction
     var pendingUninstall by remember { mutableStateOf<Pair<AgentPlugin, String?>?>(null) }
 
@@ -207,20 +209,58 @@ internal fun SettingsPluginsSubScreen(
         controller.loadPlugins(force = false)
     }
 
+    val onlineRunnerIds =
+        remember(hosts) {
+            hosts.filter { it.online && !it.revoked }.map { it.runnerId }.toSet()
+        }
+    var prevOnlineRunnerIds by remember { mutableStateOf(onlineRunnerIds) }
+    LaunchedEffect(onlineRunnerIds) {
+        val reconnected = onlineRunnerIds.any { it !in prevOnlineRunnerIds }
+        prevOnlineRunnerIds = onlineRunnerIds
+        if (reconnected) {
+            actions.clearError()
+            controller.loadPlugins(force = true)
+        }
+    }
+
+    LaunchedEffect(pendingUninstall, hosts, pluginRunners) {
+        val pending = pendingUninstall ?: return@LaunchedEffect
+        val targetHost = resolvePluginTargetHost(pending.first, pending.second, hosts, pluginRunners)
+        val targetSnapshot = targetHost?.let { h -> pluginRunners.firstOrNull { it.runnerId == h.runnerId } }
+        if (!evaluatePluginHostGate(targetHost, targetSnapshot).canMutatePlugins) {
+            pendingUninstall = null
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
     ) {
-        if (onlineRunnerId != null) {
-            item(key = "refresh_action") {
-                OrcaListGroup {
-                    OrcaRow(
-                        title = if (pendingAction == "refresh_catalog") "正在刷新插件目录…" else "刷新插件目录",
-                        titleColor = OrcaColors.accentBlue,
-                        leading = { OrcaRefreshIcon(OrcaColors.accentBlue, 18.dp) },
-                        enabled = pendingAction == null,
-                        onClick = { actions.run("refresh_catalog", onlineRunnerId) },
+        item(key = "refresh_action") {
+            val refreshEnabled = pendingAction == null && hostGate.canRefreshCatalog && hostGate.targetRunnerId != null
+            val refreshColor =
+                if (hostGate.canRefreshCatalog) OrcaColors.accentBlue
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            OrcaListGroup {
+                OrcaRow(
+                    title = if (pendingAction == "refresh_catalog") "正在刷新插件目录…" else "刷新插件目录",
+                    titleColor = refreshColor,
+                    leading = { OrcaRefreshIcon(refreshColor, 18.dp) },
+                    enabled = refreshEnabled,
+                    onClick = { hostGate.targetRunnerId?.let { actions.run("refresh_catalog", it) } },
+                )
+            }
+        }
+
+        hostGate.readOnlyNotice?.let { notice ->
+            item(key = "plugin_readonly_notice") {
+                OrcaCard {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.rowH, vertical = OrcaSpace.md),
                     )
                 }
             }
@@ -238,7 +278,10 @@ internal fun SettingsPluginsSubScreen(
                     plugins.isEmpty() -> OrcaRow(title = "暂无扩展插件", subtitle = "连接电脑端 Runner 后将自动同步可用插件")
                     else -> plugins.forEachIndexed { idx, plugin ->
                         if (idx > 0) OrcaRowDivider()
-                        val runnerId = plugin.runnerId ?: onlineRunnerId
+                        val targetHost = resolvePluginTargetHost(plugin, hostGate.targetRunnerId, hosts, pluginRunners)
+                        val targetSnapshot = targetHost?.let { h -> pluginRunners.firstOrNull { it.runnerId == h.runnerId } }
+                        val rowGate = evaluatePluginRowGate(evaluatePluginHostGate(targetHost, targetSnapshot), plugin)
+                        val runnerId = rowGate.targetRunnerId
                         val updating = pendingAction == plugin.id
 
                         OrcaRow(
@@ -269,16 +312,16 @@ internal fun SettingsPluginsSubScreen(
                             if (!plugin.installed) {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else "安装",
-                                    enabled = pendingAction == null && runnerId != null,
+                                    enabled = pendingAction == null && rowGate.canInstall,
                                 ) { actions.run("install", runnerId, plugin) }
                             } else {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
-                                    enabled = pendingAction == null,
+                                    enabled = pendingAction == null && rowGate.canToggle,
                                 ) { actions.run("toggle", runnerId, plugin, !plugin.enabled) }
                                 OrcaTextAction(
                                     label = "卸载",
-                                    enabled = pendingAction == null && runnerId != null,
+                                    enabled = pendingAction == null && rowGate.canUninstall,
                                     color = MaterialTheme.colorScheme.error,
                                 ) { pendingUninstall = plugin to runnerId }
                             }
