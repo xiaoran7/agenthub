@@ -25,6 +25,36 @@ fn convert_image_block_to_acp(block: &Value) -> Option<Value> {
     None
 }
 
+fn is_node_program(program_path: &Path) -> bool {
+    program_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
+}
+
+fn is_allowed_plugin_parent_env_key(key: &str, include_node_path: bool) -> bool {
+    let upper = key.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "PATH" | "HOME" | "USERPROFILE" | "SYSTEMROOT" | "COMSPEC" | "TEMP" | "TMP" | "LANG"
+    ) || (upper.starts_with("LC_") && upper.len() > 3)
+        || (include_node_path && upper == "NODE_PATH")
+}
+
+fn apply_plugin_env_allowlist(command: &mut Command, program_path: &Path) {
+    let include_node_path =
+        is_node_program(program_path) || is_node_program(Path::new(command.get_program()));
+    command.env_clear();
+    for (key, value) in std::env::vars_os() {
+        if key
+            .to_str()
+            .is_some_and(|k| is_allowed_plugin_parent_env_key(k, include_node_path))
+        {
+            command.env(key, value);
+        }
+    }
+}
+
 impl AcpAppServer {
     pub fn start(
         program_path: impl AsRef<Path>,
@@ -59,6 +89,9 @@ impl AcpAppServer {
             .stderr(Stdio::piped());
         if let Some(dir) = working_dir {
             command.current_dir(dir);
+        }
+        if !inject_gateway_env {
+            apply_plugin_env_allowlist(&mut command, path);
         }
         for (k, v) in extra_env {
             if !k.trim().is_empty() {
