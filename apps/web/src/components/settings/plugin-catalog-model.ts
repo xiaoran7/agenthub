@@ -18,15 +18,15 @@ export interface PluginCategoryMeta {
 }
 
 export interface PluginRegistryTrust {
-  kind: "official" | "custom";
+  kind: "official" | "custom" | "unknown";
   label: string;
   detail: string;
   host?: string;
-  url: string;
+  url?: string;
 }
 
 export interface PluginSourceTrust {
-  kind: "official" | "custom";
+  kind: "official" | "custom" | "unknown";
   label: string;
   host?: string;
 }
@@ -108,7 +108,14 @@ export function classifyPluginRegistryUrl(
   registryUrl: string | undefined,
 ): PluginRegistryTrust {
   const trimmed = (registryUrl ?? "").trim();
-  if (!trimmed || trimmed === OFFICIAL_PLUGIN_REGISTRY_URL) {
+  if (!trimmed) {
+    return {
+      kind: "unknown",
+      label: "来源待确认",
+      detail: "尚未获取当前电脑的插件仓库配置，同步快照后再确认来源。",
+    };
+  }
+  if (trimmed === OFFICIAL_PLUGIN_REGISTRY_URL) {
     return {
       kind: "official",
       label: "官方插件源",
@@ -147,6 +154,12 @@ export function classifyPluginSource(
       kind: "custom",
       label: "外部来源",
       ...(host ? { host } : {}),
+    };
+  }
+  if (registryTrust.kind === "unknown") {
+    return {
+      kind: "unknown",
+      label: "来源未知",
     };
   }
   return {

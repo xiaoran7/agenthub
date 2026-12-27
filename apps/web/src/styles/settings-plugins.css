@@ -31,6 +31,10 @@
   background: rgba(245, 158, 11, 0.16);
   color: var(--remote-red);
 }
+.settings-plugin-trust-badge.unknown {
+  background: var(--remote-surface-muted, rgba(160, 168, 185, 0.14));
+  color: var(--remote-secondary);
+}
 .settings-plugin-registry-trust {
   display: flex;
   align-items: center;

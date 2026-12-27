@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement } from "react";
+import React, { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentPlugin } from "@agent-pulse/contracts";
 
@@ -283,13 +283,19 @@ test("getPluginUninstallConfirmCopy uses category-aware copy so gateway and tool
   assert.match(agentCopy.description, /发起或恢复会话/);
 });
 
-test("classifyPluginRegistryUrl and classifyPluginSource distinguish official default from custom third-party registries", () => {
-  assert.equal(classifyPluginRegistryUrl(undefined).kind, "official");
-  assert.equal(classifyPluginRegistryUrl("").kind, "official");
-  assert.equal(
-    classifyPluginRegistryUrl(OFFICIAL_PLUGIN_REGISTRY_URL).kind,
-    "official",
+test("classifyPluginRegistryUrl and classifyPluginSource distinguish unknown, official default, and custom third-party registries", () => {
+  const missingRegistry = classifyPluginRegistryUrl(undefined);
+  assert.equal(missingRegistry.kind, "unknown");
+  assert.equal(missingRegistry.label, "来源待确认");
+  assert.doesNotMatch(missingRegistry.detail, /官方插件|来源校验/);
+  assert.equal(classifyPluginRegistryUrl("").kind, "unknown");
+  assert.equal(classifyPluginRegistryUrl("   ").kind, "unknown");
+
+  const officialRegistry = classifyPluginRegistryUrl(
+    OFFICIAL_PLUGIN_REGISTRY_URL,
   );
+  assert.equal(officialRegistry.kind, "official");
+  assert.equal(officialRegistry.label, "官方插件源");
 
   const custom = classifyPluginRegistryUrl(
     "https://registry.example.org/plugins/registry.json",
@@ -298,6 +304,31 @@ test("classifyPluginRegistryUrl and classifyPluginSource distinguish official de
   assert.equal(custom.host, "registry.example.org");
   assert.match(custom.detail, /第三方/);
 
+  const unknownSource = classifyPluginSource({}, undefined);
+  assert.equal(unknownSource.kind, "unknown");
+  assert.equal(unknownSource.label, "来源未知");
+  assert.equal(classifyPluginSource({}, "").kind, "unknown");
+  assert.equal(
+    classifyPluginSource(
+      {
+        sourceUrl:
+          "https://github.com/xiaoran7/agenthub-plugins/releases/download/v1/plugin.tar.gz",
+      },
+      undefined,
+    ).kind,
+    "unknown",
+  );
+  const externalWithoutRegistry = classifyPluginSource(
+    { sourceUrl: "https://evil.example.net/plugin.json" },
+    undefined,
+  );
+  assert.equal(externalWithoutRegistry.kind, "custom");
+  assert.equal(externalWithoutRegistry.host, "evil.example.net");
+
+  assert.equal(
+    classifyPluginSource({}, OFFICIAL_PLUGIN_REGISTRY_URL).kind,
+    "official",
+  );
   assert.equal(
     classifyPluginSource(
       {
@@ -314,9 +345,28 @@ test("classifyPluginRegistryUrl and classifyPluginSource distinguish official de
   );
   assert.equal(externalInOfficial.kind, "custom");
   assert.equal(externalInOfficial.host, "evil.example.net");
+
+  const unknownCardMarkup = renderToStaticMarkup(
+    createElement(CatalogPluginCard, {
+      plugin: makePlugin({
+        id: "pending-plugin",
+        installed: false,
+        enabled: false,
+      }),
+      activeRegistryUrl: undefined,
+      busyKey: null,
+      isSelectedRunnerOffline: false,
+      onInstall: () => {},
+    }),
+  );
+  assert.match(
+    unknownCardMarkup,
+    /<span class="settings-plugin-trust-badge unknown">来源未知<\/span>/,
+  );
+  assert.doesNotMatch(unknownCardMarkup, /官方源/);
 });
 
-test("PluginCatalogToolbar and PluginSettingsSection render search, segmented category filter, official trust bar, and non-chat section copy", () => {
+test("PluginCatalogToolbar and PluginSettingsSection render search, segmented category filter, neutral unknown trust bar without snapshot, and non-chat section copy", () => {
   const toolbarMarkup = renderToStaticMarkup(
     createElement(PluginCatalogToolbar, {
       query: "gw",
@@ -350,6 +400,243 @@ test("PluginCatalogToolbar and PluginSettingsSection render search, segmented ca
   );
   assert.match(sectionMarkup, /智能体、网关与工具扩展插件/);
   assert.doesNotMatch(sectionMarkup, /其他扩展智能体/);
-  assert.match(sectionMarkup, /官方插件源/);
+  assert.match(sectionMarkup, /class="settings-plugin-registry-trust unknown"/);
+  assert.match(sectionMarkup, /来源待确认/);
+  assert.doesNotMatch(sectionMarkup, /官方插件源|安装前已做来源校验/);
   assert.match(sectionMarkup, /aria-label="搜索插件"/);
+});
+
+interface HookEffectSlot {
+  deps: readonly unknown[] | undefined;
+  create: () => void | (() => void);
+  cleanup?: (() => void) | undefined;
+}
+
+function mountStatefulComponent(renderFn: () => ReactElement): {
+  renderMarkup: () => string;
+  unmount: () => void;
+} {
+  const internals = (
+    React as unknown as {
+      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: {
+        H: unknown;
+      };
+    }
+  ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  if (!internals) {
+    throw new Error("React client internals unavailable");
+  }
+
+  const stateSlots: unknown[] = [];
+  const refSlots: Array<{ current: unknown }> = [];
+  const memoSlots: Array<{
+    value: unknown;
+    deps: readonly unknown[] | undefined;
+  }> = [];
+  const effectSlots: HookEffectSlot[] = [];
+  let stateCursor = 0;
+  let refCursor = 0;
+  let memoCursor = 0;
+  let effectCursor = 0;
+  let initialized = false;
+
+  const depsChanged = (
+    prev: readonly unknown[] | undefined,
+    next: readonly unknown[] | undefined,
+  ): boolean => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  };
+
+  const pendingEffects: number[] = [];
+
+  const dispatcher = {
+    useState<S>(initial: S | (() => S)) {
+      const idx = stateCursor++;
+      if (!initialized) {
+        stateSlots[idx] =
+          typeof initial === "function" ? (initial as () => S)() : initial;
+      }
+      const setState = (next: S | ((prev: S) => S)) => {
+        stateSlots[idx] =
+          typeof next === "function"
+            ? (next as (prev: S) => S)(stateSlots[idx] as S)
+            : next;
+      };
+      return [stateSlots[idx] as S, setState] as const;
+    },
+    useRef<R>(initial: R) {
+      const idx = refCursor++;
+      if (!initialized) {
+        refSlots[idx] = { current: initial };
+      }
+      return refSlots[idx] as { current: R };
+    },
+    useCallback<F>(fn: F, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        memoSlots[idx] = { value: fn, deps };
+      }
+      return memoSlots[idx]!.value as F;
+    },
+    useMemo<M>(factory: () => M, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        memoSlots[idx] = { value: factory(), deps };
+      }
+      return memoSlots[idx]!.value as M;
+    },
+    useEffect(create: () => void | (() => void), deps?: readonly unknown[]) {
+      const idx = effectCursor++;
+      const prev = effectSlots[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        effectSlots[idx] = { deps, create, cleanup: prev?.cleanup };
+        pendingEffects.push(idx);
+      }
+    },
+  };
+
+  const renderMarkup = (): string => {
+    stateCursor = 0;
+    refCursor = 0;
+    memoCursor = 0;
+    effectCursor = 0;
+    pendingEffects.length = 0;
+    const prevDispatcher = internals.H;
+    internals.H = dispatcher;
+    let element: ReactElement;
+    try {
+      element = renderFn();
+    } finally {
+      internals.H = prevDispatcher;
+    }
+    initialized = true;
+    for (const idx of pendingEffects) {
+      const slot = effectSlots[idx]!;
+      slot.cleanup?.();
+      slot.cleanup = slot.create() || undefined;
+    }
+    return renderToStaticMarkup(element);
+  };
+
+  return {
+    renderMarkup,
+    unmount() {
+      for (const slot of effectSlots) {
+        slot.cleanup?.();
+      }
+    },
+  };
+}
+
+test("PluginSettingsSection shows unknown trust while snapshot is missing and transitions to custom warning once custom registry snapshot loads", async () => {
+  const originalFetch = globalThis.fetch;
+  let resolvePluginsFetch: ((res: Response) => void) | undefined;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("/v3/remote/plugins")) {
+      return new Promise<Response>((resolve) => {
+        resolvePluginsFetch = resolve;
+      });
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      });
+    });
+  }) as typeof fetch;
+
+  const customRegistryUrl = "https://plugins.thirdparty.example/registry.json";
+  const mounted = mountStatefulComponent(() =>
+    PluginSettingsSection({
+      config: { gatewayBase: "https://gateway.example.test", userId: "u1" },
+      identity: { userId: "u1" },
+      devices: [
+        {
+          device_id: "dev_1",
+          display_name: "Studio Mac",
+          online: true,
+          revoked: false,
+          created_at: "2026-01-01T00:00:00.000Z",
+          last_seen_at: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      onEnsureDevices: () => {},
+    }),
+  );
+
+  try {
+    const beforeSnapshotMarkup = mounted.renderMarkup();
+    assert.match(
+      beforeSnapshotMarkup,
+      /class="settings-plugin-registry-trust unknown"/,
+    );
+    assert.match(beforeSnapshotMarkup, /来源待确认/);
+    assert.doesNotMatch(beforeSnapshotMarkup, /官方插件源|安装前已做来源校验/);
+
+    assert.ok(
+      resolvePluginsFetch,
+      "expected /v3/remote/plugins fetch to be initiated",
+    );
+    const customPlugin = makePlugin({
+      id: "thirdparty-tool",
+      name: "thirdparty-tool",
+      displayName: "Third-Party Tool",
+      category: "tool",
+      installed: false,
+      enabled: false,
+      runtimeStatus: "not_installed",
+      sourceUrl: "https://plugins.thirdparty.example/thirdparty-tool.json",
+    });
+    resolvePluginsFetch(
+      new Response(
+        JSON.stringify({
+          plugins: [customPlugin],
+          runners: [
+            {
+              runner: "dev_1",
+              registry_url: customRegistryUrl,
+              updated_at: "2026-01-01T00:00:00.000Z",
+              plugins: [customPlugin],
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    const afterSnapshotMarkup = mounted.renderMarkup();
+    assert.match(
+      afterSnapshotMarkup,
+      /class="settings-plugin-registry-trust custom"/,
+    );
+    assert.match(
+      afterSnapshotMarkup,
+      /自定义第三方源 · plugins\.thirdparty\.example/,
+    );
+    assert.match(
+      afterSnapshotMarkup,
+      /当前使用第三方插件仓库，安装前请确认来源与代码可信。/,
+    );
+    assert.match(
+      afterSnapshotMarkup,
+      /<span class="settings-plugin-trust-badge custom">第三方源 · plugins\.thirdparty\.example<\/span>/,
+    );
+    assert.doesNotMatch(
+      afterSnapshotMarkup,
+      /官方插件源|官方源|来源待确认|安装前已做来源校验/,
+    );
+  } finally {
+    mounted.unmount();
+    globalThis.fetch = originalFetch;
+  }
 });
