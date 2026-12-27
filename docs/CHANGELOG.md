@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复宿主失活（`host_lost`）或离线断连后时间线活动组仍停留在运行中状态的问题：从 `packages/remote-core/src/remote-transcript-events.ts` 拆出 `remote-transcript-settle.ts` 收口辅助模块，在 `foldEventsInto` 处理顶层 `host_lost` 帧以清空当前轮次、闭合未结束 `<thinking>` 并将全部运行中工具（含后台命令）收敛为 `failed` 与中断说明（保留普通 `turn/completed` 对后台任务的延续语义）；在 `RemoteTimeline.tsx` 中结合 `session.online` 与 `connected || isReadOnlyExternal` 门控活跃思考、流式消息及活动组/工具卡片运行态（保留只读外部实时观看），在 `RemoteActivityGroup.tsx` 与 `RemoteToolCard.tsx` 新增 `allowLiveRunning` 属性并统一将离线未结算运行态及未闭合思考项展示为 `state-unknown`（"状态未知"）以区分已确认完成（不修改原始工具或思考状态，`05-tool-cards.css` 补充 `.remote-tool-status.unknown` 样式），同步补齐 `remote-core` 与 `apps/web` 折叠/展开及 `RemoteTimeline` 调用侧回归单测。
+- 为 SQLite `sync_events` 表新增覆盖索引 `idx_sync_events_observed_at(observed_at, device_id, sequence)`，将 `pruneSqliteExpiredData` 定期清理查询由全表扫描（`SCAN e`）优化为索引范围检索（`USING COVERING INDEX idx_sync_events_observed_at`），显著降低大数据量下的同步清理阻塞耗时，并补齐执行计划、清理语义与存量库自动建索引回归单测（`services/api/src/store-schemas.ts`, `services/api/test/sqlite-stores.test.ts`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
