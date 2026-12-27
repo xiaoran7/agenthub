@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const DEFAULT_PLUGIN_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json";
@@ -70,8 +70,163 @@ pub fn validate_relative_path(rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+pub const PLUGIN_CATEGORIES: [&str; 3] = ["agent", "gateway", "tool"];
+
+pub fn validate_min_runner_version(
+    min_version: Option<&str>,
+    current_version: &str,
+) -> Result<(), String> {
+    let Some(raw) = min_version.filter(|value| !value.trim().is_empty()) else {
+        return Ok(());
+    };
+    let parse = |value: &str| {
+        let trimmed = value.trim();
+        semver::Version::parse(trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed))
+    };
+    let required = parse(raw).map_err(|_| format!("invalid_min_runner_version:{raw}"))?;
+    let current =
+        parse(current_version).map_err(|_| format!("invalid_runner_version:{current_version}"))?;
+    if current.cmp_precedence(&required).is_lt() {
+        return Err(format!(
+            "runner_version_too_old: requires >= {required}, current {current}"
+        ));
+    }
+    Ok(())
+}
+
+pub fn is_valid_plugin_category(category: &str) -> bool {
+    PLUGIN_CATEGORIES.contains(&category)
+}
+
 pub fn is_gateway_category(category: &str) -> bool {
     category.trim().eq_ignore_ascii_case("gateway")
+}
+
+pub fn validate_plugin_category(category: &str) -> Result<(), String> {
+    if is_valid_plugin_category(category) {
+        Ok(())
+    } else {
+        Err(format!("invalid_plugin_category:{category}"))
+    }
+}
+
+fn deserialize_plugin_category<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let category = String::deserialize(deserializer)?;
+    validate_plugin_category(&category).map_err(serde::de::Error::custom)?;
+    Ok(category)
+}
+
+fn deserialize_persisted_category<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let category = Option::<String>::deserialize(deserializer)?;
+    Ok(match category {
+        Some(cat) if cat != "acp" => cat,
+        _ => default_category(),
+    })
+}
+
+fn deserialize_persisted_capabilities<'de, D>(
+    deserializer: D,
+) -> Result<PluginCapabilities, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct PersistedPluginCapabilities {
+        #[serde(default = "default_true")]
+        discover: bool,
+        #[serde(default = "default_true")]
+        launch: bool,
+        #[serde(default = "default_true")]
+        resume: bool,
+        #[serde(default = "default_true")]
+        models: bool,
+        #[serde(default = "default_true")]
+        history: bool,
+        #[serde(default)]
+        approvals: bool,
+    }
+
+    let caps = Option::<PersistedPluginCapabilities>::deserialize(deserializer)?;
+    Ok(match caps {
+        Some(c) => PluginCapabilities {
+            discover: c.discover,
+            launch: c.launch,
+            resume: c.resume,
+            models: c.models,
+            history: c.history,
+            approvals: c.approvals,
+        },
+        None => PluginCapabilities::default(),
+    })
+}
+
+fn deserialize_persisted_manifest<'de, D>(deserializer: D) -> Result<PluginManifest, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct PersistedPluginManifest {
+        #[serde(default = "default_schema_version")]
+        schema_version: u32,
+        id: String,
+        name: String,
+        #[serde(default)]
+        display_name: Option<String>,
+        version: String,
+        #[serde(
+            default = "default_category",
+            deserialize_with = "deserialize_persisted_category"
+        )]
+        category: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        author: Option<String>,
+        #[serde(default)]
+        license: Option<String>,
+        #[serde(default)]
+        homepage: Option<String>,
+        #[serde(default)]
+        min_runner_version: Option<String>,
+        #[serde(default)]
+        session_prefix: Option<String>,
+        #[serde(default)]
+        session_prefixes: Vec<String>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        aliases: Vec<String>,
+        #[serde(default, deserialize_with = "deserialize_persisted_capabilities")]
+        capabilities: PluginCapabilities,
+        runtime: PluginRuntimeSpec,
+    }
+
+    let persisted = PersistedPluginManifest::deserialize(deserializer)?;
+    Ok(PluginManifest {
+        schema_version: persisted.schema_version,
+        id: persisted.id,
+        name: persisted.name,
+        display_name: persisted.display_name,
+        version: persisted.version,
+        category: persisted.category,
+        description: persisted.description,
+        author: persisted.author,
+        license: persisted.license,
+        homepage: persisted.homepage,
+        min_runner_version: persisted.min_runner_version,
+        session_prefix: persisted.session_prefix,
+        session_prefixes: persisted.session_prefixes,
+        icon: persisted.icon,
+        aliases: persisted.aliases,
+        capabilities: persisted.capabilities,
+        runtime: persisted.runtime,
+    })
 }
 
 fn default_true() -> bool {
@@ -91,6 +246,7 @@ fn default_schema_version() -> u32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PluginCapabilities {
     #[serde(default = "default_true")]
     pub discover: bool,
@@ -141,7 +297,10 @@ pub struct PluginManifest {
     #[serde(default)]
     pub display_name: Option<String>,
     pub version: String,
-    #[serde(default = "default_category")]
+    #[serde(
+        default = "default_category",
+        deserialize_with = "deserialize_plugin_category"
+    )]
     pub category: String,
     #[serde(default)]
     pub description: String,
@@ -245,7 +404,10 @@ pub struct RegistryPluginEntry {
     #[serde(default)]
     pub display_name: Option<String>,
     pub version: String,
-    #[serde(default = "default_category")]
+    #[serde(
+        default = "default_category",
+        deserialize_with = "deserialize_plugin_category"
+    )]
     pub category: String,
     #[serde(default)]
     pub description: String,
@@ -308,6 +470,7 @@ pub struct InstalledPluginRecord {
     pub runtime_status: String,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(deserialize_with = "deserialize_persisted_manifest")]
     pub manifest: PluginManifest,
 }
 
@@ -337,6 +500,10 @@ pub struct PluginView {
     pub id: String,
     pub name: String,
     pub display_name: String,
+    #[serde(
+        default = "default_category",
+        deserialize_with = "deserialize_plugin_category"
+    )]
     pub category: String,
     pub description: String,
     pub version: String,
@@ -361,6 +528,14 @@ pub struct PluginView {
     pub binary_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_runner_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
     pub updated_at: String,
 }
 

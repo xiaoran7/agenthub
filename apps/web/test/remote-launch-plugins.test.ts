@@ -156,6 +156,7 @@ test("resolveAvailableLaunchAgents excludes gateway and read-only tool plugins i
     (item) => item.value,
   );
   assert.ok(values.includes("codex"));
+  assert.ok(values.includes("claude_code"));
   assert.ok(values.includes("legacy_acp"));
   assert.ok(!values.includes("readonly_tool"));
   assert.ok(!values.includes("feishu_gateway"));
@@ -170,6 +171,13 @@ test("resolveAvailableLaunchAgents overrides stale launchable probe with current
     displayName: "Disabled Agent",
     enabled: false,
     runtimeStatus: "disabled",
+  };
+  const unavailableAgent: AgentPlugin = {
+    ...LEGACY_AGENT_PLUGIN,
+    id: "offline_agent",
+    name: "Offline Agent",
+    displayName: "Offline Agent",
+    available: false,
   };
   const otherRunnerDisabledLegacy: AgentPlugin = {
     ...LEGACY_AGENT_PLUGIN,
@@ -201,7 +209,7 @@ test("resolveAvailableLaunchAgents overrides stale launchable probe with current
       available: true,
       launchable: true,
     },
-    // Stale probe still reports readonly tool and disabled agent as launchable
+    // Stale probe still reports readonly tool, unavailable agent, and disabled agent as launchable
     {
       id: "readonly_tool",
       label: "Read-Only Tool",
@@ -212,6 +220,13 @@ test("resolveAvailableLaunchAgents overrides stale launchable probe with current
     {
       id: "disabled_agent",
       label: "Disabled Agent",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "offline_agent",
+      label: "Offline Agent",
       kind: "plugin",
       available: true,
       launchable: true,
@@ -230,6 +245,7 @@ test("resolveAvailableLaunchAgents overrides stale launchable probe with current
     currentRunnerEnabledLegacy,
     currentRunnerReadonly,
     disabledAgent,
+    unavailableAgent,
     GATEWAY_PLUGIN,
   ]).map((item) => item.value);
 
