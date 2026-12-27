@@ -453,12 +453,14 @@ export function getPluginInstallConfirmCopy(
     target.mode === "upgrade" && target.enabled === false
       ? "升级后将保持停用状态。"
       : "";
+  const securityWarning =
+    "安全提示：插件会在本机以无沙箱宿主子进程方式运行，请仅从受信任来源安装或升级。";
   return {
     title:
       target.mode === "upgrade"
         ? `升级插件 "${target.pluginName}"？`
         : `安装插件 "${target.pluginName}"？`,
-    description: `将在 ${runner} 上${actionVerb} "${target.pluginName}"。类型：${category}；版本：${versionText}；来源：${origin}；声明能力：${capsText}。${disabledNote}`,
+    description: `将在 ${runner} 上${actionVerb} "${target.pluginName}"。类型：${category}；版本：${versionText}；来源：${origin}；声明能力：${capsText}。${disabledNote}${securityWarning}`,
     confirmLabel:
       target.mode === "upgrade"
         ? busy
@@ -486,6 +488,9 @@ export function translatePluginActionError(rawError?: string): string {
   }
   if (lower.startsWith("local_source_forbidden_for_remote_policy")) {
     return "当前安全策略不允许通过远程安装本地路径插件。";
+  }
+  if (lower.startsWith("untrusted_local_source_url")) {
+    return "当前安全策略默认禁止从本机目录直接安装插件；如需本地开发调试，请先设置 AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY=1。";
   }
   if (
     lower.includes("sha256") ||

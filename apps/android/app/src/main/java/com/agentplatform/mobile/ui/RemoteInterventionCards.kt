@@ -45,9 +45,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agentplatform.mobile.data.ApprovalApproveClickOutcome
 import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.PendingQuestion
+import com.agentplatform.mobile.data.approvalRiskBadgeLabel
+import com.agentplatform.mobile.data.approvalToolBadgeLabel
 import com.agentplatform.mobile.data.optStringOrEmpty
+import com.agentplatform.mobile.data.resolveApprovalApproveClick
+import com.agentplatform.mobile.data.shouldExpandApprovalByDefault
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -144,10 +149,11 @@ internal fun ApprovalCard(
     onCollapse: (() -> Unit)? = null,
     modifier: Modifier = Modifier.widthIn(min = 280.dp, max = 440.dp),
 ) {
-    var expanded by remember(approval.approvalId) { mutableStateOf(false) }
+    var expanded by remember(approval.approvalId) { mutableStateOf(shouldExpandApprovalByDefault(approval)) }
+    var confirmingHighRiskApprove by remember(approval.approvalId) { mutableStateOf(false) }
     var feedbackMode by remember(approval.approvalId) { mutableStateOf(false) }
     var feedbackText by remember(approval.approvalId) { mutableStateOf("") }
-    val highRisk = approval.riskLevel == "high"
+    val riskColor = approvalRiskColor(approval.riskLevel)
     val bodyScroll = rememberScrollState()
     Surface(
         modifier = modifier,
@@ -175,10 +181,8 @@ internal fun ApprovalCard(
                         style = MaterialTheme.typography.titleSmall,
                         color = OrcaColors.accentAmber,
                     )
-                    StatusPill(
-                        label = if (highRisk) "高风险" else approval.toolName ?: "工具",
-                        color = if (highRisk) OrcaColors.accentRed else OrcaColors.accentAmber,
-                    )
+                    StatusPill(label = approvalToolBadgeLabel(approval.toolName), color = OrcaColors.accentAmber)
+                    StatusPill(label = approvalRiskBadgeLabel(approval.riskLevel), color = riskColor)
                 }
                 if (onCollapse != null) {
                     OrcaCompactBannerAction(
@@ -238,7 +242,7 @@ internal fun ApprovalCard(
                         label = "拒绝并提意见",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         enabled = enabled,
-                        onClick = { feedbackMode = true },
+                        onClick = { confirmingHighRiskApprove = false; feedbackMode = true },
                     )
                 }
             }
@@ -290,19 +294,30 @@ internal fun ApprovalCard(
                         },
                     )
                 }
+            } else if (confirmingHighRiskApprove) {
+                Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
+                    OrcaSecondaryButton(label = "取消", modifier = Modifier.weight(1f), enabled = enabled, onClick = { confirmingHighRiskApprove = false })
+                    OrcaPrimaryButton(
+                        label = "确认批准",
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled && approval.canApprove,
+                        onClick = { confirmingHighRiskApprove = false; onApprove() },
+                    )
+                }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
-                    OrcaSecondaryButton(
-                        label = "拒绝",
-                        modifier = Modifier.weight(1f),
-                        enabled = enabled && approval.canDecline,
-                        onClick = onDecline,
-                    )
+                    OrcaSecondaryButton(label = "拒绝", modifier = Modifier.weight(1f), enabled = enabled && approval.canDecline, onClick = onDecline)
                     OrcaPrimaryButton(
                         label = "批准",
                         modifier = Modifier.weight(1f),
                         enabled = enabled && approval.canApprove,
-                        onClick = onApprove,
+                        onClick = {
+                            if (resolveApprovalApproveClick(approval.riskLevel, false) == ApprovalApproveClickOutcome.ENTER_CONFIRMATION) {
+                                confirmingHighRiskApprove = true
+                            } else {
+                                onApprove()
+                            }
+                        },
                     )
                 }
             }

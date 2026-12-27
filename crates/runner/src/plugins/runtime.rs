@@ -379,7 +379,7 @@ pub fn query_plugin_history(
     session_id: &str,
     workspace: Option<&Path>,
 ) -> Vec<Value> {
-    if !record.manifest.capabilities.history {
+    if !super::security::is_plugin_history_allowed(record, workspace) {
         return Vec::new();
     }
     let Ok(mut server) = spawn_plugin_server(record, PLUGIN_RPC_TIMEOUT) else {

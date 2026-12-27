@@ -128,7 +128,8 @@ impl PluginManager {
             let state = self.store.load_state();
             self.store.effective_registry_url(&state)
         };
-        let doc = if enforce_remote_policy {
+        let enforce_trust = enforce_remote_policy || !security::allow_insecure_plugin_urls();
+        let doc = if enforce_trust {
             fetch_remote_registry_document(&url)?
         } else {
             fetch_registry_document(&url)?
@@ -144,18 +145,30 @@ impl PluginManager {
         force_refresh: bool,
     ) -> (Option<RegistryDocument>, String, Option<String>) {
         let url = self.store.effective_registry_url(state);
+        let enforce_trust = !security::allow_insecure_plugin_urls();
+        if enforce_trust && let Err(err) = validate_trusted_remote_registry_url(&url) {
+            return (None, url, Some(err));
+        }
         if !force_refresh
             && let Some(doc) = self.store.load_cached_registry(&url, REGISTRY_CACHE_TTL_MS)
         {
             return (Some(doc), url, None);
         }
-        match fetch_registry_document(&url) {
+        let fetched = if enforce_trust {
+            fetch_remote_registry_document(&url)
+        } else {
+            fetch_registry_document(&url)
+        };
+        match fetched {
             Ok(doc) => {
                 let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = self.store.save_cached_registry(&url, &doc);
                 (Some(doc), url, None)
             }
             Err(err) => {
+                if enforce_trust && err == "untrusted_remote_registry_origin" {
+                    return (None, url, Some(err));
+                }
                 let stale = self.store.load_stale_cached_registry(&url);
                 (stale, url, Some(err))
             }
@@ -274,13 +287,17 @@ impl PluginManager {
             if enforce_remote_policy {
                 return Err("remote_source_url_unsupported".into());
             }
+            if !security::allow_insecure_plugin_urls() {
+                return Err("untrusted_local_source_url".into());
+            }
             let expected_id = (!plugin_id.trim().is_empty()).then_some(plugin_id.trim());
             let (staging, manifest) = stage_from_local_directory(&self.store, src, expected_id)?;
             (staging, manifest, src.to_string())
         } else {
             validate_plugin_id(plugin_id)?;
             let reg_url = self.registry_url();
-            let doc = if enforce_remote_policy {
+            let enforce_trust = enforce_remote_policy || !security::allow_insecure_plugin_urls();
+            let doc = if enforce_trust {
                 fetch_remote_registry_document(&reg_url)?
             } else {
                 fetch_registry_document(&reg_url)?
@@ -294,12 +311,8 @@ impl PluginManager {
                 .iter()
                 .find(|p| p.id == plugin_id)
                 .ok_or_else(|| format!("plugin_not_found_in_registry:{plugin_id}"))?;
-            let (staging, manifest) = stage_from_registry_with_policy(
-                &self.store,
-                &reg_url,
-                entry,
-                enforce_remote_policy,
-            )?;
+            let (staging, manifest) =
+                stage_from_registry_with_policy(&self.store, &reg_url, entry, enforce_trust)?;
             (staging, manifest, reg_url)
         };
 
@@ -369,6 +382,34 @@ impl PluginManager {
         crate::remote_host::wake::notify();
         remove_installed_dir(&self.store, plugin_id)?;
         Ok(())
+    }
+
+    pub fn set_allowed_workspaces<I, S>(
+        &self,
+        plugin_id: &str,
+        workspaces: I,
+    ) -> Result<InstalledPluginRecord, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        validate_plugin_id(plugin_id)?;
+        let normalized = security::normalize_allowed_workspaces(workspaces)?;
+        let _mutation_guard = plugin_mutation_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.store.load_state_for_write()?;
+        let rec = state
+            .installed
+            .get_mut(plugin_id)
+            .ok_or_else(|| format!("plugin_not_installed:{plugin_id}"))?;
+        rec.allowed_workspaces = normalized;
+        let out = rec.clone();
+        self.store.save_state(&state)?;
+        bump_state_generation();
+        crate::remote_host::wake::notify();
+        Ok(out)
     }
 
     pub fn handle_remote_command(&self, cmd: &RemotePluginCommand) -> PluginCommandOutcome {
@@ -511,6 +552,9 @@ impl PluginManager {
         let Some(rec) = self.get_enabled_plugin(plugin_id) else {
             return Vec::new();
         };
+        if !security::is_plugin_history_allowed(&rec, workspace) {
+            return Vec::new();
+        }
         query_plugin_history(&rec, session_id, workspace)
     }
 
@@ -634,6 +678,13 @@ pub fn toggle_plugin(
     enabled: Option<bool>,
 ) -> Result<InstalledPluginRecord, String> {
     global_manager().toggle_plugin(plugin_id, enabled)
+}
+
+pub fn set_plugin_allowed_workspaces(
+    plugin_id: &str,
+    workspaces: &[String],
+) -> Result<InstalledPluginRecord, String> {
+    global_manager().set_allowed_workspaces(plugin_id, workspaces)
 }
 
 pub fn set_registry_url(url: Option<&str>) -> Result<String, String> {

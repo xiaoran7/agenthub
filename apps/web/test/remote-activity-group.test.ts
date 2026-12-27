@@ -3,8 +3,15 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { RemoteToolCard } from "../src/components/RemoteToolCard";
 import { RemoteActivityGroup } from "../src/components/remote/RemoteActivityGroup";
-import type { ConversationActivityEntry } from "@xiaoran7/agenthub-remote-core/fold";
+import { RemoteTimeline } from "../src/components/remote/RemoteTimeline";
+import type {
+  ConversationActivityEntry,
+  ConversationGroup,
+  ConversationItem,
+  RemoteSession,
+} from "@xiaoran7/agenthub-remote-core/fold";
 
 test("RemoteActivityGroup omits body, tool cards, and thinking blocks while collapsed but keeps summary and diff rollup", () => {
   const entries: ConversationActivityEntry[] = [
@@ -143,4 +150,295 @@ test("RemoteActivityGroup keeps running and failed groups collapsed while surfac
   assert.match(failedMarkup, /state-failed/);
   assert.match(failedMarkup, /<span class="status-label">异常<\/span>/);
   assert.doesNotMatch(failedMarkup, /remote-activity-group-preview/);
+});
+
+test("RemoteActivityGroup distinguishes offline unknown status from completed in both collapsed and expanded views without mutating item status", () => {
+  const runningToolItem: ConversationItem = {
+    id: "tool-stale-1",
+    kind: "tool",
+    title: "命令执行",
+    command: "sleep 30",
+    text: "running...",
+    status: "running",
+  };
+  const completedToolItem: ConversationItem = {
+    id: "tool-done-1",
+    kind: "tool",
+    title: "Read README.md",
+    command: "README.md",
+    text: "# AgentHub",
+    status: "completed",
+  };
+  const staleRunningEntries: ConversationActivityEntry[] = [
+    {
+      type: "thinking",
+      id: "think-stale",
+      text: "Waiting for host response...",
+      unclosed: true,
+    },
+    {
+      type: "tool",
+      item: completedToolItem,
+    },
+    {
+      type: "tool",
+      item: runningToolItem,
+    },
+  ];
+
+  const collapsedMarkup = renderToStaticMarkup(
+    createElement(RemoteActivityGroup, {
+      entries: staleRunningEntries,
+      activeThinkingId: "think-stale",
+      allowLiveRunning: false,
+      anchorKey: "group-stale-offline",
+    }),
+  );
+
+  assert.doesNotMatch(collapsedMarkup, /state-running/);
+  assert.doesNotMatch(collapsedMarkup, /state-completed/);
+  assert.match(collapsedMarkup, /state-unknown/);
+  assert.doesNotMatch(collapsedMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(collapsedMarkup, /remote-activity-group-preview/);
+  assert.doesNotMatch(collapsedMarkup, /进行中/);
+  assert.doesNotMatch(collapsedMarkup, /已完成/);
+  assert.match(collapsedMarkup, /<span class="status-label">状态未知<\/span>/);
+
+  const expandedMarkup = renderToStaticMarkup(
+    createElement(RemoteActivityGroup, {
+      entries: staleRunningEntries,
+      activeThinkingId: "think-stale",
+      allowLiveRunning: false,
+      defaultOpen: true,
+      anchorKey: "group-stale-offline-open",
+    }),
+  );
+
+  assert.match(expandedMarkup, /remote-activity-group-body/);
+  assert.doesNotMatch(expandedMarkup, /state-running/);
+  assert.doesNotMatch(expandedMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(expandedMarkup, /进行中/);
+  assert.doesNotMatch(expandedMarkup, /执行中…/);
+  assert.doesNotMatch(expandedMarkup, /正在思考…/);
+  assert.match(expandedMarkup, /思考摘要/);
+  assert.match(
+    expandedMarkup,
+    /<details class="remote-activity-group remote-activity-quiet state-unknown" open="">/,
+  );
+  // Both the group header and the unsettled running child card render unknown,
+  // while the already-completed child card stays completed.
+  assert.match(
+    expandedMarkup,
+    /<details class="remote-tool mcp-tool-decision-card state-unknown"[^>]*>[\s\S]*?<span class="remote-tool-title">命令执行<\/span>[\s\S]*?<span class="remote-tool-status unknown"><span class="status-label">状态未知<\/span><\/span>/,
+  );
+  assert.match(
+    expandedMarkup,
+    /<details class="remote-tool mcp-tool-decision-card state-completed"[^>]*>[\s\S]*?<span class="remote-tool-title">Read README\.md<\/span>[\s\S]*?<span class="remote-tool-status completed"><span class="status-label">已完成<\/span><\/span>/,
+  );
+
+  // Presentation-only: underlying tool status must remain untouched.
+  assert.equal(runningToolItem.status, "running");
+  assert.equal(completedToolItem.status, "completed");
+
+  // Direct standalone RemoteToolCard follows the same offline unknown semantics.
+  const standaloneOfflineMarkup = renderToStaticMarkup(
+    createElement(RemoteToolCard, {
+      item: runningToolItem,
+      allowLiveRunning: false,
+      anchorKey: "tool-standalone-offline",
+    }),
+  );
+  assert.match(standaloneOfflineMarkup, /state-unknown/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /state-running/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /执行中…/);
+  assert.doesNotMatch(standaloneOfflineMarkup, /已完成/);
+  assert.match(
+    standaloneOfflineMarkup,
+    /<span class="status-label">状态未知<\/span>/,
+  );
+  assert.equal(runningToolItem.status, "running");
+});
+
+function makeRemoteSession(overrides?: {
+  online?: boolean;
+  execution_state?: string;
+  current_turn_id?: string | null;
+}): RemoteSession {
+  return {
+    runner_id: "runner-1",
+    online: overrides?.online ?? false,
+    provider: "claude",
+    binding: {
+      hub_session_id: "hub-sess-1",
+      provider_session_id: "prov-sess-1",
+      workspace_path: "/workspace/agenthub",
+      host_generation: "gen-1",
+      control_connected: false,
+      execution_state: overrides?.execution_state ?? "running",
+      current_turn_id:
+        overrides && "current_turn_id" in overrides
+          ? (overrides.current_turn_id ?? null)
+          : "turn-1",
+    },
+  };
+}
+
+function renderTimeline(
+  session: RemoteSession,
+  itemGroups: ConversationGroup[],
+  options?: { connected?: boolean; isReadOnlyExternal?: boolean },
+): string {
+  return renderToStaticMarkup(
+    createElement(RemoteTimeline, {
+      timelineRef: { current: null },
+      session,
+      discovered: new Map(),
+      isMobile: false,
+      connected: options?.connected ?? false,
+      isReadOnlyExternal: options?.isReadOnlyExternal ?? false,
+      releasingControl: false,
+      busy: false,
+      sessionLoading: false,
+      itemsCount: itemGroups.length,
+      itemGroups,
+      isTurnExecuting: false,
+      isWaitingFirstAssistant: false,
+      optimisticPrompts: [],
+      hasInFlightPrompt: false,
+      turnFailure: null,
+      dismissedFailure: null,
+      hasPendingInterventions: false,
+      promptAnchorEpoch: 0,
+      onDismissFailure: () => {},
+    }),
+  );
+}
+
+test("RemoteTimeline caller chain renders offline thinking-only unclosed group as unknown, closed as completed, and online live turn as running without mutating state", () => {
+  const unclosedThinking: Extract<
+    ConversationActivityEntry,
+    { type: "thinking" }
+  > = {
+    type: "thinking",
+    id: "think-only-unclosed",
+    text: "Analyzing repository state before calling tools...",
+    unclosed: true,
+  };
+  const unclosedGroups: ConversationGroup[] = [
+    {
+      type: "single",
+      item: {
+        id: "user-1",
+        kind: "user",
+        text: "Check status",
+      },
+    },
+    {
+      type: "activity_group",
+      entries: [unclosedThinking],
+    },
+  ];
+
+  // Offline with active turn id still set: RemoteTimeline computes hasLiveTurn=false -> activeThinkingId=undefined.
+  const offlineSession = makeRemoteSession({
+    online: false,
+    execution_state: "running",
+    current_turn_id: "turn-1",
+  });
+  const offlineMarkup = renderTimeline(offlineSession, unclosedGroups);
+  assert.match(offlineMarkup, /state-unknown/);
+  assert.match(offlineMarkup, /<span class="status-label">状态未知<\/span>/);
+  assert.doesNotMatch(offlineMarkup, /state-running/);
+  assert.doesNotMatch(offlineMarkup, /state-completed/);
+  assert.doesNotMatch(offlineMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(offlineMarkup, /进行中/);
+  assert.doesNotMatch(offlineMarkup, /已完成/);
+
+  // Presentation-only: neither the thinking entry nor the session execution state is mutated.
+  assert.equal(unclosedThinking.unclosed, true);
+  assert.equal(offlineSession.binding.execution_state, "running");
+  assert.equal(offlineSession.binding.current_turn_id, "turn-1");
+
+  // Offline with current_turn_id=null also keeps unclosed thinking as unknown.
+  const offlineNoTurnMarkup = renderTimeline(
+    makeRemoteSession({
+      online: false,
+      execution_state: "idle",
+      current_turn_id: null,
+    }),
+    unclosedGroups,
+  );
+  assert.match(offlineNoTurnMarkup, /state-unknown/);
+  assert.match(
+    offlineNoTurnMarkup,
+    /<span class="status-label">状态未知<\/span>/,
+  );
+  assert.doesNotMatch(offlineNoTurnMarkup, /state-completed/);
+  assert.doesNotMatch(offlineNoTurnMarkup, /已完成/);
+
+  // Expanded thinking-only group with activeThinkingId=undefined (matching RemoteTimeline offline call)
+  // shows header unknown and idle ThinkingAccordion without live thinking animation.
+  const expandedThinkingOnlyMarkup = renderToStaticMarkup(
+    createElement(RemoteActivityGroup, {
+      entries: [unclosedThinking],
+      activeThinkingId: undefined,
+      allowLiveRunning: false,
+      defaultOpen: true,
+      anchorKey: "group-thinking-only-open",
+    }),
+  );
+  assert.match(expandedThinkingOnlyMarkup, /state-unknown/);
+  assert.match(
+    expandedThinkingOnlyMarkup,
+    /<span class="status-label">状态未知<\/span>/,
+  );
+  assert.match(expandedThinkingOnlyMarkup, /思考摘要/);
+  assert.doesNotMatch(expandedThinkingOnlyMarkup, /正在思考…/);
+  assert.doesNotMatch(expandedThinkingOnlyMarkup, /cds-thinking-dots/);
+  assert.doesNotMatch(expandedThinkingOnlyMarkup, /已完成/);
+
+  // Offline with a properly closed thinking entry stays completed.
+  const closedGroups: ConversationGroup[] = [
+    {
+      type: "activity_group",
+      entries: [
+        {
+          type: "thinking",
+          id: "think-only-closed",
+          text: "Finished reasoning.",
+          unclosed: false,
+        },
+      ],
+    },
+  ];
+  const offlineClosedMarkup = renderTimeline(
+    makeRemoteSession({
+      online: false,
+      execution_state: "idle",
+      current_turn_id: null,
+    }),
+    closedGroups,
+  );
+  assert.match(offlineClosedMarkup, /state-completed/);
+  assert.match(
+    offlineClosedMarkup,
+    /<span class="status-label">已完成<\/span>/,
+  );
+  assert.doesNotMatch(offlineClosedMarkup, /state-unknown/);
+
+  // Online live turn with the same unclosed thinking entry still renders running.
+  const onlineLiveMarkup = renderTimeline(
+    makeRemoteSession({
+      online: true,
+      execution_state: "running",
+      current_turn_id: "turn-1",
+    }),
+    unclosedGroups,
+    { connected: true },
+  );
+  assert.match(onlineLiveMarkup, /state-running/);
+  assert.match(onlineLiveMarkup, /<span class="status-label">进行中<\/span>/);
+  assert.match(onlineLiveMarkup, /remote-tool-pulse-dots/);
+  assert.doesNotMatch(onlineLiveMarkup, /state-unknown/);
 });

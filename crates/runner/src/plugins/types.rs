@@ -470,6 +470,8 @@ pub struct InstalledPluginRecord {
     pub runtime_status: String,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_workspaces: Vec<String>,
     #[serde(deserialize_with = "deserialize_persisted_manifest")]
     pub manifest: PluginManifest,
 }

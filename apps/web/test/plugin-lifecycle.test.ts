@@ -138,6 +138,8 @@ test("install and upgrade confirmation helpers format category, version transiti
     installCopy.description,
     /发现会话、远程启动、恢复会话、历史消息/,
   );
+  assert.match(installCopy.description, /无沙箱宿主子进程/);
+  assert.match(installCopy.description, /受信任来源/);
   assert.equal(installCopy.confirmLabel, "确认安装");
   assert.equal(
     getPluginInstallConfirmCopy(pendingInstall, true).confirmLabel,
@@ -298,6 +300,8 @@ test("install and upgrade confirmation helpers format category, version transiti
     upgradeCopy.description,
     /自定义仓库（https:\/\/registry\.example\.test\/plugins\.json）/,
   );
+  assert.match(upgradeCopy.description, /无沙箱宿主子进程/);
+  assert.match(upgradeCopy.description, /受信任来源/);
   assert.equal(upgradeCopy.confirmLabel, "确认升级");
   assert.equal(
     getPluginInstallConfirmCopy(pendingUpgrade, true).confirmLabel,
@@ -699,6 +703,10 @@ test("reconcileRemotePluginsResponse reconciles post-failure snapshots and cards
   assert.equal(
     translatePluginActionError("untrusted_remote_registry_origin"),
     "插件来源地址不受信任，已阻止下载。",
+  );
+  assert.equal(
+    translatePluginActionError("untrusted_local_source_url"),
+    "当前安全策略默认禁止从本机目录直接安装插件；如需本地开发调试，请先设置 AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY=1。",
   );
   assert.equal(
     translatePluginActionError(

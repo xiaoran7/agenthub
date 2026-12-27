@@ -200,6 +200,7 @@ rl.on("line", (line) => {
         source_url: None,
         runtime_status: String::new(),
         error: None,
+        allowed_workspaces: Vec::new(),
         manifest: PluginManifest {
             schema_version: 1,
             id: "env_isolated".into(),
@@ -451,8 +452,8 @@ fn rejects_untrusted_child_url_duplicate_paths_and_reserved_prefixes() {
         ],
         ..evil_child_entry.clone()
     };
-    let dup_err =
-        installer::stage_from_registry(&store, "/tmp/registry.json", &dup_entry).unwrap_err();
+    let dup_err = installer::stage_from_registry(&store, DEFAULT_PLUGIN_REGISTRY_URL, &dup_entry)
+        .unwrap_err();
     assert!(
         dup_err.contains("duplicate_plugin_file_path"),
         "expected duplicate_plugin_file_path, got: {dup_err}"
@@ -566,6 +567,271 @@ fn blocks_extended_forbidden_ips_http_private_ssrf_and_deduplicates_corrupt_back
         write_backups, 1,
         "identical corrupt state must produce only one backup"
     );
+}
+
+#[test]
+fn allowed_workspaces_state_compat_canonicalization_and_upgrade_preservation() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let store_root = dir.path().join("plugins_store");
+    let src_v1 = dir.path().join("src_v1");
+    let src_v2 = dir.path().join("src_v2");
+    fs::create_dir_all(&src_v1).unwrap();
+    fs::create_dir_all(&src_v2).unwrap();
+
+    let adapter_js = r#"
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const t = line.trim();
+  if (!t.startsWith("{")) return;
+  const msg = JSON.parse(t);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\n");
+  } else if (msg.method === "agenthub/probe") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { available: true, version: "1.0.0" } }) + "\n");
+  }
+});
+"#;
+    for (src, ver) in [(&src_v1, "1.0.0"), (&src_v2, "1.1.0")] {
+        fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "id": "scoped_agent",
+                "name": "Scoped Agent",
+                "version": ver,
+                "category": "agent",
+                "session_prefix": "scoped_",
+                "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(src.join("adapter.mjs"), adapter_js).unwrap();
+    }
+
+    let manager = PluginManager::with_dir(store_root.clone());
+    let installed = manager
+        .install_plugin("scoped_agent", Some(&src_v1.to_string_lossy()), true)
+        .expect("install v1");
+    assert!(installed.allowed_workspaces.is_empty());
+
+    // Legacy state.json without allowed_workspaces must deserialize cleanly.
+    let state_path = store_root.join("state.json");
+    let mut state_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    state_json["installed"]["scoped_agent"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allowed_workspaces");
+    fs::write(&state_path, serde_json::to_vec_pretty(&state_json).unwrap()).unwrap();
+    let legacy_loaded = manager
+        .get_installed("scoped_agent")
+        .expect("legacy state loads");
+    assert!(legacy_loaded.allowed_workspaces.is_empty());
+
+    // Forbidden or invalid workspace entries must be rejected without mutating state.
+    let forbidden_ssh = dir.path().join(".ssh");
+    let forbidden_agenthub = dir.path().join(".agenthub");
+    fs::create_dir_all(&forbidden_ssh).unwrap();
+    fs::create_dir_all(&forbidden_agenthub).unwrap();
+    for bad in [
+        "/".to_string(),
+        forbidden_ssh.to_string_lossy().to_string(),
+        forbidden_agenthub.to_string_lossy().to_string(),
+    ] {
+        let err = manager
+            .set_allowed_workspaces("scoped_agent", [bad.as_str()])
+            .expect_err("forbidden directory must be rejected");
+        assert_eq!(err, "workspace_path_forbidden", "bad={bad}");
+    }
+    for invalid in ["", "   ", "."] {
+        let err = manager
+            .set_allowed_workspaces("scoped_agent", [invalid])
+            .expect_err("empty or dot workspace must be rejected");
+        assert_eq!(err, "invalid_allowed_workspace", "invalid={invalid}");
+    }
+
+    // Valid workspace directories are canonicalized, deduplicated, persisted, and bump state generation.
+    let ws_a = dir.path().join("workspaces").join("alpha");
+    let ws_b = dir.path().join("workspaces").join("beta");
+    fs::create_dir_all(&ws_a).unwrap();
+    fs::create_dir_all(&ws_b).unwrap();
+    let ws_a_unclean = ws_a.join("..").join("alpha");
+    let gen_before = state_generation();
+    let updated = manager
+        .set_allowed_workspaces(
+            "scoped_agent",
+            [
+                ws_a_unclean.to_string_lossy().to_string(),
+                ws_a.to_string_lossy().to_string(),
+                ws_b.to_string_lossy().to_string(),
+            ],
+        )
+        .expect("set valid allowed_workspaces");
+    assert!(state_generation() > gen_before);
+    let canon_a = dunce::canonicalize(&ws_a)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let canon_b = dunce::canonicalize(&ws_b)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(
+        updated.allowed_workspaces,
+        vec![canon_a.clone(), canon_b.clone()]
+    );
+
+    // Upgrading the plugin preserves configured allowed_workspaces.
+    let upgraded = manager
+        .install_plugin("scoped_agent", Some(&src_v2.to_string_lossy()), true)
+        .expect("upgrade to v2");
+    assert_eq!(upgraded.version, "1.1.0");
+    assert_eq!(upgraded.allowed_workspaces, vec![canon_a, canon_b]);
+}
+
+#[test]
+fn load_conversation_and_query_history_reject_gateway_forbidden_and_out_of_scope_without_spawning()
+{
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let store_root = dir.path().join("plugins_store");
+    let allowed_root = dir.path().join("allowed_ws");
+    let allowed_sub = allowed_root.join("nested");
+    let outside_ws = dir.path().join("outside_ws");
+    let forbidden_ws = dir.path().join(".ssh");
+    fs::create_dir_all(&allowed_sub).unwrap();
+    fs::create_dir_all(&outside_ws).unwrap();
+    fs::create_dir_all(&forbidden_ws).unwrap();
+
+    let spawn_marker = dir.path().join("spawned.marker");
+    let make_plugin = |plugin_id: &str, category: &str| {
+        let src = dir.path().join(format!("src_{plugin_id}"));
+        fs::create_dir_all(&src).unwrap();
+        let script = format!(
+            r#"
+import fs from "node:fs";
+import readline from "node:readline";
+fs.appendFileSync({marker}, {pid} + "\n");
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+rl.on("line", (line) => {{
+  const t = line.trim();
+  if (!t.startsWith("{{")) return;
+  const msg = JSON.parse(t);
+  if (msg.method === "initialize") {{
+    process.stdout.write(JSON.stringify({{ jsonrpc: "2.0", id: msg.id, result: {{ protocolVersion: 1 }} }}) + "\n");
+  }} else if (msg.method === "agenthub/probe") {{
+    process.stdout.write(JSON.stringify({{ jsonrpc: "2.0", id: msg.id, result: {{ available: true }} }}) + "\n");
+  }} else if (msg.method === "agenthub/history") {{
+    process.stdout.write(JSON.stringify({{
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {{ items: [{{ type: "userMessage", text: "hello from history" }}] }}
+    }}) + "\n");
+  }}
+}});
+"#,
+            marker = serde_json::to_string(&spawn_marker.to_string_lossy().to_string()).unwrap(),
+            pid = serde_json::to_string(plugin_id).unwrap(),
+        );
+        fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "id": plugin_id,
+                "name": plugin_id,
+                "version": "1.0.0",
+                "category": category,
+                "session_prefix": format!("{plugin_id}_"),
+                "capabilities": {
+                    "discover": false,
+                    "launch": category != "gateway",
+                    "resume": category != "gateway",
+                    "models": false,
+                    "history": true,
+                    "approvals": false
+                },
+                "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(src.join("adapter.mjs"), script).unwrap();
+        src
+    };
+
+    let gw_src = make_plugin("gw_hist", "gateway");
+    let agent_src = make_plugin("ag_hist", "agent");
+
+    let manager = PluginManager::with_dir(store_root);
+    manager
+        .install_plugin("gw_hist", Some(&gw_src.to_string_lossy()), true)
+        .expect("install gateway");
+    manager
+        .install_plugin("ag_hist", Some(&agent_src.to_string_lossy()), true)
+        .expect("install agent");
+    // Clear marker from install-time probe so we only observe history spawns.
+    let _ = fs::remove_file(&spawn_marker);
+
+    // 1. Gateway plugin must return empty without spawning.
+    assert!(
+        manager
+            .load_conversation("gw_hist", "gw_hist_s1", Some(&allowed_root))
+            .is_empty()
+    );
+    let gw_rec = manager.get_enabled_plugin("gw_hist").unwrap();
+    assert!(runtime::query_plugin_history(&gw_rec, "gw_hist_s1", Some(&allowed_root)).is_empty());
+    assert!(
+        !spawn_marker.exists(),
+        "gateway history query must never spawn a plugin subprocess"
+    );
+
+    // 2. Unscoped agent rejects forbidden workspace without spawning.
+    assert!(
+        manager
+            .load_conversation("ag_hist", "ag_hist_s1", Some(&forbidden_ws))
+            .is_empty()
+    );
+    assert!(
+        manager
+            .load_conversation("ag_hist", "ag_hist_s1", Some(Path::new("/")))
+            .is_empty()
+    );
+    assert!(
+        !spawn_marker.exists(),
+        "forbidden workspace history query must never spawn a plugin subprocess"
+    );
+
+    // 3. Configure allowed_workspaces on agent: outside & None must be rejected without spawning.
+    let scoped_rec = manager
+        .set_allowed_workspaces("ag_hist", [allowed_root.to_string_lossy().to_string()])
+        .expect("scope ag_hist");
+    assert!(
+        manager
+            .load_conversation("ag_hist", "ag_hist_s1", Some(&outside_ws))
+            .is_empty()
+    );
+    assert!(
+        manager
+            .load_conversation("ag_hist", "ag_hist_s1", None)
+            .is_empty()
+    );
+    assert!(runtime::query_plugin_history(&scoped_rec, "ag_hist_s1", Some(&outside_ws)).is_empty());
+    assert!(
+        !spawn_marker.exists(),
+        "out-of-scope history query must never spawn a plugin subprocess"
+    );
+
+    // 4. Valid in-scope subdirectory succeeds and spawns once.
+    let items = manager.load_conversation("ag_hist", "ag_hist_s1", Some(&allowed_sub));
+    assert_eq!(items.len(), 1);
+    assert!(spawn_marker.exists());
 }
 
 #[test]
