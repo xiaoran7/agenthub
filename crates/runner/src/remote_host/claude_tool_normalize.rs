@@ -85,54 +85,17 @@ pub(crate) fn build_claude_tool_item(
     status: &str,
     output: Option<&str>,
 ) -> Value {
-    let mut item = json!({
-        "id": tool.id,
-        "type": tool.item_type,
-        "status": status,
-    });
-    if let Some(ref desc) = tool.description {
-        item["description"] = json!(desc);
-    }
-    if tool.background && status == "running" {
-        item["background"] = json!(true);
-    }
-    match tool.item_type.as_str() {
-        "commandExecution" => {
-            if let Some(ref cmd) = tool.command {
-                item["command"] = json!(cmd);
-            }
-            if !tool.name.is_empty() {
-                item["toolName"] = json!(tool.name);
-            }
-            if let Some(out) = output {
-                item["output"] = json!(out);
-            }
-        }
-        "fileChange" => {
-            if let Some(ref path) = tool.path {
-                item["path"] = json!(path);
-            }
-            if !tool.name.is_empty() {
-                item["name"] = json!(tool.name);
-            }
-            if let Some(out) = output {
-                item["output"] = json!(out);
-            }
-        }
-        _ => {
-            if !tool.name.is_empty() {
-                item["name"] = json!(tool.name);
-                item["tool"] = json!(tool.name);
-            }
-            if let Some(ref inp) = tool.input {
-                item["input"] = json!(inp);
-            }
-            if let Some(out) = output {
-                item["output"] = json!(out);
-            }
-        }
-    }
-    item
+    let fields = crate::collectors::common::ToolItemFields {
+        id: &tool.id,
+        item_type: &tool.item_type,
+        name: &tool.name,
+        command: tool.command.as_deref(),
+        path: tool.path.as_deref(),
+        input: tool.input.as_deref(),
+        description: tool.description.as_deref(),
+        background: tool.background,
+    };
+    crate::collectors::common::build_tool_item(&fields, status, output)
 }
 
 pub(crate) fn flush_claude_pending_tools(
