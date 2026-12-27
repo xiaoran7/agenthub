@@ -46,6 +46,22 @@ const SNAPSHOT_FALLBACK_MS = 30_000;
 const DETAIL_FALLBACK_MS = 30_000;
 const WAKE_RECONCILE_DEDUP_MS = 5_000;
 
+function isNonEmptyHistorySnapshot(ev: RemoteEvent): boolean {
+  const native = ev.payload.event;
+  return (
+    native?.kind === "history/snapshot" &&
+    Array.isArray(native.raw?.params?.items) &&
+    (native.raw.params.items as unknown[]).length > 0
+  );
+}
+
+function latestNonEmptySnapshotCursor(events: readonly RemoteEvent[]): number {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (isNonEmptyHistorySnapshot(events[i]!)) return events[i]!.cursor;
+  }
+  return -1;
+}
+
 interface WakeReviveState {
   id: number;
   at: number;
@@ -479,6 +495,17 @@ export function useRemoteSync({
     let epochRecovering = false;
     let epochResetRetries = 0;
     let preSeedEvents: RemoteEvent[] = [];
+    let lastMergedSnapshotCursor = latestNonEmptySnapshotCursor(accumulated);
+    const consumeNewSnapshot = (
+      nextEvents: readonly RemoteEvent[],
+    ): boolean => {
+      const nextCursor = latestNonEmptySnapshotCursor(nextEvents);
+      if (nextCursor > lastMergedSnapshotCursor) {
+        lastMergedSnapshotCursor = nextCursor;
+        return true;
+      }
+      return false;
+    };
     let timer: ReturnType<typeof setTimeout>;
     const applyBindingUpdate = (
       resolvedBinding: RemoteSession["binding"],
@@ -527,6 +554,7 @@ export function useRemoteSync({
           sseCursor = 0;
           lastPolledGlobalCursor = -1;
           epochRecovering = true;
+          lastMergedSnapshotCursor = -1;
           resetCleared = true;
         }
         if (detail.cursor > lastPolledGlobalCursor || sseCursor > httpCursor) {
@@ -543,6 +571,7 @@ export function useRemoteSync({
             accumulated = [];
             httpCursor = 0;
             sseCursor = 0;
+            lastMergedSnapshotCursor = -1;
             resetCleared = true;
           }
           const startCursor = jumpToResume ? resumeStart : httpCursor;
@@ -568,6 +597,7 @@ export function useRemoteSync({
               httpCursor = 0;
               sseCursor = 0;
               lastPolledGlobalCursor = -1;
+              lastMergedSnapshotCursor = -1;
               resetCleared = true;
             },
           });
@@ -579,10 +609,11 @@ export function useRemoteSync({
           const wasEpochReplace = resetCleared || epochRecovering;
           if (result.changed || wasEpochReplace || result.truncatedReset) {
             setEventsForSession(sKey, accumulated);
-            if (wasEpochReplace) {
-              if (epochRecovering || result.truncatedReset) {
-                preSeedEvents = [];
-              }
+            if (epochRecovering || result.truncatedReset) {
+              preSeedEvents = [];
+            }
+            const hasNewSnapshot = consumeNewSnapshot(accumulated);
+            if (wasEpochReplace || hasNewSnapshot) {
               setSnapshotEpoch((n) => n + 1);
             }
           }
@@ -615,6 +646,9 @@ export function useRemoteSync({
             accumulated = merged.nextEvents;
             if (merged.nextCursor > sseCursor) sseCursor = merged.nextCursor;
             setEventsForSession(sKey, accumulated);
+            if (consumeNewSnapshot(accumulated)) {
+              setSnapshotEpoch((n) => n + 1);
+            }
           }
         }
         wakeGuard.markPollSucceeded();
@@ -639,6 +673,7 @@ export function useRemoteSync({
             liveBatcher.cancel();
             accumulated = [];
             preSeedEvents = [];
+            lastMergedSnapshotCursor = -1;
             sessionCursorRef.current.delete(sKey);
             epochRecovering = true;
             if (epochResetRetries < 2) {
@@ -682,6 +717,9 @@ export function useRemoteSync({
       accumulated = merged.nextEvents;
       if (merged.nextCursor > sseCursor) sseCursor = merged.nextCursor;
       setEventsForSession(sKey, accumulated);
+      if (consumeNewSnapshot(accumulated)) {
+        setSnapshotEpoch((n) => n + 1);
+      }
       setSessionLoading(false);
     });
     refreshSessionDetail.current = () => {

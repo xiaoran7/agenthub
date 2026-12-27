@@ -213,43 +213,21 @@ pub(crate) fn extract_acp_plan_entries(update: &Value) -> Option<Vec<Value>> {
     (!plan.is_empty()).then_some(plan)
 }
 
+fn acp_tool_item_fields(tool: &AcpPendingTool) -> crate::collectors::common::ToolItemFields<'_> {
+    crate::collectors::common::ToolItemFields {
+        id: &tool.id,
+        item_type: &tool.item_type,
+        name: &tool.name,
+        command: tool.command.as_deref(),
+        path: tool.path.as_deref(),
+        input: tool.input.as_deref(),
+        description: None,
+        background: tool.background,
+    }
+}
+
 pub(crate) fn build_acp_started_item(tool: &AcpPendingTool) -> Value {
-    let mut item = json!({
-        "id": tool.id,
-        "type": tool.item_type,
-        "status": "running",
-    });
-    if tool.background {
-        item["background"] = json!(true);
-    }
-    match tool.item_type.as_str() {
-        "commandExecution" => {
-            if let Some(ref cmd) = tool.command {
-                item["command"] = json!(cmd);
-            }
-            if !tool.name.is_empty() {
-                item["toolName"] = json!(tool.name);
-            }
-        }
-        "fileChange" => {
-            if let Some(ref path) = tool.path {
-                item["path"] = json!(path);
-            }
-            if !tool.name.is_empty() {
-                item["name"] = json!(tool.name);
-            }
-        }
-        _ => {
-            if !tool.name.is_empty() {
-                item["name"] = json!(tool.name);
-                item["tool"] = json!(tool.name);
-            }
-            if let Some(ref inp) = tool.input {
-                item["input"] = json!(inp);
-            }
-        }
-    }
-    item
+    crate::collectors::common::build_tool_item(&acp_tool_item_fields(tool), "running", None)
 }
 
 pub(crate) fn build_acp_completed_item(
@@ -257,48 +235,7 @@ pub(crate) fn build_acp_completed_item(
     status: &str,
     output: Option<&str>,
 ) -> Value {
-    let mut item = json!({
-        "id": tool.id,
-        "type": tool.item_type,
-        "status": status,
-    });
-    match tool.item_type.as_str() {
-        "commandExecution" => {
-            if let Some(ref cmd) = tool.command {
-                item["command"] = json!(cmd);
-            }
-            if !tool.name.is_empty() {
-                item["toolName"] = json!(tool.name);
-            }
-            if let Some(out) = output {
-                item["output"] = json!(out);
-            }
-        }
-        "fileChange" => {
-            if let Some(ref path) = tool.path {
-                item["path"] = json!(path);
-            }
-            if !tool.name.is_empty() {
-                item["name"] = json!(tool.name);
-            }
-            if let Some(out) = output {
-                item["output"] = json!(out);
-            }
-        }
-        _ => {
-            if !tool.name.is_empty() {
-                item["name"] = json!(tool.name);
-                item["tool"] = json!(tool.name);
-            }
-            if let Some(ref inp) = tool.input {
-                item["input"] = json!(inp);
-            }
-            if let Some(out) = output {
-                item["output"] = json!(out);
-            }
-        }
-    }
-    item
+    crate::collectors::common::build_tool_item(&acp_tool_item_fields(tool), status, output)
 }
 
 pub fn flush_acp_session_tools(
