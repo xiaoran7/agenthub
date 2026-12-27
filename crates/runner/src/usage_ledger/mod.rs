@@ -60,6 +60,7 @@ pub(crate) use collector_extra::*;
 
 pub mod collector_magpie;
 pub(crate) use collector_magpie::*;
+pub use collector_magpie::{MagpieUsageSource, magpie_usage_source, set_magpie_usage_source};
 
 pub mod collector_claude;
 pub(crate) use collector_claude::*;
@@ -77,5 +78,7 @@ pub mod digest;
 pub(crate) mod digest_agg;
 pub use digest::*;
 
+#[cfg(test)]
+pub(crate) mod magpie_parity_tests;
 #[cfg(test)]
 pub(crate) mod tests;

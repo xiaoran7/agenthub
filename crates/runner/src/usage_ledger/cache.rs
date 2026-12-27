@@ -255,9 +255,13 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
             && guard.dirty_db_removals.is_empty()
         {
             drop(guard);
-            let magpie_changed = home_dir()
-                .map(|h| update_magpie_gateway_calls(&h, &active_routed_providers()))
-                .unwrap_or(false);
+            let magpie_changed = if is_builtin_magpie_enabled() {
+                home_dir()
+                    .map(|h| update_magpie_gateway_calls(&h, &active_routed_providers()))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
             if !magpie_changed {
                 if let Ok(mut w) = ledger_cache().write() {
                     w.walked_at = Some(Instant::now());
@@ -362,8 +366,10 @@ pub(crate) fn collect_windowed_records(min_since_ms: i64) -> (Vec<LedgerRecord>,
             }
             records.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
         }
-        for (_, recs) in guard.magpie_gateway.values() {
-            gateway_candidates.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
+        if is_builtin_magpie_enabled() {
+            for (_, recs) in guard.magpie_gateway.values() {
+                gateway_candidates.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
+            }
         }
     }
 
@@ -748,6 +754,10 @@ pub(crate) fn update_other_agent_calls(routed: &HashMap<String, String>) -> bool
     };
     let cx_changed = update_codex_calls(&home, routed);
     let other_changed = update_extra_client_calls(&home, routed);
-    let gw_changed = update_magpie_gateway_calls(&home, routed);
+    let gw_changed = if is_builtin_magpie_enabled() {
+        update_magpie_gateway_calls(&home, routed)
+    } else {
+        false
+    };
     cx_changed || other_changed || gw_changed
 }

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 为 `crates/runner/src/usage_ledger` 补齐 A5 Magpie 用量账本解耦的第一阶段准备：新增单一所有权来源开关 `MagpieUsageSource`（默认 `Builtin`，保持内置 `collector_magpie.rs` 行为不变；切至 `Plugin` 时串行化禁用 `update_magpie_gateway_calls`、清空 `magpie_gateway` 缓存并同步跳过 `cache.rs` 与 `cold_rollup_digest.rs` 中的聚合路径以杜绝双轨并发采集），并新增基于隔离临时目录的合成 `usage.jsonl` 夹具语料库、离线口径一致性基线校验与切换回归单测（`crates/runner/src/usage_ledger/{collector_magpie,cache,cold_rollup_digest,mod,magpie_parity_tests}.rs`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

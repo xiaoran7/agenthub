@@ -1,10 +1,86 @@
 use super::*;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Single-owner source selector for Magpie gateway usage ingestion.
+///
+/// Built-in [`collector_magpie`] stays active by default until A1, A3, and P3
+/// merge to `main` and pass offline parity verification. Switching to
+/// [`MagpieUsageSource::Plugin`] atomically disables built-in collection and
+/// clears cached `magpie_gateway` records so both collectors never run
+/// concurrently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MagpieUsageSource {
+    /// Built-in `collector_magpie.rs` ingests local Magpie gateway logs.
+    Builtin = 0,
+    /// External P3 Magpie plugin owns Magpie usage ingestion; built-in
+    /// collection and `magpie_gateway` cache aggregation are disabled.
+    Plugin = 1,
+}
+
+static MAGPIE_USAGE_SOURCE: AtomicU8 = AtomicU8::new(MagpieUsageSource::Builtin as u8);
+
+/// Returns the active single-owner source for Magpie usage ingestion.
+pub fn magpie_usage_source() -> MagpieUsageSource {
+    match MAGPIE_USAGE_SOURCE.load(Ordering::Acquire) {
+        1 => MagpieUsageSource::Plugin,
+        _ => MagpieUsageSource::Builtin,
+    }
+}
+
+/// Reports whether the built-in `collector_magpie` path is currently active.
+pub(crate) fn is_builtin_magpie_enabled() -> bool {
+    magpie_usage_source() == MagpieUsageSource::Builtin
+}
+
+/// Atomically switches the single-owner Magpie usage source and returns the
+/// previous mode.
+///
+/// Acquires `LEDGER_WALK` so the transition cannot overlap an active store walk.
+/// Enabling [`MagpieUsageSource::Plugin`] clears any cached `magpie_gateway`
+/// records and invalidates derived digests/heat caches when entries were removed.
+pub fn set_magpie_usage_source(source: MagpieUsageSource) -> MagpieUsageSource {
+    let _walk = LEDGER_WALK.lock().unwrap_or_else(|err| err.into_inner());
+    let prev_raw = MAGPIE_USAGE_SOURCE.swap(source as u8, Ordering::AcqRel);
+    let prev = match prev_raw {
+        1 => MagpieUsageSource::Plugin,
+        _ => MagpieUsageSource::Builtin,
+    };
+    if let Ok(mut guard) = ledger_cache().write() {
+        match source {
+            MagpieUsageSource::Plugin => {
+                if !guard.magpie_gateway.is_empty() {
+                    guard.magpie_gateway.clear();
+                    guard.generation = guard.generation.wrapping_add(1).max(1);
+                    guard.heat_cache = None;
+                    guard.digests.clear();
+                    guard.records_weak = std::sync::Weak::new();
+                }
+            }
+            MagpieUsageSource::Builtin if prev != MagpieUsageSource::Builtin => {
+                guard.walked_at = None;
+            }
+            MagpieUsageSource::Builtin => {}
+        }
+    }
+    prev
+}
 
 /// Reads Magpie's own gateway request log (`~/.config/magpie/usage.jsonl` or
 /// `%APPDATA%/magpie/usage.jsonl`) so requests proxied through Magpie (including
 /// SSH remote sessions, custom Gemini 4 routes, or Antigravity) are captured
 /// with the exact model that answered (port of Magpie's `internal/usage/usage.go`).
 pub(crate) fn update_magpie_gateway_calls(home: &Path, routed: &HashMap<String, String>) -> bool {
+    if !is_builtin_magpie_enabled() {
+        if let Ok(mut guard) = ledger_cache().write()
+            && !guard.magpie_gateway.is_empty()
+        {
+            guard.magpie_gateway.clear();
+            return true;
+        }
+        return false;
+    }
+
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |p: PathBuf| {
