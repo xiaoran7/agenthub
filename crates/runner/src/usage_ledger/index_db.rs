@@ -216,6 +216,7 @@ impl UsageIndexDb {
              );
              CREATE INDEX IF NOT EXISTS idx_usage_records_file ON usage_records(file_path);
              CREATE INDEX IF NOT EXISTS idx_usage_records_t ON usage_records(t);
+             CREATE INDEX IF NOT EXISTS idx_usage_records_dedup ON usage_records(agent, input, output, cache_read);
              COMMIT;",
         )?;
         let mut connection = connection;
@@ -280,6 +281,17 @@ impl UsageIndexDb {
             return Ok(Vec::new());
         }
         query_recent_cold_records(&self.connection, since_ms, limit, exclude_hot)
+    }
+
+    pub(crate) fn filter_unmatched_gateway_records(
+        &self,
+        candidates: &mut Vec<LedgerRecord>,
+        exclude_hot: &HashSet<PathBuf>,
+    ) -> rusqlite::Result<()> {
+        if !self.is_current_schema() {
+            return Ok(());
+        }
+        filter_gateway_against_cold_db(&self.connection, candidates, exclude_hot)
     }
 
     pub(crate) fn load_manifest(&self) -> rusqlite::Result<HashMap<PathBuf, IndexedFileMeta>> {

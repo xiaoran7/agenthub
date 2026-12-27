@@ -3,6 +3,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 
 static CATALOG_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static MAGPIE_MIGRATION_NOTICE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn take_magpie_migration_notice_once(
+    logged: &AtomicBool,
+    gateway_resolved: bool,
+) -> Option<crate::claude_gateway::MagpieMigrationNotice> {
+    let notice = crate::claude_gateway::magpie_migration_notice(gateway_resolved)?;
+    logged
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        .then_some(notice)
+}
+
+pub(crate) fn log_magpie_migration_notice_once(gateway_resolved: bool) {
+    if let Some(notice) =
+        take_magpie_migration_notice_once(&MAGPIE_MIGRATION_NOTICE_LOGGED, gateway_resolved)
+    {
+        eprintln!(
+            "[ModelCatalog] {} ({}): {} {}",
+            notice.code, notice.env_var, notice.summary, notice.action
+        );
+    }
+}
 
 struct RefreshFlightGuard;
 
@@ -33,39 +56,56 @@ pub(crate) fn validated_upstream_candidate(
 /// exact upstream endpoint used by `claude_code`, rather than being shadowed by
 /// a stale Claude Desktop `configLibrary` route proxy.
 pub fn discover_active_upstream() -> Option<(String, String, String)> {
-    if let Some(prof) = crate::claude_gateway::discover_claude_code_gateway()
+    discover_active_upstream_with(
+        crate::claude_gateway::discover_claude_code_gateway,
+        crate::claude_gateway::discover_codex_gateway,
+        crate::claude_gateway::discover_antigravity_gateway,
+        crate::claude_gateway::discover_cc_switch_active_provider,
+        crate::claude_gateway::discover_claude_desktop_gateway,
+    )
+}
+
+pub(crate) fn discover_active_upstream_with(
+    claude_code: impl FnOnce() -> Option<crate::claude_gateway::ClaudeGatewayProfile>,
+    codex: impl FnOnce() -> Option<crate::claude_gateway::CodexGatewayProfile>,
+    antigravity: impl FnOnce() -> Option<crate::claude_gateway::AntigravityGatewayProfile>,
+    cc_switch: impl FnOnce() -> Option<crate::claude_gateway::CcSwitchActiveProvider>,
+    claude_desktop: impl FnOnce() -> Option<crate::claude_gateway::ClaudeGatewayProfile>,
+) -> Option<(String, String, String)> {
+    if let Some(prof) = claude_code()
         && let Some(hit) =
             validated_upstream_candidate(&prof.base_url, &prof.auth_token, &prof.source)
     {
         return Some(hit);
     }
 
-    if let Some(prof) = crate::claude_gateway::discover_codex_gateway()
+    if let Some(prof) = codex()
         && let Some(hit) = validated_upstream_candidate(&prof.base_url, &prof.api_key, &prof.source)
     {
         return Some(hit);
     }
 
-    if let Some(prof) = crate::claude_gateway::discover_antigravity_gateway()
+    if let Some(prof) = antigravity()
         && let Some(hit) = validated_upstream_candidate(&prof.base_url, &prof.api_key, &prof.source)
     {
         return Some(hit);
     }
 
-    if let Some(cc) = crate::claude_gateway::discover_cc_switch_active_provider()
+    if let Some(cc) = cc_switch()
         && let (Some(base), Some(token)) = (cc.upstream_base_url, cc.upstream_auth_token)
         && let Some(hit) = validated_upstream_candidate(&base, &token, &cc.name)
     {
         return Some(hit);
     }
 
-    if let Some(prof) = crate::claude_gateway::discover_claude_desktop_gateway()
+    if let Some(prof) = claude_desktop()
         && let Some(hit) =
             validated_upstream_candidate(&prof.base_url, &prof.auth_token, &prof.source)
     {
         return Some(hit);
     }
 
+    log_magpie_migration_notice_once(false);
     None
 }
 

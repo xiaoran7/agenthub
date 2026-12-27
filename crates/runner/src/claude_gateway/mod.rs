@@ -52,6 +52,8 @@ pub use config_library::*;
 
 #[cfg(test)]
 mod discovery_tests;
+#[cfg(test)]
+mod magpie_gate_tests;
 
 #[cfg(test)]
 mod route_summary_tests;
