@@ -252,18 +252,20 @@ export async function fetchRemotePlugins(
   };
 }
 
-export async function sendPluginAction(
-  config: PanelConfig,
-  identity: GatewayIdentity,
-  runnerId: string,
-  action: PluginActionRequest,
-): Promise<{
+export interface PluginActionResponse {
   ok: boolean;
   runner: string;
   registry_url?: string;
   plugins: AgentPlugin[];
   error?: string;
-}> {
+}
+
+export async function sendPluginAction(
+  config: PanelConfig,
+  identity: GatewayIdentity,
+  runnerId: string,
+  action: PluginActionRequest,
+): Promise<PluginActionResponse> {
   let response: Response;
   try {
     response = await fetch(
@@ -282,13 +284,42 @@ export async function sendPluginAction(
     throw new ApiError(0, "network_error");
   }
   if (!response.ok) {
+    if (response.status === 400) {
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        throw new ApiError(response.status, "http_error");
+      }
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "ok" in body &&
+        body.ok === false &&
+        "plugins" in body &&
+        Array.isArray(body.plugins)
+      ) {
+        const record = body as Record<string, unknown>;
+        return {
+          ok: false,
+          runner: typeof record.runner === "string" ? record.runner : runnerId,
+          ...(typeof record.registry_url === "string"
+            ? { registry_url: record.registry_url }
+            : {}),
+          plugins: record.plugins as AgentPlugin[],
+          ...(typeof record.error === "string" ? { error: record.error } : {}),
+        };
+      }
+      const code =
+        typeof body === "object" &&
+        body !== null &&
+        "error" in body &&
+        typeof body.error === "string"
+          ? body.error
+          : "http_error";
+      throw new ApiError(response.status, code);
+    }
     throw new ApiError(response.status, await errorCode(response));
   }
-  return (await response.json()) as {
-    ok: boolean;
-    runner: string;
-    registry_url?: string;
-    plugins: AgentPlugin[];
-    error?: string;
-  };
+  return (await response.json()) as PluginActionResponse;
 }

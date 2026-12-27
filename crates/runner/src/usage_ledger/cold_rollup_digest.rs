@@ -183,13 +183,15 @@ fn build_heat_with_cold(
     heat.finish()
 }
 
-pub(crate) fn collect_hot_only_records() -> (Vec<LedgerRecord>, HashSet<PathBuf>, bool) {
+pub(crate) fn collect_hot_only_records() -> (Vec<LedgerRecord>, HashSet<PathBuf>, bool, bool) {
     let mut records = Vec::new();
     let mut gateway_candidates = Vec::new();
     let mut exclude_hot = HashSet::new();
     let mut dirty_empty = true;
+    let mut has_cold = false;
     if let Ok(guard) = ledger_cache().read() {
         dirty_empty = guard.dirty_db_removals.is_empty();
+        has_cold = !guard.cold_manifest.is_empty();
         exclude_hot.extend(guard.dirty_db_removals.iter().cloned());
         for (path, state) in &guard.files {
             if state.cold_archived {
@@ -213,41 +215,44 @@ pub(crate) fn collect_hot_only_records() -> (Vec<LedgerRecord>, HashSet<PathBuf>
             exclude_hot.insert(path.clone());
             records.extend(recs.iter().cloned());
         }
-        for (_, recs) in guard.magpie_gateway.values() {
-            gateway_candidates.extend(recs.iter().cloned());
+        if is_builtin_magpie_enabled() {
+            for (_, recs) in guard.magpie_gateway.values() {
+                gateway_candidates.extend(recs.iter().cloned());
+            }
         }
     }
+    let mut gateway_cold_ok = true;
     if !gateway_candidates.is_empty() {
-        let mut local_index: HashMap<(&'static str, u64, u64, u64), Vec<(Arc<str>, i64)>> =
-            HashMap::with_capacity(records.len());
-        for local in &records {
-            local_index
-                .entry((local.agent, local.input, local.output, local.cache_read))
-                .or_default()
-                .push((Arc::clone(&local.session), local.t));
-        }
-        for gw in gateway_candidates {
-            let matched = local_index
-                .get(&(gw.agent, gw.input, gw.output, gw.cache_read))
-                .is_some_and(|entries| {
-                    entries.iter().any(|(sess, t)| {
-                        (!gw.session.is_empty() && sess.as_ref() == gw.session.as_ref())
-                            || (t - gw.t).abs() <= 15_000
-                    })
-                });
-            if !matched {
-                local_index
-                    .entry((gw.agent, gw.input, gw.output, gw.cache_read))
-                    .or_default()
-                    .push((Arc::clone(&gw.session), gw.t));
-                records.push(gw);
+        if has_cold {
+            let mut remaining =
+                filter_unmatched_gateway_records(&records, gateway_candidates, false);
+            if !remaining.is_empty() {
+                if let Some(db_path) = active_index_db_path().filter(|p| p.is_file()) {
+                    if UsageIndexDb::open_read_only(&db_path)
+                        .and_then(|db| {
+                            db.filter_unmatched_gateway_records(&mut remaining, &exclude_hot)
+                        })
+                        .is_err()
+                    {
+                        gateway_cold_ok = false;
+                    }
+                } else {
+                    gateway_cold_ok = false;
+                }
             }
+            records.extend(filter_unmatched_gateway_records(&[], remaining, true));
+        } else {
+            records.extend(filter_unmatched_gateway_records(
+                &records,
+                gateway_candidates,
+                true,
+            ));
         }
     }
     records.sort_by_key(|r| std::cmp::Reverse(r.t));
     dedupe(&mut records);
     mark_retries(&mut records);
-    (records, exclude_hot, dirty_empty)
+    (records, exclude_hot, dirty_empty, gateway_cold_ok)
 }
 
 pub(crate) fn load_or_use_cold_rollup(
