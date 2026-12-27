@@ -55,6 +55,17 @@ export function ensureAnchorVisibleCount(
   return currentVisibleCount;
 }
 
+export function hasGroupAnchorKey(
+  itemGroups: ReadonlyArray<ConversationGroup>,
+  anchorItemKey: string,
+): boolean {
+  if (!anchorItemKey || itemGroups.length === 0) return false;
+  for (let i = 0; i < itemGroups.length; i += 1) {
+    if (getGroupAnchorKey(itemGroups[i]!) === anchorItemKey) return true;
+  }
+  return false;
+}
+
 export interface AnchorNodeLike {
   getAttribute(name: string): string | null;
   getBoundingClientRect(): {
