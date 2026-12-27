@@ -618,25 +618,12 @@ pub(crate) fn magpie_provider_candidate_paths() -> Vec<PathBuf> {
     magpie_provider_candidate_paths_for(home.as_deref(), appdata.as_deref())
 }
 
-/// Checks whether any candidate Magpie `providers.json` file contains at least one provider entry,
-/// without reading, copying, logging, or persisting any API keys.
+/// Checks whether any candidate Magpie `providers.json` path exists as a non-empty regular file
+/// using filesystem metadata only, without opening or reading its contents or any API keys.
 pub(crate) fn has_local_magpie_config_in(candidate_paths: &[PathBuf]) -> bool {
-    for path in candidate_paths {
-        let Ok(Some(val)) = crate::collectors::read_bounded_json_de::<Value>(
-            path,
-            4 * 1024 * 1024,
-            "magpie-providers",
-        ) else {
-            continue;
-        };
-        if val
-            .as_array()
-            .is_some_and(|providers| !providers.is_empty())
-        {
-            return true;
-        }
-    }
-    false
+    candidate_paths
+        .iter()
+        .any(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0))
 }
 
 /// Discovers active gateway from magpie configuration (`~/.config/magpie/providers.json` or `%APPDATA%/magpie/providers.json`).

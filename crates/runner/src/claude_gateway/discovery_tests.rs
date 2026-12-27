@@ -266,7 +266,7 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         Some(MAGPIE_MIGRATION_HINT)
     );
 
-    // Without Magpie config on disk (or empty providers array), no migration hint is emitted.
+    // Without Magpie config on disk (absent, 0-byte file, or directory), no migration hint is emitted.
     let empty_dir = tempfile::tempdir().expect("tempdir");
     let absent_paths = magpie_provider_candidate_paths_for(Some(empty_dir.path()), None);
     let native_outcome = resolve_claude_desktop_fallback_in(
@@ -279,8 +279,31 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
     assert_eq!(native_outcome.profile, None);
     assert_eq!(native_outcome.migration_hint, None);
 
-    let empty_array_path = write_magpie_providers(empty_dir.path(), "[]");
-    assert!(!has_local_magpie_config_in(&[empty_array_path]));
+    let empty_file_path = write_magpie_providers(empty_dir.path(), "");
+    assert!(!has_local_magpie_config_in(&[empty_file_path]));
+    assert!(!has_local_magpie_config_in(&[empty_dir
+        .path()
+        .to_path_buf()]));
+
+    // On Unix, verify metadata-only detection works even when file contents cannot be opened/read.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let unreadable_dir = tempfile::tempdir().expect("tempdir");
+        let unreadable_path = write_magpie_providers(
+            unreadable_dir.path(),
+            r#"[{"name":"Secret","key":"sk-unreadable-never-opened"}]"#,
+        );
+        fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        let detected = has_local_magpie_config_in(std::slice::from_ref(&unreadable_path));
+        fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o644))
+            .expect("restore permissions");
+        assert!(
+            detected,
+            "metadata-only check should detect non-empty providers.json without opening it"
+        );
+    }
 }
 
 #[test]
