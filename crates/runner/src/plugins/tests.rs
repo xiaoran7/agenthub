@@ -1997,3 +1997,5 @@ rl.on("line", (line) => {{
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0]["provider"], "agent_legacy_caps");
 }
+
+mod versions;

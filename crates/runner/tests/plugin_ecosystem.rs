@@ -678,3 +678,6 @@ fn runner_plugin_ecosystem_end_to_end() {
     let _ = TcpStream::connect(base_url.trim_start_matches("http://"));
     let _ = server_thread.join();
 }
+
+#[path = "plugin_ecosystem/versions.rs"]
+mod versions;

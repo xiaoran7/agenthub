@@ -21,7 +21,7 @@ pub use types::{
     PluginCapabilities, PluginCommandOutcome, PluginManifest, PluginRuntimeSpec, PluginStateFile,
     PluginView, RegistryDocument, RegistryFileEntry, RegistryPluginEntry, RemotePluginCommand,
     is_gateway_category, is_reserved_native_agent, is_valid_plugin_category,
-    validate_plugin_category, validate_plugin_id,
+    validate_min_runner_version, validate_plugin_category, validate_plugin_id,
 };
 
 use self::{

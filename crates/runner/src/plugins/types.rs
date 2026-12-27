@@ -72,6 +72,28 @@ pub fn validate_relative_path(rel: &str) -> Result<PathBuf, String> {
 
 pub const PLUGIN_CATEGORIES: [&str; 3] = ["agent", "gateway", "tool"];
 
+pub fn validate_min_runner_version(
+    min_version: Option<&str>,
+    current_version: &str,
+) -> Result<(), String> {
+    let Some(raw) = min_version.filter(|value| !value.trim().is_empty()) else {
+        return Ok(());
+    };
+    let parse = |value: &str| {
+        let trimmed = value.trim();
+        semver::Version::parse(trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed))
+    };
+    let required = parse(raw).map_err(|_| format!("invalid_min_runner_version:{raw}"))?;
+    let current =
+        parse(current_version).map_err(|_| format!("invalid_runner_version:{current_version}"))?;
+    if current.cmp_precedence(&required).is_lt() {
+        return Err(format!(
+            "runner_version_too_old: requires >= {required}, current {current}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn is_valid_plugin_category(category: &str) -> bool {
     PLUGIN_CATEGORIES.contains(&category)
 }
