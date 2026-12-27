@@ -836,20 +836,6 @@ rl.on("line", (line) => {{
 
 #[test]
 fn runtime_security_rejects_forbidden_node_flags_and_env_keys() {
-    for key in [
-        "NODE_PATH",
-        "node_path",
-        "  Node_Path  ",
-        "SSL_KEYLOG_FILE",
-        "ssl_keylog_file",
-        "  Ssl_Keylog_File  ",
-    ] {
-        assert!(
-            installer::is_forbidden_plugin_env_key(key),
-            "expected forbidden plugin env key: {key}"
-        );
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let plugin_dir = dir.path().join("node_flags_plugin");
     fs::create_dir_all(&plugin_dir).unwrap();
@@ -858,9 +844,12 @@ fn runtime_security_rejects_forbidden_node_flags_and_env_keys() {
     for key in [
         "NODE_PATH",
         "node_path",
+        "  Node_Path  ",
         "SSL_KEYLOG_FILE",
         "ssl_keylog_file",
+        "  Ssl_Keylog_File  ",
     ] {
+        assert!(installer::is_forbidden_plugin_env_key(key));
         let mut env = std::collections::BTreeMap::new();
         env.insert(key.to_string(), "/tmp/synthetic".to_string());
         let spec = PluginRuntimeSpec {
@@ -877,13 +866,19 @@ fn runtime_security_rejects_forbidden_node_flags_and_env_keys() {
     }
 
     for forbidden_arg in [
+        "-e=script",
+        "-p=script",
+        "-r=module",
+        "--experimental-vm-modules=true",
         "--env-file",
         "--env-file=.env",
         "  --env-file=.env  ",
         "--env-file-if-exists",
         "--env-file-if-exists=.env",
+        "  --env-file-if-exists  ",
         "--inspect",
         " --inspect ",
+        "  --inspect=0.0.0.0:9229  ",
         "--inspect=0.0.0.0:9229",
         "--inspect-brk",
         "--inspect-brk=9229",
@@ -896,6 +891,7 @@ fn runtime_security_rejects_forbidden_node_flags_and_env_keys() {
         "-C=development",
         "--conditions",
         "--conditions=development",
+        "  --conditions=node  ",
     ] {
         let spec = PluginRuntimeSpec {
             protocol: "acp".into(),
@@ -918,6 +914,10 @@ fn runtime_security_rejects_forbidden_node_flags_and_env_keys() {
             "adapter.mjs".into(),
             "--verbose".into(),
             "--port=3000".into(),
+            "--stdio".into(),
+            "--mode=fast".into(),
+            "--config".into(),
+            "cfg.json".into(),
             "-c".into(),
             "--color".into(),
         ],

@@ -416,9 +416,10 @@ pub fn is_forbidden_plugin_env_key(key: &str) -> bool {
 }
 
 fn is_forbidden_node_arg(arg: &str) -> bool {
-    let t = arg.trim();
+    let trimmed = arg.trim();
+    let flag = trimmed.split_once('=').map_or(trimmed, |(name, _)| name);
     matches!(
-        t,
+        flag,
         "-e" | "--eval"
             | "-p"
             | "--print"
@@ -436,20 +437,7 @@ fn is_forbidden_node_arg(arg: &str) -> bool {
             | "--inspect-wait"
             | "-C"
             | "--conditions"
-    ) || t.starts_with("--eval=")
-        || t.starts_with("--print=")
-        || t.starts_with("--require=")
-        || t.starts_with("--import=")
-        || t.starts_with("--loader=")
-        || t.starts_with("--experimental-loader=")
-        || t.starts_with("--env-file=")
-        || t.starts_with("--env-file-if-exists=")
-        || t.starts_with("--inspect=")
-        || t.starts_with("--inspect-brk=")
-        || t.starts_with("--inspect-port=")
-        || t.starts_with("--inspect-wait=")
-        || t.starts_with("-C=")
-        || t.starts_with("--conditions=")
+    )
 }
 
 pub fn resolve_contained_entrypoint(
@@ -461,17 +449,20 @@ pub fn resolve_contained_entrypoint(
     let candidate = install_dir.join(&rel);
     let meta =
         fs::symlink_metadata(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if meta.file_type().is_symlink() {
+        return Err(format!("unsafe_plugin_entrypoint_symlink:{raw_relative}"));
+    }
+    if !meta.is_file() {
         return Err(format!("{err_prefix}:{raw_relative}"));
     }
     let canonical_root =
-        dunce::canonicalize(install_dir).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+        fs::canonicalize(install_dir).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
     let canonical_target =
-        dunce::canonicalize(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+        fs::canonicalize(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
     if !canonical_target.starts_with(&canonical_root) {
-        return Err(format!("{err_prefix}:{raw_relative}"));
+        return Err(format!("unsafe_plugin_entrypoint_escape:{raw_relative}"));
     }
-    Ok(canonical_target)
+    Ok(dunce::simplified(&canonical_target).to_path_buf())
 }
 
 pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Result<(), String> {

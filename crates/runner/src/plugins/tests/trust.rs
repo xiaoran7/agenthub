@@ -397,24 +397,32 @@ fn runtime_entrypoint_rejects_symlinks_and_escaping_subdirs() {
         std::os::unix::fs::symlink(&outside_js, install_dir.join("link.mjs")).unwrap();
         std::os::unix::fs::symlink(&outside_sh, install_dir.join("link.sh")).unwrap();
 
-        let sym_node = make_manifest("node", vec!["link.mjs"]);
-        assert_eq!(
-            installer::validate_runtime_spec(&sym_node.runtime, &install_dir).unwrap_err(),
-            "missing_plugin_entrypoint:link.mjs"
-        );
-        assert_eq!(
-            runtime::resolve_runtime_command(&sym_node, &install_dir).unwrap_err(),
-            "missing_plugin_entrypoint:link.mjs"
-        );
+        std::os::unix::fs::symlink(
+            install_dir.join("adapter.mjs"),
+            install_dir.join("inside.mjs"),
+        )
+        .unwrap();
+        for entry in ["link.mjs", "inside.mjs"] {
+            let sym_node = make_manifest("node", vec![entry]);
+            let expected = format!("unsafe_plugin_entrypoint_symlink:{entry}");
+            assert_eq!(
+                installer::validate_runtime_spec(&sym_node.runtime, &install_dir).unwrap_err(),
+                expected
+            );
+            assert_eq!(
+                runtime::resolve_runtime_command(&sym_node, &install_dir).unwrap_err(),
+                expected
+            );
+        }
 
         let sym_native = make_manifest("link.sh", vec![]);
         assert_eq!(
             installer::validate_runtime_spec(&sym_native.runtime, &install_dir).unwrap_err(),
-            "forbidden_runtime_command:link.sh"
+            "unsafe_plugin_entrypoint_symlink:link.sh"
         );
         assert_eq!(
             runtime::resolve_runtime_command(&sym_native, &install_dir).unwrap_err(),
-            "forbidden_runtime_command:link.sh"
+            "unsafe_plugin_entrypoint_symlink:link.sh"
         );
 
         // Symlinked subdirectory escaping install_dir must be rejected for both Node and native.
@@ -423,21 +431,21 @@ fn runtime_entrypoint_rejects_symlinks_and_escaping_subdirs() {
         let subdir_node = make_manifest("node", vec!["escape_sub/escape.mjs"]);
         assert_eq!(
             installer::validate_runtime_spec(&subdir_node.runtime, &install_dir).unwrap_err(),
-            "missing_plugin_entrypoint:escape_sub/escape.mjs"
+            "unsafe_plugin_entrypoint_escape:escape_sub/escape.mjs"
         );
         assert_eq!(
             runtime::resolve_runtime_command(&subdir_node, &install_dir).unwrap_err(),
-            "missing_plugin_entrypoint:escape_sub/escape.mjs"
+            "unsafe_plugin_entrypoint_escape:escape_sub/escape.mjs"
         );
 
         let subdir_native = make_manifest("escape_sub/escape.sh", vec![]);
         assert_eq!(
             installer::validate_runtime_spec(&subdir_native.runtime, &install_dir).unwrap_err(),
-            "forbidden_runtime_command:escape_sub/escape.sh"
+            "unsafe_plugin_entrypoint_escape:escape_sub/escape.sh"
         );
         assert_eq!(
             runtime::resolve_runtime_command(&subdir_native, &install_dir).unwrap_err(),
-            "forbidden_runtime_command:escape_sub/escape.sh"
+            "unsafe_plugin_entrypoint_escape:escape_sub/escape.sh"
         );
     }
 }
