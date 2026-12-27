@@ -496,6 +496,16 @@ export function useRemoteSync({
     let epochResetRetries = 0;
     let preSeedEvents: RemoteEvent[] = [];
     let lastMergedSnapshotCursor = latestNonEmptySnapshotCursor(accumulated);
+    const resetReplay = () => {
+      liveBatcher.cancel();
+      accumulated = [];
+      preSeedEvents = [];
+      httpCursor = 0;
+      sseCursor = 0;
+      lastPolledGlobalCursor = -1;
+      lastMergedSnapshotCursor = -1;
+      epochRecovering = true;
+    };
     const consumeNewSnapshot = (
       nextEvents: readonly RemoteEvent[],
     ): boolean => {
@@ -547,15 +557,7 @@ export function useRemoteSync({
           (detail.cursor < lastPolledGlobalCursor ||
             detail.replay_epoch !== replayEpoch)
         ) {
-          liveBatcher.cancel();
-          accumulated = [];
-          preSeedEvents = [];
-          httpCursor = 0;
-          sseCursor = 0;
-          lastPolledGlobalCursor = -1;
-          epochRecovering = true;
-          lastMergedSnapshotCursor = -1;
-          resetCleared = true;
+          resetReplay();
         }
         if (detail.cursor > lastPolledGlobalCursor || sseCursor > httpCursor) {
           const epochQuery =
@@ -666,16 +668,9 @@ export function useRemoteSync({
           !(err instanceof Error && err.message === "request_aborted")
         ) {
           if (err instanceof Error && err.message === "cursor_epoch_changed") {
-            lastPolledGlobalCursor = -1;
-            httpCursor = 0;
-            sseCursor = 0;
+            resetReplay();
             replayEpoch = undefined;
-            liveBatcher.cancel();
-            accumulated = [];
-            preSeedEvents = [];
-            lastMergedSnapshotCursor = -1;
             sessionCursorRef.current.delete(sKey);
-            epochRecovering = true;
             if (epochResetRetries < 2) {
               epochResetRetries += 1;
               again = true;
