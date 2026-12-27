@@ -186,4 +186,71 @@ class PluginHostGateTest {
         assertFalse(onlyUnsupported.canRefreshCatalog)
         assertFalse(onlyUnsupported.canMutatePlugins)
     }
+
+    @Test
+    fun `resolvePluginTargetHost refuses fallback to online runner B when owned runner A is removed`() {
+        val onlineHostB = host(runnerId = "runner-b", online = true, pluginsV2 = true)
+        val sameIdPluginOnB = plugin(id = "acp-shared", installed = true, enabled = true, runnerId = "runner-b")
+        val runnersWithB =
+            listOf(
+                RunnerPluginSnapshot("runner-b", "Host B", true, null, null, listOf(sameIdPluginOnB)),
+            )
+
+        // Plugin explicitly belongs to removed runner-a; must NOT fall back to online runner-b.
+        val pluginOwnedByRemovedA = plugin(id = "acp-shared", installed = true, enabled = true, runnerId = "runner-a")
+        val targetForOwnedA =
+            resolvePluginTargetHost(
+                plugin = pluginOwnedByRemovedA,
+                fallbackRunnerId = onlineHostB.runnerId,
+                hosts = listOf(onlineHostB),
+                pluginRunners = runnersWithB,
+            )
+        assertNull(targetForOwnedA)
+        val hostGateForRemovedA = evaluatePluginHostGate(targetForOwnedA, null)
+        assertEquals(PluginHostBlockReason.NO_HOST, hostGateForRemovedA.blockReason)
+        assertNull(hostGateForRemovedA.targetRunnerId)
+        assertFalse(hostGateForRemovedA.canMutatePlugins)
+        val rowGateForRemovedA = evaluatePluginRowGate(hostGateForRemovedA, pluginOwnedByRemovedA)
+        assertNull(rowGateForRemovedA.targetRunnerId)
+        assertFalse(rowGateForRemovedA.canInstall)
+        assertFalse(rowGateForRemovedA.canToggle)
+        assertFalse(rowGateForRemovedA.canUninstall)
+
+        // Ownership inferred from stale runner-a snapshot must also return null when runner-a is removed.
+        val snapshotOwnedPlugin = plugin(id = "acp-only-a", installed = true, enabled = true, runnerId = null)
+        val staleRunners =
+            listOf(
+                RunnerPluginSnapshot("runner-a", "Host A", false, null, null, listOf(snapshotOwnedPlugin)),
+                RunnerPluginSnapshot("runner-b", "Host B", true, null, null, listOf(sameIdPluginOnB)),
+            )
+        assertNull(
+            resolvePluginTargetHost(
+                plugin = snapshotOwnedPlugin,
+                fallbackRunnerId = onlineHostB.runnerId,
+                hosts = listOf(onlineHostB),
+                pluginRunners = staleRunners,
+            ),
+        )
+
+        // Frozen fallbackRunnerId (e.g. pendingUninstall for runner-a) must return null once runner-a disappears.
+        assertNull(
+            resolvePluginTargetHost(
+                plugin = plugin(id = "acp-untagged", installed = true, enabled = true, runnerId = null),
+                fallbackRunnerId = "runner-a",
+                hosts = listOf(onlineHostB),
+                pluginRunners = runnersWithB,
+            ),
+        )
+
+        // Only unattributed plugins (no plugin.runnerId, no snapshot match, no fallbackRunnerId) pick default host B.
+        val unattributedPlugin = plugin(id = "acp-catalog-item", installed = false, enabled = false, runnerId = null)
+        val defaultTarget =
+            resolvePluginTargetHost(
+                plugin = unattributedPlugin,
+                fallbackRunnerId = null,
+                hosts = listOf(onlineHostB),
+                pluginRunners = runnersWithB,
+            )
+        assertEquals("runner-b", defaultTarget?.runnerId)
+    }
 }

@@ -140,8 +140,9 @@ internal fun resolveSettingsPluginHostGate(
 
 /**
  * Resolves the target [HostDevice] for a specific plugin row in Settings so a
- * plugin owned by an offline or unsupported host stays read-only even when
- * another host is online.
+ * plugin owned by an offline, unsupported, or removed host stays read-only
+ * even when another host is online. Falls back to the default host only when
+ * no runner ownership is specified.
  */
 internal fun resolvePluginTargetHost(
     plugin: AgentPlugin,
@@ -151,10 +152,12 @@ internal fun resolvePluginTargetHost(
 ): HostDevice? {
     val explicitId =
         plugin.runnerId?.takeIf { it.isNotBlank() }
-            ?: pluginRunners.firstOrNull { snap -> snap.plugins.any { it.id == plugin.id } }?.runnerId
-            ?: fallbackRunnerId
-    if (!explicitId.isNullOrBlank()) {
-        hosts.firstOrNull { it.runnerId == explicitId }?.let { return it }
+            ?: pluginRunners
+                .firstOrNull { snap -> snap.runnerId.isNotBlank() && snap.plugins.any { it.id == plugin.id } }
+                ?.runnerId
+            ?: fallbackRunnerId?.takeIf { it.isNotBlank() }
+    if (explicitId != null) {
+        return hosts.firstOrNull { it.runnerId == explicitId }
     }
     return hosts.firstOrNull { it.online && !it.revoked && it.pluginsV2 != false }
         ?: hosts.firstOrNull { it.online && !it.revoked }
