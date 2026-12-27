@@ -22,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.BuildConfig
-import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.AppConfig
 import com.agentplatform.mobile.data.AppearancePreferences
 import com.agentplatform.mobile.notify.NotificationSettings
@@ -199,12 +198,27 @@ internal fun SettingsPluginsSubScreen(
     actions: SettingsPluginActions,
 ) {
     val plugins = controller.state.plugins
-    val onlineRunnerId = controller.state.snapshot.hosts.firstOrNull { it.online && !it.revoked }?.runnerId
+    val runnerState =
+        remember(controller.state.snapshot.hosts) {
+            resolveSettingsPluginRunnerState(controller.state.snapshot.hosts)
+        }
+    val onlineRunnerId = runnerState.onlineRunnerId
     val pendingAction = actions.pendingAction
-    var pendingUninstall by remember { mutableStateOf<Pair<AgentPlugin, String?>?>(null) }
+    val pendingUninstall = actions.pendingUninstall
+    val pendingUninstallOnline = runnerState.isRunnerOnline(pendingUninstall?.runnerId)
 
     LaunchedEffect(controller) {
         controller.loadPlugins(force = false)
+    }
+
+    LaunchedEffect(runnerState.activeRunnerId, runnerState.activeRunnerOnline) {
+        actions.syncRunner(runnerState.activeRunnerId, runnerState.activeRunnerOnline)
+    }
+
+    LaunchedEffect(pendingUninstall?.runnerId, pendingUninstallOnline) {
+        if (pendingUninstall != null && !pendingUninstallOnline) {
+            actions.dismissUninstall()
+        }
     }
 
     LazyColumn(
@@ -220,7 +234,13 @@ internal fun SettingsPluginsSubScreen(
                         titleColor = OrcaColors.accentBlue,
                         leading = { OrcaRefreshIcon(OrcaColors.accentBlue, 18.dp) },
                         enabled = pendingAction == null,
-                        onClick = { actions.run("refresh_catalog", onlineRunnerId) },
+                        onClick = {
+                            actions.run(
+                                action = "refresh_catalog",
+                                runnerId = onlineRunnerId,
+                                runnerOnline = runnerState.isRunnerOnline(onlineRunnerId),
+                            )
+                        },
                     )
                 }
             }
@@ -238,7 +258,9 @@ internal fun SettingsPluginsSubScreen(
                     plugins.isEmpty() -> OrcaRow(title = "暂无扩展插件", subtitle = "连接电脑端 Runner 后将自动同步可用插件")
                     else -> plugins.forEachIndexed { idx, plugin ->
                         if (idx > 0) OrcaRowDivider()
-                        val runnerId = plugin.runnerId ?: onlineRunnerId
+                        val runnerId = runnerState.resolveRunnerId(plugin)
+                        val runnerOnline = runnerState.isRunnerOnline(runnerId)
+                        val canToggle = runnerOnline || (runnerId == null && runnerState.activeRunnerId == null)
                         val updating = pendingAction == plugin.id
 
                         OrcaRow(
@@ -269,18 +291,18 @@ internal fun SettingsPluginsSubScreen(
                             if (!plugin.installed) {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else "安装",
-                                    enabled = pendingAction == null && runnerId != null,
-                                ) { actions.run("install", runnerId, plugin) }
+                                    enabled = pendingAction == null && runnerOnline,
+                                ) { actions.run("install", runnerId, plugin, runnerOnline = runnerOnline) }
                             } else {
                                 OrcaTextAction(
                                     label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
-                                    enabled = pendingAction == null,
-                                ) { actions.run("toggle", runnerId, plugin, !plugin.enabled) }
+                                    enabled = pendingAction == null && canToggle,
+                                ) { actions.run("toggle", runnerId, plugin, !plugin.enabled, runnerOnline = canToggle) }
                                 OrcaTextAction(
                                     label = "卸载",
-                                    enabled = pendingAction == null && runnerId != null,
+                                    enabled = pendingAction == null && runnerOnline,
                                     color = MaterialTheme.colorScheme.error,
-                                ) { pendingUninstall = plugin to runnerId }
+                                ) { actions.requestUninstall(plugin, runnerId, runnerOnline = runnerOnline) }
                             }
                         }
                     }
@@ -289,14 +311,11 @@ internal fun SettingsPluginsSubScreen(
         }
     }
 
-    pendingUninstall?.let { (plugin, runnerId) ->
+    pendingUninstall?.let { target ->
         UninstallPluginConfirmSheet(
-            pluginLabel = plugin.label,
-            onConfirm = {
-                pendingUninstall = null
-                actions.run("uninstall", runnerId, plugin)
-            },
-            onDismiss = { pendingUninstall = null },
+            pluginLabel = target.plugin.label,
+            onConfirm = { actions.confirmUninstall(runnerOnline = runnerState.isRunnerOnline(target.runnerId)) },
+            onDismiss = { actions.dismissUninstall() },
         )
     }
 }

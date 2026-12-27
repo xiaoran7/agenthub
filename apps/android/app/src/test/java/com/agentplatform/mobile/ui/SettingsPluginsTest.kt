@@ -2,7 +2,9 @@ package com.agentplatform.mobile.ui
 
 import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.GatewayException
+import com.agentplatform.mobile.data.HostDevice
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -206,6 +208,98 @@ class SettingsPluginsTest {
         )
         assertNull(actions.pendingAction)
         assertEquals("当前账号没有执行该操作的权限。", actions.error)
+    }
+
+    @Test
+    fun `confirmUninstall blocks dispatch and surfaces offline error when runner is already offline`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin = samplePlugin()
+
+        actions.syncRunner("host-a", online = true)
+        actions.requestUninstall(plugin, "host-a", runnerOnline = true)
+        assertEquals(PendingPluginUninstall(plugin, "host-a"), actions.pendingUninstall)
+
+        // Runner goes offline right as the user confirms uninstall (before syncRunner dismisses sheet).
+        actions.confirmUninstall(runnerOnline = false)
+        assertNull(actions.pendingUninstall)
+        assertNull(actions.pendingAction)
+        assertTrue(dispatcher.actions.isEmpty())
+        assertEquals(OFFLINE_PLUGIN_ACTION_ERROR, actions.error)
+    }
+
+    @Test
+    fun `confirmUninstall dispatches uninstall for frozen target when runner is online`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin = samplePlugin("grok-cli")
+
+        actions.syncRunner("host-a", online = true)
+        actions.requestUninstall(plugin, "host-a", runnerOnline = true)
+        actions.confirmUninstall(runnerOnline = true)
+
+        assertNull(actions.pendingUninstall)
+        assertEquals("grok-cli", actions.pendingAction)
+        assertEquals(1, dispatcher.actions.size)
+        assertEquals("host-a", dispatcher.actions[0].runnerId)
+        assertEquals("uninstall", dispatcher.actions[0].action)
+        assertEquals("grok-cli", dispatcher.actions[0].pluginId)
+
+        dispatcher.actions[0].onResult(Result.success(emptyList()))
+        assertNull(actions.pendingAction)
+        assertNull(actions.error)
+    }
+
+    @Test
+    fun `resolveSettingsPluginRunnerState tracks online, offline, and revoked hosts for settings confirm gating`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val pluginOnHostB = samplePlugin("plugin-b").copy(runnerId = "host-b")
+
+        val initialState =
+            resolveSettingsPluginRunnerState(
+                listOf(
+                    HostDevice(runnerId = "revoked-host", online = true, revoked = true, hello = null),
+                    HostDevice(runnerId = "host-a", online = true, revoked = false, hello = null),
+                    HostDevice(runnerId = "host-b", online = true, revoked = false, hello = null),
+                ),
+            )
+        assertEquals("host-a", initialState.activeRunnerId)
+        assertTrue(initialState.activeRunnerOnline)
+        assertEquals("host-b", initialState.resolveRunnerId(pluginOnHostB))
+        assertTrue(initialState.isRunnerOnline("host-b"))
+        assertFalse(initialState.isRunnerOnline("revoked-host"))
+
+        actions.syncRunner(initialState.activeRunnerId, initialState.activeRunnerOnline)
+        actions.requestUninstall(
+            plugin = pluginOnHostB,
+            runnerId = initialState.resolveRunnerId(pluginOnHostB),
+            runnerOnline = initialState.isRunnerOnline("host-b"),
+        )
+        assertEquals(PendingPluginUninstall(pluginOnHostB, "host-b"), actions.pendingUninstall)
+
+        // Host B goes offline while Host A stays online; confirming uninstall must be gated offline.
+        val hostBOfflineState =
+            resolveSettingsPluginRunnerState(
+                listOf(
+                    HostDevice(runnerId = "host-a", online = true, revoked = false, hello = null),
+                    HostDevice(runnerId = "host-b", online = false, revoked = false, hello = null),
+                ),
+            )
+        assertFalse(hostBOfflineState.isRunnerOnline("host-b"))
+        actions.confirmUninstall(runnerOnline = hostBOfflineState.isRunnerOnline("host-b"))
+        assertNull(actions.pendingUninstall)
+        assertTrue(dispatcher.actions.isEmpty())
+        assertEquals(OFFLINE_PLUGIN_ACTION_ERROR, actions.error)
+
+        // When all hosts go offline, activeRunnerId remains non-null with activeRunnerOnline = false.
+        val allOfflineState =
+            resolveSettingsPluginRunnerState(
+                listOf(HostDevice(runnerId = "host-a", online = false, revoked = false, hello = null)),
+            )
+        assertNull(allOfflineState.onlineRunnerId)
+        assertEquals("host-a", allOfflineState.activeRunnerId)
+        assertFalse(allOfflineState.activeRunnerOnline)
     }
 
     @Test

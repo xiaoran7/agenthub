@@ -35,7 +35,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.AppController
-import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.RemoteRunnerCapabilitiesResponse
 import com.agentplatform.mobile.data.RemoteRunnerUsageResponse
@@ -80,13 +79,11 @@ fun HostDetailScreen(
     var capError by remember(host.runnerId) { mutableStateOf<String?>(null) }
 
     val pluginActions = remember(controller) { SettingsPluginActions(controller) }
-    var pendingUninstall by remember(host.runnerId) { mutableStateOf<AgentPlugin?>(null) }
     val preloadedUsage = controller.cachedRunnerUsage(host.runnerId, period)
     val usageResp = usageByPeriod[period] ?: preloadedUsage
 
     LaunchedEffect(host.runnerId, host.online) {
         pluginActions.syncRunner(host.runnerId, host.online)
-        if (!host.online) pendingUninstall = null
     }
 
     fun loadUsage(targetPeriod: UsagePeriod, force: Boolean) {
@@ -373,7 +370,7 @@ fun HostDetailScreen(
                                 titleColor = OrcaColors.accentBlue,
                                 leading = { OrcaRefreshIcon(OrcaColors.accentBlue, 18.dp) },
                                 enabled = pluginActions.pendingAction == null,
-                                onClick = { pluginActions.run("refresh_catalog", host.runnerId) },
+                                onClick = { pluginActions.run("refresh_catalog", host.runnerId, runnerOnline = host.online) },
                             )
                         }
                     }
@@ -425,17 +422,17 @@ fun HostDetailScreen(
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else "安装",
                                             enabled = pluginActions.pendingAction == null && host.online,
-                                        ) { pluginActions.run("install", host.runnerId, plugin) }
+                                        ) { pluginActions.run("install", host.runnerId, plugin, runnerOnline = host.online) }
                                     } else {
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
                                             enabled = pluginActions.pendingAction == null && host.online,
-                                        ) { pluginActions.run("toggle", host.runnerId, plugin, !plugin.enabled) }
+                                        ) { pluginActions.run("toggle", host.runnerId, plugin, !plugin.enabled, runnerOnline = host.online) }
                                         OrcaTextAction(
                                             label = "卸载",
                                             enabled = pluginActions.pendingAction == null && host.online,
                                             color = MaterialTheme.colorScheme.error,
-                                        ) { pendingUninstall = plugin }
+                                        ) { pluginActions.requestUninstall(plugin, host.runnerId, runnerOnline = host.online) }
                                     }
                                 }
                             }
@@ -469,14 +466,11 @@ fun HostDetailScreen(
         }
     }
 
-    pendingUninstall?.let { plugin ->
+    pluginActions.pendingUninstall?.let { target ->
         UninstallPluginConfirmSheet(
-            pluginLabel = plugin.label,
-            onConfirm = {
-                pendingUninstall = null
-                pluginActions.run("uninstall", host.runnerId, plugin)
-            },
-            onDismiss = { pendingUninstall = null },
+            pluginLabel = target.plugin.label,
+            onConfirm = { pluginActions.confirmUninstall(runnerOnline = host.online) },
+            onDismiss = { pluginActions.dismissUninstall() },
         )
     }
 }

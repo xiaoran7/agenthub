@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.data.AgentPlugin
+import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.describeGatewayError
 import com.agentplatform.mobile.performPluginAction
 import com.agentplatform.mobile.reloadPluginsAsync
@@ -16,6 +17,30 @@ internal data class PendingPluginUninstall(
     val plugin: AgentPlugin,
     val runnerId: String,
 )
+
+internal data class SettingsPluginRunnerState(
+    val onlineRunnerIds: Set<String>,
+    val onlineRunnerId: String?,
+    val activeRunnerId: String?,
+    val activeRunnerOnline: Boolean,
+) {
+    fun resolveRunnerId(plugin: AgentPlugin): String? = plugin.runnerId ?: onlineRunnerId
+
+    fun isRunnerOnline(runnerId: String?): Boolean = runnerId != null && runnerId in onlineRunnerIds
+}
+
+internal fun resolveSettingsPluginRunnerState(hosts: List<HostDevice>): SettingsPluginRunnerState {
+    val visibleHosts = hosts.filterNot { it.revoked }
+    val onlineRunnerIds = visibleHosts.filter { it.online }.mapTo(linkedSetOf()) { it.runnerId }
+    val onlineRunnerId = visibleHosts.firstOrNull { it.online }?.runnerId
+    val activeRunnerId = onlineRunnerId ?: visibleHosts.firstOrNull()?.runnerId
+    return SettingsPluginRunnerState(
+        onlineRunnerIds = onlineRunnerIds,
+        onlineRunnerId = onlineRunnerId,
+        activeRunnerId = activeRunnerId,
+        activeRunnerOnline = activeRunnerId != null && activeRunnerId in onlineRunnerIds,
+    )
+}
 
 internal interface PluginActionDispatcher {
     fun performPluginAction(
