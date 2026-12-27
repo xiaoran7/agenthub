@@ -156,6 +156,16 @@ enum class EngineKind(
             }
         }
 
+        private fun isGatewayPlugin(plugin: AgentPlugin): Boolean =
+            plugin.category.trim().equals("gateway", ignoreCase = true)
+
+        private fun isLaunchablePlugin(plugin: AgentPlugin): Boolean =
+            plugin.enabled &&
+                plugin.installed &&
+                !isGatewayPlugin(plugin) &&
+                (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
+                plugin.capabilities.launch
+
         /**
          * Full launch options combining the 3 launchable native engines with
          * installed, enabled, and launch-capable ACP plugins reported by the Runner.
@@ -169,12 +179,7 @@ enum class EngineKind(
                 )
             val pluginOptions =
                 plugins
-                    .filter { plugin ->
-                        plugin.enabled &&
-                            plugin.installed &&
-                            (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
-                            (plugin.capabilities.launch || !plugin.capabilities.discover)
-                    }
+                    .filter(::isLaunchablePlugin)
                     .sortedBy { it.id }
                     .map { plugin ->
                         LaunchAgentOption(
@@ -196,11 +201,16 @@ enum class EngineKind(
             host: HostDevice?,
             plugins: List<AgentPlugin> = emptyList(),
         ): List<LaunchAgentOption> {
+            val machinePlugins = host?.hello?.plugins?.takeIf { it.isNotEmpty() } ?: plugins
             val probed = host?.hello?.availableAgents.orEmpty()
             if (probed.isNotEmpty()) {
+                val pluginsById = machinePlugins.associateBy { it.id }
                 val out = LinkedHashMap<String, LaunchAgentOption>()
                 for (agent in probed) {
                     if (!agent.available || !agent.launchable) continue
+                    val matchedPlugin =
+                        pluginsById[agent.id] ?: pluginsById[agent.id.removePrefix("plugin:")]
+                    if (matchedPlugin != null && !isLaunchablePlugin(matchedPlugin)) continue
                     val isPlugin = agent.kind == "plugin"
                     val engine =
                         if (isPlugin) PLUGIN
@@ -222,12 +232,7 @@ enum class EngineKind(
                 }
                 // Only supplement with this exact host's reported plugins (never cross-host union).
                 for (plugin in host?.hello?.plugins.orEmpty()) {
-                    if (
-                        plugin.enabled &&
-                        plugin.installed &&
-                        (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
-                        (plugin.capabilities.launch || !plugin.capabilities.discover)
-                    ) {
+                    if (isLaunchablePlugin(plugin)) {
                         out.putIfAbsent(
                             plugin.id,
                             LaunchAgentOption(
@@ -255,7 +260,7 @@ enum class EngineKind(
                     !(hello?.models?.flat.isNullOrEmpty()) ||
                     discoveredEngines.isNotEmpty()
             if (!hasCatalogOrCandidates) {
-                return launchableAgents(plugins)
+                return launchableAgents(machinePlugins)
             }
             if ("codex" in modelKeys || !hello?.models?.flat.isNullOrEmpty() || CODEX in discoveredEngines) {
                 inferred[CODEX.wire] = LaunchAgentOption(CODEX.wire, CODEX.label, CODEX)
@@ -269,13 +274,8 @@ enum class EngineKind(
             if ("acp" in modelKeys) {
                 inferred["acp"] = LaunchAgentOption("acp", "ACP", PLUGIN, isPlugin = false)
             }
-            for (plugin in plugins) {
-                if (
-                    plugin.enabled &&
-                    plugin.installed &&
-                    (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
-                    (plugin.capabilities.launch || !plugin.capabilities.discover)
-                ) {
+            for (plugin in machinePlugins) {
+                if (isLaunchablePlugin(plugin)) {
                     inferred[plugin.id] =
                         LaunchAgentOption(
                             wire = plugin.id,
@@ -285,7 +285,7 @@ enum class EngineKind(
                         )
                 }
             }
-            return if (inferred.isNotEmpty()) inferred.values.toList() else launchableAgents(plugins)
+            return if (inferred.isNotEmpty()) inferred.values.toList() else launchableAgents(machinePlugins)
         }
     }
 }
