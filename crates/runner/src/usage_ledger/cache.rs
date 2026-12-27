@@ -244,7 +244,9 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
         && let Ok(guard) = ledger_cache().read()
         && let Some(at) = guard.walked_at
     {
-        if at.elapsed() < LEDGER_TTL {
+        if at.elapsed() < LEDGER_TTL
+            && (guard.magpie_gateway.is_empty() || !is_magpie_ledger_disabled())
+        {
             return false;
         }
         // When OS directory watchers are active and report zero changes inside
@@ -256,8 +258,7 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
         {
             drop(guard);
             let magpie_changed = home_dir()
-                .map(|h| update_magpie_gateway_calls(&h, &active_routed_providers()))
-                .unwrap_or(false);
+                .is_some_and(|home| update_magpie_gateway_calls(&home, &active_routed_providers()));
             if !magpie_changed {
                 if let Ok(mut w) = ledger_cache().write() {
                     w.walked_at = Some(Instant::now());
@@ -362,8 +363,10 @@ pub(crate) fn collect_windowed_records(min_since_ms: i64) -> (Vec<LedgerRecord>,
             }
             records.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
         }
-        for (_, recs) in guard.magpie_gateway.values() {
-            gateway_candidates.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
+        if is_builtin_magpie_enabled() {
+            for (_, recs) in guard.magpie_gateway.values() {
+                gateway_candidates.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
+            }
         }
     }
 
@@ -385,33 +388,11 @@ pub(crate) fn collect_windowed_records(min_since_ms: i64) -> (Vec<LedgerRecord>,
 
     // Fold in Magpie gateway records (`usage.jsonl`) that were not already
     // captured in a local session file (port of Magpie's `gatewayMatches`).
-    if !gateway_candidates.is_empty() {
-        let mut local_index: HashMap<(&'static str, u64, u64, u64), Vec<(Arc<str>, i64)>> =
-            HashMap::with_capacity(records.len());
-        for local in &records {
-            local_index
-                .entry((local.agent, local.input, local.output, local.cache_read))
-                .or_default()
-                .push((Arc::clone(&local.session), local.t));
-        }
-        for gw in gateway_candidates {
-            let matched = local_index
-                .get(&(gw.agent, gw.input, gw.output, gw.cache_read))
-                .is_some_and(|entries| {
-                    entries.iter().any(|(sess, t)| {
-                        (!gw.session.is_empty() && sess.as_ref() == gw.session.as_ref())
-                            || (t - gw.t).abs() <= 15_000
-                    })
-                });
-            if !matched {
-                local_index
-                    .entry((gw.agent, gw.input, gw.output, gw.cache_read))
-                    .or_default()
-                    .push((Arc::clone(&gw.session), gw.t));
-                records.push(gw);
-            }
-        }
-    }
+    records.extend(filter_unmatched_gateway_records(
+        &records,
+        gateway_candidates,
+        true,
+    ));
 
     records.sort_by_key(|r| std::cmp::Reverse(r.t));
     dedupe(&mut records);
@@ -530,7 +511,7 @@ pub(crate) fn digest_cached_inner(
         (Arc::new(d), heat, true)
     } else if has_cold {
         // Sub-millisecond cold rollup path: never re-scan 250k+ cold SQLite rows!
-        let (hot_records, exclude_hot, dirty_empty) = collect_hot_only_records();
+        let (hot_records, exclude_hot, dirty_empty, gateway_cold_ok) = collect_hot_only_records();
         let (cold_opt, cold_ok) = load_or_use_cold_rollup(cached_rollup, &exclude_hot, dirty_empty);
         let cold_recent = if recent_limit > 0 && cold_ok {
             let hot_in_period = hot_records
@@ -562,7 +543,7 @@ pub(crate) fn digest_cached_inner(
             cached_heat,
         );
         let heat = need_heat.then(|| d.heat.clone());
-        (Arc::new(d), heat, cold_ok)
+        (Arc::new(d), heat, cold_ok && gateway_cold_ok)
     } else if matches!(period, Period::All) {
         let (all_records, cold_ok) = claude_records_arc_with_status(false);
         let need_heat = cached_heat.is_none();

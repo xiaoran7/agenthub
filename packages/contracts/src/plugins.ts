@@ -16,6 +16,37 @@ export function expectAgentType(value: unknown, field: string): string {
   return value;
 }
 
+export const PLUGIN_CATEGORIES = ["agent", "gateway", "tool"] as const;
+
+export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
+
+const PLUGIN_CATEGORY_SET: ReadonlySet<string> = new Set(PLUGIN_CATEGORIES);
+
+export function isValidPluginCategory(value: unknown): value is PluginCategory {
+  return typeof value === "string" && PLUGIN_CATEGORY_SET.has(value);
+}
+
+export const PLUGIN_CAPABILITY_KEYS = [
+  "discover",
+  "launch",
+  "resume",
+  "models",
+  "history",
+  "approvals",
+] as const;
+
+export type PluginCapabilityKey = (typeof PLUGIN_CAPABILITY_KEYS)[number];
+
+const PLUGIN_CAPABILITY_KEY_SET: ReadonlySet<string> = new Set(
+  PLUGIN_CAPABILITY_KEYS,
+);
+
+export function isValidPluginCapabilityKey(
+  value: unknown,
+): value is PluginCapabilityKey {
+  return typeof value === "string" && PLUGIN_CAPABILITY_KEY_SET.has(value);
+}
+
 export interface PluginCapabilities {
   discover: boolean;
   launch: boolean;
@@ -23,6 +54,27 @@ export interface PluginCapabilities {
   models: boolean;
   history: boolean;
   approvals: boolean;
+}
+
+export function validatePluginCapabilities(input: unknown): string[] {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return ["capabilities must be a JSON object"];
+  }
+  const errors: string[] = [];
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!PLUGIN_CAPABILITY_KEY_SET.has(key)) {
+      errors.push(`capabilities contains unknown key "${key}"`);
+    } else if (typeof value !== "boolean") {
+      errors.push(`capabilities.${key} must be a boolean`);
+    }
+  }
+  return errors;
+}
+
+export function isValidPluginCapabilities(
+  input: unknown,
+): input is Partial<PluginCapabilities> {
+  return validatePluginCapabilities(input).length === 0;
 }
 
 export type PluginRuntimeStatus =
@@ -38,7 +90,7 @@ export interface AgentPlugin {
   id: string;
   name: string;
   displayName?: string;
-  category: string;
+  category: PluginCategory;
   description: string;
   version: string;
   installedVersion?: string;
@@ -54,6 +106,10 @@ export interface AgentPlugin {
   available?: boolean;
   binaryPath?: string;
   sourceUrl?: string;
+  minRunnerVersion?: string;
+  author?: string;
+  license?: string;
+  homepage?: string;
   updatedAt: string;
   runner?: string;
 }

@@ -39,6 +39,9 @@ pub mod multi_request_claude;
 pub mod multi_request_plugin;
 pub mod multi_transport;
 pub use multi_transport::*;
+pub(crate) mod plugin_auth;
+#[cfg(test)]
+mod plugin_auth_tests;
 pub mod session_host;
 pub use session_host::*;
 mod native_slash;
