@@ -293,6 +293,15 @@
   justify-content: flex-end;
   gap: 10px;
 }
+.remote-approval-feedback-error {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--remote-red);
+  background: color-mix(in srgb, var(--remote-red) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--remote-red) 30%, transparent);
+}
 
 /* 5. Composer wrapper & Continue Interrupted chip */
 .remote-composer-region {

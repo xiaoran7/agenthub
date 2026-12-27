@@ -83,6 +83,7 @@ export function useRemoteCommandDispatch({
   );
   const previewedHistory = useRef("");
   const submitRef = useRef<SubmitCommandFn>(async () => false);
+  const declineReceipts = useRef(new Map<string, (ok: boolean) => void>());
 
   const setSessionBusy = (sKey: string, delta: 1 | -1) => {
     setBusyBySession((prev) => {
@@ -106,6 +107,7 @@ export function useRemoteCommandDispatch({
     target = session,
     clientCmdId,
     rollbackDraft,
+    onCommandId,
   ) => {
     if (!target) return false;
     const targetKey = sessionKey(target);
@@ -141,6 +143,7 @@ export function useRemoteCommandDispatch({
         command: action,
       } satisfies RemoteCommand);
     attempts.current.set(attemptKey, command);
+    onCommandId?.(command.client_cmd_id);
 
     const composerCbs = composerCallbacksRef.current;
     if (action.action === "send_prompt") {
@@ -243,12 +246,47 @@ export function useRemoteCommandDispatch({
   };
   submitRef.current = submit;
 
+  const submitDecline = (approvalId: string) =>
+    new Promise<boolean>((resolve) => {
+      let id = "";
+      const pending = declineReceipts.current;
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        if (pending.get(id) === finish) pending.delete(id);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), 30_000);
+      void submit(
+        {
+          action: "resolve_approval",
+          approval_id: approvalId,
+          approved: false,
+        },
+        session,
+        undefined,
+        undefined,
+        (commandId) => {
+          id = commandId;
+          pending.set(id, finish);
+        },
+      ).then((queued) => {
+        if (!queued) finish(false);
+      });
+    });
+
   useEffect(() => {
     setSubmittingApproval(null);
     setSubmittingQuestionId(null);
   }, [selected]);
 
   useEffect(() => {
+    for (const { command, receipt } of commands) {
+      if (receipt) {
+        declineReceipts.current.get(command.client_cmd_id)?.(
+          receipt.status === "accepted",
+        );
+      }
+    }
     const confirmed = new Set(
       commands
         .filter((item) => item.receipt)
@@ -309,6 +347,7 @@ export function useRemoteCommandDispatch({
     submittingQuestionId,
     submittingInterrupt,
     submit,
+    submitDecline,
     submitRef,
     reconnectActiveSession,
   };

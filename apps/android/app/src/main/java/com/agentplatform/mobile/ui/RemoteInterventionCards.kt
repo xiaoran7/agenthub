@@ -143,9 +143,10 @@ internal fun TurnFailureCard(
 internal fun ApprovalCard(
     approval: PendingApproval,
     enabled: Boolean,
+    submitting: Boolean = false,
     onApprove: () -> Unit,
     onDecline: () -> Unit,
-    onDeclineWithFeedback: ((String) -> Unit)? = null,
+    onDeclineWithFeedback: ((String, (Boolean, String?) -> Unit) -> Unit)? = null,
     onCollapse: (() -> Unit)? = null,
     modifier: Modifier = Modifier.widthIn(min = 280.dp, max = 440.dp),
 ) {
@@ -153,6 +154,9 @@ internal fun ApprovalCard(
     var confirmingHighRiskApprove by remember(approval.approvalId) { mutableStateOf(false) }
     var feedbackMode by remember(approval.approvalId) { mutableStateOf(false) }
     var feedbackText by remember(approval.approvalId) { mutableStateOf("") }
+    var feedbackError by remember(approval.approvalId) { mutableStateOf<String?>(null) }
+    var submittingFeedback by remember(approval.approvalId) { mutableStateOf(false) }
+    val cardBusy = submitting || submittingFeedback
     val riskColor = approvalRiskColor(approval.riskLevel)
     val bodyScroll = rememberScrollState()
     Surface(
@@ -241,76 +245,64 @@ internal fun ApprovalCard(
                     OrcaCompactBannerAction(
                         label = "拒绝并提意见",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        enabled = enabled,
-                        onClick = { confirmingHighRiskApprove = false; feedbackMode = true },
+                        enabled = enabled && !cardBusy,
+                        onClick = {
+                            confirmingHighRiskApprove = false
+                            feedbackError = null
+                            feedbackMode = true
+                        },
                     )
                 }
             }
             if (feedbackMode && onDeclineWithFeedback != null) {
-                OutlinedTextField(
-                    value = feedbackText,
-                    onValueChange = { feedbackText = it },
+                ApprovalFeedbackForm(
+                    feedbackText = feedbackText,
+                    feedbackError = feedbackError,
                     enabled = enabled,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = {
-                        Text(
-                            text = "说明拒绝原因或改用其他做法…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        )
+                    submitting = cardBusy,
+                    onFeedbackTextChange = {
+                        feedbackText = it
+                        if (feedbackError != null) feedbackError = null
                     },
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
-                    shape = RoundedCornerShape(OrcaRadius.input),
-                    colors =
-                        OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedBorderColor = OrcaColors.accentAmber,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                        ),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
-                    OrcaSecondaryButton(
-                        label = "取消",
-                        modifier = Modifier.weight(1f),
-                        enabled = enabled,
-                        onClick = {
-                            feedbackMode = false
-                            feedbackText = ""
-                        },
-                    )
-                    OrcaPrimaryButton(
-                        label = "拒绝并发送",
-                        modifier = Modifier.weight(1f),
-                        enabled = enabled && feedbackText.isNotBlank(),
-                        onClick = {
-                            val words = feedbackText.trim()
-                            if (words.isNotEmpty()) {
-                                feedbackMode = false
-                                feedbackText = ""
-                                onDeclineWithFeedback(words)
+                    onCancel = {
+                        feedbackMode = false
+                        feedbackError = null
+                    },
+                    onSubmit = {
+                        val words = feedbackText.trim()
+                        if (words.isNotEmpty() && !cardBusy) {
+                            submittingFeedback = true
+                            feedbackError = null
+                            onDeclineWithFeedback(words) { ok, errMsg ->
+                                submittingFeedback = false
+                                if (ok) {
+                                    feedbackMode = false
+                                    feedbackText = ""
+                                    feedbackError = null
+                                } else {
+                                    feedbackError = sanitizeDeclineFeedbackError(errMsg)
+                                }
                             }
-                        },
-                    )
-                }
+                        }
+                    },
+                )
             } else if (confirmingHighRiskApprove) {
                 Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
-                    OrcaSecondaryButton(label = "取消", modifier = Modifier.weight(1f), enabled = enabled, onClick = { confirmingHighRiskApprove = false })
+                    OrcaSecondaryButton(label = "取消", modifier = Modifier.weight(1f), enabled = enabled && !cardBusy, onClick = { confirmingHighRiskApprove = false })
                     OrcaPrimaryButton(
                         label = "确认批准",
                         modifier = Modifier.weight(1f),
-                        enabled = enabled && approval.canApprove,
+                        enabled = enabled && !cardBusy && approval.canApprove,
                         onClick = { confirmingHighRiskApprove = false; onApprove() },
                     )
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm)) {
-                    OrcaSecondaryButton(label = "拒绝", modifier = Modifier.weight(1f), enabled = enabled && approval.canDecline, onClick = onDecline)
+                    OrcaSecondaryButton(label = if (cardBusy) "提交中…" else "拒绝", modifier = Modifier.weight(1f), enabled = enabled && !cardBusy && approval.canDecline, onClick = onDecline)
                     OrcaPrimaryButton(
                         label = "批准",
                         modifier = Modifier.weight(1f),
-                        enabled = enabled && approval.canApprove,
+                        enabled = enabled && !cardBusy && approval.canApprove,
                         onClick = {
                             if (resolveApprovalApproveClick(approval.riskLevel, false) == ApprovalApproveClickOutcome.ENTER_CONFIRMATION) {
                                 confirmingHighRiskApprove = true
@@ -667,9 +659,10 @@ internal fun RemoteInterventionRail(
     approvals: List<PendingApproval>,
     questions: List<PendingQuestion>,
     enabled: Boolean,
+    submittingApprovalIds: Set<String> = emptySet(),
     submittingQuestionIds: Set<String>,
     onResolveApproval: (PendingApproval, Boolean) -> Unit,
-    onDeclineWithFeedback: ((PendingApproval, String) -> Unit)? = null,
+    onDeclineWithFeedback: ((PendingApproval, String, (Boolean, String?) -> Unit) -> Unit)? = null,
     onAnswerQuestion: (PendingQuestion, Any) -> Unit,
 ) {
     if (approvals.isEmpty() && questions.isEmpty()) return
@@ -739,9 +732,10 @@ internal fun RemoteInterventionRail(
             ApprovalCard(
                 approval = approval,
                 enabled = enabled,
+                submitting = approval.approvalId in submittingApprovalIds,
                 onApprove = { onResolveApproval(approval, true) },
                 onDecline = { onResolveApproval(approval, false) },
-                onDeclineWithFeedback = onDeclineWithFeedback?.let { cb -> { words -> cb(approval, words) } },
+                onDeclineWithFeedback = onDeclineWithFeedback?.let { cb -> { words, done -> cb(approval, words, done) } },
                 onCollapse = { collapsed = true },
                 modifier = cardMod,
             )
@@ -768,9 +762,10 @@ internal fun RemoteInterventionRail(
             ApprovalCard(
                 approval = approval,
                 enabled = enabled,
+                submitting = approval.approvalId in submittingApprovalIds,
                 onApprove = { onResolveApproval(approval, true) },
                 onDecline = { onResolveApproval(approval, false) },
-                onDeclineWithFeedback = onDeclineWithFeedback?.let { cb -> { words -> cb(approval, words) } },
+                onDeclineWithFeedback = onDeclineWithFeedback?.let { cb -> { words, done -> cb(approval, words, done) } },
                 onCollapse = { collapsed = true },
             )
         }

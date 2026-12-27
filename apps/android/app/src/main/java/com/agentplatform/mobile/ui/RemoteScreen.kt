@@ -99,7 +99,8 @@ internal fun RemoteScreen(
     var sending by remember(gateway, runnerId, hubId) { mutableStateOf(false) }; var reconnecting by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var takeoverCommandId by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }; var takeoverGeneration by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
     var autoReconnectKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }; var attaching by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
-    var submittingQuestionIds by remember(gateway, runnerId, hubId) { mutableStateOf(emptySet<String>()) }
+    var submittingQuestionIds by remember(gateway, runnerId, hubId) { mutableStateOf(emptySet<String>()) }; var submittingApprovalIds by remember(gateway, runnerId, hubId) { mutableStateOf(emptySet<String>()) }
+    var declineFeedbackRecovery by remember(gateway, runnerId, hubId) { mutableStateOf<DeclineFeedbackRecoveryState?>(null) }
     var draft by rememberSaveable(runnerId, hubId) {
         mutableStateOf(controller.draftStore?.get(sessionKey).orEmpty())
     }
@@ -511,6 +512,7 @@ internal fun RemoteScreen(
         turnFailure = turnFailure,
         manualInterruptPending = manualInterruptPending,
         wasBusy = wasBusy,
+        failedQueueIds = failedQueueIds,
         onUpdateWasBusy = { wasBusy = it },
         onClearManualInterrupt = { manualInterruptPending = false },
         onConsumeAndDispatch = { sendQueuedPrompt(it) },
@@ -633,6 +635,7 @@ internal fun RemoteScreen(
         dismissedFailure = dismissedFailure,
         approvals = approvals,
         questions = questions,
+        submittingApprovalIds = submittingApprovalIds,
         submittingQuestionIds = submittingQuestionIds,
         seeded = seeded,
         seedError = seedError,
@@ -642,8 +645,11 @@ internal fun RemoteScreen(
         pendingPrompts = pendingPrompts, isWaitingFirstAssistant = isWaitingFirstAssistant,
         activeTurnKey = liveBinding.currentTurnId ?: "u:$userRowCount",
         eventPlanSteps = transcriptHolder.latestPlanSteps,
+        queuedPrompt = queuedPrompt,
+        failedQueueIds = failedQueueIds,
         queuedBubble = buildInlineQueuedBubble(queuedPrompt, queueRecoveryGeneration, failedQueueIds, mode),
         queueRecoveryGeneration = queueRecoveryGeneration,
+        declineFeedbackRecovery = declineFeedbackRecovery,
         attachments = attachments,
         attachmentNotice = attachmentNotice,
         draft = draft,
@@ -663,42 +669,38 @@ internal fun RemoteScreen(
             draft.isBlank() && attachments.isEmpty(), queuedPrompt != null,
         ),
         onContinueInterrupted = { stageComposerPrompt("继续", emptyList(), clearComposer = false) },
-        onDeclineApprovalWithFeedback = { approval, words ->
+        onDeclineApprovalWithFeedback = { approval, words, onResult ->
             if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            send(resolveApprovalCommand(approval.approvalId, false), targetGeneration = approval.hostGeneration)
-            val followUp = formatDeclineFeedbackPrompt(approval.toolName, words)
-            val merged = mergeQueuedPrompt(queuedPrompt, followUp, emptyList())
-            if (merged != null && generation.isNotBlank()) promptQueue.replace(merged.copy(hostGeneration = generation))
-            else if (draft.isBlank()) draft = followUp
+            submitDeclineApprovalWithFeedback(
+                approvalId = approval.approvalId, toolName = approval.toolName, approvalHostGeneration = approval.hostGeneration,
+                feedbackWords = words, sending = sending, submittingApprovalIds = submittingApprovalIds,
+                onUpdateSubmitting = { ids ->
+                    val id = approval.approvalId
+                    submittingApprovalIds = if (id in ids) submittingApprovalIds + id else submittingApprovalIds - id
+                },
+                dispatchDecline = { act, gen, ok, fail ->
+                    send(act, targetGeneration = gen, onQueued = { id ->
+                        scope.launch {
+                            if (awaitDeclineReceipt(commandsFlow, id)) ok() else fail(IllegalStateException("decline_unconfirmed"))
+                        }
+                    }, onFailure = fail)
+                },
+                placeFollowUp = { followUp, done -> applyDeclineFeedbackPlacement(promptQueue, followUp, latestGeneration, { declineFeedbackRecovery = it; done() }, done) },
+                describeError = ::describeGatewayError, onResult = onResult,
+            )
         },
+        onRetryDeclineFeedbackQueue = { declineFeedbackRecovery?.let { rec -> applyDeclineFeedbackPlacement(promptQueue, rec.text, latestGeneration, { declineFeedbackRecovery = it }) { if (declineFeedbackRecovery == rec) declineFeedbackRecovery = null } } },
+        onAppendDeclineFeedbackToDraft = { declineFeedbackRecovery?.let { rec -> draft = appendDeclineFeedbackToDraft(draft, rec.text); declineFeedbackRecovery = null } },
+        onDismissDeclineFeedbackRecovery = { declineFeedbackRecovery = null },
         onBack = onBack,
         onSwitchSession = onSwitchSession,
         onToggleUsage = { showUsage = !showUsage },
         onToggleQuickKeys = { showQuickKeys = !showQuickKeys },
         onOpenFind = { showFindBar = true },
-        onFindQueryChange = {
-            findQuery = it
-            findMatchIndex = 0
-        },
-        onFindPrev = {
-            if (findRowMatches.isNotEmpty()) {
-                findMatchIndex = (findMatchIndex - 1 + findRowMatches.size) % findRowMatches.size
-                transcriptScroll.pauseFollowing()
-                scope.launch { transcriptScroll.listState.animateScrollToItem(findRowMatches[findMatchIndex]) }
-            }
-        },
-        onFindNext = {
-            if (findRowMatches.isNotEmpty()) {
-                findMatchIndex = (findMatchIndex + 1) % findRowMatches.size
-                transcriptScroll.pauseFollowing()
-                scope.launch { transcriptScroll.listState.animateScrollToItem(findRowMatches[findMatchIndex]) }
-            }
-        },
-        onCloseFind = {
-            showFindBar = false
-            findQuery = ""
-            findMatchIndex = 0
-        },
+        onFindQueryChange = { findQuery = it; findMatchIndex = 0 },
+        onFindPrev = { if (findRowMatches.isNotEmpty()) { findMatchIndex = (findMatchIndex - 1 + findRowMatches.size) % findRowMatches.size; transcriptScroll.pauseFollowing(); scope.launch { transcriptScroll.listState.animateScrollToItem(findRowMatches[findMatchIndex]) } } },
+        onFindNext = { if (findRowMatches.isNotEmpty()) { findMatchIndex = (findMatchIndex + 1) % findRowMatches.size; transcriptScroll.pauseFollowing(); scope.launch { transcriptScroll.listState.animateScrollToItem(findRowMatches[findMatchIndex]) } } },
+        onCloseFind = { showFindBar = false; findQuery = ""; findMatchIndex = 0 },
         onOpenSettings = { showSettingsSheet = true },
         onAcquire = reconnectNow,
         onRelease = {
@@ -718,8 +720,11 @@ internal fun RemoteScreen(
         onDismissError = { actionError = ""; seedError = "" },
         onDismissFailure = { dismissedFailure = it },
         onResolveApproval = { approval, approved ->
-            if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            send(resolveApprovalCommand(approval.approvalId, approved), targetGeneration = approval.hostGeneration)
+            if (!sending && approval.approvalId !in submittingApprovalIds) {
+                if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                submittingApprovalIds = submittingApprovalIds + approval.approvalId
+                send(resolveApprovalCommand(approval.approvalId, approved), targetGeneration = approval.hostGeneration, onQueued = { submittingApprovalIds = submittingApprovalIds - approval.approvalId }, onFailure = { submittingApprovalIds = submittingApprovalIds - approval.approvalId; actionError = describeGatewayError(it) })
+            }
         },
         onAnswerQuestion = { question, answer ->
             if (!sending && question.questionId !in submittingQuestionIds) {

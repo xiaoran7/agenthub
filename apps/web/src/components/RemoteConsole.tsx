@@ -17,10 +17,8 @@ import {
   deriveConsoleSessionFlags,
   findLatestCommandFailure,
 } from "../lib/remote-command-helpers";
-import {
-  formatDeclineFeedbackPrompt,
-  shouldShowContinueChip,
-} from "../lib/remote-ux-helpers";
+import { submitDeclineWithFeedbackFlow } from "../lib/decline-feedback";
+import { shouldShowContinueChip } from "../lib/remote-ux-helpers";
 import { getProviderInfo } from "../lib/session-tree";
 import { useMobileConsoleLayout } from "./useMobileConsoleLayout";
 import { SkipLink } from "./SkipLink";
@@ -666,16 +664,14 @@ export function RemoteConsole({
                   approved,
                 })
               }
-              onDeclineWithFeedback={(approval, feedback) => {
-                void dispatch.submit({
-                  action: "resolve_approval",
-                  approval_id: approval.approval_id,
-                  approved: false,
-                });
-                composer.queueOrSendFeedback(
-                  formatDeclineFeedbackPrompt(approval.tool_name, feedback),
-                );
-              }}
+              onDeclineWithFeedback={(approval, feedback) =>
+                submitDeclineWithFeedbackFlow({
+                  approval,
+                  feedback,
+                  submitDecline: dispatch.submitDecline,
+                  onFeedbackReady: composer.queueOrSendFeedback,
+                })
+              }
               onAnswerQuestion={(questionId, answer) =>
                 dispatch.submit({
                   action: "answer_question",

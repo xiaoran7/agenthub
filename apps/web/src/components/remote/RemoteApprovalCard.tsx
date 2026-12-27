@@ -5,6 +5,10 @@ import { copyTextToClipboard } from "../../lib/clipboard";
 import { ChevronDownIcon } from "../remote-console-constants";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
 import { parseDiffStats } from "../RemoteToolCard";
+import {
+  sanitizeDeclineFeedbackError,
+  type DeclineFeedbackResult,
+} from "../../lib/decline-feedback";
 import { ScrollableCodeRegion } from "./ScrollableCodeRegion";
 
 export interface RemoteApprovalCardProps {
@@ -15,7 +19,11 @@ export interface RemoteApprovalCardProps {
   submittingApproval: { id: string; action: "approve" | "decline" } | null;
   onResolve: (approvalId: string, approved: boolean) => void;
   onDeclineWithFeedback?:
-    ((approval: RemotePendingApproval, feedback: string) => void) | undefined;
+    | ((
+        approval: RemotePendingApproval,
+        feedback: string,
+      ) => Promise<DeclineFeedbackResult | boolean> | boolean | void)
+    | undefined;
 }
 
 export function RemoteApprovalCard({
@@ -32,10 +40,13 @@ export function RemoteApprovalCard({
   const [collapsed, setCollapsed] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedbackText, setFeedbackText] = useState("");
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const diffBodyId = useId();
   const feedbackInputId = useId();
   const feedbackInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submittingFeedbackRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -59,11 +70,15 @@ export function RemoteApprovalCard({
     });
   };
 
-  const isSubmittingThis = submittingApproval?.id === approval.approval_id;
+  const isSubmittingThis =
+    submittingApproval?.id === approval.approval_id || submittingFeedback;
   const isApproving =
-    isSubmittingThis && submittingApproval?.action === "approve";
+    submittingApproval?.id === approval.approval_id &&
+    submittingApproval?.action === "approve";
   const isDeclining =
-    isSubmittingThis && submittingApproval?.action === "decline";
+    (submittingApproval?.id === approval.approval_id &&
+      submittingApproval?.action === "decline") ||
+    submittingFeedback;
   const isCopied = copiedId === approval.approval_id;
   const diffStats = approval.diff ? parseDiffStats(approval.diff) : null;
   const isDiffCopied = copiedId === `${approval.approval_id}-diff`;
@@ -71,12 +86,45 @@ export function RemoteApprovalCard({
   const canDecline =
     connected && !busy && approval.can_decline && !isSubmittingThis;
 
-  const submitFeedbackDecline = () => {
+  const submitFeedbackDecline = async () => {
     const clean = feedbackText.trim();
-    if (!clean || !canDecline || !onDeclineWithFeedback) return;
-    onDeclineWithFeedback(approval, clean);
-    setFeedbackText("");
-    setFeedbackOpen(false);
+    if (
+      !clean ||
+      !canDecline ||
+      submittingFeedbackRef.current ||
+      !onDeclineWithFeedback
+    )
+      return;
+    submittingFeedbackRef.current = true;
+    setSubmittingFeedback(true);
+    setFeedbackError(null);
+    try {
+      const outcome = await onDeclineWithFeedback(approval, clean);
+      if (!mountedRef.current) return;
+      const accepted =
+        outcome === true ||
+        (typeof outcome === "object" && outcome !== null && outcome.ok);
+      if (accepted) {
+        setFeedbackText("");
+        setFeedbackError(null);
+        setFeedbackOpen(false);
+      } else {
+        const rawErr =
+          typeof outcome === "object" && outcome !== null
+            ? outcome.error
+            : undefined;
+        setFeedbackError(sanitizeDeclineFeedbackError(rawErr));
+      }
+    } catch {
+      if (mountedRef.current) {
+        setFeedbackError(sanitizeDeclineFeedbackError());
+      }
+    } finally {
+      submittingFeedbackRef.current = false;
+      if (mountedRef.current) {
+        setSubmittingFeedback(false);
+      }
+    }
   };
 
   if (collapsed) {
@@ -371,7 +419,7 @@ export function RemoteApprovalCard({
           className="remote-approval-feedback-form"
           onSubmit={(e) => {
             e.preventDefault();
-            submitFeedbackDecline();
+            void submitFeedbackDecline();
           }}
         >
           <label htmlFor={feedbackInputId} className="sr-only">
@@ -385,25 +433,43 @@ export function RemoteApprovalCard({
             placeholder="告诉 Agent 为什么拒绝以及希望如何调整…"
             disabled={!canDecline}
             value={feedbackText}
-            onChange={(e) => setFeedbackText(e.target.value)}
+            onChange={(e) => {
+              setFeedbackText(e.target.value);
+              if (feedbackError) setFeedbackError(null);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
+                if (isSubmittingThis) return;
                 e.preventDefault();
+                setFeedbackError(null);
                 setFeedbackOpen(false);
                 return;
               }
               if (e.key === "Enter") {
                 e.preventDefault();
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                submitFeedbackDecline();
+                void submitFeedbackDecline();
               }
             }}
           />
+          {feedbackError && (
+            <div
+              role="alert"
+              className="remote-approval-feedback-error"
+              aria-live="assertive"
+            >
+              {feedbackError}
+            </div>
+          )}
           <div className="remote-approval-feedback-actions">
             <button
               type="button"
               className="remote-approval-btn-decline"
-              onClick={() => setFeedbackOpen(false)}
+              disabled={isSubmittingThis}
+              onClick={() => {
+                setFeedbackError(null);
+                setFeedbackOpen(false);
+              }}
             >
               取消
             </button>
@@ -412,7 +478,11 @@ export function RemoteApprovalCard({
               className="remote-primary remote-approval-btn-approve"
               disabled={!canDecline || !feedbackText.trim()}
             >
-              {isDeclining ? "提交中…" : "拒绝并提意见"}
+              {isDeclining
+                ? "提交中…"
+                : feedbackError
+                  ? "重试发送"
+                  : "拒绝并提意见"}
             </button>
           </div>
         </form>

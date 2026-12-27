@@ -276,12 +276,13 @@ internal fun RemoteQueuedAutoDispatchEffect(
     turnFailure: TurnFailure?,
     manualInterruptPending: Boolean,
     wasBusy: Boolean,
+    failedQueueIds: Set<String> = emptySet(),
     onUpdateWasBusy: (Boolean) -> Unit,
     onClearManualInterrupt: () -> Unit,
     onConsumeAndDispatch: (QueuedPromptDraft) -> Unit,
 ) {
     val launchAttempted = remember(queuedPrompt?.clientCmdId) { mutableStateOf(false) }
-    LaunchedEffect(mode, sending, queuedPrompt, generation, turnFailure, manualInterruptPending) {
+    LaunchedEffect(mode, sending, queuedPrompt, generation, turnFailure, manualInterruptPending, failedQueueIds) {
         if (mode == ComposerMode.BUSY) {
             onUpdateWasBusy(true)
             return@LaunchedEffect
@@ -294,12 +295,15 @@ internal fun RemoteQueuedAutoDispatchEffect(
             return@LaunchedEffect
         }
         if (queuedPrompt != null && queuedPrompt.submission == null &&
+            queuedPrompt.hostGeneration == generation &&
             shouldAutoDispatchQueue(
                 wasBusy = wasBusy,
                 mode = mode,
                 sending = sending,
                 manualInterruptPending = manualInterruptPending,
                 hasTurnFailure = turnFailure != null && !turnFailure.retrying,
+                isDeclineFeedback = queuedPrompt.isDeclineFeedback,
+                hasFailedPreviously = queuedPrompt.clientCmdId in failedQueueIds,
             )
         ) {
             onUpdateWasBusy(false)
