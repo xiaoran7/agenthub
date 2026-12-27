@@ -9,9 +9,8 @@ use serde_json::{Value, json};
 
 use crate::collectors::AcpAppServer;
 
-use super::{
-    store::current_state_generation,
-    types::{InstalledPluginRecord, PluginManifest, validate_relative_path},
+use super::types::{
+    InstalledPluginRecord, PluginManifest, is_gateway_category, validate_relative_path,
 };
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(10);
@@ -29,18 +28,35 @@ pub struct PluginMetadataSnapshot {
     pub models: Vec<Value>,
 }
 
-fn metadata_cache() -> &'static Mutex<HashMap<String, (String, PluginMetadataSnapshot)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (String, PluginMetadataSnapshot)>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct MetadataCacheState {
+    entries: HashMap<String, (String, PluginMetadataSnapshot)>,
+    plugin_epochs: HashMap<String, u64>,
+    global_epoch: u64,
+}
+
+impl MetadataCacheState {
+    fn epoch_for(&self, plugin_id: &str) -> (u64, u64) {
+        (
+            self.global_epoch,
+            self.plugin_epochs.get(plugin_id).copied().unwrap_or(0),
+        )
+    }
+}
+
+fn metadata_cache() -> &'static Mutex<MetadataCacheState> {
+    static CACHE: OnceLock<Mutex<MetadataCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(MetadataCacheState::default()))
 }
 
 pub fn invalidate_runtime_cache(plugin_id: Option<&str>) {
     if let Ok(mut guard) = metadata_cache().lock() {
         if let Some(id) = plugin_id {
-            guard.remove(id);
+            guard.entries.remove(id);
+            *guard.plugin_epochs.entry(id.to_string()).or_insert(0) += 1;
         } else {
-            guard.clear();
+            guard.entries.clear();
+            guard.global_epoch += 1;
         }
     }
 }
@@ -100,6 +116,7 @@ pub fn cached_plugin_metadata(record: &InstalledPluginRecord) -> Option<PluginMe
     let cache_key_version = format!("{}:{}", record.version, record.install_dir);
     metadata_cache().lock().ok().and_then(|guard| {
         guard
+            .entries
             .get(&record.id)
             .filter(|(ver, _)| *ver == cache_key_version)
             .map(|(_, snap)| snap.clone())
@@ -115,21 +132,24 @@ fn is_method_not_found(err: &crate::collectors::CollectorError) -> bool {
 }
 
 pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
-    let generation = current_state_generation();
     let cache_key_version = format!("{}:{}", record.version, record.install_dir);
-    if let Ok(guard) = metadata_cache().lock()
-        && let Some((ver, snap)) = guard.get(&record.id)
-        && *ver == cache_key_version
-    {
-        let ttl = if snap.available == Some(false) && snap.error.is_some() {
-            NEGATIVE_METADATA_CACHE_TTL
-        } else {
-            METADATA_CACHE_TTL
-        };
-        if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
-            return snap.clone();
+    let expected_epoch = if let Ok(guard) = metadata_cache().lock() {
+        if let Some((ver, snap)) = guard.entries.get(&record.id)
+            && *ver == cache_key_version
+        {
+            let ttl = if snap.available == Some(false) && snap.error.is_some() {
+                NEGATIVE_METADATA_CACHE_TTL
+            } else {
+                METADATA_CACHE_TTL
+            };
+            if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
+                return snap.clone();
+            }
         }
-    }
+        Some(guard.epoch_for(&record.id))
+    } else {
+        None
+    };
 
     let mut snapshot = PluginMetadataSnapshot {
         fetched_at: Some(Instant::now()),
@@ -141,53 +161,55 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
         Err(err) => {
             snapshot.available = Some(false);
             snapshot.error = Some(err);
-            if let Ok(mut guard) = metadata_cache().lock()
-                && current_state_generation() == generation
+            if let Some(expected) = expected_epoch
+                && let Ok(mut guard) = metadata_cache().lock()
+                && guard.epoch_for(&record.id) == expected
             {
-                guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
+                guard
+                    .entries
+                    .insert(record.id.clone(), (cache_key_version, snapshot.clone()));
             }
             return snapshot;
         }
     };
 
-    if record.manifest.capabilities.discover || record.manifest.capabilities.launch {
-        match server.request_raw("agenthub/probe", json!({})) {
-            Ok(val) => {
-                snapshot.available = val.get("available").and_then(Value::as_bool);
-                snapshot.binary_path = val
-                    .get("binary_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                snapshot.version = val
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                snapshot.error = val
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string);
-            }
-            Err(err) if is_method_not_found(&err) => {
-                snapshot.available = Some(true);
-            }
-            Err(err) => {
-                snapshot.available = Some(false);
-                snapshot.error = Some(err.to_string());
-            }
+    match server.request_raw("agenthub/probe", json!({})) {
+        Ok(val) => {
+            snapshot.available = val.get("available").and_then(Value::as_bool);
+            snapshot.binary_path = val
+                .get("binary_path")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            snapshot.version = val
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            snapshot.error = val
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+        }
+        Err(err) if is_method_not_found(&err) => {
+            snapshot.available = Some(true);
+        }
+        Err(err) => {
+            snapshot.available = Some(false);
+            snapshot.error = Some(err.to_string());
         }
     }
 
-    if record.manifest.capabilities.discover {
+    if !is_gateway_category(&record.manifest.category) && record.manifest.capabilities.discover {
         match server.request_raw("agenthub/discover", json!({})) {
             Ok(val) => {
                 if let Some(arr) = val.get("sessions").and_then(Value::as_array) {
                     let prefix = record.manifest.effective_session_prefix();
-                    let resumable_default = snapshot.available.unwrap_or(true);
+                    let resumable_allowed =
+                        snapshot.available.unwrap_or(true) && record.manifest.capabilities.resume;
                     snapshot.sessions = arr
                         .iter()
                         .filter_map(|raw| {
-                            normalize_plugin_session(raw, &record.id, &prefix, resumable_default)
+                            normalize_plugin_session(raw, &record.id, &prefix, resumable_allowed)
                         })
                         .collect();
                 }
@@ -232,10 +254,13 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
 
     drop(server);
 
-    if let Ok(mut guard) = metadata_cache().lock()
-        && current_state_generation() == generation
+    if let Some(expected) = expected_epoch
+        && let Ok(mut guard) = metadata_cache().lock()
+        && guard.epoch_for(&record.id) == expected
     {
-        guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
+        guard
+            .entries
+            .insert(record.id.clone(), (cache_key_version, snapshot.clone()));
     }
     snapshot
 }
@@ -244,7 +269,7 @@ fn normalize_plugin_session(
     raw: &Value,
     plugin_id: &str,
     prefix: &str,
-    resumable_default: bool,
+    resumable_allowed: bool,
 ) -> Option<Value> {
     let raw_id = raw
         .get("id")
@@ -270,9 +295,12 @@ fn normalize_plugin_session(
         obj.insert("workspace_path".into(), json!(cwd));
         obj.insert("provider".into(), json!(plugin_id));
         obj.insert("agent_name".into(), json!(plugin_id));
-        if !obj.contains_key("resumable") {
-            obj.insert("resumable".into(), json!(resumable_default));
-        }
+        let effective_resumable = resumable_allowed
+            && obj
+                .get("resumable")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+        obj.insert("resumable".into(), json!(effective_resumable));
         if !obj.contains_key("status") {
             obj.insert("status".into(), json!({ "type": "idle" }));
         }
