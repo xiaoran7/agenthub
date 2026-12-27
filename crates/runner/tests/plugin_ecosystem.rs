@@ -124,6 +124,22 @@ fn add_plugin_routes(
     prefix: &str,
     tamper_adapter: bool,
 ) -> Value {
+    add_plugin_routes_with_script(
+        routes,
+        plugin_id,
+        prefix,
+        tamper_adapter,
+        build_mock_adapter_script(),
+    )
+}
+
+fn add_plugin_routes_with_script(
+    routes: &mut HashMap<String, Vec<u8>>,
+    plugin_id: &str,
+    prefix: &str,
+    tamper_adapter: bool,
+    adapter_bytes: Vec<u8>,
+) -> Value {
     let manifest = json!({
         "schema_version": 1,
         "id": plugin_id,
@@ -149,7 +165,14 @@ fn add_plugin_routes(
             "approvals": false
         }
     });
-    add_plugin_routes_with_manifest(routes, plugin_id, prefix, manifest, tamper_adapter)
+    add_plugin_bundle(
+        routes,
+        plugin_id,
+        prefix,
+        manifest,
+        tamper_adapter,
+        adapter_bytes,
+    )
 }
 
 fn add_plugin_routes_with_manifest(
@@ -159,8 +182,25 @@ fn add_plugin_routes_with_manifest(
     manifest: Value,
     tamper_adapter: bool,
 ) -> Value {
+    add_plugin_bundle(
+        routes,
+        plugin_id,
+        prefix,
+        manifest,
+        tamper_adapter,
+        build_mock_adapter_script(),
+    )
+}
+
+fn add_plugin_bundle(
+    routes: &mut HashMap<String, Vec<u8>>,
+    plugin_id: &str,
+    prefix: &str,
+    manifest: Value,
+    tamper_adapter: bool,
+    adapter_bytes: Vec<u8>,
+) -> Value {
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-    let adapter_bytes = build_mock_adapter_script();
     let icon_bytes =
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#
             .to_vec();
@@ -698,3 +738,6 @@ mod versions;
 
 #[path = "plugin_ecosystem/activation.rs"]
 mod activation;
+
+#[path = "plugin_ecosystem/teardown.rs"]
+mod teardown;

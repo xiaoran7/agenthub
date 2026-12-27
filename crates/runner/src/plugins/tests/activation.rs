@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn remote_install_forwards_enabled_and_preserves_disabled_state_on_reinstall() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _registry = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle(dir.path(), "remote_acp", "remt_");
     let manager = PluginManager::with_dir(dir.path().join("state"));
@@ -134,6 +136,8 @@ fn remote_install_forwards_enabled_and_preserves_disabled_state_on_reinstall() {
 
 #[test]
 fn local_install_with_option_defaults_enabled_on_first_install_and_preserves_state_on_reinstall() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _registry = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle(dir.path(), "local_opt", "lopt_");
     let manager = PluginManager::with_dir(dir.path().join("state"));

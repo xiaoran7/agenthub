@@ -111,6 +111,8 @@ fn validates_min_runner_version_semver_rules() {
 
 #[test]
 fn enforces_min_runner_version_on_registry_fail_fast_and_manifest_mismatch() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _registry = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let store = PluginStore::new(dir.path().join("failfast_store"));
 

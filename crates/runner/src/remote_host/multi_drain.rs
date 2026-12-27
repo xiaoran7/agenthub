@@ -368,20 +368,25 @@ impl MultiProviderTransport {
         for (sid, err_msg) in dead_acp_sessions {
             let mut had_acp_bg = false;
             if let Some(mut dead_server) = self.acp_servers.remove(&sid) {
-                let raw_sid = sid.strip_prefix("acp_").unwrap_or(&sid);
-                had_acp_bg = dead_server
+                had_acp_bg = dead_server.active_tools.values().any(|t| t.background);
+                let tool_session_ids: Vec<String> = dead_server
                     .active_tools
                     .values()
-                    .any(|t| (t.session_id == raw_sid || t.session_id == sid) && t.background);
-                for mut evt in crate::collectors::acp_app_server::flush_acp_session_tools(
-                    &mut dead_server.active_tools,
-                    raw_sid,
-                    true,
-                ) {
-                    if let Some(params) = evt.get_mut("params") {
-                        params["threadId"] = json!(&sid);
+                    .map(|t| t.session_id.clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                for tool_sid in tool_session_ids {
+                    for mut evt in crate::collectors::acp_app_server::flush_acp_session_tools(
+                        &mut dead_server.active_tools,
+                        &tool_sid,
+                        true,
+                    ) {
+                        if let Some(params) = evt.get_mut("params") {
+                            params["threadId"] = json!(&sid);
+                        }
+                        messages.push(evt);
                     }
-                    messages.push(evt);
                 }
             }
             self.acp_session_plugins.remove(&sid);

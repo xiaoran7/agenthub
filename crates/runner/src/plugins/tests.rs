@@ -1225,6 +1225,8 @@ fn concurrent_plugin_mutations_serialize_without_lost_updates() {
 
 #[test]
 fn legacy_acp_manifest_defaults_to_agent_and_runs_discovery_and_models() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _registry = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle_with_manifest(
         dir.path(),
@@ -1267,6 +1269,8 @@ fn legacy_acp_manifest_defaults_to_agent_and_runs_discovery_and_models() {
 
 #[test]
 fn read_only_tool_plugin_marks_sessions_non_resumable_and_skips_models() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _registry = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle_with_manifest(
         dir.path(),
@@ -1322,6 +1326,8 @@ fn read_only_tool_plugin_marks_sessions_non_resumable_and_skips_models() {
 
 #[test]
 fn non_session_gateway_plugin_probes_successfully_and_is_excluded_from_available_agents() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _registry = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle_with_manifest(
         dir.path(),
@@ -1376,6 +1382,8 @@ fn non_session_gateway_plugin_probes_successfully_and_is_excluded_from_available
 
 #[test]
 fn rejects_unknown_capability_key_with_invalid_plugin_manifest() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _registry = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let reg_path = write_test_plugin_bundle_with_manifest(
         dir.path(),
@@ -2011,3 +2019,5 @@ mod versions;
 mod trust;
 
 mod activation;
+
+mod metadata;

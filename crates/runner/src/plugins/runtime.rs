@@ -28,18 +28,35 @@ pub struct PluginMetadataSnapshot {
     pub models: Vec<Value>,
 }
 
-fn metadata_cache() -> &'static Mutex<HashMap<String, (String, PluginMetadataSnapshot)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (String, PluginMetadataSnapshot)>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct MetadataCacheState {
+    entries: HashMap<String, (String, PluginMetadataSnapshot)>,
+    plugin_epochs: HashMap<String, u64>,
+    global_epoch: u64,
+}
+
+impl MetadataCacheState {
+    fn epoch_for(&self, plugin_id: &str) -> (u64, u64) {
+        (
+            self.global_epoch,
+            self.plugin_epochs.get(plugin_id).copied().unwrap_or(0),
+        )
+    }
+}
+
+fn metadata_cache() -> &'static Mutex<MetadataCacheState> {
+    static CACHE: OnceLock<Mutex<MetadataCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(MetadataCacheState::default()))
 }
 
 pub fn invalidate_runtime_cache(plugin_id: Option<&str>) {
     if let Ok(mut guard) = metadata_cache().lock() {
         if let Some(id) = plugin_id {
-            guard.remove(id);
+            guard.entries.remove(id);
+            *guard.plugin_epochs.entry(id.to_string()).or_insert(0) += 1;
         } else {
-            guard.clear();
+            guard.entries.clear();
+            guard.global_epoch += 1;
         }
     }
 }
@@ -99,6 +116,7 @@ pub fn cached_plugin_metadata(record: &InstalledPluginRecord) -> Option<PluginMe
     let cache_key_version = format!("{}:{}", record.version, record.install_dir);
     metadata_cache().lock().ok().and_then(|guard| {
         guard
+            .entries
             .get(&record.id)
             .filter(|(ver, _)| *ver == cache_key_version)
             .map(|(_, snap)| snap.clone())
@@ -115,19 +133,23 @@ fn is_method_not_found(err: &crate::collectors::CollectorError) -> bool {
 
 pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
     let cache_key_version = format!("{}:{}", record.version, record.install_dir);
-    if let Ok(guard) = metadata_cache().lock()
-        && let Some((ver, snap)) = guard.get(&record.id)
-        && *ver == cache_key_version
-    {
-        let ttl = if snap.available == Some(false) && snap.error.is_some() {
-            NEGATIVE_METADATA_CACHE_TTL
-        } else {
-            METADATA_CACHE_TTL
-        };
-        if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
-            return snap.clone();
+    let expected_epoch = if let Ok(guard) = metadata_cache().lock() {
+        if let Some((ver, snap)) = guard.entries.get(&record.id)
+            && *ver == cache_key_version
+        {
+            let ttl = if snap.available == Some(false) && snap.error.is_some() {
+                NEGATIVE_METADATA_CACHE_TTL
+            } else {
+                METADATA_CACHE_TTL
+            };
+            if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
+                return snap.clone();
+            }
         }
-    }
+        Some(guard.epoch_for(&record.id))
+    } else {
+        None
+    };
 
     let mut snapshot = PluginMetadataSnapshot {
         fetched_at: Some(Instant::now()),
@@ -139,8 +161,13 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
         Err(err) => {
             snapshot.available = Some(false);
             snapshot.error = Some(err);
-            if let Ok(mut guard) = metadata_cache().lock() {
-                guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
+            if let Some(expected) = expected_epoch
+                && let Ok(mut guard) = metadata_cache().lock()
+                && guard.epoch_for(&record.id) == expected
+            {
+                guard
+                    .entries
+                    .insert(record.id.clone(), (cache_key_version, snapshot.clone()));
             }
             return snapshot;
         }
@@ -227,8 +254,13 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
 
     drop(server);
 
-    if let Ok(mut guard) = metadata_cache().lock() {
-        guard.insert(record.id.clone(), (cache_key_version, snapshot.clone()));
+    if let Some(expected) = expected_epoch
+        && let Ok(mut guard) = metadata_cache().lock()
+        && guard.epoch_for(&record.id) == expected
+    {
+        guard
+            .entries
+            .insert(record.id.clone(), (cache_key_version, snapshot.clone()));
     }
     snapshot
 }

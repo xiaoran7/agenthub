@@ -2,6 +2,10 @@ use super::*;
 
 #[test]
 fn enforces_min_runner_version_across_registry_and_local_installs() {
+    let _guard = ECOSYSTEM_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    ensure_global_plugins_env();
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("isolated-plugins");
     let repo_dir = tmp.path().join("registry-repo");

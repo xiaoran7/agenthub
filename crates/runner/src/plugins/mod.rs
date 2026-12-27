@@ -479,13 +479,13 @@ impl PluginManager {
             rec.error = None;
             let out = rec.clone();
             self.store.save_state(&state)?;
+            bump_state_generation();
             invalidate_runtime_cache(Some(plugin_id));
             out
         };
         if out.enabled {
             let _ = query_plugin_metadata(&out);
         }
-        bump_state_generation();
         Ok(out)
     }
 
@@ -498,8 +498,8 @@ impl PluginManager {
         let mut state = self.store.load_state_for_write()?;
         state.installed.remove(plugin_id);
         self.store.save_state(&state)?;
-        invalidate_runtime_cache(Some(plugin_id));
         bump_state_generation();
+        invalidate_runtime_cache(Some(plugin_id));
         remove_installed_dir(&self.store, plugin_id)?;
         Ok(())
     }
