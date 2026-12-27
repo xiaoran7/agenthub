@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 优化 `@xiaoran7/agenthub-remote-core` 流式工具增量折叠性能：在 `ConversationFold` 新增 `toolAliasesById`（于 `buildConversationItems` 初始化并在 `continueFold` 延续），在 `foldEventsInto` 经 `runningToolsByTurn`/`runningToolsByCmd` 绑定次级 ID 时登记别名键；将 `mutableItem` 克隆冻结工具项时的全量 `fold.byId` 线性扫描（O(M)）替换为按 `toolAliasesById` 精确更新（O(k)，仅当 `fold.byId.get(aliasKey) === target` 时替换以防误覆写复用键），并将纯事件条目解析辅助抽离至 `remote-transcript-item-helpers.ts` 保持源码行数低于 800 行上限，补齐流式输出增量、别名跨克隆查找与非全表扫描回归单测（`packages/remote-core/src/{remote-transcript-events,remote-transcript-fold,remote-transcript-item-helpers}.ts`, `packages/remote-core/test/fold-edge-cases.test.ts`）。
+- 新增 `npm run test:hygiene` 脚本（`python3 -m unittest scripts/test_check_repo_hygiene.py`），在 CI `node-checks` 中于 `Check Repo Hygiene` 后自动运行仓库卫生检查脚本的 16 项单元测试，并同步更新 `AGENTS.md` 门禁清单（`package.json`, `.github/workflows/ci.yml`, `AGENTS.md`）。
 - 为 SQLite `sync_events` 表新增覆盖索引 `idx_sync_events_observed_at(observed_at, device_id, sequence)`，将 `pruneSqliteExpiredData` 定期清理查询由全表扫描（`SCAN e`）优化为索引范围检索（`USING COVERING INDEX idx_sync_events_observed_at`），显著降低大数据量下的同步清理阻塞耗时，并补齐执行计划、清理语义与存量库自动建索引回归单测（`services/api/src/store-schemas.ts`, `services/api/test/sqlite-stores.test.ts`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
