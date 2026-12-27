@@ -24,7 +24,8 @@ use super::{
     store::PluginStore,
     types::{
         InstalledPluginRecord, MAX_PLUGIN_FILE_BYTES, MAX_REGISTRY_BYTES, PluginManifest,
-        RegistryDocument, RegistryPluginEntry, validate_plugin_id, validate_relative_path,
+        RegistryDocument, RegistryPluginEntry, validate_plugin_category, validate_plugin_id,
+        validate_relative_path,
     },
 };
 
@@ -437,6 +438,7 @@ fn validate_staged_manifest(
         ));
     }
     validate_plugin_id(&manifest.id)?;
+    validate_plugin_category(&manifest.category)?;
     if let Some(expected) = expected_id
         && manifest.id != expected
     {

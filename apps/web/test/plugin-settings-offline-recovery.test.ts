@@ -46,7 +46,7 @@ function makePlugin(overrides: Partial<AgentPlugin> = {}): AgentPlugin {
     name: "gemini-cli",
     displayName: "Gemini CLI",
     description: "Google Gemini CLI ACP adapter",
-    category: "acp",
+    category: "agent",
     version: "1.2.0",
     installedVersion: "1.2.0",
     installed: true,
