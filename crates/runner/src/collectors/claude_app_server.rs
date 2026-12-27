@@ -101,15 +101,12 @@ impl ClaudeProcessSession {
             .map(str::trim)
             .filter(|s| super::is_safe_model_id(s))
             .map(str::to_string);
-        if let Some(gateway) =
-            crate::claude_gateway::discover_claude_gateway_for_client(options.claude_desktop)
-        {
-            gateway.inject_into_command_with_session(
-                &mut command,
-                &mut effective_model,
-                validated_resume_id,
-            );
-        }
+        let _ = crate::claude_gateway::apply_claude_gateway_for_client(
+            options.claude_desktop,
+            &mut command,
+            &mut effective_model,
+            validated_resume_id,
+        );
 
         // Apply CLI flags
         if let Some(ref model) = effective_model
