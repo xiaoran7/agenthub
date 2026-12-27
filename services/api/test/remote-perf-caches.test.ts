@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import test from "node:test";
 import type { FastifyRequest } from "fastify";
+import { WebSocket } from "ws";
 import type {
   RemoteBinding,
   RemoteCommand,
@@ -1153,4 +1155,434 @@ test("RemoteContentStore ready batch same-provider rebind does not misclassify l
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("RemoteContentStore omits redundant remote_events indexes on fresh DB and drops them on migrated DB", () => {
+  const { dir, dbPath } = makeTempDb("agenthub-drop-indexes-");
+  try {
+    const freshStore = new RemoteContentStore(dbPath);
+    freshStore.close();
+
+    const listEventIndexes = (path: string): Set<string> => {
+      const db = new DatabaseSync(path);
+      try {
+        const rows = db
+          .prepare("PRAGMA index_list(remote_events)")
+          .all() as Array<{ name: string }>;
+        return new Set(rows.map((row) => String(row.name)));
+      } finally {
+        db.close();
+      }
+    };
+
+    const freshIndexes = listEventIndexes(dbPath);
+    assert.equal(freshIndexes.has("remote_event_session"), false);
+    assert.equal(freshIndexes.has("remote_event_runner_id"), false);
+    assert.equal(freshIndexes.has("remote_event_owner"), true);
+    assert.equal(freshIndexes.has("remote_event_owner_runner_id"), true);
+    assert.equal(freshIndexes.has("remote_event_owner_runner_hub_id"), true);
+    assert.equal(freshIndexes.has("remote_event_runner_bytes"), true);
+
+    // Simulate a legacy DB that still carries the 2 redundant indexes.
+    const legacyDb = new DatabaseSync(dbPath);
+    try {
+      legacyDb.exec(`
+        CREATE INDEX IF NOT EXISTS remote_event_session ON remote_events(owner,runner,hub,id);
+        CREATE INDEX IF NOT EXISTS remote_event_runner_id ON remote_events(runner,id);
+      `);
+    } finally {
+      legacyDb.close();
+    }
+    const beforeMigration = listEventIndexes(dbPath);
+    assert.equal(beforeMigration.has("remote_event_session"), true);
+    assert.equal(beforeMigration.has("remote_event_runner_id"), true);
+
+    const migratedStore = new RemoteContentStore(dbPath);
+    migratedStore.close();
+
+    const afterMigration = listEventIndexes(dbPath);
+    assert.equal(afterMigration.has("remote_event_session"), false);
+    assert.equal(afterMigration.has("remote_event_runner_id"), false);
+    assert.equal(afterMigration.has("remote_event_runner_bytes"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RemoteContentStore.receiveBatch commits burst in one transaction, tracks hello mutations, handles sequence_pruned, and rolls back mid-batch errors", () => {
+  const { dir, dbPath } = makeTempDb("agenthub-receive-batch-");
+  try {
+    const store = new RemoteContentStore(dbPath, {
+      eventRetention: 2000,
+      eventRetentionBytes: 4096,
+    });
+    const owner = "owner-a";
+    const runner = "dev_" + "b".repeat(32);
+    store.register(owner, runner);
+
+    let notifyCount = 0;
+    store.onChange(() => {
+      notifyCount += 1;
+    });
+    let txCount = 0;
+    const storeInternals = store as unknown as {
+      transaction: <T>(work: () => T) => T;
+    };
+    const origTransaction = storeInternals.transaction.bind(store);
+    storeInternals.transaction = <T>(work: () => T): T => {
+      txCount += 1;
+      return origTransaction(work);
+    };
+
+    const approvalId = `approval-${"a".repeat(64)}`;
+    const batchResults = store.receiveBatch(
+      owner,
+      runner,
+      [
+        {
+          seq: 1,
+          payload: {
+            type: "ready",
+            host_generation: "gen-1",
+            device_name: "Batch-Host",
+            workspaces: ["ws-demo-0123456789abcdef"],
+            sessions: [],
+            pending_approvals: [],
+          },
+        },
+        {
+          seq: 2,
+          payload: {
+            type: "event",
+            event: {
+              event_id: "ev-approval-req",
+              host_generation: "gen-1",
+              hub_session_id: "hub-1",
+              provider_session_id: "prov-1",
+              kind: "approval_requested",
+              binding: null,
+              approval_id: approvalId,
+              approval: {
+                approval_id: approvalId,
+                hub_session_id: "hub-1",
+                host_generation: "gen-1",
+                turn_id: "turn-1",
+                can_approve: true,
+                can_decline: true,
+              },
+            },
+          },
+        },
+        {
+          seq: 3,
+          payload: {
+            type: "event",
+            event: {
+              event_id: "ev-approval-res",
+              host_generation: "gen-1",
+              hub_session_id: "hub-1",
+              provider_session_id: "prov-1",
+              kind: "approval_resolved",
+              binding: null,
+              approval_id: approvalId,
+            },
+          },
+        },
+        {
+          seq: 4,
+          payload: snapshotEvent("hub-1", "ev-snap-4", "hello batch"),
+        },
+      ],
+      "gen-1",
+    );
+
+    assert.deepEqual(batchResults, [
+      { ackSeq: 1, committed: true },
+      { ackSeq: 2, committed: true },
+      { ackSeq: 3, committed: true },
+      { ackSeq: 4, committed: true },
+    ]);
+    // Single SQLite transaction and single onChange notification for the entire batch.
+    assert.equal(txCount, 1);
+    assert.equal(notifyCount, 1);
+    assert.equal(store.watermarks(runner).received, 4);
+    assert.equal(store.runnerDeviceName(owner, runner), "Batch-Host");
+    // Chained ready -> approval_requested -> approval_resolved within one batch
+    // must leave pending_approvals empty in cached runnerHello.
+    const hello = store.runnerHello(owner, runner);
+    assert.deepEqual(hello?.pending_approvals, []);
+    assert.equal(store.events(owner, 0, runner).length, 4);
+
+    const workspace = "ws-extra-0123456789abcdef";
+    store.registerAuthorizedWorkspace(owner, runner, "gen-3", workspace);
+    const ready = (generation: string) => ({
+      type: "ready",
+      host_generation: generation,
+      workspaces: [],
+      sessions: [],
+      pending_approvals: [],
+    });
+    assert.throws(
+      () =>
+        store.receiveBatch(owner, runner, [
+          { seq: 5, payload: ready("gen-2") },
+          { seq: 6, payload: { type: "event", event: { bad: true } } },
+        ]),
+      /invalid_event/u,
+    );
+
+    // Mid-batch validation error must roll back all earlier frames in the batch.
+    assert.throws(
+      () =>
+        store.receiveBatch(
+          owner,
+          runner,
+          [
+            { seq: 5, payload: snapshotEvent("hub-1", "ev-snap-5", "ok") },
+            { seq: 6, payload: { type: "event", event: { bad: true } } },
+          ],
+          "gen-1",
+        ),
+      /invalid_event/u,
+    );
+    assert.equal(store.watermarks(runner).received, 4);
+    assert.equal(store.events(owner, 0, runner).length, 4);
+
+    // Mid-batch sequence_gap and sequence_conflict also roll back the entire batch.
+    assert.throws(
+      () =>
+        store.receiveBatch(
+          owner,
+          runner,
+          [
+            { seq: 5, payload: snapshotEvent("hub-1", "ev-snap-5", "ok") },
+            { seq: 7, payload: snapshotEvent("hub-1", "ev-snap-7", "gap") },
+          ],
+          "gen-1",
+        ),
+      /sequence_gap/u,
+    );
+    assert.equal(store.watermarks(runner).received, 4);
+
+    assert.throws(
+      () =>
+        store.receiveBatch(
+          owner,
+          runner,
+          [
+            { seq: 5, payload: snapshotEvent("hub-1", "ev-snap-5", "ok") },
+            { seq: 4, payload: snapshotEvent("hub-1", "ev-conflict", "diff") },
+          ],
+          "gen-1",
+        ),
+      /sequence_conflict/u,
+    );
+    assert.equal(store.watermarks(runner).received, 4);
+
+    // Push enough large snapshots in one batch to trigger byte-retention pruning of seq 1.
+    const bigText = "z".repeat(700);
+    const pruneFrames = Array.from({ length: 12 }, (_, idx) => ({
+      seq: 5 + idx,
+      payload: snapshotEvent("hub-1", `ev-big-${5 + idx}`, bigText),
+    }));
+    const pruneResults = store.receiveBatch(
+      owner,
+      runner,
+      pruneFrames,
+      "gen-1",
+    );
+    assert.equal(pruneResults.length, 12);
+    assert.equal(store.watermarks(runner).received, 16);
+
+    // seq 1 is now pruned; receiving [seq 17 (valid), seq 1 (pruned), seq 18 (valid)]
+    // must NOT roll back seq 17 and must return current received watermark with committed=false for seq 1.
+    const mixedPruned = store.receiveBatch(
+      owner,
+      runner,
+      [
+        { seq: 17, payload: snapshotEvent("hub-1", "ev-17", "after-prune") },
+        { seq: 1, payload: { type: "host_lost", host_generation: "gen-1" } },
+        { seq: 18, payload: snapshotEvent("hub-1", "ev-18", "still-valid") },
+      ],
+      "gen-1",
+    );
+    assert.deepEqual(mixedPruned, [
+      { ackSeq: 17, committed: true },
+      { ackSeq: 17, committed: false },
+      { ackSeq: 18, committed: true },
+    ]);
+    assert.equal(store.watermarks(runner).received, 18);
+    store.receive(owner, runner, 19, ready("gen-3"));
+    assert.equal(
+      store.workspaceStatus(owner, runner, "gen-3", workspace),
+      "ready",
+    );
+
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/v3/remote/ws coalesces queued data frames when deviceRevalidateMs > 0, preserves order, and enforces single-frame revalidation when deviceRevalidateMs <= 0", async () => {
+  const runWsScenario = async (deviceRevalidateMs: number) => {
+    const { dir, dbPath } = makeTempDb("agenthub-ws-batch-");
+    const runnerId = "dev_" + "c".repeat(32);
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubHex = publicKey
+      .export({ format: "der", type: "spki" })
+      .subarray(-32)
+      .toString("hex");
+    const baseStore = new InMemoryGatewayStore();
+    await baseStore.registerDevice("owner-a", runnerId, pubHex);
+    let deviceLookups = 0;
+    const store = Object.assign(Object.create(baseStore), {
+      async getRegisteredDevice(id: string) {
+        deviceLookups += 1;
+        return baseStore.getRegisteredDevice(id);
+      },
+    }) as InMemoryGatewayStore;
+
+    const content = new RemoteContentStore(dbPath);
+    const batchSizes: number[] = [];
+    const origReceiveBatch = content.receiveBatch.bind(content);
+    content.receiveBatch = (owner, runner, frames, activeGeneration) => {
+      batchSizes.push(frames.length);
+      return origReceiveBatch(owner, runner, frames, activeGeneration);
+    };
+
+    const app = createGatewayApp({
+      store,
+      authenticator: new BearerTokenAuthenticator(
+        "owner-a",
+        "0123456789abcdef0123456789abcdef",
+      ),
+      remoteContent: content,
+      remoteRoutes: { deviceRevalidateMs },
+    });
+
+    try {
+      const address = await app.listen({ port: 0, host: "127.0.0.1" });
+      const ws = new WebSocket(
+        address.replace("http:", "ws:") + "/v3/remote/ws",
+      );
+      const received: Record<string, unknown>[] = [];
+      ws.on("message", (data) => {
+        received.push(JSON.parse(data.toString()) as Record<string, unknown>);
+      });
+      const waitFor = async (
+        predicate: (items: Record<string, unknown>[]) => boolean,
+      ) => {
+        for (let i = 0; i < 400; i += 1) {
+          if (predicate(received)) return;
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.fail("timed out waiting for WebSocket frames");
+      };
+
+      await waitFor((items) => items.some((f) => f.type === "challenge"));
+      const challenge = received.find((f) => f.type === "challenge")!;
+      const signed = Buffer.from(
+        `agenthub.remote.v3\n${runnerId}\n${String(challenge.nonce)}\ngen-1\n0`,
+      );
+      ws.send(
+        JSON.stringify({
+          type: "hello",
+          runner_id: runnerId,
+          host_generation: "gen-1",
+          received_command_seq: 0,
+          signature: sign(null, signed, privateKey).toString("hex"),
+          capabilities: [],
+        }),
+      );
+      await waitFor((items) => items.some((f) => f.type === "hello_ack"));
+      received.length = 0;
+      deviceLookups = 0;
+
+      // Send a burst of 12 data frames followed by a heartbeat and 4 more data frames.
+      for (let seq = 1; seq <= 12; seq += 1) {
+        ws.send(
+          JSON.stringify({
+            type: "data",
+            seq,
+            payload: snapshotEvent("hub-ws", `ev-${seq}`, `msg-${seq}`),
+          }),
+        );
+      }
+      ws.send(JSON.stringify({ type: "heartbeat" }));
+      for (let seq = 13; seq <= 16; seq += 1) {
+        ws.send(
+          JSON.stringify({
+            type: "data",
+            seq,
+            payload: snapshotEvent("hub-ws", `ev-${seq}`, `msg-${seq}`),
+          }),
+        );
+      }
+
+      await waitFor(
+        (items) =>
+          items.filter((f) => f.type === "ack").length === 16 &&
+          items.some((f) => f.type === "heartbeat_ack"),
+      );
+
+      // Verify strict ordering: acks 1..12 precede heartbeat_ack, which precedes acks 13..16.
+      const typesAndSeqs = received.map((f) =>
+        f.type === "ack" ? `ack:${String(f.seq)}` : String(f.type),
+      );
+      assert.deepEqual(typesAndSeqs, [
+        ...Array.from({ length: 12 }, (_, i) => `ack:${i + 1}`),
+        "heartbeat_ack",
+        ...Array.from({ length: 4 }, (_, i) => `ack:${i + 13}`),
+      ]);
+      assert.equal(content.watermarks(runnerId).received, 16);
+      assert.equal(content.events("owner-a", 0, runnerId).length, 16);
+
+      // Send a mid-batch invalid_event error and verify error frame + socket close.
+      const closedPromise = new Promise<void>((resolve) =>
+        ws.once("close", () => resolve()),
+      );
+      ws.send(
+        JSON.stringify({
+          type: "data",
+          seq: 17,
+          payload: snapshotEvent("hub-ws", "ev-17", "ok"),
+        }),
+      );
+      ws.send(
+        JSON.stringify({
+          type: "data",
+          seq: 18,
+          payload: { type: "event", event: { invalid: true } },
+        }),
+      );
+      await closedPromise;
+      const errFrame = received.find((f) => f.type === "error");
+      assert.equal(errFrame?.code, "invalid_event");
+
+      return { batchSizes, deviceLookups };
+    } finally {
+      await app.close();
+      content.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // With deviceRevalidateMs > 0, queued frames coalesce into batches (at least one batch > 1).
+  const batched = await runWsScenario(5_000);
+  assert.ok(
+    batched.batchSizes.some((size) => size > 1),
+    `expected coalesced batch size > 1, got ${JSON.stringify(batched.batchSizes)}`,
+  );
+
+  // With deviceRevalidateMs <= 0, every frame is processed with batch size 1 and revalidates device.
+  const unbatched = await runWsScenario(0);
+  assert.ok(
+    unbatched.batchSizes.every((size) => size === 1),
+    `expected all batch sizes === 1 when deviceRevalidateMs=0, got ${JSON.stringify(unbatched.batchSizes)}`,
+  );
+  assert.ok(
+    unbatched.deviceLookups >= 17,
+    `expected per-frame device revalidation, got ${unbatched.deviceLookups}`,
+  );
 });
