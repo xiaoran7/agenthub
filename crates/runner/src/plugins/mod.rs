@@ -2,6 +2,7 @@ pub mod installer;
 pub mod runtime;
 pub mod security;
 pub mod store;
+pub(crate) mod transaction;
 pub mod types;
 
 #[cfg(test)]
@@ -26,9 +27,8 @@ pub use types::{
 
 use self::{
     installer::{
-        commit_staged_dir, fetch_registry_document, fetch_remote_registry_document,
-        has_scheme_prefix, remove_installed_dir, resolve_effective_enabled,
-        stage_from_local_directory, stage_from_registry_with_policy,
+        fetch_registry_document, fetch_remote_registry_document, has_scheme_prefix,
+        remove_installed_dir, stage_from_local_directory, stage_from_registry_with_policy,
         validate_trusted_remote_registry_url,
     },
     runtime::{
@@ -36,6 +36,7 @@ use self::{
         query_plugin_metadata, spawn_plugin_server,
     },
     store::{PluginStore, bump_state_generation, current_state_generation},
+    transaction::commit_staged_plugin_transaction,
 };
 
 const REGISTRY_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
@@ -386,9 +387,6 @@ impl PluginManager {
         default_on_first_install: bool,
         enforce_remote_policy: bool,
     ) -> Result<InstalledPluginRecord, String> {
-        let _mutation_guard = plugin_mutation_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let (staging, manifest, resolved_source) = if let Some(src) =
             source_url.map(str::trim).filter(|s| !s.is_empty())
         {
@@ -424,32 +422,16 @@ impl PluginManager {
             (staging, manifest, reg_url)
         };
 
-        let record = {
-            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut state = self.store.load_state_for_write()?;
-            let effective_enabled = resolve_effective_enabled(
-                state.installed.get(&manifest.id),
-                enable_after,
-                default_on_first_install,
-            );
-            let record = commit_staged_dir(
-                &self.store,
-                staging.keep(),
-                &manifest,
-                Some(&resolved_source),
-                effective_enabled,
-            )?;
-            state.installed.insert(record.id.clone(), record.clone());
-            self.store.save_state(&state)?;
-            invalidate_runtime_cache(Some(&record.id));
-            record
-        };
-        drop(_mutation_guard);
-        if record.enabled {
-            let _ = query_plugin_metadata(&record);
-        }
-        bump_state_generation();
-        Ok(record)
+        commit_staged_plugin_transaction(
+            &self.store,
+            &self.lock,
+            plugin_mutation_lock(),
+            staging,
+            manifest,
+            Some(&resolved_source),
+            enable_after,
+            default_on_first_install,
+        )
     }
 
     pub fn toggle_plugin(
