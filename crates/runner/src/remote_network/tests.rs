@@ -1178,3 +1178,133 @@ fn repeated_policy_rejection_quarantines_poison_frame_even_after_error_fenced_ep
             .is_none()
     );
 }
+
+#[test]
+fn ready_and_plugin_state_isolate_legacy_custom_categories_while_keeping_valid_entries() {
+    let (_dir, durable, _control, _tx, _rx, _cmd_seq) = remote_test_host();
+    let device_name =
+        crate::device_name::DeviceNameSource::new(Some("test-host".to_string()), None);
+
+    let make_view =
+        |id: &str, category: &str, installed: bool, enabled: bool| crate::plugins::PluginView {
+            id: id.to_string(),
+            name: id.to_string(),
+            display_name: id.to_string(),
+            category: category.to_string(),
+            description: format!("{id} description"),
+            version: "1.0.0".to_string(),
+            installed_version: installed.then(|| "1.0.0".to_string()),
+            installed,
+            enabled,
+            runtime_status: if installed && enabled {
+                "ready".to_string()
+            } else {
+                "not_installed".to_string()
+            },
+            error: None,
+            session_prefix: format!("{id}_"),
+            session_prefixes: vec![format!("{id}_")],
+            aliases: Vec::new(),
+            icon: None,
+            capabilities: crate::plugins::PluginCapabilities::default(),
+            available: installed.then_some(true),
+            binary_path: None,
+            source_url: None,
+            min_runner_version: None,
+            author: None,
+            license: None,
+            homepage: None,
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+
+    let mixed_views = vec![
+        make_view("valid_agent", "agent", true, true),
+        make_view("valid_tool", "tool", true, true),
+        make_view("valid_gateway", "gateway", true, true),
+        make_view("legacy_custom_installed", "custom", true, true),
+        make_view("legacy_custom_catalog", "custom", false, false),
+    ];
+
+    let discovery = json!({
+        "candidates": [
+            {
+                "provider_session_id": "codex_sess_valid",
+                "provider": "codex",
+                "workspace_path": "ws-demo-1111111111111111",
+                "title": "Valid Host Session",
+                "resumable": true
+            }
+        ]
+    });
+
+    let ready = remote_ready_payload_with_plugins(
+        &durable,
+        None,
+        None,
+        Some(&discovery),
+        &device_name,
+        &mixed_views,
+    );
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(
+        ready["discovery"]["candidates"][0]["provider_session_id"],
+        "codex_sess_valid"
+    );
+
+    let ready_plugin_ids: Vec<&str> = ready["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(
+        ready_plugin_ids,
+        vec!["valid_agent", "valid_tool", "valid_gateway"]
+    );
+
+    let agent_ids: Vec<&str> = ready["available_agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert!(agent_ids.contains(&"valid_agent"));
+    assert!(!agent_ids.contains(&"valid_gateway"));
+    assert!(!agent_ids.contains(&"legacy_custom_installed"));
+
+    let plugin_state = build_plugin_state_frame(
+        Some("req-1"),
+        "https://example.invalid/registry.json",
+        &mixed_views,
+        true,
+        None,
+    );
+    let state_plugin_ids: Vec<&str> = plugin_state["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(
+        state_plugin_ids,
+        vec!["valid_agent", "valid_tool", "valid_gateway"]
+    );
+
+    // Direct clamp_ready_payload_limits defense-in-depth check on raw JSON.
+    let mut raw_ready = json!({
+        "type": "ready",
+        "plugins": [
+            { "id": "valid_agent", "category": "agent" },
+            { "id": "legacy_custom", "category": "custom" },
+            { "id": "bad_type", "category": 42 }
+        ]
+    });
+    clamp_ready_payload_limits(&mut raw_ready);
+    let clamped_ids: Vec<&str> = raw_ready["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(clamped_ids, vec!["valid_agent"]);
+}

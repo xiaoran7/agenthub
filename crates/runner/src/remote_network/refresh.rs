@@ -32,6 +32,25 @@ pub(crate) fn remote_ready_payload<T: NativeTransport>(
     discovery: Option<&Value>,
     device_name: &crate::device_name::DeviceNameSource,
 ) -> Value {
+    let (plugins_view, _) = crate::plugins::list_local_plugins_view_cached();
+    remote_ready_payload_with_plugins(
+        durable,
+        codex_binary,
+        models,
+        discovery,
+        device_name,
+        &plugins_view,
+    )
+}
+
+pub(crate) fn remote_ready_payload_with_plugins<T: NativeTransport>(
+    durable: &DurableHost<T>,
+    codex_binary: Option<&std::path::Path>,
+    models: Option<&Value>,
+    discovery: Option<&Value>,
+    device_name: &crate::device_name::DeviceNameSource,
+    plugins_view: &[crate::plugins::PluginView],
+) -> Value {
     let mut workspace_labels = std::collections::BTreeMap::<String, String>::new();
     let mut workspaces = Vec::new();
     let mut seen_ws = std::collections::HashSet::<String>::new();
@@ -92,12 +111,16 @@ pub(crate) fn remote_ready_payload<T: NativeTransport>(
             })
         })
         .collect::<Vec<_>>();
-    let (plugins_view, _) = crate::plugins::list_local_plugins_view_cached();
-    let plugins_json: Vec<Value> = plugins_view
+    let compatible_plugins: Vec<crate::plugins::PluginView> = plugins_view
+        .iter()
+        .filter(|v| crate::plugins::is_valid_plugin_category(&v.category))
+        .cloned()
+        .collect();
+    let plugins_json: Vec<Value> = compatible_plugins
         .iter()
         .filter_map(|v| serde_json::to_value(v).ok())
         .collect();
-    let available_agents = probe_available_agents(codex_binary, &plugins_view);
+    let available_agents = probe_available_agents(codex_binary, &compatible_plugins);
     let mut payload = json!({
         "type": "ready",
         "provider": "codex_app_server",

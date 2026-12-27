@@ -3,11 +3,8 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
 
-use chrono::Utc;
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -22,9 +19,11 @@ pub use super::security::{
 use super::{
     security::build_http_agent,
     store::PluginStore,
+    transaction::{commit_staged_dir, remove_dir_with_retry},
     types::{
         InstalledPluginRecord, MAX_PLUGIN_FILE_BYTES, MAX_REGISTRY_BYTES, PluginManifest,
-        RegistryDocument, RegistryPluginEntry, validate_plugin_id, validate_relative_path,
+        RegistryDocument, RegistryPluginEntry, validate_min_runner_version,
+        validate_plugin_category, validate_plugin_id, validate_relative_path,
     },
 };
 
@@ -220,6 +219,10 @@ pub(crate) fn stage_from_registry_with_policy(
     enforce_remote_trust: bool,
 ) -> Result<(tempfile::TempDir, PluginManifest), String> {
     validate_plugin_id(&entry.id)?;
+    validate_min_runner_version(
+        entry.min_runner_version.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )?;
     if entry.files.is_empty() {
         return Err(format!("plugin_registry_missing_files:{}", entry.id));
     }
@@ -328,6 +331,13 @@ pub(crate) fn stage_from_registry_with_policy(
     }
 
     let manifest = validate_staged_manifest(staging.path(), Some(&entry.id))?;
+    let expected_version = entry.version.trim();
+    let actual_version = manifest.version.trim();
+    if expected_version.is_empty() || actual_version != expected_version {
+        return Err(format!(
+            "plugin_version_mismatch: expected {expected_version}, got {actual_version}"
+        ));
+    }
     Ok((staging, manifest))
 }
 
@@ -338,21 +348,34 @@ pub fn install_from_registry(
     enable_after: bool,
 ) -> Result<InstalledPluginRecord, String> {
     let (staging, manifest) = stage_from_registry(store, registry_url, entry)?;
-    commit_staged_dir(
+    let (record, guard) = commit_staged_dir(
         store,
         staging.keep(),
         &manifest,
         Some(registry_url),
         enable_after,
-    )
+    )?;
+    guard.commit();
+    Ok(record)
 }
 
-pub fn install_from_local_directory(
+pub(crate) fn resolve_effective_enabled(
+    existing: Option<&InstalledPluginRecord>,
+    enable_after: Option<bool>,
+    default_on_first_install: bool,
+) -> bool {
+    enable_after.unwrap_or_else(|| {
+        existing
+            .map(|rec| rec.enabled)
+            .unwrap_or(default_on_first_install)
+    })
+}
+
+pub(crate) fn stage_from_local_directory(
     store: &PluginStore,
     source_dir: &str,
     expected_id: Option<&str>,
-    enable_after: bool,
-) -> Result<InstalledPluginRecord, String> {
+) -> Result<(tempfile::TempDir, PluginManifest), String> {
     let dir_path = file_url_to_path(source_dir)?;
     if !dir_path.is_dir() {
         return Err(format!("plugin_source_not_dir:{}", dir_path.display()));
@@ -365,13 +388,25 @@ pub fn install_from_local_directory(
     let mut total_bytes = 0usize;
     copy_dir_safe(&dir_path, staging.path(), &mut file_count, &mut total_bytes)?;
     let manifest = validate_staged_manifest(staging.path(), expected_id)?;
-    commit_staged_dir(
+    Ok((staging, manifest))
+}
+
+pub fn install_from_local_directory(
+    store: &PluginStore,
+    source_dir: &str,
+    expected_id: Option<&str>,
+    enable_after: bool,
+) -> Result<InstalledPluginRecord, String> {
+    let (staging, manifest) = stage_from_local_directory(store, source_dir, expected_id)?;
+    let (record, guard) = commit_staged_dir(
         store,
         staging.keep(),
         &manifest,
         Some(source_dir),
         enable_after,
-    )
+    )?;
+    guard.commit();
+    Ok(record)
 }
 
 fn copy_dir_safe(
@@ -437,6 +472,7 @@ fn validate_staged_manifest(
         ));
     }
     validate_plugin_id(&manifest.id)?;
+    validate_plugin_category(&manifest.category)?;
     if let Some(expected) = expected_id
         && manifest.id != expected
     {
@@ -446,79 +482,16 @@ fn validate_staged_manifest(
         ));
     }
     validate_manifest_identifiers(&manifest)?;
+    validate_min_runner_version(
+        manifest.min_runner_version.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )?;
     validate_runtime_spec(&manifest.runtime, dir)?;
     Ok(manifest)
-}
-
-pub(crate) fn commit_staged_dir(
-    store: &PluginStore,
-    staged_path: PathBuf,
-    manifest: &PluginManifest,
-    source_url: Option<&str>,
-    enable_after: bool,
-) -> Result<InstalledPluginRecord, String> {
-    let target = store.installed_dir().join(&manifest.id);
-    let backup = store.staging_dir().join(format!(
-        "backup-{}-{}",
-        manifest.id,
-        Utc::now().timestamp_millis()
-    ));
-    if backup.exists() {
-        let _ = fs::remove_dir_all(&backup);
-    }
-    let had_existing = target.exists();
-    if had_existing && let Err(err) = fs::rename(&target, &backup) {
-        let _ = fs::remove_dir_all(&staged_path);
-        return Err(format!("backup_existing_plugin:{err}"));
-    }
-    if let Err(err) = fs::rename(&staged_path, &target) {
-        if had_existing && backup.exists() {
-            let _ = fs::rename(&backup, &target);
-        }
-        let _ = fs::remove_dir_all(&staged_path);
-        return Err(format!("activate_plugin_dir:{err}"));
-    }
-    if backup.exists() {
-        let _ = fs::remove_dir_all(&backup);
-    }
-
-    let final_dir = dunce::canonicalize(&target).unwrap_or(target);
-    Ok(InstalledPluginRecord {
-        id: manifest.id.clone(),
-        version: manifest.version.clone(),
-        enabled: enable_after,
-        install_dir: final_dir.to_string_lossy().to_string(),
-        installed_at: Utc::now().to_rfc3339(),
-        source_url: source_url.map(str::to_string),
-        runtime_status: if enable_after {
-            "ready".to_string()
-        } else {
-            "disabled".to_string()
-        },
-        error: None,
-        manifest: manifest.clone(),
-    })
-}
-
-fn is_retryable_remove_err(err: &std::io::Error) -> bool {
-    err.kind() == std::io::ErrorKind::PermissionDenied
-        || matches!(err.raw_os_error(), Some(32) | Some(145))
 }
 
 pub fn remove_installed_dir(store: &PluginStore, id: &str) -> Result<(), String> {
     validate_plugin_id(id)?;
     let target = store.installed_dir().join(id);
-    if !target.exists() {
-        return Ok(());
-    }
-    for attempt in 0..8 {
-        match fs::remove_dir_all(&target) {
-            Ok(()) => return Ok(()),
-            Err(err) if attempt < 7 && is_retryable_remove_err(&err) => {
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(err) => return Err(format!("remove_plugin_dir:{err}")),
-        }
-    }
-    Ok(())
+    remove_dir_with_retry(&target).map_err(|err| format!("remove_plugin_dir:{err}"))
 }
