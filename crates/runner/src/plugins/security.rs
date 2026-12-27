@@ -382,25 +382,34 @@ pub fn validate_remote_url(raw: &str, require_https: bool) -> Result<Url, String
 
 pub fn is_forbidden_plugin_env_key(key: &str) -> bool {
     let upper = key.trim().to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "NODE_OPTIONS"
-            | "LD_PRELOAD"
-            | "LD_LIBRARY_PATH"
-            | "DYLD_INSERT_LIBRARIES"
-            | "DYLD_LIBRARY_PATH"
-            | "PATH"
-            | "PATHEXT"
-            | "COMSPEC"
-            | "SHELL"
-            | "IFS"
-            | "BASH_ENV"
-            | "ENV"
-            | "PYTHONSTARTUP"
-            | "PYTHONPATH"
-            | "RUBYOPT"
-            | "PERL5OPT"
-    )
+    upper.starts_with("AGENTHUB_")
+        || matches!(
+            upper.as_str(),
+            "NODE_OPTIONS"
+                | "NODE_TLS_REJECT_UNAUTHORIZED"
+                | "NODE_EXTRA_CA_CERTS"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "NO_PROXY"
+                | "LD_PRELOAD"
+                | "LD_LIBRARY_PATH"
+                | "DYLD_INSERT_LIBRARIES"
+                | "DYLD_LIBRARY_PATH"
+                | "PATH"
+                | "PATHEXT"
+                | "COMSPEC"
+                | "SHELL"
+                | "IFS"
+                | "BASH_ENV"
+                | "ENV"
+                | "PYTHONSTARTUP"
+                | "PYTHONPATH"
+                | "RUBYOPT"
+                | "PERL5OPT"
+        )
 }
 
 fn is_forbidden_node_arg(arg: &str) -> bool {
