@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 重构 Web 插件扩展面板并完善非智能体插件管理体验：将 `PluginSettingsSection.tsx` 拆分为 `apps/web/src/components/settings/{plugin-catalog-model.ts,PluginCatalogToolbar.tsx,PluginCardViews.tsx}`（保留既有导出符号与 `SettingsPage`/`RunnerInsightsPanel` 调用面）；新增关键词搜索与分段类型筛选（全部/智能体/网关/工具，归一化 `acp`/`agent`、`gateway`、`tool` 并展示数量），为已安装与可用目录卡片补齐类型徽章；将能力标签判定由 `!== false` 收紧为严格 `=== true` 并在两类卡片展示显式能力标签，避免网关与工具插件误显示聊天能力；更新分区说明与卸载确认对话框为按类型区分的中文文案；新增官方/第三方插件仓库与来源信任标识；为 `.settings-plugin-footer` 与 `.settings-plugin-badge` 补充 `flex-wrap: wrap`、`gap` 与 `white-space: nowrap` 修复 390px 窄屏徽章挤压换行，并补齐回归单测（`apps/web/src/components/PluginSettingsSection.tsx`, `apps/web/src/components/settings/{plugin-catalog-model.ts,PluginCatalogToolbar.tsx,PluginCardViews.tsx}`, `apps/web/src/styles/{globals,settings-sections,settings-plugins}.css`, `apps/web/test/{plugin-catalog-marketplace,destructive-confirm}.test.ts`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。

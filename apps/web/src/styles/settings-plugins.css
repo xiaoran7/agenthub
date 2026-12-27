@@ -1,0 +1,113 @@
+/* Plugin Marketplace Toolbar, Category Badges, Capability Chips & Trust */
+.settings-plugin-category,
+.settings-plugin-trust-badge,
+.settings-plugin-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.settings-plugin-category.agent {
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--remote-blue);
+}
+.settings-plugin-category.gateway {
+  background: rgba(168, 85, 247, 0.12);
+  color: var(--remote-ink);
+}
+.settings-plugin-category.tool {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--remote-ink);
+}
+.settings-plugin-trust-badge.official {
+  background: rgba(34, 197, 94, 0.1);
+  color: var(--remote-green);
+}
+.settings-plugin-trust-badge.custom {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--remote-red);
+}
+.settings-plugin-registry-trust {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 8px 0 4px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-surface);
+  font-size: 12px;
+  color: var(--remote-secondary);
+}
+.settings-plugin-registry-trust.custom {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+.settings-plugin-registry-detail {
+  min-width: 0;
+  line-height: 1.4;
+}
+.settings-plugin-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0 4px;
+}
+.settings-plugin-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-plugin-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.settings-plugin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.settings-plugin-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--a11y-target-min, 28px);
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--remote-control-border, var(--remote-line));
+  background: var(--remote-surface);
+  color: var(--remote-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.settings-plugin-filter-btn.active {
+  background: var(--remote-ink);
+  border-color: var(--remote-ink);
+  color: var(--remote-surface);
+}
+.settings-plugin-filter-btn:focus-visible {
+  outline: 2px solid var(--cds-focus-ring-color, var(--remote-blue));
+  outline-offset: 2px;
+}
+.settings-plugin-filter-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+.settings-plugin-caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.settings-plugin-cap-chip {
+  background: var(--remote-surface-muted, rgba(160, 168, 185, 0.12));
+  color: var(--remote-secondary);
+  font-weight: 400;
+}
