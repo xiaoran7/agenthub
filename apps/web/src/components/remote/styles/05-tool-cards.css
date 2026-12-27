@@ -78,9 +78,9 @@ details[open] > .remote-tool-summary > .remote-disclosure {
 }
 .remote-tool-status.running,
 .remote-tool.state-running .remote-tool-status {
-  background: rgba(59, 130, 246, 0.12);
-  color: var(--remote-blue);
-  border: 1px solid rgba(59, 130, 246, 0.28);
+  background: var(--remote-tool-running-bg);
+  color: var(--remote-tool-running-fg);
+  border: 1px solid var(--remote-tool-running-border);
 }
 .remote-tool-status.completed,
 .remote-tool.state-completed .remote-tool-status {
