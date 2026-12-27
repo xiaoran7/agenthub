@@ -76,6 +76,10 @@ pub fn is_valid_plugin_category(category: &str) -> bool {
     PLUGIN_CATEGORIES.contains(&category)
 }
 
+pub fn is_gateway_category(category: &str) -> bool {
+    category.trim().eq_ignore_ascii_case("gateway")
+}
+
 pub fn validate_plugin_category(category: &str) -> Result<(), String> {
     if is_valid_plugin_category(category) {
         Ok(())

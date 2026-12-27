@@ -493,15 +493,26 @@ pub(crate) fn build_dashboard_agents_json(stats: &DashboardSessionStats) -> (Val
         }),
     ];
 
-    for plugin in crate::plugins::list_local_plugins_view_cached()
-        .0
-        .into_iter()
-        .filter(|p| p.installed && p.enabled)
+    let plugins = crate::plugins::list_local_plugins_view_cached().0;
+    append_dashboard_plugin_agents(&mut agents, &mut active_agents_count, stats, &plugins);
+
+    (Value::Array(agents), active_agents_count)
+}
+
+pub(crate) fn append_dashboard_plugin_agents(
+    agents: &mut Vec<Value>,
+    active_agents_count: &mut usize,
+    stats: &DashboardSessionStats,
+    plugins: &[crate::plugins::PluginView],
+) {
+    for plugin in plugins
+        .iter()
+        .filter(|p| p.installed && p.enabled && !crate::plugins::is_gateway_category(&p.category))
     {
         let sess_count = stats.provider_counts.get(&plugin.id).copied().unwrap_or(0);
         let available = plugin.available.unwrap_or(false);
         if available || sess_count > 0 {
-            active_agents_count += 1;
+            *active_agents_count += 1;
         }
         let ver = plugin
             .installed_version
@@ -515,6 +526,7 @@ pub(crate) fn build_dashboard_agents_json(stats: &DashboardSessionStats) -> (Val
         agents.push(json!({
             "id": plugin.id,
             "name": plugin.name,
+            "category": plugin.category,
             "installed": available,
             "available": available,
             "path": path,
@@ -529,6 +541,4 @@ pub(crate) fn build_dashboard_agents_json(stats: &DashboardSessionStats) -> (Val
             "description": plugin.description,
         }));
     }
-
-    (Value::Array(agents), active_agents_count)
 }
