@@ -244,7 +244,9 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
         && let Ok(guard) = ledger_cache().read()
         && let Some(at) = guard.walked_at
     {
-        if at.elapsed() < LEDGER_TTL {
+        if at.elapsed() < LEDGER_TTL
+            && (guard.magpie_gateway.is_empty() || !is_magpie_ledger_disabled())
+        {
             return false;
         }
         // When OS directory watchers are active and report zero changes inside
@@ -255,13 +257,8 @@ pub(crate) fn walk_stores_if_needed(force: bool) -> bool {
             && guard.dirty_db_removals.is_empty()
         {
             drop(guard);
-            let magpie_changed = if is_builtin_magpie_enabled() {
-                home_dir()
-                    .map(|h| update_magpie_gateway_calls(&h, &active_routed_providers()))
-                    .unwrap_or(false)
-            } else {
-                false
-            };
+            let magpie_changed = home_dir()
+                .is_some_and(|home| update_magpie_gateway_calls(&home, &active_routed_providers()));
             if !magpie_changed {
                 if let Ok(mut w) = ledger_cache().write() {
                     w.walked_at = Some(Instant::now());
@@ -732,10 +729,6 @@ pub(crate) fn update_other_agent_calls(routed: &HashMap<String, String>) -> bool
     };
     let cx_changed = update_codex_calls(&home, routed);
     let other_changed = update_extra_client_calls(&home, routed);
-    let gw_changed = if is_builtin_magpie_enabled() {
-        update_magpie_gateway_calls(&home, routed)
-    } else {
-        false
-    };
+    let gw_changed = update_magpie_gateway_calls(&home, routed);
     cx_changed || other_changed || gw_changed
 }

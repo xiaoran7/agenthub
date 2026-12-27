@@ -323,7 +323,7 @@ fn gateway_vs_local_deduplication_matches_session_and_window_rules() {
             .any(|r| r.session.as_ref() == "sess-distinct-gw")
     );
 
-    let (hot_only, _, _) = collect_hot_only_records();
+    let (hot_only, _, _, _) = collect_hot_only_records();
     assert_eq!(hot_only.len(), 2);
     assert!(
         hot_only
@@ -431,7 +431,7 @@ fn plugin_source_excludes_magpie_gateway_from_windowed_and_hot_only_collectors()
         "Plugin mode must not merge magpie_gateway in collect_windowed_records"
     );
 
-    let (hot_only, _, _) = collect_hot_only_records();
+    let (hot_only, _, _, _) = collect_hot_only_records();
     assert!(
         hot_only.is_empty(),
         "Plugin mode must not merge magpie_gateway in collect_hot_only_records"

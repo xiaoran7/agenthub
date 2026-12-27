@@ -1747,3 +1747,5 @@ fn digest_agg_session_latest_t_and_truncation_preserve_semantics() {
 }
 
 mod cold_gateway;
+
+mod disabled;
