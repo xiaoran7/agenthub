@@ -45,6 +45,10 @@ import {
   type PluginActionFailure,
 } from "./settings/plugin-lifecycle-helpers";
 import {
+  resolveInitialPluginRunner,
+  resolvePreferredPluginRunnerSync,
+} from "./settings/plugin-settings-helpers";
+import {
   CatalogPluginCard,
   InstalledPluginCard,
 } from "./settings/PluginCardViews";
@@ -80,6 +84,8 @@ export interface PluginSettingsSectionProps {
   devicesLoading?: boolean | undefined;
   onEnsureDevices: () => void;
   preferredRunnerId?: string | undefined;
+  controlledRunnerId?: string | undefined;
+  hideRunnerPicker?: boolean | undefined;
 }
 
 export function PluginSettingsSection({
@@ -90,26 +96,25 @@ export function PluginSettingsSection({
   devicesLoading,
   onEnsureDevices,
   preferredRunnerId,
+  controlledRunnerId,
+  hideRunnerPicker = false,
 }: PluginSettingsSectionProps) {
+  const isControlled = controlledRunnerId !== undefined;
   const [response, setResponse] = useState<RemotePluginsResponse | undefined>(
     undefined,
   );
-  const [selectedRunner, setSelectedRunner] = useState<string>(() => {
-    const initialActive = (devices ?? []).filter((d) => !d.revoked);
-    if (
-      preferredRunnerId &&
-      initialActive.some((d) => d.device_id === preferredRunnerId)
-    ) {
-      return preferredRunnerId;
-    }
-    if (initialActive.length > 0) {
-      return (
-        initialActive.find((d) => d.online)?.device_id ??
-        initialActive[0]!.device_id
-      );
-    }
-    return "";
-  });
+  const [uncontrolledRunner, setUncontrolledRunner] = useState<string>(() =>
+    resolveInitialPluginRunner(devices, preferredRunnerId),
+  );
+  const selectedRunner = isControlled ? controlledRunnerId : uncontrolledRunner;
+  const lastAppliedPreferredRef = useRef<string | undefined>(
+    preferredRunnerId &&
+      (devices ?? []).some(
+        (d) => !d.revoked && d.device_id === preferredRunnerId,
+      )
+      ? preferredRunnerId
+      : undefined,
+  );
   const [registryInput, setRegistryInput] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [categoryFilter, setCategoryFilter] =
@@ -181,15 +186,23 @@ export function PluginSettingsSection({
   );
 
   useEffect(() => {
-    if (preferredRunnerId && runnerIds.includes(preferredRunnerId)) {
-      setSelectedRunner(preferredRunnerId);
-      return;
+    if (isControlled) return;
+    const sync = resolvePreferredPluginRunnerSync({
+      preferredRunnerId,
+      lastAppliedPreferredId: lastAppliedPreferredRef.current,
+      runnerIds,
+    });
+    lastAppliedPreferredRef.current = sync.nextLastAppliedPreferredId;
+    if (sync.nextRunnerId !== undefined) {
+      setUncontrolledRunner(sync.nextRunnerId);
     }
-    if (!selectedRunner && runnerIds.length > 0) {
-      const online = activeDevices.find((d) => d.online);
-      setSelectedRunner(online?.device_id ?? runnerIds[0]!);
-    }
-  }, [preferredRunnerId, selectedRunner, runnerIds, activeDevices]);
+  }, [isControlled, preferredRunnerId, runnerIds]);
+
+  useEffect(() => {
+    if (isControlled || uncontrolledRunner || runnerIds.length === 0) return;
+    const online = activeDevices.find((d) => d.online);
+    setUncontrolledRunner(online?.device_id ?? runnerIds[0]!);
+  }, [isControlled, uncontrolledRunner, runnerIds, activeDevices]);
 
   const currentRunnerSnap = response?.runners.find(
     (r) => r.runner === selectedRunner,
@@ -486,39 +499,47 @@ export function PluginSettingsSection({
       </div>
 
       <div className="settings-toggle" style={{ gap: 10, flexWrap: "wrap" }}>
-        <span>目标电脑</span>
-        {runnerIds.length === 0 ? (
-          devices === undefined &&
-          devicesError !== undefined ? null : devices === undefined &&
-            devicesLoading ? (
-            <span className="settings-hint" style={{ margin: 0 }}>
-              正在读取已配对电脑…
-            </span>
-          ) : (
-            <span className="settings-hint" style={{ margin: 0 }}>
-              暂无已配对电脑，请先在"设备"页完成配对
-            </span>
-          )
-        ) : (
-          <select
-            value={selectedRunner}
-            onChange={(e) => setSelectedRunner(e.target.value)}
-            aria-label="选择目标电脑"
-          >
-            {runnerIds.map((id) => {
-              const dev = activeDevices.find((d) => d.device_id === id);
-              const label = getDeviceLabel(
-                id,
-                dev ? { device_name: dev.display_name } : null,
-              );
-              const status = dev ? (dev.online ? "在线" : "离线") : "已同步";
-              return (
-                <option key={id} value={id}>
-                  {label} · {status}
-                </option>
-              );
-            })}
-          </select>
+        {!hideRunnerPicker && (
+          <>
+            <span>目标电脑</span>
+            {runnerIds.length === 0 ? (
+              devices === undefined &&
+              devicesError !== undefined ? null : devices === undefined &&
+                devicesLoading ? (
+                <span className="settings-hint" style={{ margin: 0 }}>
+                  正在读取已配对电脑…
+                </span>
+              ) : (
+                <span className="settings-hint" style={{ margin: 0 }}>
+                  暂无已配对电脑，请先在"设备"页完成配对
+                </span>
+              )
+            ) : (
+              <select
+                value={selectedRunner}
+                onChange={(e) => setUncontrolledRunner(e.target.value)}
+                aria-label="选择目标电脑"
+              >
+                {runnerIds.map((id) => {
+                  const dev = activeDevices.find((d) => d.device_id === id);
+                  const label = getDeviceLabel(
+                    id,
+                    dev ? { device_name: dev.display_name } : null,
+                  );
+                  const status = dev
+                    ? dev.online
+                      ? "在线"
+                      : "离线"
+                    : "已同步";
+                  return (
+                    <option key={id} value={id}>
+                      {label} · {status}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+          </>
         )}
         <button
           type="button"
