@@ -295,3 +295,152 @@ fn staged_manifest_install_accepts_valid_v1_fixtures_and_rejects_invalid_categor
         "expected unknown field error, got: {cap_err}"
     );
 }
+
+#[test]
+fn persisted_state_upgrade_tolerates_legacy_category_and_unknown_capabilities_alongside_valid_plugins()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    let valid_dir = state_root.join("installed").join("valid_tool");
+    let legacy_dir = state_root.join("installed").join("legacy_acp");
+    fs::create_dir_all(&valid_dir).unwrap();
+    fs::create_dir_all(&legacy_dir).unwrap();
+
+    let persisted_state = json!({
+        "schema_version": 1,
+        "installed": {
+            "valid_tool": {
+                "id": "valid_tool",
+                "version": "1.0.0",
+                "enabled": true,
+                "install_dir": valid_dir.to_string_lossy(),
+                "installed_at": "2026-12-01T00:00:00Z",
+                "runtime_status": "ready",
+                "manifest": {
+                    "schema_version": 1,
+                    "id": "valid_tool",
+                    "name": "Valid Tool",
+                    "version": "1.0.0",
+                    "category": "tool",
+                    "capabilities": {
+                        "discover": false,
+                        "launch": false,
+                        "resume": false,
+                        "models": false,
+                        "history": false,
+                        "approvals": false
+                    },
+                    "runtime": {
+                        "protocol": "acp",
+                        "command": "node",
+                        "args": ["adapter.mjs"]
+                    }
+                }
+            },
+            "legacy_acp": {
+                "id": "legacy_acp",
+                "version": "0.9.0",
+                "enabled": true,
+                "install_dir": legacy_dir.to_string_lossy(),
+                "installed_at": "2026-11-01T00:00:00Z",
+                "runtime_status": "ready",
+                "manifest": {
+                    "schema_version": 1,
+                    "id": "legacy_acp",
+                    "name": "Legacy ACP",
+                    "version": "0.9.0",
+                    "category": "acp",
+                    "capabilities": {
+                        "discover": true,
+                        "launch": true,
+                        "resume": false,
+                        "models": true,
+                        "history": true,
+                        "approvals": true,
+                        "streaming": true
+                    },
+                    "runtime": {
+                        "protocol": "acp",
+                        "command": "node",
+                        "args": ["adapter.mjs"]
+                    }
+                }
+            }
+        }
+    });
+    fs::write(
+        state_root.join("state.json"),
+        serde_json::to_vec_pretty(&persisted_state).unwrap(),
+    )
+    .unwrap();
+
+    let store = agenthub_runner::plugins::store::PluginStore::new(state_root.clone());
+    let loaded = store.load_state();
+    assert_eq!(loaded.installed.len(), 2);
+    let valid_rec = loaded.installed.get("valid_tool").unwrap();
+    assert_eq!(valid_rec.manifest.category, "tool");
+    assert!(!valid_rec.manifest.capabilities.launch);
+    let legacy_rec = loaded.installed.get("legacy_acp").unwrap();
+    assert_eq!(legacy_rec.manifest.category, "agent");
+    assert!(legacy_rec.manifest.capabilities.launch);
+    assert!(!legacy_rec.manifest.capabilities.resume);
+    assert!(legacy_rec.manifest.capabilities.approvals);
+
+    // Write path must not fail with corrupt_plugin_state or emit corrupt backup files.
+    let writable = store.load_state_for_write().unwrap();
+    assert_eq!(writable.installed.len(), 2);
+    let corrupt_backups = fs::read_dir(&state_root)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("state.corrupt.")
+        })
+        .count();
+    assert_eq!(corrupt_backups, 0);
+
+    // PluginManager read + write flows keep both plugins available and normalize categories.
+    let manager = PluginManager::with_dir(state_root);
+    let (views, _) = manager.list_local_plugins_view();
+    assert_eq!(views.len(), 2);
+    assert!(
+        views
+            .iter()
+            .any(|v| v.id == "valid_tool" && v.category == "tool")
+    );
+    assert!(
+        views
+            .iter()
+            .any(|v| v.id == "legacy_acp" && v.category == "agent")
+    );
+
+    let toggled = manager.toggle_plugin("valid_tool", Some(false)).unwrap();
+    assert!(!toggled.enabled);
+
+    let new_gw_dir = write_local_plugin(
+        tmp.path(),
+        "new_gw",
+        json!({
+            "schema_version": 1,
+            "id": "new_gw",
+            "name": "New Gateway",
+            "version": "1.0.0",
+            "category": "gateway",
+            "capabilities": {
+                "discover": false,
+                "launch": false,
+                "resume": false,
+                "models": true,
+                "history": false,
+                "approvals": false
+            },
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        }),
+    );
+    let installed_gw = manager
+        .install_plugin("new_gw", Some(&new_gw_dir), false)
+        .unwrap();
+    assert_eq!(installed_gw.manifest.category, "gateway");
+    assert_eq!(store.load_state().installed.len(), 3);
+}
