@@ -26,12 +26,14 @@ import {
   DEFAULT_PLUGIN_REGISTRY_URL,
   OFFLINE_ACTION_TOOLTIP,
   OFFLINE_RUNNER_NOTICE,
+  buildPluginInstallActionRequest,
   createPendingPluginInstall,
   createPendingPluginUninstall,
   getPluginActionBlockReason,
   getPluginBadgeState,
   getPluginCapabilityLabels,
   getPluginInstallConfirmCopy,
+  getPluginInstallSuccessMessage,
   getPluginUninstallConfirmCopy,
   hasPluginUpgradeAvailable,
   isPendingPluginInstallValid,
@@ -506,10 +508,8 @@ export function PluginSettingsSection({
     }
     await runAction(
       `${target.mode}:${target.runnerId}:${target.pluginId}`,
-      { action: "install", plugin_id: target.pluginId },
-      target.mode === "upgrade"
-        ? `已在 ${target.runnerLabel} 上将插件 ${target.pluginName} 升级至 v${target.targetVersion}。`
-        : `已在 ${target.runnerLabel} 上安装并启用插件 ${target.pluginName}。`,
+      buildPluginInstallActionRequest(target),
+      getPluginInstallSuccessMessage(target),
       target.runnerId,
       () => setPendingInstall(undefined),
     );

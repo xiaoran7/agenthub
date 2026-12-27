@@ -18,11 +18,13 @@ import {
 import { CatalogPluginCard } from "../src/components/settings/PluginCatalogCard";
 import {
   DEFAULT_PLUGIN_REGISTRY_URL,
+  buildPluginInstallActionRequest,
   comparePluginVersions,
   createPendingPluginInstall,
   formatPluginCategory,
   formatPluginRegistryOrigin,
   getPluginInstallConfirmCopy,
+  getPluginInstallSuccessMessage,
   hasPluginUpgradeAvailable,
   isPendingPluginInstallValid,
   omitPluginFailure,
@@ -921,4 +923,146 @@ test("resolvePluginFailureRetry re-opens confirmation against current reconciled
   const cleared = omitPluginFailure(failures, key);
   assert.equal(key in cleared, false);
   assert.equal(key in failures, true);
+});
+
+test("upgrading a disabled plugin preserves disabled intent in confirm copy, request payload, receipt, and reconciled card", async () => {
+  const disabledV1 = makePlugin({
+    installed: true,
+    enabled: false,
+    runtimeStatus: "disabled",
+    installedVersion: "1.0.0",
+    version: "2.0.0",
+  });
+  assert.equal(hasPluginUpgradeAvailable(disabledV1), true);
+
+  const pending = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    disabledV1,
+    "upgrade",
+    DEFAULT_PLUGIN_REGISTRY_URL,
+    [ONLINE_DEVICE],
+  );
+  assert.ok(pending);
+  assert.equal(pending.enabled, false);
+
+  const copy = getPluginInstallConfirmCopy(pending, false);
+  assert.match(copy.description, /v1\.0\.0 -> v2\.0\.0/);
+  assert.match(copy.description, /升级后将保持停用状态/);
+
+  // Flipping enabled state while confirmation is open invalidates the pending upgrade
+  assert.equal(
+    isPendingPluginInstallValid(pending, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [disabledV1],
+      registryUrl: DEFAULT_PLUGIN_REGISTRY_URL,
+    }),
+    true,
+  );
+  assert.equal(
+    isPendingPluginInstallValid(pending, {
+      selectedRunner: ONLINE_DEVICE.device_id,
+      runnerIds: [ONLINE_DEVICE.device_id],
+      activeDevices: [ONLINE_DEVICE],
+      plugins: [{ ...disabledV1, enabled: true }],
+      registryUrl: DEFAULT_PLUGIN_REGISTRY_URL,
+    }),
+    false,
+  );
+
+  // Action request explicitly sends enabled: false and receipt reflects disabled preservation
+  const req = buildPluginInstallActionRequest(pending);
+  assert.deepEqual(req, {
+    action: "install",
+    plugin_id: "gemini-cli",
+    enabled: false,
+  });
+  assert.match(
+    getPluginInstallSuccessMessage(pending),
+    /升级至 v2\.0\.0（仍保持停用）/,
+  );
+
+  // End-to-end sendPluginAction + reconciliation keeps the upgraded plugin disabled in UI
+  const originalFetch = globalThis.fetch;
+  let capturedBody: Record<string, unknown> | undefined;
+  try {
+    const upgradedDisabled = makePlugin({
+      installed: true,
+      enabled: false,
+      runtimeStatus: "disabled",
+      installedVersion: "2.0.0",
+      version: "2.0.0",
+    });
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          runner: ONLINE_DEVICE.device_id,
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          plugins: [upgradedDisabled],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const res = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      ONLINE_DEVICE.device_id,
+      req,
+    );
+    assert.equal(capturedBody?.action, "install");
+    assert.equal(capturedBody?.plugin_id, "gemini-cli");
+    assert.equal(capturedBody?.enabled, false);
+    assert.equal(res.ok, true);
+
+    const prev: RemotePluginsResponse = {
+      plugins: [disabledV1],
+      runners: [
+        {
+          runner: ONLINE_DEVICE.device_id,
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          updated_at: "2026-01-01T00:00:00.000Z",
+          plugins: [disabledV1],
+        },
+      ],
+    };
+    const reconciled = reconcileRemotePluginsResponse(
+      prev,
+      ONLINE_DEVICE.device_id,
+      res,
+    );
+    const afterCardPlugin = reconciled.runners[0]!.plugins[0]!;
+    assert.equal(afterCardPlugin.installedVersion, "2.0.0");
+    assert.equal(afterCardPlugin.enabled, false);
+    assert.equal(afterCardPlugin.runtimeStatus, "disabled");
+    assert.equal(hasPluginUpgradeAvailable(afterCardPlugin), false);
+    assert.deepEqual(getPluginBadgeState(afterCardPlugin), {
+      tone: "disabled",
+      label: "已停用",
+    });
+
+    const cardMarkup = renderToStaticMarkup(
+      createElement(InstalledPluginCard, {
+        plugin: afterCardPlugin,
+        busyKey: null,
+        selectedRunner: ONLINE_DEVICE.device_id,
+        isSelectedRunnerOffline: false,
+        onToggle: () => {},
+        onRequestUninstall: () => {},
+        onRequestUpgrade: () => {},
+      }),
+    );
+    assert.match(cardMarkup, /v2\.0\.0/);
+    assert.match(cardMarkup, />已停用</);
+    assert.match(cardMarkup, />启用<\/button>/);
+    assert.doesNotMatch(cardMarkup, />升级<\/button>/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

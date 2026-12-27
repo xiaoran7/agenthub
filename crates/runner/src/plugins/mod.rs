@@ -358,14 +358,14 @@ impl PluginManager {
         source_url: Option<&str>,
         enable_after: bool,
     ) -> Result<InstalledPluginRecord, String> {
-        self.install_plugin_internal(plugin_id, source_url, enable_after, false)
+        self.install_plugin_internal(plugin_id, source_url, Some(enable_after), false)
     }
 
     fn install_plugin_internal(
         &self,
         plugin_id: &str,
         source_url: Option<&str>,
-        enable_after: bool,
+        enable_after: Option<bool>,
         enforce_remote_policy: bool,
     ) -> Result<InstalledPluginRecord, String> {
         let _mutation_guard = plugin_mutation_lock()
@@ -379,15 +379,21 @@ impl PluginManager {
             let record = {
                 let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
                 let mut state = self.store.load_state_for_write()?;
+                let effective_enable = enable_after.unwrap_or_else(|| {
+                    expected_id
+                        .and_then(|id| state.installed.get(id))
+                        .map(|existing| existing.enabled)
+                        .unwrap_or(true)
+                });
                 let record =
-                    install_from_local_directory(&self.store, src, expected_id, enable_after)?;
+                    install_from_local_directory(&self.store, src, expected_id, effective_enable)?;
                 state.installed.insert(record.id.clone(), record.clone());
                 self.store.save_state(&state)?;
                 invalidate_runtime_cache(Some(&record.id));
                 record
             };
             drop(_mutation_guard);
-            if enable_after {
+            if record.enabled {
                 let _ = query_plugin_metadata(&record);
             }
             bump_state_generation();
@@ -416,12 +422,19 @@ impl PluginManager {
         let record = {
             let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut state = self.store.load_state_for_write()?;
+            let effective_enable = enable_after.unwrap_or_else(|| {
+                state
+                    .installed
+                    .get(&manifest.id)
+                    .map(|existing| existing.enabled)
+                    .unwrap_or(true)
+            });
             let record = commit_staged_dir(
                 &self.store,
                 staging.keep(),
                 &manifest,
                 Some(&reg_url),
-                enable_after,
+                effective_enable,
             )?;
             state.installed.insert(record.id.clone(), record.clone());
             self.store.save_state(&state)?;
@@ -429,7 +442,7 @@ impl PluginManager {
             record
         };
         drop(_mutation_guard);
-        if enable_after {
+        if record.enabled {
             let _ = query_plugin_metadata(&record);
         }
         bump_state_generation();
@@ -522,7 +535,7 @@ impl PluginManager {
                 } else {
                     let pid = cmd.plugin_id.as_deref().unwrap_or("");
                     probe_live = true;
-                    if let Err(e) = self.install_plugin_internal(pid, None, true, true) {
+                    if let Err(e) = self.install_plugin_internal(pid, None, cmd.enabled, true) {
                         err = Some(e);
                     }
                 }

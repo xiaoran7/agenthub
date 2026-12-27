@@ -124,6 +124,7 @@ export interface PendingPluginInstall {
   category: string;
   targetVersion: string;
   installedVersion?: string;
+  enabled?: boolean;
   registryUrl?: string;
   sourceUrl?: string;
   capabilities: string[];
@@ -370,6 +371,7 @@ export function createPendingPluginInstall(
     | "category"
     | "version"
     | "installedVersion"
+    | "enabled"
     | "sourceUrl"
     | "capabilities"
   >,
@@ -398,6 +400,7 @@ export function createPendingPluginInstall(
     category: plugin.category,
     targetVersion: plugin.version.trim(),
     ...(trimmedInstalled ? { installedVersion: trimmedInstalled } : {}),
+    ...(mode === "upgrade" ? { enabled: Boolean(plugin.enabled) } : {}),
     ...(trimmedRegistry ? { registryUrl: trimmedRegistry } : {}),
     ...(trimmedSourceUrl ? { sourceUrl: trimmedSourceUrl } : {}),
     capabilities: getPluginCapabilityLabels(plugin.capabilities, false),
@@ -412,7 +415,12 @@ export function isPendingPluginInstallValid(
     activeDevices: readonly Pick<DeviceRecord, "device_id" | "online">[];
     plugins: readonly Pick<
       AgentPlugin,
-      "id" | "installed" | "installedVersion" | "version" | "sourceUrl"
+      | "id"
+      | "installed"
+      | "installedVersion"
+      | "version"
+      | "sourceUrl"
+      | "enabled"
     >[];
     registryUrl?: string | undefined;
   },
@@ -444,11 +452,39 @@ export function isPendingPluginInstallValid(
   if (pending.mode === "install") {
     return current.installed === false;
   }
+  if (
+    pending.enabled !== undefined &&
+    Boolean(current.enabled) !== pending.enabled
+  ) {
+    return false;
+  }
   return (
     hasPluginUpgradeAvailable(current) &&
     (current.installedVersion?.trim() ?? "") ===
       (pending.installedVersion?.trim() ?? "")
   );
+}
+
+export function buildPluginInstallActionRequest(
+  target: Pick<PendingPluginInstall, "mode" | "pluginId" | "enabled">,
+): PluginActionRequest {
+  if (target.mode === "upgrade" && target.enabled === false) {
+    return { action: "install", plugin_id: target.pluginId, enabled: false };
+  }
+  return { action: "install", plugin_id: target.pluginId };
+}
+
+export function getPluginInstallSuccessMessage(
+  target: Pick<
+    PendingPluginInstall,
+    "mode" | "runnerLabel" | "pluginName" | "targetVersion" | "enabled"
+  >,
+): string {
+  if (target.mode === "upgrade") {
+    const suffix = target.enabled === false ? "（仍保持停用）" : "";
+    return `已在 ${target.runnerLabel} 上将插件 ${target.pluginName} 升级至 v${target.targetVersion}${suffix}。`;
+  }
+  return `已在 ${target.runnerLabel} 上安装并启用插件 ${target.pluginName}。`;
 }
 
 export function getPluginInstallConfirmCopy(
@@ -472,12 +508,16 @@ export function getPluginInstallConfirmCopy(
       ? target.capabilities.join("、")
       : "未声明额外能力";
   const actionVerb = target.mode === "upgrade" ? "升级" : "安装并启用";
+  const disabledNote =
+    target.mode === "upgrade" && target.enabled === false
+      ? "升级后将保持停用状态。"
+      : "";
   return {
     title:
       target.mode === "upgrade"
         ? `升级插件 "${target.pluginName}"？`
         : `安装插件 "${target.pluginName}"？`,
-    description: `将在 ${runner} 上${actionVerb} "${target.pluginName}"。类型：${category}；版本：${versionText}；来源：${origin}；声明能力：${capsText}。`,
+    description: `将在 ${runner} 上${actionVerb} "${target.pluginName}"。类型：${category}；版本：${versionText}；来源：${origin}；声明能力：${capsText}。${disabledNote}`,
     confirmLabel:
       target.mode === "upgrade"
         ? busy
