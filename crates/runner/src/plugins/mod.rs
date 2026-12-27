@@ -578,7 +578,7 @@ impl PluginManager {
         let enabled = self.list_installed_enabled();
         let mut sessions = Vec::new();
         for rec in enabled {
-            if !rec.manifest.capabilities.discover {
+            if is_gateway_category(&rec.manifest.category) || !rec.manifest.capabilities.discover {
                 continue;
             }
             let snap = query_plugin_metadata(&rec);

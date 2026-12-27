@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::collectors::AcpAppServer;
 
-use super::types::{InstalledPluginRecord, PluginManifest, validate_relative_path};
+use super::types::{
+    InstalledPluginRecord, PluginManifest, is_gateway_category, validate_relative_path,
+};
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(10);
 const NEGATIVE_METADATA_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -170,17 +172,17 @@ pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSn
         }
     }
 
-    if record.manifest.capabilities.discover {
+    if !is_gateway_category(&record.manifest.category) && record.manifest.capabilities.discover {
         match server.request_raw("agenthub/discover", json!({})) {
             Ok(val) => {
                 if let Some(arr) = val.get("sessions").and_then(Value::as_array) {
                     let prefix = record.manifest.effective_session_prefix();
-                    let resumable_default =
+                    let resumable_allowed =
                         snapshot.available.unwrap_or(true) && record.manifest.capabilities.resume;
                     snapshot.sessions = arr
                         .iter()
                         .filter_map(|raw| {
-                            normalize_plugin_session(raw, &record.id, &prefix, resumable_default)
+                            normalize_plugin_session(raw, &record.id, &prefix, resumable_allowed)
                         })
                         .collect();
                 }
@@ -235,7 +237,7 @@ fn normalize_plugin_session(
     raw: &Value,
     plugin_id: &str,
     prefix: &str,
-    resumable_default: bool,
+    resumable_allowed: bool,
 ) -> Option<Value> {
     let raw_id = raw
         .get("id")
@@ -261,9 +263,12 @@ fn normalize_plugin_session(
         obj.insert("workspace_path".into(), json!(cwd));
         obj.insert("provider".into(), json!(plugin_id));
         obj.insert("agent_name".into(), json!(plugin_id));
-        if !obj.contains_key("resumable") {
-            obj.insert("resumable".into(), json!(resumable_default));
-        }
+        let effective_resumable = resumable_allowed
+            && obj
+                .get("resumable")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+        obj.insert("resumable".into(), json!(effective_resumable));
         if !obj.contains_key("status") {
             obj.insert("status".into(), json!({ "type": "idle" }));
         }
