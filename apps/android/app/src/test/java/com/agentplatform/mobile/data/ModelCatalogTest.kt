@@ -487,6 +487,100 @@ class ModelCatalogTest {
         assertEquals(listOf("codex", "legacy_acp"), fallbackWires)
     }
 
+    @Test
+    fun `resolveAvailableAgents overrides stale launchable probe with current host plugin manifest`() {
+        val enabledLegacy =
+            AgentPlugin(
+                id = "legacy_acp",
+                name = "Legacy ACP",
+                version = "1.0.0",
+                description = "",
+                category = "agent",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities = PluginCapabilities.Default,
+            )
+        val disabledAgent =
+            enabledLegacy.copy(
+                id = "disabled_agent",
+                name = "Disabled Agent",
+                enabled = false,
+                runtimeStatus = "disabled",
+            )
+        val readonlyTool =
+            AgentPlugin(
+                id = "readonly_tool",
+                name = "Read-Only Tool",
+                version = "1.0.0",
+                description = "",
+                category = "tool",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities =
+                    PluginCapabilities(
+                        discover = true,
+                        launch = false,
+                        resume = false,
+                        models = false,
+                        history = true,
+                        approvals = false,
+                    ),
+            )
+        val gatewayPlugin =
+            AgentPlugin(
+                id = "feishu_gateway",
+                name = "Feishu Gateway",
+                version = "1.0.0",
+                description = "",
+                category = "gateway",
+                enabled = true,
+                installed = true,
+                available = true,
+                runtimeStatus = "ready",
+                error = null,
+                capabilities =
+                    PluginCapabilities(
+                        discover = false,
+                        launch = false,
+                        resume = false,
+                        models = false,
+                        history = false,
+                        approvals = false,
+                    ),
+            )
+        val hostPlugins = listOf(enabledLegacy, disabledAgent, readonlyTool, gatewayPlugin)
+        val staleProbedHost =
+            HostDevice(
+                runnerId = "runner-stale-probe",
+                online = true,
+                revoked = false,
+                hello =
+                    HostHello.Empty.copy(
+                        hostGeneration = "gen-1",
+                        availableAgents =
+                            listOf(
+                                AvailableAgent("codex", "Codex", "native", available = true, launchable = true),
+                                AvailableAgent("legacy_acp", "Legacy ACP", "plugin", available = true, launchable = true),
+                                AvailableAgent("readonly_tool", "Read-Only Tool", "plugin", available = true, launchable = true),
+                                AvailableAgent("disabled_agent", "Disabled Agent", "plugin", available = true, launchable = true),
+                                AvailableAgent("feishu_gateway", "Feishu Gateway", "plugin", available = true, launchable = true),
+                            ),
+                        plugins = hostPlugins,
+                    ),
+            )
+
+        // Even when fallback `plugins` has disabled_agent enabled, current host's `hello.plugins` wins.
+        val crossHostPlugins = listOf(enabledLegacy, disabledAgent.copy(enabled = true, runtimeStatus = "ready"))
+        val resolvedWires = EngineKind.resolveAvailableAgents(staleProbedHost, plugins = crossHostPlugins).map { it.wire }
+        assertEquals(listOf("codex", "legacy_acp"), resolvedWires)
+    }
+
     // ------------------------------------------------------------ matching ids
 
     @Test

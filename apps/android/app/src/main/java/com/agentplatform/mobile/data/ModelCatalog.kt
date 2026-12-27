@@ -201,16 +201,16 @@ enum class EngineKind(
             host: HostDevice?,
             plugins: List<AgentPlugin> = emptyList(),
         ): List<LaunchAgentOption> {
+            val machinePlugins = host?.hello?.plugins?.takeIf { it.isNotEmpty() } ?: plugins
             val probed = host?.hello?.availableAgents.orEmpty()
             if (probed.isNotEmpty()) {
-                val gatewayIds =
-                    (host?.hello?.plugins.orEmpty() + plugins)
-                        .filter(::isGatewayPlugin)
-                        .map { it.id }
-                        .toSet()
+                val pluginsById = machinePlugins.associateBy { it.id }
                 val out = LinkedHashMap<String, LaunchAgentOption>()
                 for (agent in probed) {
-                    if (!agent.available || !agent.launchable || agent.id in gatewayIds) continue
+                    if (!agent.available || !agent.launchable) continue
+                    val matchedPlugin =
+                        pluginsById[agent.id] ?: pluginsById[agent.id.removePrefix("plugin:")]
+                    if (matchedPlugin != null && !isLaunchablePlugin(matchedPlugin)) continue
                     val isPlugin = agent.kind == "plugin"
                     val engine =
                         if (isPlugin) PLUGIN
@@ -260,7 +260,7 @@ enum class EngineKind(
                     !(hello?.models?.flat.isNullOrEmpty()) ||
                     discoveredEngines.isNotEmpty()
             if (!hasCatalogOrCandidates) {
-                return launchableAgents(plugins)
+                return launchableAgents(machinePlugins)
             }
             if ("codex" in modelKeys || !hello?.models?.flat.isNullOrEmpty() || CODEX in discoveredEngines) {
                 inferred[CODEX.wire] = LaunchAgentOption(CODEX.wire, CODEX.label, CODEX)
@@ -274,7 +274,7 @@ enum class EngineKind(
             if ("acp" in modelKeys) {
                 inferred["acp"] = LaunchAgentOption("acp", "ACP", PLUGIN, isPlugin = false)
             }
-            for (plugin in plugins) {
+            for (plugin in machinePlugins) {
                 if (isLaunchablePlugin(plugin)) {
                     inferred[plugin.id] =
                         LaunchAgentOption(
@@ -285,7 +285,7 @@ enum class EngineKind(
                         )
                 }
             }
-            return if (inferred.isNotEmpty()) inferred.values.toList() else launchableAgents(plugins)
+            return if (inferred.isNotEmpty()) inferred.values.toList() else launchableAgents(machinePlugins)
         }
     }
 }

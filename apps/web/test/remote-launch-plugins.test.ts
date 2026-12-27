@@ -161,3 +161,77 @@ test("resolveAvailableLaunchAgents excludes gateway and read-only tool plugins i
   assert.ok(!values.includes("feishu_gateway"));
   assert.ok(!values.includes("legacy_gateway"));
 });
+
+test("resolveAvailableLaunchAgents overrides stale launchable probe with current-machine plugin manifest", () => {
+  const disabledAgent: AgentPlugin = {
+    ...LEGACY_AGENT_PLUGIN,
+    id: "disabled_agent",
+    name: "Disabled Agent",
+    displayName: "Disabled Agent",
+    enabled: false,
+    runtimeStatus: "disabled",
+  };
+  const otherRunnerDisabledLegacy: AgentPlugin = {
+    ...LEGACY_AGENT_PLUGIN,
+    enabled: false,
+    runtimeStatus: "disabled",
+    runner: "runner-2",
+  };
+  const currentRunnerEnabledLegacy: AgentPlugin = {
+    ...LEGACY_AGENT_PLUGIN,
+    runner: "runner-1",
+  };
+  const currentRunnerReadonly: AgentPlugin = {
+    ...READONLY_TOOL_PLUGIN,
+    runner: "runner-1",
+  };
+
+  const runner = makeRunner([
+    {
+      id: "codex",
+      label: "Codex",
+      kind: "native",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "legacy_acp",
+      label: "Legacy ACP Agent",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    // Stale probe still reports readonly tool and disabled agent as launchable
+    {
+      id: "readonly_tool",
+      label: "Read-Only Tool",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "disabled_agent",
+      label: "Disabled Agent",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "feishu_gateway",
+      label: "Feishu Gateway",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+  ]);
+
+  const values = resolveAvailableLaunchAgents(runner, [
+    otherRunnerDisabledLegacy,
+    currentRunnerEnabledLegacy,
+    currentRunnerReadonly,
+    disabledAgent,
+    GATEWAY_PLUGIN,
+  ]).map((item) => item.value);
+
+  assert.deepEqual(values, ["codex", "legacy_acp"]);
+});
