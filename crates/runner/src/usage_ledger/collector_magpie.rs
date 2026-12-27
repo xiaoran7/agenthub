@@ -239,3 +239,99 @@ pub(crate) fn read_magpie_usage_log(
     }
     out
 }
+
+pub(crate) const GATEWAY_DEDUP_WINDOW_MS: i64 = 15_000;
+
+/// Filters Magpie gateway candidates against in-memory `local_records` by
+/// `(agent, input, output, cache_read)` and either matching non-empty session
+/// or timestamp within [`GATEWAY_DEDUP_WINDOW_MS`] (port of Magpie's `gatewayMatches`).
+///
+/// When `dedupe_survivors` is `true`, accepted gateway records are also indexed
+/// so duplicate gateway entries suppress subsequent copies in input order.
+pub(crate) fn filter_unmatched_gateway_records(
+    local_records: &[LedgerRecord],
+    gateway_candidates: Vec<LedgerRecord>,
+    dedupe_survivors: bool,
+) -> Vec<LedgerRecord> {
+    if gateway_candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut local_index: HashMap<(&'static str, u64, u64, u64), Vec<(Arc<str>, i64)>> =
+        HashMap::with_capacity(local_records.len());
+    for local in local_records {
+        local_index
+            .entry((local.agent, local.input, local.output, local.cache_read))
+            .or_default()
+            .push((Arc::clone(&local.session), local.t));
+    }
+    let mut unmatched = Vec::new();
+    for gw in gateway_candidates {
+        let matched = local_index
+            .get(&(gw.agent, gw.input, gw.output, gw.cache_read))
+            .is_some_and(|entries| {
+                entries.iter().any(|(sess, t)| {
+                    (!gw.session.is_empty() && sess.as_ref() == gw.session.as_ref())
+                        || t.abs_diff(gw.t) <= GATEWAY_DEDUP_WINDOW_MS as u64
+                })
+            });
+        if !matched {
+            if dedupe_survivors {
+                local_index
+                    .entry((gw.agent, gw.input, gw.output, gw.cache_read))
+                    .or_default()
+                    .push((Arc::clone(&gw.session), gw.t));
+            }
+            unmatched.push(gw);
+        }
+    }
+    unmatched
+}
+
+/// Removes gateway candidates that match any cold `usage_records` row whose
+/// `file_path` is not in `exclude_hot` (which includes hot RAM files and
+/// `dirty_db_removals`). Mutates `candidates` only after all queries succeed.
+pub(crate) fn filter_gateway_against_cold_db(
+    conn: &rusqlite::Connection,
+    candidates: &mut Vec<LedgerRecord>,
+    exclude_hot: &HashSet<PathBuf>,
+) -> rusqlite::Result<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT file_path
+           FROM usage_records
+          WHERE agent = ?1
+            AND input = ?2
+            AND output = ?3
+            AND cache_read = ?4
+            AND ((?5 != '' AND session = ?5) OR (t BETWEEN ?6 AND ?7))",
+    )?;
+    let mut keep = Vec::with_capacity(candidates.len());
+    for gw in candidates.iter() {
+        let min_t = gw.t.saturating_sub(GATEWAY_DEDUP_WINDOW_MS);
+        let max_t = gw.t.saturating_add(GATEWAY_DEDUP_WINDOW_MS);
+        let mut rows = stmt.query(rusqlite::params![
+            gw.agent,
+            gw.input as i64,
+            gw.output as i64,
+            gw.cache_read as i64,
+            gw.session.as_ref(),
+            min_t,
+            max_t,
+        ])?;
+        let mut matched = false;
+        while let Some(row) = rows.next()? {
+            let file_path = row.get::<_, String>(0)?;
+            if !exclude_hot.is_empty() && exclude_hot.contains(Path::new(&file_path)) {
+                continue;
+            }
+            matched = true;
+            break;
+        }
+        keep.push(!matched);
+    }
+    let mut keep_iter = keep.into_iter();
+    candidates.retain(|_| keep_iter.next().unwrap_or(false));
+    Ok(())
+}
