@@ -26,9 +26,7 @@ impl MultiProviderTransport {
 
         match method {
             "thread/start" => {
-                if !rec.manifest.capabilities.launch {
-                    return Err(NativeError::rejected("plugin_launch_unsupported"));
-                }
+                validate_plugin_session_method(&rec, method, false)?;
                 let cwd_str = params["cwd"].as_str().unwrap_or(".");
                 let cwd_path = PathBuf::from(cwd_str);
                 let model = params
@@ -114,9 +112,7 @@ impl MultiProviderTransport {
                 }))
             }
             "thread/resume" => {
-                if !rec.manifest.capabilities.resume {
-                    return Err(NativeError::rejected("plugin_resume_unsupported"));
-                }
+                validate_plugin_session_method(&rec, method, false)?;
                 let raw_id = session_id_param
                     .strip_prefix(&prefix)
                     .unwrap_or(session_id_param);
@@ -146,11 +142,13 @@ impl MultiProviderTransport {
                 }))
             }
             "turn/start" => {
+                let has_active_server = self.acp_servers.contains_key(session_id_param);
+                validate_plugin_session_method(&rec, method, has_active_server)?;
                 let cwd = self.resolve_plugin_cwd(session_id_param, &params);
                 let raw_id = session_id_param
                     .strip_prefix(&prefix)
                     .unwrap_or(session_id_param);
-                if !self.acp_servers.contains_key(session_id_param) {
+                if !has_active_server {
                     let (_, mut server) = crate::plugins::global_manager()
                         .spawn_acp_server(&rec.id, Duration::from_secs(20))
                         .map_err(|err| {
@@ -336,6 +334,39 @@ impl MultiProviderTransport {
     }
 }
 
+fn validate_plugin_session_method(
+    rec: &crate::plugins::InstalledPluginRecord,
+    method: &str,
+    has_active_server: bool,
+) -> Result<(), NativeError> {
+    if crate::plugins::is_gateway_category(&rec.manifest.category) {
+        return Err(NativeError::rejected("plugin_gateway_session_unsupported"));
+    }
+    let caps = &rec.manifest.capabilities;
+    match method {
+        "thread/start" => {
+            if !caps.launch {
+                return Err(NativeError::rejected("plugin_launch_unsupported"));
+            }
+        }
+        "thread/resume" => {
+            if !caps.resume {
+                return Err(NativeError::rejected("plugin_resume_unsupported"));
+            }
+        }
+        "turn/start" => {
+            if !caps.launch && !caps.resume {
+                return Err(NativeError::rejected("plugin_turn_unsupported"));
+            }
+            if !has_active_server && !caps.resume {
+                return Err(NativeError::rejected("plugin_resume_unsupported"));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn should_skip_stale_plugin_interrupt(
     requested_turn: Option<&str>,
     active_turn: Option<&str>,
@@ -373,5 +404,148 @@ mod tests {
         assert_eq!(completed["interrupted"], false);
         assert_eq!(completed["already_completed"], true);
         assert_eq!(completed["stale_turn"], false);
+    }
+
+    fn fixture_record(
+        id: &str,
+        category: &str,
+        capabilities: crate::plugins::PluginCapabilities,
+    ) -> crate::plugins::InstalledPluginRecord {
+        crate::plugins::InstalledPluginRecord {
+            id: id.to_string(),
+            version: "1.0.0".to_string(),
+            enabled: true,
+            install_dir: "/tmp/plugin".to_string(),
+            installed_at: "2026-01-01T00:00:00Z".to_string(),
+            source_url: None,
+            runtime_status: "ready".to_string(),
+            error: None,
+            manifest: crate::plugins::PluginManifest {
+                schema_version: 1,
+                id: id.to_string(),
+                name: id.to_string(),
+                display_name: None,
+                version: "1.0.0".to_string(),
+                category: category.to_string(),
+                description: String::new(),
+                author: None,
+                license: None,
+                homepage: None,
+                min_runner_version: None,
+                session_prefix: None,
+                session_prefixes: Vec::new(),
+                icon: None,
+                aliases: Vec::new(),
+                capabilities,
+                runtime: crate::plugins::PluginRuntimeSpec {
+                    protocol: "acp".to_string(),
+                    command: "node".to_string(),
+                    args: vec!["adapter.mjs".to_string()],
+                    binary_hints: Vec::new(),
+                    env: Default::default(),
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn session_method_gates_reject_gateway_and_readonly_tool_while_allowing_legacy_agent() {
+        let legacy_agent = fixture_record(
+            "legacy_acp",
+            "agent",
+            crate::plugins::PluginCapabilities::default(),
+        );
+        let readonly_tool = fixture_record(
+            "readonly_tool",
+            "tool",
+            crate::plugins::PluginCapabilities {
+                discover: true,
+                launch: false,
+                resume: false,
+                models: false,
+                history: true,
+                approvals: false,
+            },
+        );
+        let launch_only = fixture_record(
+            "launch_only",
+            "agent",
+            crate::plugins::PluginCapabilities {
+                discover: false,
+                launch: true,
+                resume: false,
+                models: false,
+                history: false,
+                approvals: false,
+            },
+        );
+        let gateway = fixture_record(
+            "feishu_gateway",
+            "gateway",
+            crate::plugins::PluginCapabilities {
+                discover: false,
+                launch: false,
+                resume: false,
+                models: false,
+                history: false,
+                approvals: false,
+            },
+        );
+
+        // Legacy agent passes all session methods
+        assert!(validate_plugin_session_method(&legacy_agent, "thread/start", false).is_ok());
+        assert!(validate_plugin_session_method(&legacy_agent, "thread/resume", false).is_ok());
+        assert!(validate_plugin_session_method(&legacy_agent, "turn/start", false).is_ok());
+        assert!(validate_plugin_session_method(&legacy_agent, "turn/start", true).is_ok());
+
+        // Non-session gateway is rejected on thread/start, thread/resume, and turn/start
+        for (method, active) in [
+            ("thread/start", false),
+            ("thread/resume", false),
+            ("turn/start", false),
+            ("turn/start", true),
+        ] {
+            let err = validate_plugin_session_method(&gateway, method, active).unwrap_err();
+            assert_eq!(
+                err.code, "plugin_gateway_session_unsupported",
+                "expected gateway rejection for {method} (active={active})"
+            );
+        }
+
+        // Read-only tool is rejected on thread/start, thread/resume, and turn/start
+        assert_eq!(
+            validate_plugin_session_method(&readonly_tool, "thread/start", false)
+                .unwrap_err()
+                .code,
+            "plugin_launch_unsupported"
+        );
+        assert_eq!(
+            validate_plugin_session_method(&readonly_tool, "thread/resume", false)
+                .unwrap_err()
+                .code,
+            "plugin_resume_unsupported"
+        );
+        assert_eq!(
+            validate_plugin_session_method(&readonly_tool, "turn/start", false)
+                .unwrap_err()
+                .code,
+            "plugin_turn_unsupported"
+        );
+        assert_eq!(
+            validate_plugin_session_method(&readonly_tool, "turn/start", true)
+                .unwrap_err()
+                .code,
+            "plugin_turn_unsupported"
+        );
+
+        // Launch-only plugin can turn/start only on active session, not inactive session
+        assert!(validate_plugin_session_method(&launch_only, "thread/start", false).is_ok());
+        assert!(validate_plugin_session_method(&launch_only, "turn/start", true).is_ok());
+        assert_eq!(
+            validate_plugin_session_method(&launch_only, "turn/start", false)
+                .unwrap_err()
+                .code,
+            "plugin_resume_unsupported"
+        );
     }
 }
