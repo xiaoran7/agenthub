@@ -651,8 +651,13 @@ mod tests {
         let certified = generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
         let certificate_pem = certified.cert.pem();
         let private_key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+        #[expect(
+            deprecated,
+            reason = "Loopback fixture uses the workspace ring backend"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
         let config = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            ServerConfig::builder_with_provider(Arc::new(provider))
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
