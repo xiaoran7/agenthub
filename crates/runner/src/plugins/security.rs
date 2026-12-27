@@ -1,6 +1,7 @@
 use std::{
+    fs,
     net::{IpAddr, ToSocketAddrs},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -386,10 +387,12 @@ pub fn is_forbidden_plugin_env_key(key: &str) -> bool {
         || matches!(
             upper.as_str(),
             "NODE_OPTIONS"
+                | "NODE_PATH"
                 | "NODE_TLS_REJECT_UNAUTHORIZED"
                 | "NODE_EXTRA_CA_CERTS"
                 | "SSL_CERT_FILE"
                 | "SSL_CERT_DIR"
+                | "SSL_KEYLOG_FILE"
                 | "HTTP_PROXY"
                 | "HTTPS_PROXY"
                 | "ALL_PROXY"
@@ -425,12 +428,50 @@ fn is_forbidden_node_arg(arg: &str) -> bool {
             | "--loader"
             | "--experimental-loader"
             | "--experimental-vm-modules"
+            | "--env-file"
+            | "--env-file-if-exists"
+            | "--inspect"
+            | "--inspect-brk"
+            | "--inspect-port"
+            | "--inspect-wait"
+            | "-C"
+            | "--conditions"
     ) || t.starts_with("--eval=")
         || t.starts_with("--print=")
         || t.starts_with("--require=")
         || t.starts_with("--import=")
         || t.starts_with("--loader=")
         || t.starts_with("--experimental-loader=")
+        || t.starts_with("--env-file=")
+        || t.starts_with("--env-file-if-exists=")
+        || t.starts_with("--inspect=")
+        || t.starts_with("--inspect-brk=")
+        || t.starts_with("--inspect-port=")
+        || t.starts_with("--inspect-wait=")
+        || t.starts_with("-C=")
+        || t.starts_with("--conditions=")
+}
+
+pub fn resolve_contained_entrypoint(
+    install_dir: &Path,
+    raw_relative: &str,
+    err_prefix: &str,
+) -> Result<PathBuf, String> {
+    let rel = validate_relative_path(raw_relative)?;
+    let candidate = install_dir.join(&rel);
+    let meta =
+        fs::symlink_metadata(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("{err_prefix}:{raw_relative}"));
+    }
+    let canonical_root =
+        dunce::canonicalize(install_dir).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+    let canonical_target =
+        dunce::canonicalize(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(format!("{err_prefix}:{raw_relative}"));
+    }
+    Ok(canonical_target)
 }
 
 pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Result<(), String> {
@@ -455,10 +496,7 @@ pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Re
         if !lower.ends_with(".mjs") && !lower.ends_with(".js") {
             return Err(format!("invalid_node_entrypoint:{first_arg}"));
         }
-        let rel = validate_relative_path(first_arg)?;
-        if !install_dir.join(rel).is_file() {
-            return Err(format!("missing_plugin_entrypoint:{first_arg}"));
-        }
+        resolve_contained_entrypoint(install_dir, first_arg, "missing_plugin_entrypoint")?;
         for arg in &spec.args {
             if is_forbidden_node_arg(arg) {
                 return Err(format!("forbidden_node_runtime_arg:{arg}"));
@@ -468,10 +506,7 @@ pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Re
         if !allow_native_plugins() {
             return Err(format!("forbidden_runtime_command:{cmd}"));
         }
-        let rel = validate_relative_path(cmd)?;
-        if !install_dir.join(rel).is_file() {
-            return Err(format!("forbidden_runtime_command:{cmd}"));
-        }
+        resolve_contained_entrypoint(install_dir, cmd, "forbidden_runtime_command")?;
     }
     Ok(())
 }

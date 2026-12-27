@@ -567,3 +567,96 @@ fn blocks_extended_forbidden_ips_http_private_ssrf_and_deduplicates_corrupt_back
         "identical corrupt state must produce only one backup"
     );
 }
+
+#[test]
+fn runtime_security_rejects_forbidden_node_flags_and_env_keys() {
+    for key in [
+        "NODE_PATH",
+        "node_path",
+        "  Node_Path  ",
+        "SSL_KEYLOG_FILE",
+        "ssl_keylog_file",
+        "  Ssl_Keylog_File  ",
+    ] {
+        assert!(
+            installer::is_forbidden_plugin_env_key(key),
+            "expected forbidden plugin env key: {key}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("node_flags_plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(plugin_dir.join("adapter.mjs"), "export {};\n").unwrap();
+
+    for key in [
+        "NODE_PATH",
+        "node_path",
+        "SSL_KEYLOG_FILE",
+        "ssl_keylog_file",
+    ] {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(key.to_string(), "/tmp/synthetic".to_string());
+        let spec = PluginRuntimeSpec {
+            protocol: "acp".into(),
+            command: "node".into(),
+            args: vec!["adapter.mjs".into()],
+            binary_hints: vec![],
+            env,
+        };
+        assert_eq!(
+            installer::validate_runtime_spec(&spec, &plugin_dir).unwrap_err(),
+            format!("forbidden_plugin_env_key:{key}")
+        );
+    }
+
+    for forbidden_arg in [
+        "--env-file",
+        "--env-file=.env",
+        "  --env-file=.env  ",
+        "--env-file-if-exists",
+        "--env-file-if-exists=.env",
+        "--inspect",
+        " --inspect ",
+        "--inspect=0.0.0.0:9229",
+        "--inspect-brk",
+        "--inspect-brk=9229",
+        "--inspect-port",
+        "--inspect-port=9229",
+        "--inspect-wait",
+        "--inspect-wait=9229",
+        "-C",
+        " -C ",
+        "-C=development",
+        "--conditions",
+        "--conditions=development",
+    ] {
+        let spec = PluginRuntimeSpec {
+            protocol: "acp".into(),
+            command: "node".into(),
+            args: vec!["adapter.mjs".into(), forbidden_arg.into()],
+            binary_hints: vec![],
+            env: Default::default(),
+        };
+        assert_eq!(
+            installer::validate_runtime_spec(&spec, &plugin_dir).unwrap_err(),
+            format!("forbidden_node_runtime_arg:{forbidden_arg}"),
+            "expected forbidden node runtime arg: {forbidden_arg}"
+        );
+    }
+
+    let valid_spec = PluginRuntimeSpec {
+        protocol: "acp".into(),
+        command: "node".into(),
+        args: vec![
+            "adapter.mjs".into(),
+            "--verbose".into(),
+            "--port=3000".into(),
+            "-c".into(),
+            "--color".into(),
+        ],
+        binary_hints: vec![],
+        env: Default::default(),
+    };
+    assert!(installer::validate_runtime_spec(&valid_spec, &plugin_dir).is_ok());
+}

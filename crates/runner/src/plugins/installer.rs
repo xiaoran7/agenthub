@@ -11,9 +11,9 @@ use url::Url;
 #[cfg(test)]
 pub(crate) use super::security::is_forbidden_ip;
 pub use super::security::{
-    is_forbidden_plugin_env_key, is_trusted_remote_registry_url, url_matches_registry_prefix,
-    validate_manifest_identifiers, validate_remote_url, validate_runtime_spec,
-    validate_trusted_remote_registry_url,
+    is_forbidden_plugin_env_key, is_trusted_remote_registry_url, resolve_contained_entrypoint,
+    url_matches_registry_prefix, validate_manifest_identifiers, validate_remote_url,
+    validate_runtime_spec, validate_trusted_remote_registry_url,
 };
 
 use super::{
