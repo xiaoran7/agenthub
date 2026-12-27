@@ -148,22 +148,13 @@
   font-weight: 600;
   padding: 2px 7px;
   border-radius: var(--radius-sm, 5px);
-  background: var(--cds-alpha-1, rgba(0, 0, 0, 0.04));
-}
-[data-theme="dark"] .remote-approval-diff-badge {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--remote-diff-badge-bg);
 }
 .remote-diff-stat-add {
   color: var(--remote-green);
 }
-[data-theme="dark"] .remote-diff-stat-add {
-  color: #4ade80;
-}
 .remote-diff-stat-del {
-  color: #ef4444;
-}
-[data-theme="dark"] .remote-diff-stat-del {
-  color: #f87171;
+  color: var(--remote-red);
 }
 .remote-approval-diff-actions {
   display: flex;
