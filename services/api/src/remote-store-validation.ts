@@ -45,8 +45,6 @@ export const REMOTE_STORE_SCHEMA = `PRAGMA busy_timeout=5000; PRAGMA journal_mod
   CREATE INDEX IF NOT EXISTS remote_event_owner ON remote_events(owner,id);
   CREATE INDEX IF NOT EXISTS remote_event_owner_runner_id ON remote_events(owner,runner,id);
   CREATE INDEX IF NOT EXISTS remote_event_owner_runner_hub_id ON remote_events(owner,runner,hub,id);
-  CREATE INDEX IF NOT EXISTS remote_event_session ON remote_events(owner,runner,hub,id);
-  CREATE INDEX IF NOT EXISTS remote_event_runner_id ON remote_events(runner,id);
   CREATE TABLE IF NOT EXISTS remote_resume_points (owner TEXT NOT NULL, runner TEXT NOT NULL, hub TEXT NOT NULL, transcript_cursor INTEGER, PRIMARY KEY(owner,runner,hub));
   CREATE INDEX IF NOT EXISTS remote_resume_points_runner ON remote_resume_points(runner);
   CREATE TABLE IF NOT EXISTS remote_runner_resume (owner TEXT NOT NULL, runner TEXT NOT NULL, approvals_cursor INTEGER, PRIMARY KEY(owner,runner));
