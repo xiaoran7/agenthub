@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 清理 Android 端 `AgentMonitorService.stopForegroundSafely` 中在 `minSdk = 26` 下不可达的 `Build.VERSION_CODES.N` 判断与 `@Suppress("DEPRECATION") stopForeground(true)` 回退分支，改为在 `runCatching` 内直接调用 `stopForeground(STOP_FOREGROUND_REMOVE)`（`apps/android/app/src/main/java/com/agentplatform/mobile/notify/AgentMonitorService.kt`）。
+- 为 SQLite `sync_events` 表新增覆盖索引 `idx_sync_events_observed_at(observed_at, device_id, sequence)`，将 `pruneSqliteExpiredData` 定期清理查询由全表扫描（`SCAN e`）优化为索引范围检索（`USING COVERING INDEX idx_sync_events_observed_at`），显著降低大数据量下的同步清理阻塞耗时，并补齐执行计划、清理语义与存量库自动建索引回归单测（`services/api/src/store-schemas.ts`, `services/api/test/sqlite-stores.test.ts`）。
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
 - 优化 Runner 会话发现和主循环目录更新。每轮只解析一次 Windows 系统目录，每批只读取一次已启用插件，逐条保留路径校验和插件前缀匹配。
