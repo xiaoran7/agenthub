@@ -267,10 +267,11 @@ export function findAndClaimSnapshotUser(
   promptImages: ReadonlyArray<MessageImage> | undefined,
   claimedOverride?: Set<number>,
 ): number {
-  if (state.historyItemCount <= 0 || state.historyTurnId === null) return -1;
   if (
-    state.historyTurnId !== undefined &&
-    (turnId === undefined || state.historyTurnId !== turnId)
+    state.historyItemCount <= 0 ||
+    !state.historyTurnId ||
+    !turnId ||
+    state.historyTurnId !== turnId
   ) {
     return -1;
   }

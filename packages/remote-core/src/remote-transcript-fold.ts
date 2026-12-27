@@ -323,17 +323,14 @@ function buildConversationItems(
   activeTurnId: string | null,
 ): ConversationFold {
   const lastHistoryIndex = lastHistoryIndexIn(events);
-  const historyBinding =
+  const rawHistoryTurnId =
     lastHistoryIndex >= 0
-      ? events[lastHistoryIndex]!.payload.event?.binding
+      ? events[lastHistoryIndex]!.payload.event?.binding?.current_turn_id
       : undefined;
   const historyTurnId =
-    historyBinding === undefined
-      ? undefined
-      : typeof historyBinding.current_turn_id === "string" &&
-          historyBinding.current_turn_id.length > 0
-        ? historyBinding.current_turn_id
-        : null;
+    typeof rawHistoryTurnId === "string" && rawHistoryTurnId.length > 0
+      ? rawHistoryTurnId
+      : null;
   const fold: ConversationFold = {
     items: [],
     byId: new Map(),

@@ -799,3 +799,67 @@ test("idle snapshot and post-turn/completed new turns keep identical user prompt
   );
   assert.equal(started.filter((item) => item.kind === "user").length, 2);
 });
+
+test("binding-less history/snapshot does not swallow accepted new turn with identical prompt text", () => {
+  const newCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-nobinding-t2",
+      hub_session_id: "hub-d",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "again" },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "t2" } } },
+  };
+  const bindinglessSnapshot: RemoteEvent = {
+    cursor: 40,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "history/snapshot",
+        raw: {
+          params: {
+            items: [
+              { role: "user", kind: "message", text: "again" },
+              { role: "assistant", kind: "message", text: "finished" },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const turnStarted2: RemoteEvent = {
+    cursor: 41,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turn: { id: "t2" } } },
+      },
+    },
+  };
+
+  const scope = "r1/hub-nobinding-repeat/";
+  const beforeStart = conversationItems(
+    [bindinglessSnapshot],
+    [newCmd],
+    scope,
+    "t2",
+  );
+  assert.deepEqual(
+    beforeStart.filter((item) => item.kind === "user").map((item) => item.text),
+    ["again", "again"],
+  );
+
+  const afterStart = conversationItems(
+    [bindinglessSnapshot, turnStarted2],
+    [newCmd],
+    scope,
+    "t2",
+  );
+  assert.deepEqual(
+    afterStart.filter((item) => item.kind === "user").map((item) => item.text),
+    ["again", "again"],
+  );
+});
