@@ -525,7 +525,8 @@ pub(crate) fn sanitize_approval_diff(raw: &str, max_bytes: usize) -> String {
 fn is_ephemeral_provider_noise(kind: &str) -> bool {
     matches!(
         kind,
-        "skills/changed"
+        super::prompt_suggestion::KIND
+            | "skills/changed"
             | "mcpServer/startupStatus/updated"
             | "account/rateLimits/updated"
             | "account/updated"

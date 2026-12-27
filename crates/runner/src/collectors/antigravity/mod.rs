@@ -15,6 +15,8 @@ pub mod daemon_actions;
 pub mod daemon_turn;
 pub(crate) mod daemon_turn_stream;
 pub(crate) mod daemon_wire;
+#[cfg(windows)]
+pub(crate) mod desktop;
 pub mod models;
 pub mod process;
 pub mod store;
