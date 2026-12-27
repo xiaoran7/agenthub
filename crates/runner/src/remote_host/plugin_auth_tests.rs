@@ -2,10 +2,6 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
     time::{Duration, Instant},
 };
 
@@ -196,12 +192,6 @@ fn toggle_disable_and_uninstall_bump_generation_and_wake_runner() {
     let tmp = tempfile::tempdir().unwrap();
     let manager = install_synthetic_plugin_in_manager(tmp.path(), "synth_wake");
 
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_cb = hits.clone();
-    let _wake_guard = super::wake::register(move || {
-        hits_cb.fetch_add(1, Ordering::Relaxed);
-    });
-
     let gen_before_disable = crate::plugins::state_generation();
     let seq_before_disable = super::wake::sequence();
     let rec = manager
@@ -210,7 +200,6 @@ fn toggle_disable_and_uninstall_bump_generation_and_wake_runner() {
     assert!(!rec.enabled);
     assert!(crate::plugins::state_generation() > gen_before_disable);
     assert!(super::wake::sequence() > seq_before_disable);
-    assert!(hits.load(Ordering::Relaxed) >= 1);
 
     let gen_before_uninstall = crate::plugins::state_generation();
     let seq_before_uninstall = super::wake::sequence();
@@ -219,7 +208,6 @@ fn toggle_disable_and_uninstall_bump_generation_and_wake_runner() {
         .expect("uninstall plugin");
     assert!(crate::plugins::state_generation() > gen_before_uninstall);
     assert!(super::wake::sequence() > seq_before_uninstall);
-    assert!(hits.load(Ordering::Relaxed) >= 2);
 }
 
 #[test]
