@@ -122,6 +122,10 @@ export class RemoteStoreQueryCache {
     this.watermarks.delete(runner);
   }
 
+  invalidatePrivileged(owner: string, runner: string): void {
+    this.privilegedByRunner.delete(RemoteStoreQueryCache.rkey(owner, runner));
+  }
+
   getSessionCursor(
     stmt: (sql: string) => StatementSync,
     owner: string,
