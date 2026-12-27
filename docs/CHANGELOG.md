@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 完善 Web 插件管理安装/升级确认、版本升级提示、运行状态徽章与失败快照对账恢复：新增纯函数模块 `apps/web/src/components/settings/plugin-lifecycle-helpers.ts` 与 `PluginCatalogCard.tsx`，将可用目录 "安装并启用" 与已安装插件 "升级" 接入共享 `Confirm` 对话框（`danger={false}`），展示插件类型、目标版本/升级跨度、官方或自定义仓库来源与声明能力，并在目标电脑切换、离线或状态失效时自动取消确认；`InstalledPluginCard` 在 `installedVersion` 非空且与目录 `version` 不同时展示可升级版本与 "升级" 按钮（忙碌或离线时禁用）；扩展 `getPluginBadgeState` 与 `.settings-plugin-badge` 区分 `running`、`idle`、`ready`、`downloading`、`disabled`、`error` 六类状态色与中文标签；`sendPluginAction` 在 HTTP 400 且响应体携带 `ok: false` 与 `plugins` 数组时直接返回已解析快照而不丢弃，`runAction` 始终同步对账插件快照并为失败插件卡片展示可读错误提示与定向 "重试" 按钮，补齐回归单测（`apps/web/src/lib/api.ts`, `apps/web/src/components/PluginSettingsSection.tsx`, `apps/web/src/components/settings/{plugin-lifecycle-helpers.ts,PluginCatalogCard.tsx}`, `apps/web/src/styles/settings-sections.css`, `apps/web/test/plugin-lifecycle.test.ts`）。
+
 - Windows Runner 识别 Antigravity 桌面版自带的后台服务。没有独立 agy 且桌面服务离线时，新建、续接或发送才按需启动，退出时仅清理 Runner 自己启动的进程。
 
 - Runner 透传 Claude Code 和 Codex 的原生下一条提示词建议，以及 Osmat ACP 的建议。建议绑定来源轮次，不进入对话正文。旧网关不接收建议正文，仍保持同步序号。
