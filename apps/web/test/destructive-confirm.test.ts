@@ -248,15 +248,20 @@ test("destructive web console flows use shared dialogs without window.confirm an
     path.join(WEB_SRC_DIR, "components/PluginSettingsSection.tsx"),
     "utf8",
   );
+  const pluginCardViewsSrc = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/settings/PluginCardViews.tsx"),
+    "utf8",
+  );
   assert.match(pluginSectionSrc, /<Confirm\b/);
   assert.match(pluginSectionSrc, /busy=\{isUninstallBusy\}/);
-  assert.match(pluginSectionSrc, /settings-plugin-danger-zone/);
+  assert.match(pluginCardViewsSrc, /settings-plugin-danger-zone/);
   assert.match(pluginSectionSrc, /createPendingPluginUninstall\(/);
   assert.match(pluginSectionSrc, /isPendingPluginUninstallValid\(/);
   assert.match(pluginSectionSrc, /isSelectedRunnerOffline/);
   assert.match(pluginSectionSrc, /目标电脑当前离线，请上线后再卸载/);
   assert.match(pluginSectionSrc, /target\.runnerId/);
   assert.doesNotMatch(pluginSectionSrc, /window\.confirm/);
+  assert.doesNotMatch(pluginCardViewsSrc, /window\.confirm/);
 
   const remoteConsoleLines = fs
     .readFileSync(
