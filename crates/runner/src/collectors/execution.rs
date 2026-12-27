@@ -231,15 +231,12 @@ fn run_agent_session_turn_streaming_once(
             if effective_model.is_none() && options.session_exists != Some(false) {
                 effective_model = find_claude_session_model(session_id);
             }
-            if let Some(gateway) =
-                crate::claude_gateway::discover_claude_gateway_for_client(options.claude_desktop)
-            {
-                gateway.inject_into_command_with_session(
-                    &mut command,
-                    &mut effective_model,
-                    Some(session_id),
-                );
-            }
+            let _ = crate::claude_gateway::apply_claude_gateway_for_client(
+                options.claude_desktop,
+                &mut command,
+                &mut effective_model,
+                Some(session_id),
+            );
         }
         crate::domain::AgentType::Codex => {
             if let Some(gateway) = crate::claude_gateway::discover_codex_gateway() {
