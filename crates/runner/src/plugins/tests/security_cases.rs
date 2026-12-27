@@ -1,0 +1,569 @@
+use super::*;
+
+#[test]
+fn acp_start_with_options_isolates_gateway_env_for_plugins() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _anthropic = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("synthetic-anthropic-token"));
+    let _gemini = EnvVarGuard::set("GEMINI_API_KEY", Some("synthetic-gemini-key"));
+    let _openai = EnvVarGuard::set("OPENAI_API_KEY", Some("synthetic-openai-key"));
+    let _agenthub_secret = EnvVarGuard::set("AGENTHUB_TEST_SECRET", Some("synthetic-hub-secret"));
+    let _custom_parent = EnvVarGuard::set("CUSTOM_PARENT_SECRET", Some("synthetic-parent-value"));
+    let _lc_allow = EnvVarGuard::set("LC_AGENTHUB_TEST", Some("C"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("claude_gemini_mock");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    let script_path = plugin_dir.join("probe-env.mjs");
+    fs::write(
+        &script_path,
+        r#"import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const t = line.trim();
+  if (!t.startsWith("{")) return;
+  const msg = JSON.parse(t);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "1.0" } }) + "\n");
+  } else if (msg.method === "agenthub/probe") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        custom: process.env.PLUGIN_TEST_VAR ?? null,
+        hasPath: typeof process.env.PATH === "string" && process.env.PATH.length > 0,
+        lcAllow: process.env.LC_AGENTHUB_TEST ?? null,
+        hasAnthropicToken: process.env.ANTHROPIC_AUTH_TOKEN ?? null,
+        hasGeminiKey: process.env.GEMINI_API_KEY ?? null,
+        hasOpenAiKey: process.env.OPENAI_API_KEY ?? null,
+        hasAgentHubSecret: process.env.AGENTHUB_TEST_SECRET ?? null,
+        hasCustomParentSecret: process.env.CUSTOM_PARENT_SECRET ?? null
+      }
+    }) + "\n");
+  }
+});
+"#,
+    )
+    .unwrap();
+
+    let args = vec![script_path.to_string_lossy().to_string()];
+    assert!(
+        crate::collectors::acp_app_server::detect_acp_gateway_kind(Path::new("node"), &args)
+            .is_none()
+    );
+    assert!(
+        crate::collectors::acp_app_server::detect_acp_gateway_kind(
+            Path::new("claude-code-acp"),
+            &[]
+        )
+        .is_some()
+    );
+    let mut extra = std::collections::BTreeMap::new();
+    extra.insert("PLUGIN_TEST_VAR".to_string(), "ok-1".to_string());
+    let mut srv = crate::collectors::AcpAppServer::start_with_options(
+        "node",
+        &args,
+        None,
+        &extra,
+        false,
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+    let _ = srv.request_raw("initialize", serde_json::json!({"protocolVersion": "1.0"}));
+    let probed = srv
+        .request_raw("agenthub/probe", serde_json::json!({}))
+        .unwrap();
+    assert_eq!(probed["custom"], "ok-1");
+    assert_eq!(probed["hasPath"], true);
+    assert_eq!(probed["lcAllow"], "C");
+    assert!(probed["hasAnthropicToken"].is_null());
+    assert!(probed["hasGeminiKey"].is_null());
+    assert!(probed["hasOpenAiKey"].is_null());
+    assert!(probed["hasAgentHubSecret"].is_null());
+    assert!(probed["hasCustomParentSecret"].is_null());
+    drop(srv);
+
+    // Non-plugin ACP servers started through AcpAppServer::start keep parent env inheritance.
+    let mut official =
+        crate::collectors::AcpAppServer::start("node", &args, std::time::Duration::from_secs(5))
+            .unwrap();
+    let official_probed = official
+        .request_raw("agenthub/probe", serde_json::json!({}))
+        .unwrap();
+    assert_eq!(
+        official_probed["hasCustomParentSecret"],
+        "synthetic-parent-value"
+    );
+}
+
+#[test]
+fn plugin_env_security_rejects_tls_proxy_and_agenthub_keys_and_isolates_spawn() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _anthropic = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("synthetic-anthropic-token"));
+    let _gemini = EnvVarGuard::set("GEMINI_API_KEY", Some("synthetic-gemini-key"));
+    let _openai = EnvVarGuard::set("OPENAI_API_KEY", Some("synthetic-openai-key"));
+    let _agenthub = EnvVarGuard::set("AGENTHUB_TEST_SECRET", Some("synthetic-hub-secret"));
+    let _custom = EnvVarGuard::set("UNRELATED_HOST_VAR", Some("synthetic-host-value"));
+
+    for key in [
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "node_tls_reject_unauthorized",
+        "NODE_EXTRA_CA_CERTS",
+        "Node_Extra_Ca_Certs",
+        "SSL_CERT_FILE",
+        "ssl_cert_file",
+        "SSL_CERT_DIR",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "AGENTHUB_GATEWAY_TOKEN",
+        "agenthub_custom_secret",
+        "  AgentHub_Test  ",
+    ] {
+        assert!(
+            installer::is_forbidden_plugin_env_key(key),
+            "expected forbidden plugin env key: {key}"
+        );
+    }
+    assert!(!installer::is_forbidden_plugin_env_key("PLUGIN_TEST_VAR"));
+    assert!(!installer::is_forbidden_plugin_env_key("CUSTOM_MODE"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("env_isolated_plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("adapter.mjs"),
+        r#"import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const t = line.trim();
+  if (!t.startsWith("{")) return;
+  const msg = JSON.parse(t);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "1.0" } }) + "\n");
+  } else if (msg.method === "agenthub/probe") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        manifestSafe: process.env.SAFE_PLUGIN_FLAG ?? null,
+        hasPath: typeof process.env.PATH === "string" && process.env.PATH.length > 0,
+        anthropic: process.env.ANTHROPIC_AUTH_TOKEN ?? null,
+        gemini: process.env.GEMINI_API_KEY ?? null,
+        openai: process.env.OPENAI_API_KEY ?? null,
+        agenthub: process.env.AGENTHUB_TEST_SECRET ?? null,
+        unrelated: process.env.UNRELATED_HOST_VAR ?? null
+      }
+    }) + "\n");
+  }
+});
+"#,
+    )
+    .unwrap();
+
+    for forbidden_key in [
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "no_proxy",
+        "AGENTHUB_RUNNER_TOKEN",
+    ] {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(forbidden_key.to_string(), "1".to_string());
+        let spec = PluginRuntimeSpec {
+            protocol: "acp".into(),
+            command: "node".into(),
+            args: vec!["adapter.mjs".into()],
+            binary_hints: vec![],
+            env,
+        };
+        let err = installer::validate_runtime_spec(&spec, &plugin_dir).unwrap_err();
+        assert_eq!(err, format!("forbidden_plugin_env_key:{forbidden_key}"));
+    }
+
+    let mut safe_env = std::collections::BTreeMap::new();
+    safe_env.insert("SAFE_PLUGIN_FLAG".to_string(), "enabled".to_string());
+    let record = InstalledPluginRecord {
+        id: "env_isolated".into(),
+        version: "1.0.0".into(),
+        enabled: true,
+        install_dir: plugin_dir.to_string_lossy().to_string(),
+        installed_at: "2026-01-01T00:00:00Z".into(),
+        source_url: None,
+        runtime_status: String::new(),
+        error: None,
+        manifest: PluginManifest {
+            schema_version: 1,
+            id: "env_isolated".into(),
+            name: "Env Isolated".into(),
+            display_name: None,
+            version: "1.0.0".into(),
+            category: "agent".into(),
+            description: String::new(),
+            author: None,
+            license: None,
+            homepage: None,
+            min_runner_version: None,
+            session_prefix: Some("envi_".into()),
+            session_prefixes: vec![],
+            icon: None,
+            aliases: vec![],
+            capabilities: PluginCapabilities::default(),
+            runtime: PluginRuntimeSpec {
+                protocol: "acp".into(),
+                command: "node".into(),
+                args: vec!["adapter.mjs".into()],
+                binary_hints: vec![],
+                env: safe_env,
+            },
+        },
+    };
+
+    let mut srv = runtime::spawn_plugin_server(&record, std::time::Duration::from_secs(5)).unwrap();
+    let probed = srv
+        .request_raw("agenthub/probe", serde_json::json!({}))
+        .unwrap();
+    assert_eq!(probed["manifestSafe"], "enabled");
+    assert_eq!(probed["hasPath"], true);
+    assert!(probed["anthropic"].is_null());
+    assert!(probed["gemini"].is_null());
+    assert!(probed["openai"].is_null());
+    assert!(probed["agenthub"].is_null());
+    assert!(probed["unrelated"].is_null());
+}
+
+#[test]
+fn rejects_file_child_url_native_runtime_untrusted_remote_origin_and_forbidden_ips() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _no_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", None);
+    let _no_allowed = EnvVarGuard::set("AGENTHUB_ALLOWED_PLUGIN_REGISTRIES", None);
+    assert_eq!(
+        installer::resolve_child_url("http://127.0.0.1:8080/registry.json", "file:///etc/passwd")
+            .unwrap_err(),
+        "forbidden_local_child_url"
+    );
+    assert_eq!(
+        installer::resolve_child_url(
+            "https://raw.githubusercontent.com/org/repo/main/registry.json",
+            "file:///etc/passwd"
+        )
+        .unwrap_err(),
+        "forbidden_local_child_url"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let plug_dir = dir.path().join("native_plug");
+    fs::create_dir_all(&plug_dir).unwrap();
+    fs::write(plug_dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+    let native_spec = PluginRuntimeSpec {
+        protocol: "acp".into(),
+        command: "run.sh".into(),
+        args: vec![],
+        binary_hints: vec![],
+        env: Default::default(),
+    };
+    let err = installer::validate_runtime_spec(&native_spec, &plug_dir).unwrap_err();
+    assert_eq!(err, "forbidden_runtime_command:run.sh");
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    assert_eq!(
+        manager
+            .set_remote_registry_url(Some("https://evil.example/registry.json"))
+            .unwrap_err(),
+        "untrusted_remote_registry_origin"
+    );
+
+    for ip in ["0.1.2.3", "64:ff9b::127.0.0.1", "2002:7f00:0001::1"] {
+        assert!(
+            installer::is_forbidden_ip(ip.parse().unwrap()),
+            "expected forbidden ip: {ip}"
+        );
+    }
+
+    let corrupt_dir = dir.path().join("corrupt_state");
+    fs::create_dir_all(&corrupt_dir).unwrap();
+    fs::write(corrupt_dir.join("state.json"), "{broken json").unwrap();
+    let corrupt_mgr = PluginManager::with_dir(corrupt_dir.clone());
+    let write_err = corrupt_mgr.set_registry_url(None).unwrap_err();
+    assert!(write_err.contains("corrupt_plugin_state"));
+    assert_eq!(
+        fs::read_to_string(corrupt_dir.join("state.json")).unwrap(),
+        "{broken json"
+    );
+}
+
+#[test]
+fn remote_registry_trust_enforces_repo_prefix_and_revalidates_on_remote_commands() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _no_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", None);
+    let _no_allowed = EnvVarGuard::set("AGENTHUB_ALLOWED_PLUGIN_REGISTRIES", None);
+
+    let official = url::Url::parse(DEFAULT_PLUGIN_REGISTRY_URL).unwrap();
+    assert!(installer::is_trusted_remote_registry_url(&official));
+
+    // Arbitrary GitHub repositories on raw.githubusercontent.com or github.com must be rejected.
+    for untrusted in [
+        "https://raw.githubusercontent.com/attacker/evil/main/registry.json",
+        "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins-evil/main/registry.json",
+        "https://github.com/attacker/evil/raw/main/registry.json",
+        "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/%2e%2e/evil/registry.json",
+        "http://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json",
+    ] {
+        let parsed = url::Url::parse(untrusted).unwrap();
+        assert!(
+            !installer::is_trusted_remote_registry_url(&parsed),
+            "expected untrusted remote registry URL: {untrusted}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    assert_eq!(
+        manager
+            .set_remote_registry_url(Some(
+                "https://raw.githubusercontent.com/attacker/evil/main/registry.json",
+            ))
+            .unwrap_err(),
+        "untrusted_remote_registry_origin"
+    );
+
+    // Even if a local file or untrusted URL was configured locally, remote install and
+    // refresh_catalog must re-validate against the trusted allowlist before fetching.
+    let reg_path = write_test_plugin_bundle(dir.path(), "local_only", "locl_");
+    {
+        let _allow_insecure =
+            EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+        manager.set_registry_url(Some(&reg_path)).unwrap();
+    }
+
+    let refresh_outcome = manager.handle_remote_command(&RemotePluginCommand {
+        request_id: Some("req-refresh".into()),
+        action: "refresh_catalog".into(),
+        plugin_id: None,
+        enabled: None,
+        source_url: None,
+        registry_url: None,
+    });
+    assert!(!refresh_outcome.ok);
+    assert_eq!(
+        refresh_outcome.error.as_deref(),
+        Some("untrusted_remote_registry_origin")
+    );
+
+    let install_outcome = manager.handle_remote_command(&RemotePluginCommand {
+        request_id: Some("req-install".into()),
+        action: "install".into(),
+        plugin_id: Some("local_only".into()),
+        enabled: None,
+        source_url: None,
+        registry_url: None,
+    });
+    assert!(!install_outcome.ok);
+    assert_eq!(
+        install_outcome.error.as_deref(),
+        Some("untrusted_remote_registry_origin")
+    );
+
+    // Explicit AGENTHUB_ALLOWED_PLUGIN_REGISTRIES prefix matches exact file or children only.
+    let _allowed = EnvVarGuard::set(
+        "AGENTHUB_ALLOWED_PLUGIN_REGISTRIES",
+        Some("https://plugins.example.com/team/registry.json"),
+    );
+    assert!(installer::is_trusted_remote_registry_url(
+        &url::Url::parse("https://plugins.example.com/team/registry.json").unwrap()
+    ));
+    assert!(installer::is_trusted_remote_registry_url(
+        &url::Url::parse("https://plugins.example.com/team/plugins/zcode/adapter.mjs").unwrap()
+    ));
+    assert!(!installer::is_trusted_remote_registry_url(
+        &url::Url::parse("https://plugins.example.com/other/registry.json").unwrap()
+    ));
+    assert!(!installer::is_trusted_remote_registry_url(
+        &url::Url::parse("https://plugins.example.com/team2/registry.json").unwrap()
+    ));
+}
+
+#[test]
+fn rejects_untrusted_child_url_duplicate_paths_and_reserved_prefixes() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _no_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", None);
+    let _no_allowed = EnvVarGuard::set("AGENTHUB_ALLOWED_PLUGIN_REGISTRIES", None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = PluginStore::new(dir.path().join("store"));
+
+    // Untrusted child URL inside an otherwise official registry must be rejected before download.
+    let evil_child_entry = RegistryPluginEntry {
+        id: "evil_child".into(),
+        name: "Evil".into(),
+        display_name: None,
+        version: "1.0.0".into(),
+        category: "agent".into(),
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
+        min_runner_version: None,
+        session_prefix: Some("evil_".into()),
+        session_prefixes: vec![],
+        icon: None,
+        aliases: vec![],
+        capabilities: PluginCapabilities::default(),
+        runtime: None,
+        files: vec![RegistryFileEntry {
+            path: "adapter.mjs".into(),
+            url: "https://raw.githubusercontent.com/attacker/evil/main/adapter.mjs".into(),
+            sha256: "0".repeat(64),
+            size: Some(10),
+        }],
+    };
+    let err =
+        installer::stage_from_registry(&store, DEFAULT_PLUGIN_REGISTRY_URL, &evil_child_entry)
+            .unwrap_err();
+    assert!(
+        err.contains("untrusted_plugin_child_url"),
+        "expected untrusted_plugin_child_url, got: {err}"
+    );
+
+    // Duplicate rel_path must be rejected.
+    let dup_entry = RegistryPluginEntry {
+        files: vec![
+            RegistryFileEntry {
+                path: "adapter.mjs".into(),
+                url: "plugins/dup/adapter.mjs".into(),
+                sha256: "0".repeat(64),
+                size: Some(10),
+            },
+            RegistryFileEntry {
+                path: "ADAPTER.MJS".into(),
+                url: "plugins/dup/adapter.mjs".into(),
+                sha256: "0".repeat(64),
+                size: Some(10),
+            },
+        ],
+        ..evil_child_entry.clone()
+    };
+    let dup_err =
+        installer::stage_from_registry(&store, "/tmp/registry.json", &dup_entry).unwrap_err();
+    assert!(
+        dup_err.contains("duplicate_plugin_file_path"),
+        "expected duplicate_plugin_file_path, got: {dup_err}"
+    );
+
+    // Reserved or too-short session prefixes / aliases must be rejected.
+    let mut manifest = PluginManifest {
+        schema_version: 1,
+        id: "custom_agent".into(),
+        name: "Custom".into(),
+        display_name: None,
+        version: "1.0.0".into(),
+        category: "agent".into(),
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
+        min_runner_version: None,
+        session_prefix: Some("a_".into()),
+        session_prefixes: vec![],
+        icon: None,
+        aliases: vec![],
+        capabilities: PluginCapabilities::default(),
+        runtime: PluginRuntimeSpec {
+            protocol: "acp".into(),
+            command: "node".into(),
+            args: vec!["adapter.mjs".into()],
+            binary_hints: vec![],
+            env: Default::default(),
+        },
+    };
+    assert!(installer::validate_manifest_identifiers(&manifest).is_err());
+    manifest.session_prefix = Some("claude_hijack_".into());
+    assert!(installer::validate_manifest_identifiers(&manifest).is_err());
+    manifest.session_prefix = Some("custom_".into());
+    manifest.aliases = vec!["codex".into()];
+    assert!(installer::validate_manifest_identifiers(&manifest).is_err());
+    manifest.aliases = vec!["custom_alias".into()];
+    assert!(installer::validate_manifest_identifiers(&manifest).is_ok());
+}
+
+#[test]
+fn blocks_extended_forbidden_ips_http_private_ssrf_and_deduplicates_corrupt_backups() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _no_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", None);
+
+    for ip in [
+        "192.0.0.1",
+        "198.18.0.1",
+        "198.19.255.254",
+        "240.0.0.1",
+        "::10.0.0.1",
+        "::ffff:0:127.0.0.1",
+        "2001::1",
+        "2001:db8::1",
+        "fec0::1",
+        "100::1",
+        "64:ff9b::10.0.0.1",
+        "64:ff9b:1::1",
+    ] {
+        assert!(
+            installer::is_forbidden_ip(ip.parse().unwrap()),
+            "expected extended forbidden ip: {ip}"
+        );
+    }
+
+    // Private IPs must be blocked even on http:// when require_https=false.
+    assert!(
+        installer::validate_remote_url("http://169.254.169.254/latest/meta-data", false).is_err()
+    );
+    assert!(installer::validate_remote_url("http://127.0.0.1:8080/registry.json", false).is_err());
+    assert!(installer::validate_remote_url("http://10.0.0.5/registry.json", false).is_err());
+
+    // Repeated read polls on corrupt state.json must not spam backup files, and write retries
+    // deduplicate by content hash.
+    let dir = tempfile::tempdir().unwrap();
+    let corrupt_dir = dir.path().join("corrupt_dedup");
+    fs::create_dir_all(&corrupt_dir).unwrap();
+    fs::write(corrupt_dir.join("state.json"), "{corrupt_payload").unwrap();
+    let store = PluginStore::new(corrupt_dir.clone());
+    for _ in 0..5 {
+        let _ = store.load_state();
+    }
+    let read_backups = fs::read_dir(&corrupt_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("state.corrupt.")
+        })
+        .count();
+    assert_eq!(
+        read_backups, 0,
+        "read-only load_state must not create backup files"
+    );
+
+    for _ in 0..5 {
+        assert!(store.load_state_for_write().is_err());
+    }
+    let write_backups = fs::read_dir(&corrupt_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("state.corrupt.")
+        })
+        .count();
+    assert_eq!(
+        write_backups, 1,
+        "identical corrupt state must produce only one backup"
+    );
+}

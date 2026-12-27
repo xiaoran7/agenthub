@@ -84,6 +84,7 @@ internal object SessionWireFastParser {
         var remoteFs = false
         var sessionRelease = false
         var connectInitialPrompt = false
+        var pluginsV2: Boolean? = null
         while (r.nextObjectKey()) {
             when {
                 r.keyEquals("runner_id") -> runnerId = r.readStringOrEmpty()
@@ -95,6 +96,7 @@ internal object SessionWireFastParser {
                 r.keyEquals("remote_fs") -> remoteFs = r.readBoolean(false)
                 r.keyEquals("session_release") -> sessionRelease = r.readBoolean(false)
                 r.keyEquals("connect_initial_prompt") -> connectInitialPrompt = r.readBoolean(false)
+                r.keyEquals("plugins_v2") -> pluginsV2 = r.readNullableBoolean()
                 else -> r.skipValue()
             }
         }
@@ -109,6 +111,7 @@ internal object SessionWireFastParser {
             remoteFs = remoteFs,
             sessionRelease = sessionRelease,
             connectInitialPrompt = connectInitialPrompt,
+            pluginsV2 = pluginsV2,
         )
     }
 
