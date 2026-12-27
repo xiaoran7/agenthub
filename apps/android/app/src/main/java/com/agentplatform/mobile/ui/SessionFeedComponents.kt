@@ -56,9 +56,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.agentplatform.mobile.data.AttentionQueuePrimaryAction
 import com.agentplatform.mobile.data.EngineKind
 import com.agentplatform.mobile.data.ExecutionState
+import com.agentplatform.mobile.data.approvalRiskBadgeLabel
+import com.agentplatform.mobile.data.approvalToolBadgeLabel
 import com.agentplatform.mobile.data.isCodexThreadId
+import com.agentplatform.mobile.data.resolveAttentionQueuePrimaryAction
 
 @Composable
 internal fun SessionFeedHeader(
@@ -527,6 +531,14 @@ private fun SessionSearchIcon(tint: Color, size: Dp = 18.dp) {
 }
 
 @Composable
+internal fun approvalRiskColor(riskLevel: String?): Color =
+    when (riskLevel?.trim()?.lowercase()) {
+        "high" -> OrcaColors.accentRed
+        "medium" -> OrcaColors.accentAmber
+        else -> OrcaColors.accentBlue
+    }
+
+@Composable
 internal fun AttentionQueueCard(
     item: AttentionItem,
     resolving: Boolean,
@@ -536,19 +548,15 @@ internal fun AttentionQueueCard(
     modifier: Modifier = Modifier,
 ) {
     val entry = item.entry
+    val approval = item.approval
     val summary =
-        item.approval?.summary?.let(::readableText)
+        approval?.summary?.let(::readableText)
             ?: item.question?.prompt
             ?: "${workspaceLabel(entry.workspaceId)} · 等待你在会话中确认"
-    val badgeText =
-        when {
-            item.approval?.riskLevel == "high" -> "高风险授权"
-            item.approval != null -> item.approval.toolName ?: "等待授权"
-            item.question != null -> "等待回答"
-            else -> entry.executionState.label
-        }
     val accent =
-        if (item.approval?.riskLevel == "high") OrcaColors.accentRed else OrcaColors.accentAmber
+        if (approval?.riskLevel == "high") OrcaColors.accentRed else OrcaColors.accentAmber
+    val riskColor = approvalRiskColor(approval?.riskLevel)
+    val primaryAction = resolveAttentionQueuePrimaryAction(approval, onApprove != null)
 
     Surface(
         onClick = onOpen,
@@ -587,7 +595,18 @@ internal fun AttentionQueueCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                StatusPill(label = badgeText, color = accent)
+                if (approval != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusPill(label = approvalToolBadgeLabel(approval.toolName), color = OrcaColors.accentAmber)
+                        StatusPill(label = approvalRiskBadgeLabel(approval.riskLevel), color = riskColor)
+                    }
+                } else {
+                    val fallbackBadge = if (item.question != null) "等待回答" else entry.executionState.label
+                    StatusPill(label = fallbackBadge, color = accent)
+                }
             }
             Text(
                 text = summary,
@@ -596,7 +615,7 @@ internal fun AttentionQueueCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (onApprove != null || onDecline != null) {
+            if (primaryAction != AttentionQueuePrimaryAction.NONE || onDecline != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
@@ -609,13 +628,24 @@ internal fun AttentionQueueCard(
                             onClick = onDecline,
                         )
                     }
-                    if (onApprove != null) {
-                        OrcaPrimaryButton(
-                            label = if (resolving) "处理中…" else "批准放行",
-                            modifier = Modifier.weight(1f),
-                            enabled = !resolving,
-                            onClick = onApprove,
-                        )
+                    when (primaryAction) {
+                        AttentionQueuePrimaryAction.REVIEW_IN_SESSION ->
+                            OrcaPrimaryButton(
+                                label = "查看详情",
+                                modifier = Modifier.weight(1f),
+                                enabled = !resolving,
+                                onClick = onOpen,
+                            )
+                        AttentionQueuePrimaryAction.INLINE_APPROVE ->
+                            if (onApprove != null) {
+                                OrcaPrimaryButton(
+                                    label = if (resolving) "处理中…" else "批准放行",
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !resolving,
+                                    onClick = onApprove,
+                                )
+                            }
+                        AttentionQueuePrimaryAction.NONE -> Unit
                     }
                 }
             }

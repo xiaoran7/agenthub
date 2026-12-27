@@ -61,6 +61,8 @@ rl.on("line", (line) => {{
 
 #[test]
 fn query_plugin_metadata_skips_cache_write_when_generation_changes_on_disable_or_uninstall() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
     let manager = PluginManager::with_dir(state_dir);

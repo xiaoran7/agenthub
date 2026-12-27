@@ -6,6 +6,11 @@ import { fileURLToPath } from "node:url";
 
 import { pasteFromLaunchClipboard } from "../src/components/remote/RemoteLaunchComposer";
 import {
+  LONG_CLIPBOARD_TEXT_THRESHOLD,
+  parseImageMimeExtension,
+  pasteFromRemoteClipboard,
+} from "../src/components/remote/remote-clipboard";
+import {
   SIDEBAR_WIDTH_DEFAULT,
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
@@ -303,9 +308,34 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
   );
   assert.match(subagentSrc, /className="remote-subagent-list"\s+role="group"/);
 
+  const attachMenuSrc = readSrc("components/remote/RemoteAttachMenu.tsx");
+  assert.match(attachMenuSrc, /useMenuKeyboard\(/);
+  assert.match(attachMenuSrc, /aria-haspopup="menu"/);
+  assert.match(attachMenuSrc, /role="menu"/);
+  assert.match(attachMenuSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
+  const sharedMenuItems =
+    attachMenuSrc.match(/role="menuitem"\s+tabIndex=\{-1\}/g) ?? [];
+  assert.equal(
+    sharedMenuItems.length,
+    3,
+    "RemoteAttachMenu should expose three non-tabbable primary menuitem buttons",
+  );
+  assert.doesNotMatch(
+    attachMenuSrc,
+    /document\.addEventListener\("keydown"/,
+    "RemoteAttachMenu should delegate Escape handling to useMenuKeyboard",
+  );
+  const attachMenuCloseRestoreRefs =
+    attachMenuSrc.match(/closeAttachMenuAndRestoreFocus\b/g) ?? [];
+  assert.ok(
+    attachMenuCloseRestoreRefs.length >= 4,
+    "RemoteAttachMenu should wire closeAttachMenuAndRestoreFocus across all three primary attach menu actions",
+  );
+
   const composerSrc = readSrc("components/remote/RemoteComposer.tsx");
-  assert.match(composerSrc, /useMenuKeyboard\(/);
-  assert.match(composerSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
+  assert.match(composerSrc, /<RemoteAttachMenu\b/);
+  assert.match(composerSrc, /<RemoteAttachmentList\b/);
+  assert.doesNotMatch(composerSrc, /remote-composer-attachments/);
   assert.match(
     composerSrc,
     /<div\s+className="remote-attach-menu-divider"\s+role="separator"\s*\/>/,
@@ -421,20 +451,12 @@ test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA k
   const launchComposerSrc = readSrc(
     "components/remote/RemoteLaunchComposer.tsx",
   );
-  assert.match(launchComposerSrc, /useMenuKeyboard\(/);
+  assert.match(launchComposerSrc, /<RemoteAttachMenu\b/);
+  assert.match(launchComposerSrc, /<RemoteAttachmentList\b/);
+  assert.doesNotMatch(launchComposerSrc, /remote-composer-attachments/);
   assert.match(
     launchComposerSrc,
     /closeAndRestoreFocus:\s*closeAttachMenuAndRestoreFocus/,
-  );
-  assert.match(launchComposerSrc, /aria-haspopup="menu"/);
-  assert.match(launchComposerSrc, /role="menu"/);
-  assert.match(launchComposerSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
-  const menuItems =
-    launchComposerSrc.match(/role="menuitem"\s+tabIndex=\{-1\}/g) ?? [];
-  assert.equal(
-    menuItems.length,
-    3,
-    "RemoteLaunchComposer attach menu should expose three non-tabbable menuitem buttons",
   );
   assert.doesNotMatch(
     launchComposerSrc,
@@ -445,7 +467,7 @@ test("RemoteWelcome, RemoteLaunchComposer, and RemoteContextCapacity wire ARIA k
     launchComposerSrc.match(/closeAttachMenuAndRestoreFocus\b/g) ?? [];
   assert.ok(
     closeRestoreCalls.length >= 4,
-    "RemoteLaunchComposer should use closeAttachMenuAndRestoreFocus across all three attach menu actions",
+    "RemoteLaunchComposer should thread closeAttachMenuAndRestoreFocus into paste and snippet actions",
   );
 
   const capacitySrc = readSrc("components/RemoteContextCapacity.tsx");
@@ -656,6 +678,192 @@ test("pasteFromLaunchClipboard restores trigger focus on close and focuses texta
     assert.equal(menuOpen, false);
     assert.equal(updatedPrompt, "prefix hello");
     assert.equal(active, "textarea");
+  }
+});
+
+test("pasteFromRemoteClipboard strips image MIME + suffixes, converts long text above 8192 chars, and handles unsupported clipboard", async () => {
+  assert.equal(parseImageMimeExtension("image/svg+xml"), "svg");
+  assert.equal(parseImageMimeExtension("image/png"), "png");
+  assert.equal(parseImageMimeExtension("image/jpeg; charset=utf-8"), "jpeg");
+  assert.equal(parseImageMimeExtension("image/"), "png");
+
+  // 1. Image MIME subtype with + suffix produces clean file extension and invokes onAfterImagePaste.
+  {
+    const selectedFiles: File[] = [];
+    let afterImageCalls = 0;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        read: async () => [
+          {
+            types: ["image/svg+xml"],
+            getType: async () =>
+              new Blob(["<svg/>"], { type: "image/svg+xml" }),
+          } as unknown as ClipboardItem,
+        ],
+      },
+      onFilesSelected: (files) => {
+        selectedFiles.push(...files);
+      },
+      onTextPaste: () => {
+        assert.fail("should not paste text when image is present");
+      },
+      onAfterImagePaste: () => {
+        afterImageCalls += 1;
+      },
+      onError: (msg) => {
+        assert.fail(`unexpected error: ${msg}`);
+      },
+      readErrorMessage: "read failed",
+    });
+
+    assert.equal(selectedFiles.length, 1);
+    assert.match(selectedFiles[0]!.name, /^clipboard-\d+\.svg$/);
+    assert.equal(selectedFiles[0]!.type, "image/svg+xml");
+    assert.equal(afterImageCalls, 1);
+  }
+
+  // 2. Long text exceeding 8192 characters is converted to a .txt File when threshold is set.
+  {
+    const longText = "a".repeat(LONG_CLIPBOARD_TEXT_THRESHOLD + 1);
+    const selectedFiles: File[] = [];
+    let afterTextCalls = 0;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        read: async () => [],
+        readText: async () => longText,
+      },
+      longTextFileThreshold: LONG_CLIPBOARD_TEXT_THRESHOLD,
+      onFilesSelected: (files) => {
+        selectedFiles.push(...files);
+      },
+      onTextPaste: () => {
+        assert.fail("should convert long text to file instead of inline paste");
+      },
+      onAfterTextPaste: () => {
+        afterTextCalls += 1;
+      },
+      onError: (msg) => {
+        assert.fail(`unexpected error: ${msg}`);
+      },
+      readErrorMessage: "read failed",
+    });
+
+    assert.equal(selectedFiles.length, 1);
+    assert.match(selectedFiles[0]!.name, /^clipboard-\d+\.txt$/);
+    assert.equal(selectedFiles[0]!.type, "text/plain");
+    assert.equal(await selectedFiles[0]!.text(), longText);
+    assert.equal(afterTextCalls, 1);
+  }
+
+  // 3. Unsupported clipboard reports unsupportedErrorMessage and exits early without onEmpty.
+  {
+    const errors: string[] = [];
+    let emptyCalled = false;
+    await pasteFromRemoteClipboard({
+      clipboard: undefined,
+      onFilesSelected: () => {},
+      onTextPaste: () => {},
+      onEmpty: () => {
+        emptyCalled = true;
+      },
+      onError: (msg) => errors.push(msg),
+      unsupportedErrorMessage: "clipboard unsupported",
+      readErrorMessage: "read failed",
+    });
+
+    assert.deepEqual(errors, ["clipboard unsupported"]);
+    assert.equal(emptyCalled, false);
+  }
+
+  // 4. Partial Clipboard API with only writeText (no read / readText) reports readErrorMessage.
+  {
+    const errors: string[] = [];
+    let readErrorCalls = 0;
+    let emptyCalled = false;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        writeText: async () => {},
+      },
+      onFilesSelected: () => {},
+      onTextPaste: () => {},
+      onEmpty: () => {
+        emptyCalled = true;
+      },
+      onReadError: () => {
+        readErrorCalls += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      unsupportedErrorMessage: "clipboard unsupported",
+      readErrorMessage: "read failed",
+    });
+
+    assert.deepEqual(errors, ["read failed"]);
+    assert.equal(readErrorCalls, 1);
+    assert.equal(emptyCalled, false);
+  }
+
+  // 5. Partial Clipboard API where read() returns text/plain without image and readText is missing reports readErrorMessage.
+  {
+    const errors: string[] = [];
+    let readErrorCalls = 0;
+    let emptyCalled = false;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        read: async () => [
+          {
+            types: ["text/plain"],
+            getType: async () => new Blob(["hello"], { type: "text/plain" }),
+          } as unknown as ClipboardItem,
+        ],
+      },
+      onFilesSelected: () => {
+        assert.fail("should not select files when no image is present");
+      },
+      onTextPaste: () => {
+        assert.fail("should not paste text when readText is missing");
+      },
+      onEmpty: () => {
+        emptyCalled = true;
+      },
+      onReadError: () => {
+        readErrorCalls += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      unsupportedErrorMessage: "clipboard unsupported",
+      readErrorMessage: "read failed",
+    });
+
+    assert.deepEqual(errors, ["read failed"]);
+    assert.equal(readErrorCalls, 1);
+    assert.equal(emptyCalled, false);
+  }
+
+  // 6. Truly empty clipboard (readText returns "") preserves silent empty behavior when emptyErrorMessage is omitted.
+  {
+    const errors: string[] = [];
+    let readErrorCalls = 0;
+    let emptyCalls = 0;
+    await pasteFromRemoteClipboard({
+      clipboard: {
+        read: async () => [],
+        readText: async () => "",
+      },
+      onFilesSelected: () => {},
+      onTextPaste: () => {},
+      onEmpty: () => {
+        emptyCalls += 1;
+      },
+      onReadError: () => {
+        readErrorCalls += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      unsupportedErrorMessage: "clipboard unsupported",
+      readErrorMessage: "read failed",
+    });
+
+    assert.deepEqual(errors, []);
+    assert.equal(readErrorCalls, 0);
+    assert.equal(emptyCalls, 1);
   }
 });
 

@@ -3,9 +3,11 @@ import type {
   RemoteAttachment,
   RemotePermissionMode,
 } from "@xiaoran7/agenthub-remote-core/fold";
-import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { EFFORT_OPTIONS } from "../remote-console-constants";
 import { Select, type SelectOption } from "../Select";
+import { RemoteAttachmentList } from "./RemoteAttachmentList";
+import { RemoteAttachMenu } from "./RemoteAttachMenu";
+import { pasteFromRemoteClipboard } from "./remote-clipboard";
 import type { EffortLevel } from "./useRemoteComposer";
 
 export interface LaunchClipboardPasteDeps {
@@ -27,44 +29,22 @@ export async function pasteFromLaunchClipboard({
   onInitialPromptChange,
   onError,
 }: LaunchClipboardPasteDeps): Promise<void> {
-  closeAndRestoreFocus();
-  try {
-    if (clipboard && typeof clipboard.read === "function") {
-      const clipItems = await clipboard.read();
-      const files: File[] = [];
-      for (const item of clipItems) {
-        const imgType = item.types.find((t) => t.startsWith("image/"));
-        if (imgType) {
-          const blob = await item.getType(imgType);
-          const ext = imgType.split("/")[1]?.split("+")[0] || "png";
-          files.push(
-            new File([blob], `clipboard-${Date.now()}.${ext}`, {
-              type: imgType,
-            }),
-          );
-        }
-      }
-      if (files.length > 0) {
-        onFilesSelected(files);
-        return;
-      }
-    }
-    if (clipboard && typeof clipboard.readText === "function") {
-      const clipText = await clipboard.readText();
-      if (clipText) {
-        onInitialPromptChange(
-          initialPrompt ? `${initialPrompt}${clipText}` : clipText,
-        );
-        focusTextarea();
-        return;
-      }
-    }
-    onError("剪贴板为空，可直接按 Ctrl+V 粘贴文字或截图");
-    focusTextarea();
-  } catch {
-    onError("浏览器限制了剪贴板读取，请在输入框中直接按 Ctrl+V 粘贴");
-    focusTextarea();
-  }
+  await pasteFromRemoteClipboard({
+    clipboard,
+    onBeforeRead: closeAndRestoreFocus,
+    onFilesSelected,
+    onTextPaste: (clipText) => {
+      onInitialPromptChange(
+        initialPrompt ? `${initialPrompt}${clipText}` : clipText,
+      );
+    },
+    onAfterTextPaste: focusTextarea,
+    onEmpty: focusTextarea,
+    onReadError: focusTextarea,
+    onError,
+    emptyErrorMessage: "剪贴板为空，可直接按 Ctrl+V 粘贴文字或截图",
+    readErrorMessage: "浏览器限制了剪贴板读取，请在输入框中直接按 Ctrl+V 粘贴",
+  });
 }
 
 export interface RemoteLaunchComposerProps {
@@ -137,23 +117,12 @@ export function RemoteLaunchComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
-  const attachTriggerRef = useRef<HTMLButtonElement>(null);
-  const attachPopoverRef = useRef<HTMLDivElement>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
   const closeAttachMenu = useCallback(() => {
     setAttachMenuOpen(false);
   }, []);
-  const {
-    onMenuKeyDown: onAttachMenuKeyDown,
-    closeAndRestoreFocus: closeAttachMenuAndRestoreFocus,
-  } = useMenuKeyboard({
-    open: attachMenuOpen,
-    menuRef: attachPopoverRef,
-    triggerRef: attachTriggerRef,
-    onClose: closeAttachMenu,
-  });
 
   const focusLaunchTextarea = useCallback(() => {
     const el = textareaRef.current;
@@ -205,7 +174,9 @@ export function RemoteLaunchComposer({
     };
   }, [attachMenuOpen]);
 
-  const handlePasteFromClipboard = async () => {
+  const handlePasteFromClipboard = async (
+    closeAttachMenuAndRestoreFocus: () => void,
+  ) => {
     await pasteFromLaunchClipboard({
       clipboard:
         typeof navigator !== "undefined" ? navigator.clipboard : undefined,
@@ -218,7 +189,9 @@ export function RemoteLaunchComposer({
     });
   };
 
-  const handleInsertCodeSnippet = () => {
+  const handleInsertCodeSnippet = (
+    closeAttachMenuAndRestoreFocus: () => void,
+  ) => {
     closeAttachMenuAndRestoreFocus();
     const snippet = "\n```\n\n```";
     const next = initialPrompt ? `${initialPrompt}${snippet}` : "```\n\n```";
@@ -292,55 +265,10 @@ export function RemoteLaunchComposer({
         }
       }}
     >
-      {attachments.length > 0 && (
-        <div className="remote-composer-attachments" aria-label="已选附件">
-          {attachments.map((att, idx) => (
-            <div className="remote-attachment-chip" key={`${att.name}-${idx}`}>
-              {att.encoding === "base64" &&
-              att.data.length > 0 &&
-              /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/iu.test(
-                att.media_type,
-              ) ? (
-                <img
-                  className="remote-attachment-thumb"
-                  src={`data:${att.media_type};base64,${att.data}`}
-                  alt={att.name}
-                  onError={(e) => {
-                    e.currentTarget.style.display = "none";
-                  }}
-                />
-              ) : (
-                <span className="remote-attachment-icon" aria-hidden="true">
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <polyline points="14 2 14 8 20 8" />
-                  </svg>
-                </span>
-              )}
-              <span className="remote-attachment-name" title={att.name}>
-                {att.name}
-              </span>
-              <button
-                type="button"
-                className="remote-attachment-remove"
-                aria-label={`移除附件 ${att.name}`}
-                onClick={() => onRemoveAttachment(idx)}
-              >
-                ×
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      <RemoteAttachmentList
+        attachments={attachments}
+        onRemoveAttachment={onRemoveAttachment}
+      />
 
       <div className="remote-composer-input-wrapper">
         <label htmlFor="remote-launch-prompt" className="sr-only">
@@ -395,153 +323,20 @@ export function RemoteLaunchComposer({
 
       <div className="remote-composer-toolbar remote-launch-composer-toolbar">
         <div className="remote-composer-left remote-launch-composer-left">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(event) => {
-              if (event.target.files) {
-                onFilesSelected(event.target.files);
-                event.target.value = "";
-              }
-            }}
+          <RemoteAttachMenu
+            open={attachMenuOpen}
+            disabled={controlsDisabled}
+            triggerLabel="添加附件或代码片段"
+            fileInputRef={fileInputRef}
+            menuWrapRef={attachMenuRef}
+            onToggle={() => setAttachMenuOpen((prev) => !prev)}
+            onClose={closeAttachMenu}
+            onFilesSelected={onFilesSelected}
+            onPasteFromClipboard={(closeAndRestoreFocus) =>
+              void handlePasteFromClipboard(closeAndRestoreFocus)
+            }
+            onInsertCodeSnippet={handleInsertCodeSnippet}
           />
-          <div className="remote-attach-menu-wrap" ref={attachMenuRef}>
-            <button
-              ref={attachTriggerRef}
-              type="button"
-              className={`remote-attach-btn ${attachMenuOpen ? "open" : ""}`}
-              title="添加附件或代码片段"
-              aria-label="添加附件或代码片段"
-              aria-haspopup="menu"
-              aria-expanded={attachMenuOpen}
-              disabled={controlsDisabled}
-              onClick={() => setAttachMenuOpen((prev) => !prev)}
-            >
-              <svg
-                width="17"
-                height="17"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </button>
-            {attachMenuOpen && (
-              <div
-                ref={attachPopoverRef}
-                className="remote-attach-popover"
-                role="menu"
-                aria-label="添加附件或快捷内容"
-                onKeyDown={onAttachMenuKeyDown}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="remote-attach-menu-item"
-                  onClick={() => {
-                    closeAttachMenuAndRestoreFocus();
-                    fileInputRef.current?.click();
-                  }}
-                >
-                  <span className="remote-attach-menu-icon" aria-hidden="true">
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      data-icon="paperclip"
-                    >
-                      <path
-                        className="ah-p ah-clip"
-                        d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"
-                      />
-                    </svg>
-                  </span>
-                  <span className="remote-attach-menu-label">
-                    添加文件或图片
-                  </span>
-                  <kbd className="remote-attach-menu-kbd">Ctrl+U</kbd>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="remote-attach-menu-item"
-                  onClick={() => void handlePasteFromClipboard()}
-                >
-                  <span className="remote-attach-menu-icon" aria-hidden="true">
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      data-icon="clipboard"
-                    >
-                      <rect
-                        className="ah-p ah-clip-top"
-                        x="9"
-                        y="2"
-                        width="6"
-                        height="4"
-                        rx="1"
-                        ry="1"
-                      />
-                      <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-                    </svg>
-                  </span>
-                  <span className="remote-attach-menu-label">从剪贴板粘贴</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="remote-attach-menu-item"
-                  onClick={handleInsertCodeSnippet}
-                >
-                  <span className="remote-attach-menu-icon" aria-hidden="true">
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      data-icon="code"
-                    >
-                      <polyline
-                        className="ah-p ah-code-right"
-                        points="16 18 22 12 16 6"
-                      />
-                      <polyline
-                        className="ah-p ah-code-left"
-                        points="8 6 2 12 8 18"
-                      />
-                    </svg>
-                  </span>
-                  <span className="remote-attach-menu-label">插入代码片段</span>
-                </button>
-              </div>
-            )}
-          </div>
 
           <div
             className={`remote-launch-ws-group${!workspace && hasOnlineHost ? " needs-choice" : ""}`}

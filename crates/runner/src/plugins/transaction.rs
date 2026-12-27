@@ -170,6 +170,7 @@ pub(crate) fn commit_staged_dir(
             "disabled".to_string()
         },
         error: None,
+        allowed_workspaces: Vec::new(),
         manifest: manifest.clone(),
     };
     let guard = StagedCommitGuard {
@@ -199,6 +200,9 @@ pub(crate) fn commit_staged_plugin_transaction(
         store.load_state_for_write()?
     };
     let prev_record = state.installed.get(&manifest.id);
+    let preserved_workspaces = prev_record
+        .map(|prev| prev.allowed_workspaces.clone())
+        .unwrap_or_default();
     let enable_after =
         super::installer::resolve_effective_enabled(prev_record, requested, first_install_default);
     let must_probe = prev_record.is_some_and(|prev| enable_after || prev.enabled);
@@ -208,8 +212,9 @@ pub(crate) fn commit_staged_plugin_transaction(
 
     let (record, commit_guard) = {
         let _guard = manager_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (record, commit_guard) =
+        let (mut record, commit_guard) =
             commit_staged_dir(store, staging.keep(), &manifest, source_url, enable_after)?;
+        record.allowed_workspaces = preserved_workspaces;
         if must_probe && let Err(err) = probe_installed_plugin(&record) {
             return match commit_guard.rollback() {
                 Ok(()) => Err(err),

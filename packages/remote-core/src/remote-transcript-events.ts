@@ -1,9 +1,14 @@
 import {
-  extractCommandAttachmentImages,
+  findAndClaimSnapshotUser,
+  formatCommandPromptContent,
   matchesRecentCommandUserItem,
   parseWireMessageImages,
   stripRedundantDehydratedImageLabels,
 } from "./message-images.js";
+import {
+  closeOpenThinkingAndToolsOnHostLost,
+  closeOpenThinkingAndToolsOnTurnComplete,
+} from "./remote-transcript-settle.js";
 import type {
   ConversationItem,
   PlanStepEntry,
@@ -54,6 +59,8 @@ export interface ConversationFold {
   historyIndex: number;
   history: Array<Record<string, unknown>> | undefined;
   historyItemCount: number;
+  historyTurnId?: string | null | undefined;
+  claimedSnapshotUserIndices?: Set<number> | undefined;
   frozen: WeakSet<ConversationItem>;
   trailingPromptIds: string[];
   planSteps: PlanStepEntry[];
@@ -221,32 +228,6 @@ function extractFileChangeDetails(item: LiveEventItem | undefined): {
   return { title, diff: undefined };
 }
 
-function closeOpenThinkingAndToolsOnTurnComplete(fold: ConversationFold): void {
-  for (let idx = 0; idx < fold.items.length; idx++) {
-    const current = fold.items[idx]!;
-    if (
-      current.kind === "assistant" &&
-      current.text.includes("<thinking>") &&
-      !current.text.includes("</thinking>")
-    ) {
-      mutableItem(fold, current).text = `${current.text}</thinking>`;
-    } else if (current.kind === "tool" && current.status === "running") {
-      if (
-        current.background === true ||
-        (current.background !== false &&
-          looksLikeBackgroundTaskOutput(current.output ?? current.text))
-      ) {
-        continue;
-      }
-      const copy = mutableItem(fold, current);
-      copy.status = "completed";
-      copy.text = "工具执行已完成";
-    }
-  }
-  fold.runningToolsByTurn.clear();
-  fold.runningToolsByCmd.clear();
-}
-
 function parseBareCommandJson(
   raw: string,
 ): { command: string; description: string | undefined } | null {
@@ -297,7 +278,14 @@ export function foldEventsInto(
   };
 
   for (let eventIndex = start; eventIndex < events.length; eventIndex++) {
-    const native = events[eventIndex]!.payload.event;
+    const payload = events[eventIndex]!.payload;
+    if (payload.type === "host_lost") {
+      fold.currentTurnId = null;
+      fold.lastCompletedTurnId = null;
+      closeOpenThinkingAndToolsOnHostLost(fold);
+      continue;
+    }
+    const native = payload.event;
     if (!native) continue;
     const p = native.raw?.params ?? {};
     const evtTurnId = extractEventTurnId(p);
@@ -316,13 +304,7 @@ export function foldEventsInto(
             ? action.initial_prompt
             : undefined;
       if (command && prompt) {
-        const { images, nonImageLabels } = extractCommandAttachmentImages(
-          prompt.attachments,
-        );
-        const attNames = nonImageLabels.join(" ");
-        const fullText = [attNames, prompt.text]
-          .filter((part) => part && part.trim().length > 0)
-          .join("\n");
+        const { text: fullText, images } = formatCommandPromptContent(prompt);
         if (
           (fullText || images) &&
           !(turnId && items.has(`user:${turnId}`)) &&
@@ -330,17 +312,20 @@ export function foldEventsInto(
         ) {
           renderedPromptCmdIds.add(command.command.client_cmd_id);
           if (turnId) fold.promptedTurnIds.add(turnId);
-          result.push({
-            id: command.command.client_cmd_id,
-            kind: "user",
-            text: fullText,
-            ...(images ? { images } : {}),
-          });
+          if (findAndClaimSnapshotUser(fold, turnId, fullText, images) < 0) {
+            result.push({
+              id: command.command.client_cmd_id,
+              kind: "user",
+              text: fullText,
+              ...(images ? { images } : {}),
+            });
+          }
         }
       }
     } else if (native.kind === "turn/completed") {
       fold.currentTurnId = null;
       fold.lastCompletedTurnId = evtTurnId ?? null;
+      fold.historyTurnId = null;
       closeOpenThinkingAndToolsOnTurnComplete(fold);
     } else if (native.kind === "turn/plan/updated") {
       const rawPlan = Array.isArray(p.plan)
