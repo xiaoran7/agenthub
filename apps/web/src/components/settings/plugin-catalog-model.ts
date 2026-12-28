@@ -1,4 +1,4 @@
-import type { AgentPlugin } from "@agent-pulse/contracts";
+import type { AgentPlugin, PluginCapabilities } from "@agent-pulse/contracts";
 import { getDeviceLabel } from "../../lib/session-tree";
 import type { DeviceRecord } from "../../lib/types";
 
@@ -35,8 +35,8 @@ export interface PendingPluginUninstall {
   category?: string;
 }
 
-const CAP_LABELS: ReadonlyArray<
-  readonly [keyof NonNullable<AgentPlugin["capabilities"]>, string]
+export const PLUGIN_CAPABILITY_LABELS: ReadonlyArray<
+  readonly [keyof PluginCapabilities, string]
 > = [
   ["discover", "发现会话"],
   ["launch", "远程启动"],
@@ -92,12 +92,12 @@ export function getPluginCategoryMeta(
   return CATEGORY_META[normalizePluginCategory(category)];
 }
 
-export function getPluginCapabilityChips(
-  plugin: Pick<AgentPlugin, "capabilities">,
-): string[] {
-  return CAP_LABELS.filter(([k]) => plugin.capabilities?.[k] === true).map(
-    ([, label]) => label,
-  );
+export function getPluginCapabilityChips(plugin: {
+  capabilities?: Partial<PluginCapabilities> | undefined;
+}): string[] {
+  return PLUGIN_CAPABILITY_LABELS.filter(
+    ([k]) => plugin.capabilities?.[k] === true,
+  ).map(([, label]) => label);
 }
 
 export function classifyPluginRegistryUrl(
