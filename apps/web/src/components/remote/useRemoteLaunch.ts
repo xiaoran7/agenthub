@@ -10,6 +10,7 @@ import type { AgentPlugin } from "@agent-pulse/contracts";
 import {
   captureNavigationIntent,
   shouldApplyAsyncSessionSwitch,
+  type NavigationIntentSnapshot,
 } from "../../lib/remote-command-helpers";
 import { buildLaunchConnectCommand } from "../../lib/remote-ux-helpers";
 import { safeRandomUUID } from "../../lib/uuid";
@@ -243,23 +244,37 @@ export function useRemoteLaunch({
   const prevProviderFilterRef = useRef(providerFilter);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
-  const pendingStaleSelectedRef = useRef("");
+  const pendingStaleSelectedRef = useRef<NavigationIntentSnapshot | null>(null);
 
   useEffect(() => {
-    const staleKey = pendingStaleSelectedRef.current;
-    if (!staleKey) return;
-    if (selected !== staleKey) {
-      pendingStaleSelectedRef.current = "";
+    const pending = pendingStaleSelectedRef.current;
+    if (!pending) return;
+    if (
+      !shouldApplyAsyncSessionSwitch(
+        pending,
+        selectedRef.current,
+        navigationEpochRef.current,
+      )
+    ) {
+      pendingStaleSelectedRef.current = null;
       return;
     }
     const stillExists = snapshot.sessions.some(
-      (item) => `${item.runner_id}/${item.binding.hub_session_id}` === staleKey,
+      (item) =>
+        `${item.runner_id}/${item.binding.hub_session_id}` ===
+        pending.selectedAtStart,
     );
     if (!stillExists) {
-      pendingStaleSelectedRef.current = "";
+      pendingStaleSelectedRef.current = null;
       onSelectSession("");
     }
-  }, [snapshot.sessions, selected, onSelectSession]);
+  }, [
+    snapshot.sessions,
+    selected,
+    selectedRef,
+    navigationEpochRef,
+    onSelectSession,
+  ]);
 
   const runnerInfo = runners.find((item) => item.runner_id === runner);
 
@@ -557,7 +572,7 @@ export function useRemoteLaunch({
     const runnerObj = runners.find((item) => item.runner_id === targetRunnerId);
     const generation = runnerObj?.hello?.host_generation;
     if (!runnerObj || !generation || launchBusy) return;
-    pendingStaleSelectedRef.current = "";
+    pendingStaleSelectedRef.current = null;
     navigationEpochRef.current += 1;
     const navIntent = captureNavigationIntent(
       selectedRef.current,
@@ -645,7 +660,7 @@ export function useRemoteLaunch({
         if (!stillExists) {
           onSelectSession("");
         } else {
-          pendingStaleSelectedRef.current = currentSelected;
+          pendingStaleSelectedRef.current = navIntent;
         }
       }
     } finally {

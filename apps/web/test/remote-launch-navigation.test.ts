@@ -410,6 +410,21 @@ test("resumeCandidate failure converges away from deleted Session A both immedia
 
     assert.equal(selected, "");
     assert.equal(selectedRef.current, "");
+
+    snapshot = { ...snapshot, cursor: 3, sessions: [sessionA] };
+    selectUserSession("r1/hub-A");
+    harness.rerender(makeProps());
+    await harness.result.resumeCandidate(
+      "r1",
+      "/work",
+      "44444444-2222-3333-4444-555555555555",
+    );
+    selectUserSession("r1/hub-C");
+    selectUserSession("r1/hub-A");
+    snapshot = { ...snapshot, cursor: 4, sessions: [] };
+    harness.rerender(makeProps());
+    assert.equal(selected, "r1/hub-A");
+    assert.equal(selectedRef.current, "r1/hub-A");
   }
 });
 
