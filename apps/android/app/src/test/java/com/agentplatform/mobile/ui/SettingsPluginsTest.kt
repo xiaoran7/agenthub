@@ -301,4 +301,93 @@ class SettingsPluginsTest {
         assertTrue(dispatcher.actions.isEmpty())
         assertNotNull(actions.error)
     }
+
+    @Test
+    fun `requestInstall followed by dismissInstall clears pending sheet without dispatch`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin = samplePlugin("grok-cli", enabled = false, installed = false)
+
+        actions.syncRunner("host-a", online = true)
+        actions.requestInstall(plugin, "host-a", runnerOnline = true)
+        assertEquals(PendingPluginInstall(plugin, "host-a"), actions.pendingInstall)
+
+        actions.dismissInstall()
+        assertNull(actions.pendingInstall)
+        assertNull(actions.pendingAction)
+        assertNull(actions.error)
+        assertTrue(dispatcher.actions.isEmpty())
+    }
+
+    @Test
+    fun `confirmInstall dispatches install for frozen target when runner is online`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin = samplePlugin("grok-cli", enabled = false, installed = false)
+
+        actions.syncRunner("host-a", online = true)
+        actions.requestInstall(plugin, "host-a", runnerOnline = true)
+        actions.confirmInstall(runnerOnline = true)
+
+        assertNull(actions.pendingInstall)
+        assertEquals("grok-cli", actions.pendingAction)
+        assertEquals(1, dispatcher.actions.size)
+        assertEquals("host-a", dispatcher.actions[0].runnerId)
+        assertEquals("install", dispatcher.actions[0].action)
+        assertEquals("grok-cli", dispatcher.actions[0].pluginId)
+        assertNull(dispatcher.actions[0].enabled)
+
+        dispatcher.actions[0].onResult(Result.success(listOf(plugin.copy(installed = true, enabled = false))))
+        assertNull(actions.pendingAction)
+        assertNull(actions.error)
+    }
+
+    @Test
+    fun `requestInstall and confirmInstall reject offline runner with offline error`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin = samplePlugin("grok-cli", enabled = false, installed = false)
+
+        actions.syncRunner("host-a", online = false)
+        actions.requestInstall(plugin, "host-a", runnerOnline = false)
+        assertNull(actions.pendingInstall)
+        assertTrue(dispatcher.actions.isEmpty())
+        assertEquals(OFFLINE_PLUGIN_ACTION_ERROR, actions.error)
+
+        actions.syncRunner("host-a", online = true)
+        actions.requestInstall(plugin, "host-a", runnerOnline = true)
+        assertEquals(PendingPluginInstall(plugin, "host-a"), actions.pendingInstall)
+
+        // Runner goes offline right as the user confirms install (before syncRunner dismisses sheet).
+        actions.confirmInstall(runnerOnline = false)
+        assertNull(actions.pendingInstall)
+        assertNull(actions.pendingAction)
+        assertTrue(dispatcher.actions.isEmpty())
+        assertEquals(OFFLINE_PLUGIN_ACTION_ERROR, actions.error)
+    }
+
+    @Test
+    fun `runner switch and disconnect invalidate pendingInstall sheet`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin = samplePlugin("grok-cli", enabled = false, installed = false)
+
+        actions.syncRunner("host-a", online = true)
+        actions.requestInstall(plugin, "host-a", runnerOnline = true)
+        assertEquals(PendingPluginInstall(plugin, "host-a"), actions.pendingInstall)
+
+        // Switching runner dismisses stale install sheet.
+        actions.syncRunner("host-b", online = true)
+        assertNull(actions.pendingInstall)
+        actions.confirmInstall(runnerOnline = true)
+        assertTrue(dispatcher.actions.isEmpty())
+
+        // Disconnecting active runner also dismisses pending install sheet.
+        actions.requestInstall(plugin, "host-b", runnerOnline = true)
+        assertEquals(PendingPluginInstall(plugin, "host-b"), actions.pendingInstall)
+        actions.syncRunner("host-b", online = false)
+        assertNull(actions.pendingInstall)
+        actions.confirmInstall(runnerOnline = false)
+        assertTrue(dispatcher.actions.isEmpty())
+    }
 }

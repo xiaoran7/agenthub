@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Android 插件安装新增确认底部弹窗（`InstallPluginConfirmSheet`），明确提示电脑 Runner 插件作为无沙箱宿主子进程运行、仅建议安装可信来源插件，且安装后默认保持停用状态；`SettingsPluginActions` 新增 `PendingPluginInstall` 确认态并在切换工作站、断线或失去写权限时自动关闭弹窗，同步补齐 JVM 单元测试（`apps/android/app/src/main/java/com/agentplatform/mobile/ui/{SettingsPlugins,SettingsActionSheets,HostDetailScreen,SettingsSubScreens}.kt`, `apps/android/app/src/test/java/com/agentplatform/mobile/ui/SettingsPluginsTest.kt`）。
 - API 的内容、插件和 Runner 在线状态通知按所有者分组；旧的全局订阅仍可接收通知，缺少所有者的在线事件由 SSE 端核对 Runner 归属。
 - 优化 SQLite `sync_events` 批量写入与会话查询性能：在 `sync_events` 物化 `agent_type` 与 `agent_session_id` 列，移除与 `UNIQUE(device_id, sequence)` 重复的 `idx_sync_events_device_seq` 索引，并将 `idx_sync_events_session` 由 `json_extract` 表达式索引替换为列索引 `(device_id, agent_type, agent_session_id, sequence DESC)`；存量库首次升级时自动补列、按 `event_data` 一次性回填历史行并在重建列索引后清理旧索引，已完成迁移的库后续重启以已建列索引且无旧索引为完成标志，跳过 `UPDATE sync_events` 全表回填扫描以保持常数级启动开销（`services/api/src/store-schemas.ts`, `services/api/src/sqlite-store-helpers.ts`, `services/api/test/sqlite-stores.test.ts`, `services/api/test/sqlite-ingest-batch.test.ts`）。
 - Web 会话状态、重试警告和 Runner 洞察错误提示统一使用亮暗主题配色。开启减少动态效果时清除警告文字的渐变背景，避免同色文字被遮住。
