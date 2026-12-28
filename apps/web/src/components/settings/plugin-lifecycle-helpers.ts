@@ -661,6 +661,34 @@ export function translatePluginActionError(rawError?: string): string {
   return matchKnownPluginActionError(trimmed) ?? `操作失败：${trimmed}`;
 }
 
+export interface PluginFailureTarget {
+  runner: string;
+  pluginId: string;
+}
+
+export function resolveSectionPluginActionError(params: {
+  actionError: string | undefined;
+  selectedRunner: string;
+  latestPluginFailure: PluginFailureTarget | undefined;
+  pluginFailures: Record<string, PluginActionFailure>;
+  visiblePluginIds: ReadonlySet<string>;
+}): string | undefined {
+  if (params.actionError !== undefined) {
+    return params.actionError;
+  }
+  const latest = params.latestPluginFailure;
+  if (!latest || latest.runner !== params.selectedRunner) {
+    return undefined;
+  }
+  const failure = params.pluginFailures[`${latest.runner}:${latest.pluginId}`];
+  if (!failure) {
+    return undefined;
+  }
+  return params.visiblePluginIds.has(latest.pluginId)
+    ? undefined
+    : failure.message;
+}
+
 export function resolvePluginActionErrorMessage(
   err: unknown,
   fallbackDescribe: (error: unknown) => string,

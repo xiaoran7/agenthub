@@ -39,10 +39,12 @@ import {
   reconcileRemotePluginsResponse,
   resolvePluginActionErrorMessage,
   resolvePluginFailureRetry,
+  resolveSectionPluginActionError,
   translatePluginActionError,
   type PendingPluginInstall,
   type PendingPluginUninstall,
   type PluginActionFailure,
+  type PluginFailureTarget,
 } from "./settings/plugin-lifecycle-helpers";
 import {
   resolveInitialPluginRunner,
@@ -130,6 +132,9 @@ export function PluginSettingsSection({
   const [pluginFailures, setPluginFailures] = useState<
     Record<string, PluginActionFailure>
   >({});
+  const [latestPluginFailure, setLatestPluginFailure] = useState<
+    PluginFailureTarget | undefined
+  >(undefined);
   const [pluginsLoadError, setPluginsLoadError] = useState<string | undefined>(
     undefined,
   );
@@ -140,12 +145,12 @@ export function PluginSettingsSection({
     actionErrorState?.runner === selectedRunner
       ? actionErrorState.message
       : undefined;
-  const isRegistryError = actionErrorState?.isRegistry === true;
+  const isRegistryError =
+    actionError !== undefined && actionErrorState?.isRegistry === true;
   const setActionError = (message: string | undefined, isRegistry = false) =>
     setActionErrorState(
       message ? { message, isRegistry, runner: selectedRunner } : undefined,
     );
-  const registryFieldError = useFormFieldError(actionError);
   const [receipt, setReceipt] = useState<string | undefined>(undefined);
 
   const ensuredDevicesRef = useRef(false);
@@ -251,6 +256,24 @@ export function PluginSettingsSection({
     devicesError !== undefined &&
     runnerIds.length === 0
   );
+  const visiblePluginIds = new Set<string>(
+    showCatalog
+      ? [
+          ...(selectedRunner && !(loading && response === undefined)
+            ? filteredInstalled.map((p) => p.id)
+            : []),
+          ...filteredCatalog.map((p) => p.id),
+        ]
+      : [],
+  );
+  const sectionActionError = resolveSectionPluginActionError({
+    actionError,
+    selectedRunner,
+    latestPluginFailure,
+    pluginFailures,
+    visiblePluginIds,
+  });
+  const registryFieldError = useFormFieldError(sectionActionError);
   useDebouncedFilterAnnouncement(
     `${searchQuery.trim()}\0${categoryFilter}`,
     formatPluginFilterAnnouncement({
@@ -287,6 +310,7 @@ export function PluginSettingsSection({
     }
     setBusyKey(key);
     setActionError(undefined);
+    setLatestPluginFailure(undefined);
     setReceipt(undefined);
     const recordFailure = (message: string) => {
       if (action.plugin_id) {
@@ -301,6 +325,10 @@ export function PluginSettingsSection({
             busyKey: key,
           },
         }));
+        setLatestPluginFailure({
+          runner: targetRunner,
+          pluginId: action.plugin_id,
+        });
       } else {
         setActionError(message, action.action === "set_registry");
       }
@@ -635,7 +663,7 @@ export function PluginSettingsSection({
       )}
       <FormFieldError
         id={registryFieldError.id}
-        message={actionError}
+        message={sectionActionError}
         className="error-text"
       />
       {receipt && (
