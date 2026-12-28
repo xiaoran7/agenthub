@@ -1,7 +1,6 @@
 package com.agentplatform.mobile.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -18,19 +18,22 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -40,19 +43,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Locale
 
 // =========================================================================
 // AgentHub shared surface, row, chip & button primitives
@@ -653,70 +654,145 @@ fun OrcaInlineError(
     }
 }
 
-internal fun compactTokens(tokens: Long): String =
-    when {
-        tokens >= 1_000_000 -> {
-            val millions = tokens / 1_000_000.0
-            if (millions >= 10) "${millions.toLong()}M"
-            else String.format(Locale.US, "%.1f", millions) + "M"
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OrcaDestructiveConfirmSheet(
+    title: String,
+    description: String,
+    confirmLabel: String,
+    cancelLabel: String = "取消",
+    confirmColor: Color = MaterialTheme.colorScheme.error,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = OrcaColors.bgPanel,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Surface(
+                onClick = onConfirm,
+                modifier = Modifier.fillMaxWidth().heightIn(min = OrcaSpace.touch),
+                shape = RoundedCornerShape(OrcaRadius.button),
+                color = confirmColor,
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = confirmLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onError,
+                    )
+                }
+            }
+            OrcaSecondaryButton(
+                label = cancelLabel,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss,
+            )
         }
-        tokens >= 1_000 -> "${tokens / 1_000}k"
-        else -> tokens.toString()
     }
+}
 
 @Composable
-internal fun ContextCapacityStrip(usage: ContextUsage, modifier: Modifier = Modifier) {
-    val window = usage.window
-    val fraction =
-        if (window != null && window > 0) {
-            (usage.used.toFloat() / window.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-    val tint =
-        when {
-            window == null -> OrcaColors.textMuted
-            fraction >= 0.9f -> OrcaColors.accentRed
-            fraction >= 0.7f -> OrcaColors.accentAmber
-            else -> OrcaColors.accentBlue
-        }
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+fun OrcaSelectableSwitcherRow(
+    title: String,
+    subtitle: String,
+    statusColor: Color,
+    isCurrent: Boolean,
+    enabled: Boolean = true,
+    outerPadding: PaddingValues = PaddingValues(horizontal = OrcaSpace.md, vertical = 2.dp),
+    containerColor: Color =
+        if (isCurrent) OrcaColors.accentBlue.copy(alpha = 0.10f) else Color.Transparent,
+    border: BorderStroke? =
+        if (isCurrent) BorderStroke(1.dp, OrcaColors.accentBlue.copy(alpha = 0.30f)) else null,
+    minHeight: Dp = 56.dp,
+    rowPadding: PaddingValues = PaddingValues(horizontal = OrcaSpace.sm, vertical = 8.dp),
+    contentSpacing: Dp = 10.dp,
+    subtitleStyle: TextStyle = MaterialTheme.typography.labelSmall,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leading: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(outerPadding),
+        shape = RoundedCornerShape(OrcaRadius.tile),
+        color = containerColor,
+        border = border,
     ) {
-        Text(
-            text = "上下文",
-            style = OrcaType.mono,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Box(
-            Modifier
-                .weight(1f)
-                .height(3.dp)
-                .clip(RoundedCornerShape(OrcaRadius.pill))
-                .background(OrcaColors.borderStrong),
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = minHeight)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                    .padding(rowPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(contentSpacing),
         ) {
-            if (window != null) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(fraction)
-                        .height(3.dp)
-                        .background(tint),
+            leading()
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OrcaStatusDot(statusColor, 5.dp)
+                    Text(
+                        text = subtitle,
+                        style = subtitleStyle,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (isCurrent) {
+                Surface(
+                    shape = RoundedCornerShape(OrcaRadius.pill),
+                    color = OrcaColors.accentBlue.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = "当前",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = OrcaColors.accentBlue,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            } else if (enabled) {
+                OrcaChevronRight(colors.onSurfaceVariant, 14.dp)
             }
         }
-        Text(
-            text =
-                compactTokens(usage.used) +
-                    if (window != null) {
-                        " / " + compactTokens(window) + " · " +
-                            String.format(Locale.US, "%.0f", fraction * 100f) + "%"
-                    } else {
-                        " tokens · 容量未上报"
-                    },
-            style = OrcaType.mono,
-            color = if (window != null) tint else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }

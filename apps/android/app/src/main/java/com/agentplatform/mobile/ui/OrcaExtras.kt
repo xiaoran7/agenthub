@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 // =========================================================================
 // Shell navigation bars, metrics, flow-wrapping pills & skeleton primitives
@@ -331,6 +334,146 @@ fun <T> FilterRow(
                 enabled = enabled,
             )
         }
+    }
+}
+
+@Composable
+fun Modifier.orcaScreenInsets(): Modifier =
+    this
+        .fillMaxSize()
+        .statusBarsPadding()
+        .navigationBarsPadding()
+        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+
+@Composable
+fun OrcaScreenHeader(
+    title: String,
+    subtitle: String,
+    onBack: (() -> Unit)? = null,
+    refreshing: Boolean = false,
+    refreshEnabled: Boolean = !refreshing,
+    refreshLabel: String = "刷新",
+    refreshingLabel: String = "刷新中",
+    onRefresh: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+        ) {
+            if (onBack != null) {
+                MobileRoundButton(label = "返回", onClick = onBack) {
+                    OrcaBackChevron(MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onRefresh != null) {
+            MobileRoundButton(
+                label = if (refreshing) refreshingLabel else refreshLabel,
+                enabled = refreshEnabled,
+                onClick = onRefresh,
+            ) {
+                if (refreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = OrcaColors.accentBlue,
+                    )
+                } else {
+                    OrcaRefreshIcon(MaterialTheme.colorScheme.onSurface, 18.dp)
+                }
+            }
+        }
+    }
+}
+
+internal fun compactTokens(tokens: Long): String =
+    when {
+        tokens >= 1_000_000 -> {
+            val millions = tokens / 1_000_000.0
+            if (millions >= 10) "${millions.toLong()}M"
+            else String.format(Locale.US, "%.1f", millions) + "M"
+        }
+        tokens >= 1_000 -> "${tokens / 1_000}k"
+        else -> tokens.toString()
+    }
+
+@Composable
+internal fun ContextCapacityStrip(usage: ContextUsage, modifier: Modifier = Modifier) {
+    val window = usage.window
+    val fraction =
+        if (window != null && window > 0) {
+            (usage.used.toFloat() / window.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    val tint =
+        when {
+            window == null -> OrcaColors.textMuted
+            fraction >= 0.9f -> OrcaColors.accentRed
+            fraction >= 0.7f -> OrcaColors.accentAmber
+            else -> OrcaColors.accentBlue
+        }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
+    ) {
+        Text(
+            text = "上下文",
+            style = OrcaType.mono,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Box(
+            Modifier
+                .weight(1f)
+                .height(3.dp)
+                .clip(RoundedCornerShape(OrcaRadius.pill))
+                .background(OrcaColors.borderStrong),
+        ) {
+            if (window != null) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(fraction)
+                        .height(3.dp)
+                        .background(tint),
+                )
+            }
+        }
+        Text(
+            text =
+                compactTokens(usage.used) +
+                    if (window != null) {
+                        " / " + compactTokens(window) + " · " +
+                            String.format(Locale.US, "%.0f", fraction * 100f) + "%"
+                    } else {
+                        " tokens · 容量未上报"
+                    },
+            style = OrcaType.mono,
+            color = if (window != null) tint else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
