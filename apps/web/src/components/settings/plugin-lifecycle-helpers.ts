@@ -473,12 +473,125 @@ export function getPluginInstallConfirmCopy(
   };
 }
 
+function formatRunnerVersionTooOldError(trimmed: string): string {
+  const requiredMatch =
+    /requires\s*>=\s*v?([0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/i.exec(
+      trimmed,
+    );
+  const currentMatch =
+    /current\s+v?([0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/i.exec(
+      trimmed,
+    );
+  const required = requiredMatch?.[1] ? `v${requiredMatch[1]}` : "";
+  const current = currentMatch?.[1] ? `v${currentMatch[1]}` : "";
+  if (required && current) {
+    return `目标电脑客户端版本过低（当前 ${current}，插件要求 ${required} 及以上），请升级客户端后重试。`;
+  }
+  if (required) {
+    return `目标电脑客户端版本过低（插件要求 ${required} 及以上），请升级客户端后重试。`;
+  }
+  return "目标电脑客户端版本过低，请升级客户端后重试。";
+}
+
+const PLUGIN_ACTION_ERROR_PREFIX_RULES: ReadonlyArray<
+  readonly [readonly string[], string]
+> = [
+  [
+    ["invalid_min_runner_version"],
+    "插件清单中声明的最低客户端版本格式无效，请联系插件作者或更换版本后重试。",
+  ],
+  [
+    ["invalid_runner_version"],
+    "无法识别目标电脑的客户端版本号，请升级或重新安装客户端后重试。",
+  ],
+  [
+    ["plugin_probe_failed"],
+    "插件启动后的健康检查未通过，已中止操作；请确认目标电脑已安装所需运行环境后重试。",
+  ],
+  [
+    ["plugin_start_failed"],
+    "插件进程启动失败，请确认目标电脑已安装所需运行环境并检查插件配置后重试。",
+  ],
+  [["plugin_too_many_files"], "插件包含的文件数量超出安全限制，无法安装。"],
+  [["plugin_not_installed"], "该插件尚未在目标电脑上安装，请刷新列表后重试。"],
+  [
+    ["forbidden_private_plugin_host", "forbidden_private_plugin_ip"],
+    "安全策略禁止从本机或内网地址下载插件，请改用受信任的公网 HTTPS 地址。",
+  ],
+  [
+    ["remote_url_credentials_forbidden"],
+    "插件地址不允许包含用户名或密码凭据，请移除地址中的凭据信息后重试。",
+  ],
+  [
+    ["insecure_plugin_url_scheme"],
+    "插件地址必须使用 HTTPS 安全协议，请更换为 HTTPS 地址后重试。",
+  ],
+  [
+    ["unsupported_plugin_url_scheme"],
+    "插件地址使用了不支持的协议，请使用有效的 HTTPS 地址后重试。",
+  ],
+  [
+    ["remote_url_missing_host"],
+    "插件地址缺少有效的主机名，请检查仓库或下载地址后重试。",
+  ],
+  [
+    ["unresolvable_plugin_host"],
+    "无法解析插件仓库或下载地址的域名，请检查网络连接和地址拼写后重试。",
+  ],
+  [
+    ["forbidden_runtime_command"],
+    "插件声明的运行命令被安全策略禁止，无法安装或启动。",
+  ],
+  [
+    ["forbidden_node_runtime_arg"],
+    "插件声明了受限的 Node 运行参数，已被安全策略拦截。",
+  ],
+  [
+    ["forbidden_plugin_env_key"],
+    "插件声明了受限的环境变量配置，已被安全策略拦截。",
+  ],
+  [
+    ["missing_runtime_command"],
+    "插件清单缺少有效的启动命令配置，无法安装或运行。",
+  ],
+  [
+    ["missing_node_entrypoint", "missing_plugin_entrypoint"],
+    "插件缺少启动入口文件，请检查插件包和启动命令后重试。",
+  ],
+  [
+    ["invalid_node_entrypoint"],
+    "插件的 Node 入口文件配置无效（仅支持 .js 或 .mjs 文件），无法安装或运行。",
+  ],
+  [
+    ["unsafe_plugin_entrypoint_symlink", "unsafe_plugin_entrypoint_escape"],
+    "插件入口文件路径不安全（包含符号链接或越界路径），已被安全策略拦截。",
+  ],
+  [
+    ["unsafe_plugin_file_path", "unsafe_plugin_file_segment"],
+    "插件包内包含不安全的文件路径，已中止安装。",
+  ],
+];
+
 export function translatePluginActionError(rawError?: string): string {
   const trimmed = rawError?.trim() ?? "";
   if (!trimmed) {
     return "插件操作失败，请稍后重试。";
   }
   const lower = trimmed.toLowerCase();
+  if (
+    lower.includes("rollback_move_failed_dir") ||
+    lower.includes("rollback_restore_backup")
+  ) {
+    return "插件安装或升级失败，且自动回滚未能完整恢复旧版本；请检查目标电脑上的插件目录文件是否被占用后重试。";
+  }
+  if (lower.startsWith("runner_version_too_old")) {
+    return formatRunnerVersionTooOldError(trimmed);
+  }
+  for (const [prefixes, message] of PLUGIN_ACTION_ERROR_PREFIX_RULES) {
+    if (prefixes.some((prefix) => lower.startsWith(prefix))) {
+      return message;
+    }
+  }
   if (
     lower.startsWith("untrusted_remote_registry_origin") ||
     lower.startsWith("untrusted_plugin_child_url") ||
