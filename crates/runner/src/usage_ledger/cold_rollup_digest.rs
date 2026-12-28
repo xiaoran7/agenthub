@@ -220,6 +220,10 @@ pub(crate) fn collect_hot_only_records() -> (Vec<LedgerRecord>, HashSet<PathBuf>
             for (_, recs) in guard.magpie_gateway.values() {
                 gateway_candidates.extend(recs.iter().cloned());
             }
+        } else if magpie_usage_source() == MagpieUsageSource::Plugin {
+            for recs in guard.plugin_usage.values() {
+                gateway_candidates.extend(recs.iter().cloned());
+            }
         }
     }
     let mut gateway_cold_ok = true;
