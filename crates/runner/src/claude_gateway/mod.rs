@@ -47,6 +47,9 @@ pub use network::*;
 pub mod discovery;
 pub use discovery::*;
 
+pub mod magpie;
+pub use magpie::*;
+
 pub mod config_library;
 pub use config_library::*;
 

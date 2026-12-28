@@ -59,6 +59,32 @@ fn desktop_discovery_prefers_explicit_claude_settings_over_magpie() {
 
 #[test]
 fn desktop_discovery_falls_back_to_magpie_when_claude_settings_unusable_or_unreachable() {
+    use std::ffi::OsString;
+
+    struct ToggleGuard(Option<OsString>);
+    impl ToggleGuard {
+        fn set(val: Option<&str>) -> Self {
+            let prev = env::var_os(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV);
+            unsafe {
+                match val {
+                    Some(v) => env::set_var(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV, v),
+                    None => env::remove_var(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV),
+                }
+            }
+            Self(prev)
+        }
+    }
+    impl Drop for ToggleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match self.0.take() {
+                    Some(v) => env::set_var(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV, v),
+                    None => env::remove_var(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV),
+                }
+            }
+        }
+    }
+
     let _env_lock = GATEWAY_TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -73,7 +99,8 @@ fn desktop_discovery_falls_back_to_magpie_when_claude_settings_unusable_or_unrea
         r#"[{"name":"HomeMagpie","anthropic":"https://magpie.example/v1","key":"sk-magpie-key"}]"#,
     );
 
-    // 1. Unreachable ~/.claude/settings.json falls back to Magpie.
+    // 0. By default (unset), unreachable ~/.claude/settings.json does NOT fall back to Magpie
+    //    and surfaces the secret-free migration hint.
     write_claude_settings(
         &home,
         r#"{"env":{"ANTHROPIC_BASE_URL":"https://settings.example/v1","ANTHROPIC_AUTH_TOKEN":"sk-settings-key"}}"#,
@@ -88,6 +115,18 @@ fn desktop_discovery_falls_back_to_magpie_when_claude_settings_unusable_or_unrea
         is_reachable: &only_magpie_reachable,
         fetch_models: &no_models,
     };
+    {
+        let _default_off = ToggleGuard::set(None);
+        let outcome = discover_claude_desktop_gateway_outcome_with(&ctx);
+        assert_eq!(outcome.profile, None);
+        assert_eq!(
+            outcome.migration_hint.as_deref(),
+            Some(MAGPIE_MIGRATION_HINT)
+        );
+    }
+
+    // 1. With explicit legacy opt-in, unreachable ~/.claude/settings.json falls back to Magpie.
+    let _legacy_opt_in = ToggleGuard::set(Some("0"));
     let profile = discover_claude_desktop_gateway_with(&ctx).unwrap();
     assert_eq!(profile.source, "magpie:HomeMagpie");
     assert_eq!(profile.base_url, "https://magpie.example/v1");

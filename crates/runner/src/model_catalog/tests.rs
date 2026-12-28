@@ -212,7 +212,7 @@ fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
         ))
     );
 
-    // When settings.json endpoint is unreachable, Desktop fallback resolves to Magpie.
+    // When settings.json endpoint is unreachable, default-off Desktop discovery skips Magpie.
     let only_magpie = |url: &str| url == "https://magpie.example/v1";
     let fallback_ctx = crate::claude_gateway::DesktopDiscoveryContext {
         home_dir: Some(home),
@@ -223,21 +223,54 @@ fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
         is_reachable: &only_magpie,
         fetch_models: &no_models,
     };
-    let fallback_hit = discovery::discover_active_upstream_with(
-        || None,
-        || None,
-        || None,
-        || None,
-        || crate::claude_gateway::discover_claude_desktop_gateway_with(&fallback_ctx),
-    );
-    assert_eq!(
-        fallback_hit,
-        Some((
-            "https://magpie.example/v1".to_string(),
-            "sk-magpie-key".to_string(),
-            "magpie:Fallback".to_string(),
-        ))
-    );
+    {
+        let prev = std::env::var_os(crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV);
+        unsafe {
+            std::env::remove_var(crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV);
+        }
+        let default_hit = discovery::discover_active_upstream_with(
+            || None,
+            || None,
+            || None,
+            || None,
+            || crate::claude_gateway::discover_claude_desktop_gateway_with(&fallback_ctx),
+        );
+        assert_eq!(default_hit, None);
+
+        // With explicit legacy opt-in, Desktop fallback resolves to Magpie.
+        unsafe {
+            std::env::set_var(
+                crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+                "0",
+            );
+        }
+        let fallback_hit = discovery::discover_active_upstream_with(
+            || None,
+            || None,
+            || None,
+            || None,
+            || crate::claude_gateway::discover_claude_desktop_gateway_with(&fallback_ctx),
+        );
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var(
+                    crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+                    v,
+                ),
+                None => std::env::remove_var(
+                    crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+                ),
+            }
+        }
+        assert_eq!(
+            fallback_hit,
+            Some((
+                "https://magpie.example/v1".to_string(),
+                "sk-magpie-key".to_string(),
+                "magpie:Fallback".to_string(),
+            ))
+        );
+    }
 
     // Higher upstream tiers (Claude Code) continue to override Desktop discovery.
     let claude_code_hit = discovery::discover_active_upstream_with(

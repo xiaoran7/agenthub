@@ -168,71 +168,58 @@ fn write_magpie_fixture(home: &Path, base_url: Option<&str>, secret_key: &str) {
 }
 
 #[test]
-fn disable_toggle_defaults_enabled_and_parses_truthy_values() {
-    assert!(!is_disable_toggle_active(None));
-    assert!(!is_disable_toggle_active(Some("")));
-    assert!(!is_disable_toggle_active(Some("  ")));
-    assert!(!is_disable_toggle_active(Some("0")));
-    assert!(!is_disable_toggle_active(Some("false")));
-    assert!(!is_disable_toggle_active(Some("no")));
-    assert!(!is_disable_toggle_active(Some("off")));
-
+fn disable_toggle_defaults_disabled_and_parses_legacy_opt_in_values() {
+    assert!(is_disable_toggle_active(None));
+    assert!(is_disable_toggle_active(Some("")));
+    assert!(is_disable_toggle_active(Some("  ")));
     assert!(is_disable_toggle_active(Some("1")));
     assert!(is_disable_toggle_active(Some(" true ")));
     assert!(is_disable_toggle_active(Some("TRUE")));
     assert!(is_disable_toggle_active(Some("yes")));
     assert!(is_disable_toggle_active(Some("On")));
+    assert!(is_disable_toggle_active(Some("unexpected")));
+
+    assert!(!is_disable_toggle_active(Some("0")));
+    assert!(!is_disable_toggle_active(Some(" false ")));
+    assert!(!is_disable_toggle_active(Some("FALSE")));
+    assert!(!is_disable_toggle_active(Some("no")));
+    assert!(!is_disable_toggle_active(Some("Off")));
 }
 
 #[test]
-fn magpie_discovery_runs_when_unset_and_skips_all_probes_when_disabled() {
+fn magpie_discovery_defaults_disabled_and_supports_legacy_opt_in() {
     let _env_lock = GATEWAY_TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let server = StubGatewayServer::start("claude-sonnet-4-5");
-    write_magpie_fixture(
-        dir.path(),
-        Some(&server.base_url),
-        "sk-magpie-secret-test-key",
-    );
-
-    // 1. Default (unset): built-in Magpie discovery remains active.
-    {
-        let _env = IsolatedGatewayEnv::new(dir.path(), None);
-        assert!(!is_builtin_magpie_discovery_disabled());
-        let direct = discover_magpie_provider().expect("magpie provider should resolve when unset");
-        assert_eq!(direct.0, server.base_url);
-        assert_eq!(direct.3, "magpie:LocalMagpie");
-        assert!(server.hits() > 0);
-
-        let desktop = discover_claude_desktop_gateway_uncached()
-            .expect("desktop gateway should fall back to magpie when unset");
-        assert_eq!(desktop.base_url, server.base_url);
-        assert_eq!(desktop.source, "magpie:LocalMagpie");
-        assert_eq!(magpie_migration_notice(true), None);
-        assert_eq!(magpie_migration_notice(false), None);
-    }
-
-    // 2. Disabled: neither discover_magpie_provider nor discover_claude_desktop_gateway_uncached
-    // probes the endpoint or reads Magpie providers. Use a fresh server on a new ephemeral port
-    // so any unaccepted reachability-probe socket from step 1 cannot race into step 2's hit count.
-    drop(server);
     let disabled_server = StubGatewayServer::start("claude-sonnet-4-5");
     write_magpie_fixture(
         dir.path(),
         Some(&disabled_server.base_url),
         "sk-magpie-secret-test-key",
     );
+
+    // 1. Default (unset): built-in Magpie discovery is disabled, skips all probes,
+    //    and surfaces secret-free migration guidance.
     {
-        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        let _env = IsolatedGatewayEnv::new(dir.path(), None);
         assert!(is_builtin_magpie_discovery_disabled());
         assert!(discover_magpie_provider().is_none());
         assert!(discover_claude_desktop_gateway_uncached().is_none());
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        assert_eq!(outcome.profile, None);
+        let hint = outcome.migration_hint.as_deref().expect(
+            "desktop discovery should emit migration hint by default when only Magpie exists",
+        );
+        assert_eq!(hint, MAGPIE_MIGRATION_HINT);
+        assert!(hint.contains("ANTHROPIC_BASE_URL"));
+        assert!(hint.contains("~/.claude/settings.json"));
+        assert!(hint.contains("cc-switch"));
+        assert!(!hint.contains("sk-magpie-secret-test-key"));
         assert_eq!(
             disabled_server.hits(),
             0,
-            "disabled Magpie discovery must not probe endpoints"
+            "default-disabled Magpie discovery must not probe endpoints"
         );
 
         let notice = magpie_migration_notice(false)
@@ -240,16 +227,54 @@ fn magpie_discovery_runs_when_unset_and_skips_all_probes_when_disabled() {
         assert_eq!(notice.code, "builtin_magpie_discovery_disabled");
         assert_eq!(notice.env_var, DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV);
         let serialized = serde_json::to_string(&notice).unwrap();
+        assert!(serialized.contains("ANTHROPIC_BASE_URL"));
+        assert!(serialized.contains("~/.claude/settings.json"));
+        assert!(serialized.contains("cc-switch"));
+        assert!(serialized.contains("read-only"));
+        assert!(serialized.contains("AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0"));
         assert!(!serialized.contains("sk-magpie-secret-test-key"));
         assert_eq!(magpie_migration_notice(true), None);
     }
 
-    // 3. Default-port fallback fixture (no `anthropic` field) also returns None immediately.
+    // 2. Explicit legacy opt-in (`0` / `false`): built-in Magpie fallback is re-enabled.
+    drop(disabled_server);
+    let opt_in_server = StubGatewayServer::start("claude-sonnet-4-5");
+    write_magpie_fixture(
+        dir.path(),
+        Some(&opt_in_server.base_url),
+        "sk-magpie-secret-test-key",
+    );
+    for opt_in in ["0", "false"] {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some(opt_in));
+        assert!(!is_builtin_magpie_discovery_disabled());
+        let direct =
+            discover_magpie_provider().expect("magpie provider should resolve with legacy opt-in");
+        assert_eq!(direct.0, opt_in_server.base_url);
+        assert_eq!(direct.3, "magpie:LocalMagpie");
+        assert!(opt_in_server.hits() > 0);
+
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        let desktop = outcome
+            .profile
+            .expect("desktop gateway should fall back to magpie with legacy opt-in");
+        assert_eq!(desktop.base_url, opt_in_server.base_url);
+        assert_eq!(desktop.source, "magpie:LocalMagpie");
+        assert_eq!(outcome.migration_hint, None);
+        assert_eq!(magpie_migration_notice(true), None);
+        assert_eq!(magpie_migration_notice(false), None);
+    }
+
+    // 3. Default-port fallback fixture (no `anthropic` field) stays disabled by default and when explicitly set.
     write_magpie_fixture(dir.path(), None, "sk-magpie-default-port-secret");
-    {
-        let _env = IsolatedGatewayEnv::new(dir.path(), Some("true"));
+    for toggle in [None, Some("true")] {
+        let _env = IsolatedGatewayEnv::new(dir.path(), toggle);
         assert!(discover_magpie_provider().is_none());
-        assert!(discover_claude_desktop_gateway_uncached().is_none());
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        assert_eq!(outcome.profile, None);
+        assert_eq!(
+            outcome.migration_hint.as_deref(),
+            Some(MAGPIE_MIGRATION_HINT)
+        );
     }
 }
 
@@ -267,7 +292,7 @@ fn non_magpie_gateways_continue_to_resolve_when_magpie_is_disabled() {
         "sk-magpie-must-skip",
     );
 
-    // 1. `~/.claude/settings.json` resolves even when Magpie is disabled.
+    // 1. `~/.claude/settings.json` resolves by default and suppresses migration_hint.
     let claude_dir = dir.path().join(".claude");
     fs::create_dir_all(&claude_dir).unwrap();
     fs::write(
@@ -282,11 +307,14 @@ fn non_magpie_gateways_continue_to_resolve_when_magpie_is_disabled() {
     )
     .unwrap();
     {
-        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
-        let desktop = discover_claude_desktop_gateway_uncached()
+        let _env = IsolatedGatewayEnv::new(dir.path(), None);
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        let desktop = outcome
+            .profile
             .expect("claude settings gateway should resolve when magpie is disabled");
         assert_eq!(desktop.base_url, alt_srv.base_url);
         assert_eq!(desktop.source, "claude-settings");
+        assert_eq!(outcome.migration_hint, None);
         assert_eq!(magpie_srv.hits(), 0);
 
         let cli = discover_claude_code_gateway_uncached()
@@ -296,7 +324,7 @@ fn non_magpie_gateways_continue_to_resolve_when_magpie_is_disabled() {
         assert_eq!(magpie_migration_notice(true), None);
     }
 
-    // 2. `configLibrary` resolves when Magpie is disabled.
+    // 2. `configLibrary` resolves by default and suppresses migration_hint.
     let cfg_lib_root = if cfg!(windows) {
         dir.path().join("Claude-3p").join("configLibrary")
     } else {
@@ -322,23 +350,29 @@ fn non_magpie_gateways_continue_to_resolve_when_magpie_is_disabled() {
     )
     .unwrap();
     {
-        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
-        let desktop = discover_claude_desktop_gateway_uncached()
+        let _env = IsolatedGatewayEnv::new(dir.path(), None);
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        let desktop = outcome
+            .profile
             .expect("configLibrary gateway should resolve when magpie is disabled");
         assert_eq!(desktop.base_url, alt_srv.base_url);
         assert!(desktop.source.starts_with("configLibrary:"));
+        assert_eq!(outcome.migration_hint, None);
         assert_eq!(magpie_srv.hits(), 0);
     }
 
-    // 3. Explicit process environment gateway resolves with highest priority.
+    // 3. Explicit process environment gateway resolves with highest priority and suppresses migration_hint.
     {
-        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        let _env = IsolatedGatewayEnv::new(dir.path(), None);
         let _url = EnvVarGuard::set("ANTHROPIC_BASE_URL", Some(&alt_srv.base_url));
         let _tok = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", Some("sk-env-live-token"));
-        let desktop = discover_claude_desktop_gateway_uncached()
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        let desktop = outcome
+            .profile
             .expect("environment gateway should resolve when magpie is disabled");
         assert_eq!(desktop.base_url, alt_srv.base_url);
         assert_eq!(desktop.source, "environment");
+        assert_eq!(outcome.migration_hint, None);
         assert_eq!(magpie_srv.hits(), 0);
     }
 }

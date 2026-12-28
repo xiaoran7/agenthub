@@ -59,17 +59,19 @@ fn magpie_migration_notice_reports_once_when_disabled_and_unresolved() {
 
     let logged = AtomicBool::new(false);
     {
+        // Explicit legacy opt-in suppresses the disabled migration notice.
         let _g_toggle = Guard::set(
             crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
-            None,
+            Some("0"),
         );
         assert!(discovery::take_magpie_migration_notice_once(&logged, false).is_none());
     }
 
     {
+        // Default (unset): built-in Magpie discovery is disabled.
         let _g_toggle = Guard::set(
             crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
-            Some("1"),
+            None,
         );
         // Resolved gateway must not emit or latch the notice.
         assert!(discovery::take_magpie_migration_notice_once(&logged, true).is_none());
@@ -78,10 +80,15 @@ fn magpie_migration_notice_reports_once_when_disabled_and_unresolved() {
             .expect("first unresolved call should emit migration notice");
         assert_eq!(notice.code, "builtin_magpie_discovery_disabled");
         let serialized = serde_json::to_string(&notice).unwrap();
+        assert!(serialized.contains("ANTHROPIC_BASE_URL"));
+        assert!(serialized.contains("~/.claude/settings.json"));
+        assert!(serialized.contains("cc-switch"));
+        assert!(serialized.contains("read-only"));
+        assert!(serialized.contains("never copies, logs, or stores Magpie API keys"));
         assert!(!serialized.contains("sk-super-secret-magpie-key"));
         assert!(discovery::take_magpie_migration_notice_once(&logged, false).is_none());
 
-        // End-to-end discover_active_upstream returns None when only Magpie exists and gate is active.
+        // End-to-end discover_active_upstream returns None when only Magpie exists by default.
         assert!(discover_active_upstream().is_none());
     }
 }
