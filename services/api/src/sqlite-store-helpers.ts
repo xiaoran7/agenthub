@@ -88,33 +88,56 @@ export function initSqliteGatewayTables(db: DatabaseSync): void {
   db.exec(
     "CREATE INDEX IF NOT EXISTS idx_push_owner_subscriber ON push_subscriptions(owner_id, subscriber_user_id);",
   );
-  db.exec("DROP INDEX IF EXISTS idx_sync_events_device_seq;");
   const syncEventCols = db
     .prepare("PRAGMA table_info(sync_events)")
     .all() as Array<{ name: string }>;
+  let addedSessionCols = false;
   if (!syncEventCols.some((c) => c.name === "agent_type")) {
     db.exec("ALTER TABLE sync_events ADD COLUMN agent_type TEXT");
+    addedSessionCols = true;
   }
   if (!syncEventCols.some((c) => c.name === "agent_session_id")) {
     db.exec("ALTER TABLE sync_events ADD COLUMN agent_session_id TEXT");
+    addedSessionCols = true;
   }
-  const sessionIndex = db
+  const syncEventIndexes = db
     .prepare(
-      "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_sync_events_session'",
+      "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('idx_sync_events_session', 'idx_sync_events_device_seq')",
     )
-    .get() as { sql: string | null } | undefined;
-  if (sessionIndex?.sql != null && /json_extract/i.test(sessionIndex.sql)) {
-    db.exec("DROP INDEX idx_sync_events_session");
+    .all() as Array<{ name: string; sql: string | null }>;
+  const sessionIndex = syncEventIndexes.find(
+    (idx) => idx.name === "idx_sync_events_session",
+  );
+  const hasLegacyDeviceSeqIndex = syncEventIndexes.some(
+    (idx) => idx.name === "idx_sync_events_device_seq",
+  );
+  const hasLegacySessionIndex =
+    sessionIndex?.sql != null && /json_extract/i.test(sessionIndex.sql);
+  const hasMaterializedSessionIndex =
+    sessionIndex?.sql != null && !hasLegacySessionIndex;
+  if (
+    addedSessionCols ||
+    !hasMaterializedSessionIndex ||
+    hasLegacyDeviceSeqIndex
+  ) {
+    if (hasLegacySessionIndex) {
+      db.exec("DROP INDEX idx_sync_events_session");
+    }
+    db.exec(
+      `UPDATE sync_events
+       SET agent_type = COALESCE(agent_type, json_extract(event_data, '$.agent_type')),
+           agent_session_id = COALESCE(agent_session_id, json_extract(event_data, '$.agent_session_id'))
+       WHERE agent_type IS NULL OR agent_session_id IS NULL`,
+    );
+    if (!hasMaterializedSessionIndex) {
+      db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_sync_events_session ON sync_events(device_id, agent_type, agent_session_id, sequence DESC);",
+      );
+    }
+    if (hasLegacyDeviceSeqIndex) {
+      db.exec("DROP INDEX IF EXISTS idx_sync_events_device_seq;");
+    }
   }
-  db.exec(
-    `UPDATE sync_events
-     SET agent_type = COALESCE(agent_type, json_extract(event_data, '$.agent_type')),
-         agent_session_id = COALESCE(agent_session_id, json_extract(event_data, '$.agent_session_id'))
-     WHERE agent_type IS NULL OR agent_session_id IS NULL`,
-  );
-  db.exec(
-    "CREATE INDEX IF NOT EXISTS idx_sync_events_session ON sync_events(device_id, agent_type, agent_session_id, sequence DESC);",
-  );
 }
 
 export function saveSqlitePushSubscription(

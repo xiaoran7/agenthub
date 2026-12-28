@@ -1095,7 +1095,7 @@ test("SqliteGatewayStore migrates legacy sync_events schema, backfills session c
     upgraded.close();
   }
 
-  // Reopening an already-migrated DB must be idempotent: no index drop/rebuild, no column ALTER, and 0 row rewrites.
+  // Reopening an already-migrated DB must be idempotent: no index drop/rebuild, no column ALTER, no UPDATE sync_events scan, and 0 row rewrites.
   const reopenedDb = new DatabaseSync(dbPath);
   const executedSql: string[] = [];
   const origExec = reopenedDb.exec.bind(reopenedDb);
@@ -1110,15 +1110,27 @@ test("SqliteGatewayStore migrates legacy sync_events schema, backfills session c
   try {
     assert.equal(
       executedSql.some((sql) =>
-        /DROP INDEX idx_sync_events_session/i.test(sql),
+        /DROP INDEX.*idx_sync_events_session/i.test(sql),
       ),
       false,
       "reopen must not drop and rebuild idx_sync_events_session",
     );
     assert.equal(
+      executedSql.some((sql) =>
+        /DROP INDEX.*idx_sync_events_device_seq/i.test(sql),
+      ),
+      false,
+      "reopen must not re-run DROP INDEX idx_sync_events_device_seq",
+    );
+    assert.equal(
       executedSql.some((sql) => /ALTER TABLE sync_events/i.test(sql)),
       false,
       "reopen must not alter sync_events columns again",
+    );
+    assert.equal(
+      executedSql.some((sql) => /\bUPDATE\s+sync_events\b/i.test(sql)),
+      false,
+      "reopen must not execute UPDATE sync_events backfill scan",
     );
     const totalChangesRow = reopenedDb
       .prepare("SELECT total_changes() AS changes")
@@ -1139,8 +1151,52 @@ test("SqliteGatewayStore migrates legacy sync_events schema, backfills session c
       codexAfterReopen.map((e) => e.sequence),
       [3, 1],
     );
+
+    // Simulate an interrupted migration where columns exist and legacy idx_sync_events_device_seq
+    // still exists with unbackfilled rows: reopening must still finish backfill and drop the legacy index.
+    reopenedDb.exec(
+      "CREATE INDEX idx_sync_events_device_seq ON sync_events(device_id, sequence DESC);",
+    );
+    reopenedDb.exec(
+      "UPDATE sync_events SET agent_type = NULL, agent_session_id = NULL WHERE sequence = 2;",
+    );
   } finally {
     reopened.close();
+  }
+
+  const resumed = new SqliteGatewayStore(dbPath, {
+    now: () => new Date("2026-11-18T12:07:00.000Z"),
+  });
+  try {
+    const indexesAfterResume = resumed
+      .database()
+      .prepare("PRAGMA index_list(sync_events)")
+      .all() as Array<{ name: string }>;
+    assert.equal(
+      indexesAfterResume.some(
+        (idx) => idx.name === "idx_sync_events_device_seq",
+      ),
+      false,
+      "resumed migration must drop remaining idx_sync_events_device_seq",
+    );
+    const resumedRow = resumed
+      .database()
+      .prepare(
+        "SELECT agent_type, agent_session_id FROM sync_events WHERE sequence = 2",
+      )
+      .get() as { agent_type: string | null; agent_session_id: string | null };
+    assert.deepEqual(
+      {
+        agent_type: resumedRow.agent_type,
+        agent_session_id: resumedRow.agent_session_id,
+      },
+      {
+        agent_type: "claude_code",
+        agent_session_id: "sess-legacy-2",
+      },
+    );
+  } finally {
+    resumed.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
