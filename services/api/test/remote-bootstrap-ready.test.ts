@@ -22,6 +22,7 @@ test("bootstrap ready frame updates host_generation without blanking prior disco
         provider: "codex_app_server",
         host_generation: "gen-old",
         device_name: "xiaotang",
+        runner_version: "2.8.80",
         workspaces: [
           "ws-Desktop-aaaa1111aaaa1111",
           "ws-agenthub-bbbb2222bbbb2222",
@@ -76,6 +77,7 @@ test("bootstrap ready frame updates host_generation without blanking prior disco
     const duringBootstrap = store.runnerHello(owner, runner);
     assert.ok(duringBootstrap);
     assert.equal(duringBootstrap.host_generation, "gen-new");
+    assert.equal(duringBootstrap.runner_version, "2.8.80");
     assert.deepEqual(duringBootstrap.models, {
       data: [{ id: "gpt-5.4", displayName: "GPT-5.4" }],
     });
@@ -108,6 +110,7 @@ test("bootstrap ready frame updates host_generation without blanking prior disco
         provider: "codex_app_server",
         host_generation: "gen-new",
         device_name: "xiaotang",
+        runner_version: "2.8.81",
         workspaces: ["ws-Desktop-aaaa1111aaaa1111"],
         workspace_labels: {
           "ws-Desktop-aaaa1111aaaa1111": "~/Desktop",
@@ -124,6 +127,7 @@ test("bootstrap ready frame updates host_generation without blanking prior disco
 
     const afterScan = store.runnerHello(owner, runner);
     assert.ok(afterScan);
+    assert.equal(afterScan.runner_version, "2.8.81");
     assert.deepEqual(afterScan.models, { data: [{ id: "claude-sonnet-4-6" }] });
     assert.deepEqual(afterScan.discovery, { candidates: [] });
     assert.deepEqual(afterScan.workspaces, ["ws-Desktop-aaaa1111aaaa1111"]);

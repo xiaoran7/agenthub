@@ -86,6 +86,7 @@ export function isWorkspaceAuthorizedInHello(
 export const RUNNER_HELLO_LIST_FIELDS = [
   "host_generation",
   "device_name",
+  "runner_version",
   "workspaces",
   "workspace_labels",
   "pending_approvals",

@@ -332,3 +332,55 @@ test("revoked device returns 404 device_not_found on /v3/remote/runners/:runner/
     await app.close();
   }
 });
+
+test("ready frame runner_version propagates to thin runner hello and GET /v1/devices while remaining optional for older Runners", async (t) => {
+  const gateway = await connectedGateway();
+  t.after(() => gateway.close());
+
+  // Initial fullReady omits runner_version (older Runner): both endpoints omit runner_version cleanly.
+  const beforeSessions = await gateway.app.inject({
+    url: "/v3/remote/sessions",
+    headers: ownerHeaders,
+  });
+  assert.equal(beforeSessions.statusCode, 200);
+  assert.equal(
+    beforeSessions.json().runners[0].hello.runner_version,
+    undefined,
+  );
+
+  const beforeDevices = await gateway.app.inject({
+    url: "/v1/devices",
+    headers: ownerHeaders,
+  });
+  assert.equal(beforeDevices.statusCode, 200);
+  assert.equal("runner_version" in beforeDevices.json().devices[0], false);
+
+  // Runner publishes a ready frame carrying runner_version.
+  assert.ok(RUNNER_HELLO_LIST_FIELDS.includes("runner_version"));
+  gateway.ws.send(
+    JSON.stringify({
+      type: "data",
+      seq: 2,
+      payload: {
+        ...fullReady,
+        runner_version: "2.8.81",
+      },
+    }),
+  );
+  assert.equal((await gateway.next("ack")).seq, 2);
+
+  const afterSessions = await gateway.app.inject({
+    url: "/v3/remote/sessions",
+    headers: ownerHeaders,
+  });
+  assert.equal(afterSessions.statusCode, 200);
+  assert.equal(afterSessions.json().runners[0].hello.runner_version, "2.8.81");
+
+  const afterDevices = await gateway.app.inject({
+    url: "/v1/devices",
+    headers: ownerHeaders,
+  });
+  assert.equal(afterDevices.statusCode, 200);
+  assert.equal(afterDevices.json().devices[0].runner_version, "2.8.81");
+  assert.equal(afterDevices.json().devices[0].display_name, "工作本");
+});

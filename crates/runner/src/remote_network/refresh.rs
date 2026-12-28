@@ -126,6 +126,7 @@ pub(crate) fn remote_ready_payload_with_plugins<T: NativeTransport>(
         "provider": "codex_app_server",
         "host_generation": durable.host.generation(),
         "device_name": device_name.resolve(),
+        "runner_version": env!("CARGO_PKG_VERSION"),
         "workspaces": workspaces,
         "workspace_labels": workspace_labels,
         "sessions": sessions,
@@ -415,5 +416,43 @@ mod tests {
             Instant::now(),
         );
         assert!(!same.publish);
+    }
+
+    #[test]
+    fn remote_ready_payload_with_plugins_includes_runner_version() {
+        #[derive(Default)]
+        struct NoopTransport;
+        impl NativeTransport for NoopTransport {
+            fn request(
+                &mut self,
+                _method: &str,
+                _params: Value,
+            ) -> Result<Value, crate::remote_host::NativeError> {
+                Ok(json!({}))
+            }
+            fn respond(
+                &mut self,
+                _id: Value,
+                _result: Value,
+            ) -> Result<(), crate::remote_host::NativeError> {
+                Ok(())
+            }
+            fn drain(&mut self) -> Result<Vec<Value>, crate::remote_host::NativeError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = NativeSessionHost::new(NoopTransport, vec![dir.path().into()]).unwrap();
+        let journal = RemoteJournal::open(dir.path().join("remote.db")).unwrap();
+        let durable = DurableHost::new(host, journal).unwrap();
+        let device_name =
+            crate::device_name::DeviceNameSource::new(Some("TestMachine".to_owned()), None);
+        let payload =
+            remote_ready_payload_with_plugins(&durable, None, None, None, &device_name, &[]);
+        assert_eq!(
+            payload.get("runner_version").and_then(Value::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
     }
 }

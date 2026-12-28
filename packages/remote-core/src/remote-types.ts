@@ -70,6 +70,7 @@ export interface RemoteRunnerModels {
 export type RemoteRunnerHello = null | {
   host_generation: string;
   device_name?: string;
+  runner_version?: string;
   pending_approvals?: RemotePendingApproval[];
   pending_questions?: RemotePendingQuestion[];
   workspaces: string[];

@@ -346,6 +346,16 @@ export class RemoteContentStore {
     );
   }
 
+  runnerVersions(owner: string): Map<string, string> {
+    const versions = new Map<string, string>();
+    for (const r of this.thinRunners(owner)) {
+      const v = r.hello?.runner_version;
+      if (typeof v === "string" && v.trim() !== "")
+        versions.set(r.runner_id, v.trim());
+    }
+    return versions;
+  }
+
   recordDeviceName(owner: string, runner: string, deviceName: string): void {
     const trimmed = deviceName.trim();
     if (!trimmed) return;

@@ -1141,3 +1141,51 @@ test("validateRemotePluginsPayload accepts compatibility/provenance metadata and
     );
   }
 });
+
+test("parseRemoteReady accepts valid or omitted runner_version and rejects invalid values", () => {
+  const base = {
+    type: "ready",
+    host_generation: "gen-1",
+    workspaces: ["ws-example-0123456789abcdef"],
+    sessions: [],
+  };
+
+  // Omitted runner_version stays valid for older Runners.
+  assert.deepEqual(parseRemoteReady(base), base);
+
+  // Valid trimmed runner_version strings (up to 64 chars) are accepted.
+  for (const validVersion of [
+    "2.8.81",
+    "v2.9.0-rc.1+build.42",
+    "1".repeat(64),
+  ]) {
+    const withVersion = { ...base, runner_version: validVersion };
+    assert.deepEqual(parseRemoteReady(withVersion), withVersion);
+  }
+
+  // Blank, untrimmed, non-string, control-char, or oversized (>64 chars) values are rejected.
+  for (const badVersion of [
+    "",
+    "   ",
+    " 2.8.81",
+    "2.8.81 ",
+    123,
+    null,
+    {},
+    ["2.8.81"],
+    "2.8.81\n",
+    "2.8.81\r",
+    "2.8.81\t",
+    "2.8.81\0",
+    "2.8.81\x1b",
+    "2.8.81\x7f",
+    "1".repeat(65),
+  ]) {
+    assert.throws(
+      () => parseRemoteReady({ ...base, runner_version: badVersion }),
+      (error: unknown) =>
+        error instanceof ContractError && error.code === "invalid_field",
+      `expected invalid_field for runner_version=${JSON.stringify(badVersion)}`,
+    );
+  }
+});

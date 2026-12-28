@@ -186,6 +186,13 @@ export function mergeBootstrapReadyHello(
 ): Record<string, unknown> {
   if (!previous) return incoming;
   const merged: Record<string, unknown> = { ...incoming };
+  if (
+    merged.runner_version == null &&
+    typeof previous.runner_version === "string" &&
+    previous.runner_version.trim() !== ""
+  ) {
+    merged.runner_version = previous.runner_version;
+  }
   if (merged.models == null && previous.models != null) {
     merged.models = previous.models;
   }

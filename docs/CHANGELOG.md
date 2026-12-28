@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 全链路透传 Runner 版本号（`runner_version`）至设备列表与洞察面板，激活 Web 插件市场前置 SemVer 兼容性门禁（零数据库迁移，兼容旧版 Runner）：Runner `remote_ready_payload_with_plugins` 在 Remote v3 `ready` 帧中发布 `"runner_version": env!("CARGO_PKG_VERSION")`；`packages/contracts` 与 `packages/remote-core` 在 `RemoteReady` / `parseRemoteReady` / `RemoteRunnerHello` 中新增可选 `runner_version`（校验非空去空白、<=64 字符、无控制字符）；API `RUNNER_HELLO_LIST_FIELDS` 在薄 `hello` 快照中保留 `runner_version`，`mergeBootstrapReadyHello` 在快速引导帧省略时沿用既有版本，`GET /v1/devices` 通过 `RemoteContentStore.runnerVersions` 按需暴露 `runner_version`；Web `RunnerInsightsPanel` 透传 `r.hello?.runner_version` 至 `DeviceRecord.runner_version`，使设置页与洞察插件页均可按真实客户端版本拦截不兼容安装与升级，并补齐四端单测。
 - Runner 默认关闭内置 Magpie 网关发现。请用 Claude CLI 环境变量、`~/.claude/settings.json` 或 cc-switch 配置路由；设置 `AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0` 可临时恢复旧发现方式。Magpie 插件只提供健康检查和模型发现。
 - Claude Desktop 仅在本机有非空 Magpie 配置、内置发现已关闭且无可用路由时提示迁移。只检查文件元数据，提示不包含凭据。Desktop 和 CLI 回退成功时不提示。
 - 启用 `gateway` 分类插件后不再提示迁移。网关插件提供的模型按 ID 去重后并入 Claude Code 和 Claude Desktop 目录，保留已有模型与路由优先级。
