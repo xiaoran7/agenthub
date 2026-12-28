@@ -180,18 +180,6 @@ private fun extractToolKeyAndInlineArg(rawTitle: String): Pair<String, String?> 
     return rawTitle to null
 }
 
-private fun fastToolTitle(item: TranscriptItem): String {
-    val rawTitle = item.title?.trim().orEmpty()
-    val rawCommand = item.command?.trim()?.takeIf { it.isNotEmpty() }
-    val (toolKey, _) = extractToolKeyAndInlineArg(rawTitle)
-    val category = classifyTool(toolKey, rawTitle, rawCommand)
-    val json =
-        if (category == ToolCategory.COMMAND && rawCommand != null && rawCommand.contains("toolSummary")) {
-            parseJsonObject(rawCommand)
-        } else null
-    return buildFriendlyTitle(category, toolKey, rawTitle, json)
-}
-
 private fun classifyTool(toolKey: String, rawTitle: String, rawCommand: String?): ToolCategory {
     val norm = toolKey.lowercase().substringAfterLast("·").trim()
     val titleNorm = rawTitle.lowercase()

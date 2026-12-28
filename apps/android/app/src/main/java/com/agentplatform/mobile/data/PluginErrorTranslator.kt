@@ -64,11 +64,9 @@ private val PLUGIN_ERROR_PREFIX_RULES: List<Pair<List<String>, String>> =
         listOf("local_source_forbidden_for_remote_policy") to
             "当前安全策略不允许通过远程安装本地路径插件。",
         listOf("untrusted_local_source_url") to
-            "当前安全策略默认禁止从本机目录直接安装插件；如需本地开发调试，请先设置 AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY=1。",
-    )
-
-private val PLUGIN_ERROR_POST_CHECKSUM_PREFIX_RULES: List<Pair<List<String>, String>> =
-    listOf(
+            "当前安全策略禁止直接安装本机目录中的插件，请改用受信任的插件仓库。",
+        listOf("file_sha256_mismatch", "plugin_sha256_mismatch", "checksum_mismatch", "plugin_digest_invalid") to
+            "插件文件校验失败（摘要不匹配），已中止安装。",
         listOf(
             "download_exceeded_limit",
             "plugin_total_size_exceeded",
@@ -93,7 +91,7 @@ private val PLUGIN_ERROR_POST_CHECKSUM_PREFIX_RULES: List<Pair<List<String>, Str
             "invalid_plugin_manifest",
             "plugin_registry_missing_files",
         ) to "插件包缺少有效清单或必需文件，无法安装。",
-        listOf("plugin_not_found", "unknown_plugin") to
+        listOf("plugin_not_found", "plugin_not_found_in_registry", "unknown_plugin") to
             "未在目标电脑或目录中找到该插件，请刷新目录后重试。",
         listOf(
             "backup_existing_plugin",
@@ -136,19 +134,12 @@ internal fun translatePluginActionError(rawCode: String): String? {
     if (lower.contains("rollback_move_failed_dir") || lower.contains("rollback_restore_backup")) {
         return "插件安装或升级失败，且自动回滚未能完整恢复旧版本；请检查目标电脑上的插件目录文件是否被占用后重试。"
     }
-    if (lower.startsWith("runner_version_too_old")) {
+    val code = lower.substringBefore(':').trimEnd()
+    if (code == "runner_version_too_old") {
         return formatRunnerVersionTooOldError(trimmed)
     }
     for ((prefixes, message) in PLUGIN_ERROR_PREFIX_RULES) {
-        if (prefixes.any { lower.startsWith(it) }) {
-            return message
-        }
-    }
-    if (lower.contains("sha256") || lower.contains("checksum") || lower.contains("digest")) {
-        return "插件文件校验失败（摘要不匹配），已中止安装。"
-    }
-    for ((prefixes, message) in PLUGIN_ERROR_POST_CHECKSUM_PREFIX_RULES) {
-        if (prefixes.any { lower.startsWith(it) }) {
+        if (code in prefixes) {
             return message
         }
     }

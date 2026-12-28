@@ -98,7 +98,7 @@ internal fun RemoteScreen(
     var seedError by remember(gateway, runnerId, hubId) { mutableStateOf("") }; var actionError by remember(gateway, runnerId, hubId) { mutableStateOf("") }
     var sending by remember(gateway, runnerId, hubId) { mutableStateOf(false) }; var reconnecting by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var takeoverCommandId by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }; var takeoverGeneration by remember(gateway, runnerId, hubId) { mutableStateOf<String?>(null) }
-    var autoReconnectKey by remember(gateway, runnerId, hubId) { mutableStateOf("") }; var attaching by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
+    var attaching by remember(gateway, runnerId, hubId) { mutableStateOf(false) }
     var submittingQuestionIds by remember(gateway, runnerId, hubId) { mutableStateOf(emptySet<String>()) }; var submittingApprovalIds by remember(gateway, runnerId, hubId) { mutableStateOf(emptySet<String>()) }
     var declineFeedbackRecovery by remember(gateway, runnerId, hubId) { mutableStateOf<DeclineFeedbackRecoveryState?>(null) }
     var draft by rememberSaveable(runnerId, hubId) {
@@ -546,14 +546,9 @@ internal fun RemoteScreen(
         }
     }
 
-    LaunchedEffect(seeded, canReconnect, codexSession, generation, reconnecting) {
-        val key = "$hubId|$generation"
-        if (shouldAutoReconnectSession(seeded, canReconnect, codexSession, reconnecting, autoReconnectKey, key)) {
-            autoReconnectKey = key
-            reconnectNow()
-        }
-    }
-
+    // Detached sessions stay strictly read-only (`ConnectMode.PREVIEW`) across all agents so viewing
+    // never triggers `thread/resume` or spawns child servers; control is acquired lazily on prompt send
+    // (`acquire_control = true`) or explicit reconnect.
     RemoteAutoPreviewEffect(
         seeded = seeded,
         hostOnline = current.online,
@@ -704,11 +699,9 @@ internal fun RemoteScreen(
         onOpenSettings = { showSettingsSheet = true },
         onAcquire = reconnectNow,
         onRelease = {
-            autoReconnectKey = "$hubId|$generation"
             send(releaseControlCommand())
         },
         onDetach = {
-            autoReconnectKey = "$hubId|$generation"
             send(
                 action = detachSessionCommand(),
                 onQueued = {

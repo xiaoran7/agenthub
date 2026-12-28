@@ -2,11 +2,12 @@
 
 ## [Unreleased]
 
-- Android 端补齐 A2/A3 Runner 插件错误前缀中文转译并在 HTTP 400 插件操作失败后自动刷新目录：新增 `PluginErrorTranslator.kt`（对齐 Web `plugin-lifecycle-helpers.ts` 规则，覆盖 `runner_version_too_old` 版本号提取、启动/健康检查、URL/运行时安全策略、校验/下载/目录与回滚失败等前缀）并接入 `GatewayErrors.kt` 的 `describeGatewayError` 回退分支（保留全部既有精确错误码映射）；在 `AppDevicePluginActions.kt` 的 `executePerformPluginAction` 中对 HTTP 400 `GatewayException` 在会话代次有效时以 `runCatching` 触发 `onReloadCatalog()` 以同步 Runner 回滚后的权威插件状态（不影响 403/503 且不掩盖原始错误），并补齐 JVM 单元测试。
 - GitHub Release 发布后自动校验 SHA-256 清单，仅在缺失时补传。按发布 ID 复核附件后签发校验声明，不声明构建来源。补跑条件和清单格式见 [发布清单](OPEN_SOURCE_GUIDE.md)。
 - 全链路透传 Runner 版本号（`runner_version`）至设备列表与洞察面板，激活 Web 插件市场前置 SemVer 兼容性门禁（零数据库迁移，兼容旧版 Runner）：Runner `remote_ready_payload_with_plugins` 在 Remote v3 `ready` 帧中发布 `"runner_version": env!("CARGO_PKG_VERSION")`；`packages/contracts` 与 `packages/remote-core` 在 `RemoteReady` / `parseRemoteReady` / `RemoteRunnerHello` 中新增可选 `runner_version`（校验非空去空白、<=64 字符、无控制字符）；API `RUNNER_HELLO_LIST_FIELDS` 在薄 `hello` 快照中保留 `runner_version`，`mergeBootstrapReadyHello` 在快速引导帧省略时沿用既有版本，`GET /v1/devices` 通过 `RemoteContentStore.runnerVersions` 按需暴露 `runner_version`；Web `RunnerInsightsPanel` 透传 `r.hello?.runner_version` 至 `DeviceRecord.runner_version`，使设置页与洞察插件页均可按真实客户端版本拦截不兼容安装与升级，并补齐四端单测。
 - 修复非智能体（`gateway`/`tool`）插件在省略或部分声明 `capabilities` 时错误展示聊天能力的问题：`services/api/src/remote-plugins.ts` 中 `normalizeCapabilities` 改为按 `category` 区分缺省值（`agent` 保留历史默认 `discover`/`launch`/`resume`/`models`/`history` 为 `true`、`approvals` 为 `false`，`gateway` 与 `tool` 缺省全部为 `false` 并保留显式布尔值）；`apps/web/src/components/settings/plugin-lifecycle-helpers.ts` 复用 `plugin-catalog-model.ts` 导出的共享能力标签表与 `getPluginCapabilityChips` 严格 `=== true` 校验，确保安装/升级确认弹窗与卡片徽章一致并在无启用能力时显示 `未声明额外能力`，同时补齐 API 与 Web 回归单测。
 - Web 插件管理页将客户端版本不足、启动入口缺失、安装限制和回滚失败等错误转为中文提示，避免在已知错误中展示原始路径与地址。
+- Android 将插件安装和回滚错误翻译为中文；插件请求返回 HTTP 400 后刷新当前主机的目录，保留原失败原因。
+- 清理 Android 端无用自动重连路径与零调用辅助函数：删除 `RemoteSessionSync.kt` 中恒返回 `false` 的 `shouldAutoReconnectSession`，删除 `RemoteScreen.kt` 中只写未读的 `autoReconnectKey` 状态、赋值及不可达 `LaunchedEffect` 并在 `RemoteAutoPreviewEffect` 上方保留只读预览策略说明（保持 `attaching`、`reconnectNow`、`reconnecting`、`onRetryConnection`、`onAcquire` 与 `RemoteAutoPreviewEffect` 不变），同时删除零调用的 `ToolActivityFormatter.fastToolTitle` 与 `AgentGateway.getJsonInternal`（保留 `postJsonInternal`）。
 
 - Runner 默认关闭内置 Magpie 网关发现。请用 Claude CLI 环境变量、`~/.claude/settings.json` 或 cc-switch 配置路由；设置 `AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0` 可临时恢复旧发现方式。Magpie 插件只提供健康检查和模型发现。
 - Claude Desktop 仅在本机有非空 Magpie 配置、内置发现已关闭且无可用路由时提示迁移。只检查文件元数据，提示不包含凭据。Desktop 和 CLI 回退成功时不提示。

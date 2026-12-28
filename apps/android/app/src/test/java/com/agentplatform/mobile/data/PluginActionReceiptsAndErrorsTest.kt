@@ -312,8 +312,9 @@ class PluginActionReceiptsAndErrorsTest {
                 "untrusted_plugin_child_url:https://evil.test/a.js" to "来源地址不受信任",
                 "forbidden_local_child_url:file:///tmp/a.js" to "来源地址不受信任",
                 "local_source_forbidden_for_remote_policy" to "不允许通过远程安装本地路径插件",
-                "untrusted_local_source_url:/tmp/plugin" to "AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY=1",
+                "untrusted_local_source_url:/tmp/plugin" to "受信任的插件仓库",
                 "file_sha256_mismatch:index.js" to "摘要不匹配",
+                "plugin_sha256_mismatch:entry.js" to "摘要不匹配",
                 "checksum_mismatch:index.js" to "摘要不匹配",
                 "plugin_digest_invalid:index.js" to "摘要不匹配",
                 "download_exceeded_limit:10485760" to "体积超出安全限制",
@@ -366,6 +367,8 @@ class PluginActionReceiptsAndErrorsTest {
 
     @Test
     fun `describeGatewayError preserves exact Gateway mappings and falls back for unknown non-plugin errors`() {
+        assertEquals(null, translatePluginActionError("usage_digest_unavailable"))
+        assertEquals(null, translatePluginActionError("download_failed_other:checksum"))
         assertEquals(
             "当前账号没有执行该操作的权限。",
             describeGatewayError(GatewayException(403, "plugin_permission_denied")),
