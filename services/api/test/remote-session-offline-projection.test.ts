@@ -76,6 +76,9 @@ test("GET /v3/remote/sessions and GET /v3/remote/sessions/:runner/:hub project o
           makeBinding("hub-run", "prov-run", gen1, "running", "turn-1", true),
           makeBinding("hub-idle", "prov-idle", gen1, "idle", null, true),
           makeBinding("hub-err", "prov-err", gen1, "error", null, true),
+          ...["awaiting_permission", "awaiting_input", "releasing_control"].map(
+            (state) => makeBinding(state, state, gen1, state, "turn-2"),
+          ),
           makeBinding(
             "hub-preview",
             "prov-preview",
@@ -171,6 +174,17 @@ test("GET /v3/remote/sessions and GET /v3/remote/sessions/:runner/:hub project o
     assert.equal(offlineRun.listItem?.binding.execution_state, "unknown");
     assert.equal(offlineRun.listItem?.binding.current_turn_id, null);
     assert.deepEqual(offlineRun.detailBinding, offlineRun.listItem?.binding);
+
+    for (const state of [
+      "awaiting_permission",
+      "awaiting_input",
+      "releasing_control",
+    ]) {
+      const stale = await queryPair(state);
+      assert.equal(stale.listItem?.binding.execution_state, "unknown");
+      assert.equal(stale.listItem?.binding.current_turn_id, null);
+      assert.deepEqual(stale.detailBinding, stale.listItem?.binding);
+    }
 
     const offlineIdle = await queryPair("hub-idle");
     assert.equal(offlineIdle.listItem?.binding.control_connected, false);

@@ -1,3 +1,4 @@
+import type { RemoteBinding } from "@agent-pulse/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import type { RunnerPresence } from "./presence.js";
@@ -99,32 +100,30 @@ function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
   };
 }
 
-function projectRemoteSessionBinding<
-  B extends {
-    control_connected: boolean;
-    host_generation: string;
-    execution_state: string;
-    current_turn_id: string | null;
-  },
->(
-  binding: B,
+function projectRemoteSessionBinding(
+  binding: RemoteBinding,
   opts: {
     online: boolean;
     ownedConn: QueryRouteConn | undefined;
     deviceAllowed: boolean;
   },
-): B {
+): RemoteBinding {
   const runnerActiveForBinding =
     opts.online &&
     opts.deviceAllowed &&
     opts.ownedConn?.generation === binding.host_generation;
-  const controlConnected = runnerActiveForBinding && binding.control_connected;
+  if (runnerActiveForBinding) return binding;
+  const transient = [
+    "running",
+    "awaiting_permission",
+    "awaiting_input",
+    "releasing_control",
+  ].includes(binding.execution_state);
   return {
     ...binding,
-    control_connected: controlConnected,
-    ...(!runnerActiveForBinding && binding.execution_state === "running"
-      ? { execution_state: "unknown", current_turn_id: null }
-      : {}),
+    control_connected: false,
+    execution_state: transient ? "unknown" : binding.execution_state,
+    current_turn_id: null,
   };
 }
 
