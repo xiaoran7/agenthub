@@ -69,8 +69,9 @@ pub fn is_builtin_magpie_discovery_disabled() -> bool {
 pub(crate) fn magpie_migration_notice_for(
     magpie_disabled: bool,
     gateway_resolved: bool,
+    gateway_plugin_enabled: bool,
 ) -> Option<MagpieMigrationNotice> {
-    if magpie_disabled && !gateway_resolved {
+    if magpie_disabled && !gateway_resolved && !gateway_plugin_enabled {
         Some(BUILTIN_MAGPIE_MIGRATION_NOTICE)
     } else {
         None
@@ -78,10 +79,14 @@ pub(crate) fn magpie_migration_notice_for(
 }
 
 /// Returns a static, read-only migration notice when built-in Magpie discovery
-/// is disabled and no active gateway resolved. Never opens Magpie config files
-/// or accesses API keys.
+/// is disabled and no active gateway or gateway-category plugin resolved. Never
+/// opens Magpie config files or accesses API keys.
 pub fn magpie_migration_notice(gateway_resolved: bool) -> Option<MagpieMigrationNotice> {
-    magpie_migration_notice_for(is_builtin_magpie_discovery_disabled(), gateway_resolved)
+    magpie_migration_notice_for(
+        is_builtin_magpie_discovery_disabled(),
+        gateway_resolved,
+        has_enabled_gateway_plugin(),
+    )
 }
 
 /// Discovers active Claude gateway configuration for a specific client (`desktop == true` for Claude Desktop,
@@ -584,6 +589,7 @@ pub(crate) fn discover_claude_desktop_gateway_with(
         } else {
             BuiltinMagpieFallback::Enabled
         },
+        has_enabled_gateway_plugin(),
         ctx.is_reachable,
         ctx.fetch_models,
     )
@@ -594,6 +600,7 @@ pub(crate) fn resolve_claude_desktop_fallback_in<R, F>(
     magpie_paths: &[PathBuf],
     home: Option<&Path>,
     magpie_fallback: BuiltinMagpieFallback,
+    gateway_plugin_enabled: bool,
     is_reachable: R,
     fetch_models: F,
 ) -> ClaudeGatewayDiscoveryOutcome
@@ -602,6 +609,7 @@ where
     F: Fn(&str, &str) -> Vec<ClaudeGatewayModel>,
 {
     let migration_hint = (magpie_fallback == BuiltinMagpieFallback::Disabled
+        && !gateway_plugin_enabled
         && has_local_magpie_config_in(magpie_paths))
     .then(|| MAGPIE_MIGRATION_HINT.to_string());
     let profile = discover_claude_settings_env_in(home, &is_reachable, &fetch_models)

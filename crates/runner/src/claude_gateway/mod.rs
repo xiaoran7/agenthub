@@ -44,6 +44,9 @@ pub use route_summary::*;
 pub mod network;
 pub use network::*;
 
+pub mod plugin_gateway;
+pub use plugin_gateway::*;
+
 pub mod discovery;
 pub use discovery::*;
 
