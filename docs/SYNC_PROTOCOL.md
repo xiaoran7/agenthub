@@ -12,6 +12,8 @@
 ## 4. 水位 ACK 与幂等回执
 - 单调 `seq` 落盘回 `ack_seq`；写命令绑 `client_cmd_id`，回执透传 `binding`、`turn.id`、`approval_id`、`question_id`、`response_sent`、`detached` 及中断标记（`ok`、`interrupted`、`already_completed`、`stale_turn`），落盘同步脱水 SQLite 与 `RemoteStoreQueryCache` 附件 `data`。支持 `receipt_replay`、`replay_epoch`（过期返 `400 cursor_epoch_changed`）与 `codex_session_control`（`preview`/`take_control`/`release_control`）。
 
+- `receipt_replay: true` 仅恢复命令回执，不是新的会话状态。网关写入事件流时保留该标记、命令编号和执行结果，去除 `receipt.result.binding`；客户端仍确认命令并请求详情对账，不得用重放绑定覆盖实时状态或重新创建已交还会话。
+
 ## 5. 零轮询 SSE、原子首发与桌面镜像
 - 白名单事件含 `session_bound`、`thread/status/changed`、`turn/started|completed|plan/updated`、`item/*`、`approval_*`、`question_*`、`error`、`history/snapshot`。`/v3/remote/stream` 背压等 `drain`；`"connect_initial_prompt"` 支持原子建连首发；`net_wake.rs` + `live_watcher.rs` + `live_mirror.rs` 实现桌面零抢锁实时镜像。
 - 网关通过 `hello_ack.prompt_suggestions = true` 声明支持 `turn/promptSuggestion/updated`。事件绑定会话，`raw.params` 只含来源 `turnId` 与 UTF-8 不超过 1024 字节的 `text`。不支持的网关仍接收同一序号，但不接收建议正文。客户端只展示最新已完成轮次的建议，不自动发送。
