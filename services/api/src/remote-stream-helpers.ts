@@ -378,23 +378,29 @@ export function registerRemoteStreamEndpoint(
             }
           });
       };
-      const unsubscribe = content.onChange((changed) => {
-        if (changed === owner) pump();
+      const unsubscribe = content.onChange(owner, () => {
+        pump();
       });
-      const unsubscribePlugins = content.onPluginChange((changed, runner) => {
-        if (changed === owner && !closed) {
-          pendingPluginRunners.add(runner);
-          pump();
-        }
-      });
-      const unsubscribePresence =
-        presence?.onChange((runner, online, eventOwner) => {
-          if (closed) return;
-          const targetOwner = eventOwner ?? content.runnerOwner(runner);
-          if (targetOwner === owner) {
-            pendingPresence.set(runner, online);
+      const unsubscribePlugins = content.onPluginChange(
+        owner,
+        (_changed, runner) => {
+          if (!closed) {
+            pendingPluginRunners.add(runner);
             pump();
           }
+        },
+      );
+      const unsubscribePresence =
+        presence?.onChange(owner, (runner, online, eventOwner) => {
+          if (closed) return;
+          if (
+            eventOwner === undefined &&
+            content.runnerOwner(runner) !== owner
+          ) {
+            return;
+          }
+          pendingPresence.set(runner, online);
+          pump();
         }) ?? (() => {});
       const pollIntervalMs =
         streamAuthRevalidateMs > 0
