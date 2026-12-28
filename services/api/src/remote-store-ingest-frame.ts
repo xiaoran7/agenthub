@@ -368,7 +368,14 @@ export function ingestSingleFrameInTx(
                   "SELECT 1 FROM remote_commands WHERE runner=? AND hub=? AND seq>? LIMIT 1",
                 )
                 .get(runner, hub, Number(queued.seq)) !== undefined;
-            if (sameGen && !newerHubCmd) detachHub = hub;
+            if (sameGen && !newerHubCmd) {
+              detachHub = hub;
+              helloApprovalUpdate = {
+                kind: "clear_hub",
+                hostGeneration: cmdGen,
+                hubSessionId: hub,
+              };
+            }
           }
           if (payload.receipt_replay !== true) {
             if (

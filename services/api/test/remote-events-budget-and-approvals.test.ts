@@ -463,3 +463,139 @@ test("stale-generation ready and host_lost do not pollute gen-2 approvals, quest
     store.close();
   }
 });
+
+test("detach_session accepted receipt clears runner_hello pending approvals and questions for detached hub only and respects replay guard", () => {
+  const store = new RemoteContentStore(":memory:");
+  try {
+    const gen = "host-1";
+    const ws = "ws-proj0-0000000000000000";
+    store.register(owner, runner);
+
+    const detachBinding = {
+      hub_session_id: "hub-detach",
+      provider_session_id: "claude-detach-1",
+      workspace_path: ws,
+      host_generation: gen,
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-1",
+    };
+    const keepBinding = {
+      hub_session_id: "hub-keep",
+      provider_session_id: "claude-keep-1",
+      workspace_path: ws,
+      host_generation: gen,
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-2",
+    };
+    const detachAppr = makeApproval("e", "hub-detach", gen);
+    const keepAppr = makeApproval("f", "hub-keep", gen);
+    const detachQuestion = {
+      question_id: "q-detach-1",
+      hub_session_id: "hub-detach",
+      host_generation: gen,
+      turn_id: "turn-1",
+      prompt: "Continue detached session?",
+    };
+    const keepQuestion = {
+      question_id: "q-keep-1",
+      hub_session_id: "hub-keep",
+      host_generation: gen,
+      turn_id: "turn-2",
+      prompt: "Continue kept session?",
+    };
+
+    store.receive(
+      owner,
+      runner,
+      1,
+      makeReady({
+        host_generation: gen,
+        sessions: [detachBinding, keepBinding],
+        pending_approvals: [detachAppr, keepAppr],
+        pending_questions: [detachQuestion, keepQuestion],
+      }),
+      gen,
+    );
+
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-detach-clear-hello",
+      hub_session_id: "hub-detach",
+      host_generation: gen,
+      command: { action: "detach_session" },
+    });
+    store.receive(
+      owner,
+      runner,
+      2,
+      {
+        type: "receipt",
+        receipt: {
+          client_cmd_id: "cmd-detach-clear-hello",
+          hub_session_id: "hub-detach",
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      gen,
+    );
+
+    assert.equal(store.session(owner, runner, "hub-detach"), undefined);
+    assert.ok(store.session(owner, runner, "hub-keep"));
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_approvals, [
+      keepAppr,
+    ]);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_questions, [
+      keepQuestion,
+    ]);
+    assert.deepEqual(store.thinRunners(owner)[0]?.hello?.pending_approvals, [
+      keepAppr,
+    ]);
+    assert.deepEqual(store.thinRunners(owner)[0]?.hello?.pending_questions, [
+      keepQuestion,
+    ]);
+
+    // When receipt_replay arrives after a newer command for the same hub, neither binding nor hello approvals/questions are cleared.
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-detach-stale-replay",
+      hub_session_id: "hub-keep",
+      host_generation: gen,
+      command: { action: "detach_session" },
+    });
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-newer-keep",
+      hub_session_id: "hub-keep",
+      host_generation: gen,
+      command: { action: "interrupt" },
+    });
+    store.receive(
+      owner,
+      runner,
+      3,
+      {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-detach-stale-replay",
+          hub_session_id: "hub-keep",
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      gen,
+    );
+
+    assert.ok(store.session(owner, runner, "hub-keep"));
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_approvals, [
+      keepAppr,
+    ]);
+    assert.deepEqual(store.runnerHello(owner, runner)?.pending_questions, [
+      keepQuestion,
+    ]);
+  } finally {
+    store.close();
+  }
+});
