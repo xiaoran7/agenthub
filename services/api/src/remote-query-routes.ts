@@ -99,6 +99,35 @@ function runnerCapabilityFlags(conn: QueryRouteConn | undefined): {
   };
 }
 
+function projectRemoteSessionBinding<
+  B extends {
+    control_connected: boolean;
+    host_generation: string;
+    execution_state: string;
+    current_turn_id: string | null;
+  },
+>(
+  binding: B,
+  opts: {
+    online: boolean;
+    ownedConn: QueryRouteConn | undefined;
+    deviceAllowed: boolean;
+  },
+): B {
+  const runnerActiveForBinding =
+    opts.online &&
+    opts.deviceAllowed &&
+    opts.ownedConn?.generation === binding.host_generation;
+  const controlConnected = runnerActiveForBinding && binding.control_connected;
+  return {
+    ...binding,
+    control_connected: controlConnected,
+    ...(!runnerActiveForBinding && binding.execution_state === "running"
+      ? { execution_state: "unknown", current_turn_id: null }
+      : {}),
+  };
+}
+
 export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
   deps: RemoteQueryRoutesDeps<C>,
 ): void {
@@ -218,16 +247,11 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
           ...(role !== "member" ? { composer: composer ?? null } : {}),
           ...(provider ? { provider } : {}),
           online,
-          binding: {
-            ...session.binding,
-            control_connected:
-              online &&
-              session.binding.control_connected &&
-              ownedConn?.generation === session.binding.host_generation,
-            ...(online
-              ? {}
-              : { execution_state: "unknown", current_turn_id: null }),
-          },
+          binding: projectRemoteSessionBinding(session.binding, {
+            online,
+            ownedConn,
+            deviceAllowed: true,
+          }),
         };
       }),
     };
@@ -455,19 +479,17 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
       }
       const conn = connections.get(runner);
       const ownedConn = conn?.owner === owner ? conn : undefined;
+      const online = isOnline(runner);
       const provider = content
         .runnerDiscoveryProviders(owner, runner)
         .get(binding.provider_session_id);
       return {
         ...(provider ? { provider } : {}),
-        binding: {
-          ...binding,
-          control_connected:
-            binding.control_connected &&
-            ownedConn?.generation === binding.host_generation &&
-            device?.owner_id === owner &&
-            !device.revoked_at,
-        },
+        binding: projectRemoteSessionBinding(binding, {
+          online,
+          ownedConn,
+          deviceAllowed: device?.owner_id === owner && !device.revoked_at,
+        }),
         cursor,
         replay_epoch,
         resume,
