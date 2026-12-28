@@ -16,6 +16,7 @@ import {
   emptyRemoteUsageDigest,
   extractReadyRunnerIds,
   extractRunningBackgroundTasksFromItems,
+  extractSnapshotBindingUpdates,
   fetchSessionEventsSince,
   isWebAwaitingPromptDelivery,
   normalizeLatexDelimiters,
@@ -1169,4 +1170,127 @@ test("upsertSnapshotSessions rejects stale host_generation overwrites and applie
     afterGenTransition.sessions[0]?.binding.host_generation,
     "gen-2",
   );
+});
+
+test("parseDirectSseBatch and extractSnapshotBindingUpdates ignore receipt_replay stale bindings while preserving live receipts and command acks", () => {
+  const idleBinding: RemoteBinding = {
+    hub_session_id: "hub-1",
+    provider_session_id: "prov-1",
+    workspace_path: "ws-alpha",
+    host_generation: "gen-1",
+    control_connected: false,
+    execution_state: "idle",
+    current_turn_id: null,
+  };
+  const staleRunningBinding: RemoteBinding = {
+    ...idleBinding,
+    control_connected: true,
+    execution_state: "running",
+    current_turn_id: "turn-1",
+  };
+  const liveRunningBinding: RemoteBinding = {
+    ...idleBinding,
+    control_connected: true,
+    execution_state: "running",
+    current_turn_id: "turn-2",
+  };
+
+  const replayFrame = {
+    id: "20",
+    event: "remote",
+    data: JSON.stringify({
+      cursor: 20,
+      runner_id: "r1",
+      payload: {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-replay-1",
+          hub_session_id: "hub-1",
+          status: "accepted",
+          code: null,
+          result: {
+            binding: staleRunningBinding,
+            turn: { id: "turn-1" },
+          },
+        },
+      },
+    }),
+  };
+
+  // 1. parseDirectSseBatch skips stale latestBinding but still delivers receipt event for pending command ack.
+  const directReplay = parseDirectSseBatch([replayFrame], "r1", "hub-1");
+  assert.equal(directReplay.relevant, true);
+  assert.equal(directReplay.needsDetailReconcile, true);
+  assert.equal(directReplay.latestBinding, null);
+  assert.equal(directReplay.events.length, 1);
+  assert.equal(
+    directReplay.events[0]?.payload.receipt?.client_cmd_id,
+    "cmd-replay-1",
+  );
+  assert.equal(directReplay.events[0]?.payload.receipt?.status, "accepted");
+
+  // 2. extractSnapshotBindingUpdates ignores receipt_replay so upsertSnapshotSessions keeps idle / control_connected: false (0 stale overwrites).
+  const replayUpdates = extractSnapshotBindingUpdates([replayFrame]);
+  assert.equal(replayUpdates.length, 0);
+
+  const idleSnapshot = {
+    cursor: 19,
+    runners: [
+      {
+        runner_id: "r1",
+        online: true,
+        revoked: false,
+        hello: { host_generation: "gen-1", workspaces: ["ws-alpha"] },
+      },
+    ],
+    sessions: [{ runner_id: "r1", online: true, binding: idleBinding }],
+  };
+  const afterReplay = upsertSnapshotSessions(idleSnapshot, replayUpdates);
+  assert.equal(afterReplay, idleSnapshot);
+  assert.equal(afterReplay.sessions[0]?.binding.execution_state, "idle");
+  assert.equal(afterReplay.sessions[0]?.binding.control_connected, false);
+  assert.equal(afterReplay.sessions[0]?.binding.current_turn_id, null);
+
+  // 3. Detached session is not resurrected by receipt_replay.
+  const detachedSnapshot = { ...idleSnapshot, sessions: [] };
+  const afterDetachedReplay = upsertSnapshotSessions(
+    detachedSnapshot,
+    replayUpdates,
+  );
+  assert.equal(afterDetachedReplay, detachedSnapshot);
+  assert.equal(afterDetachedReplay.sessions.length, 0);
+
+  // 4. Normal live receipt (receipt_replay unset) still extracts binding and updates snapshot.
+  const liveFrame = {
+    id: "21",
+    event: "remote",
+    data: JSON.stringify({
+      cursor: 21,
+      runner_id: "r1",
+      payload: {
+        type: "receipt",
+        receipt: {
+          client_cmd_id: "cmd-live-2",
+          hub_session_id: "hub-1",
+          status: "accepted",
+          code: null,
+          result: {
+            binding: liveRunningBinding,
+            turn: { id: "turn-2" },
+          },
+        },
+      },
+    }),
+  };
+  const directLive = parseDirectSseBatch([liveFrame], "r1", "hub-1");
+  assert.deepEqual(directLive.latestBinding, liveRunningBinding);
+  assert.equal(directLive.events.length, 1);
+
+  const liveUpdates = extractSnapshotBindingUpdates([liveFrame]);
+  assert.equal(liveUpdates.length, 1);
+  const afterLive = upsertSnapshotSessions(idleSnapshot, liveUpdates);
+  assert.equal(afterLive.sessions[0]?.binding.execution_state, "running");
+  assert.equal(afterLive.sessions[0]?.binding.control_connected, true);
+  assert.equal(afterLive.sessions[0]?.binding.current_turn_id, "turn-2");
 });

@@ -125,6 +125,7 @@ export interface RemoteEvent {
   runner_id: string;
   payload: {
     type: string;
+    receipt_replay?: boolean;
     pending_approvals?: RemotePendingApproval[];
     pending_questions?: RemotePendingQuestion[];
     event?: {

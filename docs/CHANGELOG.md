@@ -76,6 +76,7 @@
 - 修复单测 `a_publish_reaches_every_subscriber_with_a_newer_version` 偶发失败：其他并行单测在同一总线上先发布时，不再误判为版本未更新（`crates/runner/src/live.rs`）。
 - 修复单窗口推流时目标窗口无响应会卡住推流线程、无法松开鼠标键或断开（`desktop_stream/background.rs`、`capture_win.rs`、`gdi_win.rs`）：GDI 截图移到独立线程，截图没有返回时仍能处理输入和断线；窗口 100 毫秒内没有回应时跳过这次截取，保留上一帧画面。
 - 修复网关再次索取命令编号冲突的拒绝回执时 Runner 断开远程连接（`remote_journal/commands.rs`）：现在按序号重发同一条拒绝回执。
+- 回放命令回执时保留重放标记、命令编号与结果，但不重放旧会话绑定。Web 收到重放回执仍对账，不恢复已交还的控制权。
 - 新增受版本控制的 `.githooks/pre-commit` 本地提交前守卫脚本与 `npm run setup:hooks` 激活脚本，并在 `AGENTS.md` 补充启用说明与干净工作区提交提示；以 `git -c core.quotepath=false` 读取暂存路径，按需触发 `scripts/check-line-limits.py`（依次探测可用 Python 3：`python3`/`python`/`py -3`，兼容 Windows 商店占位别名）、`npm run format:check` 与 `cargo fmt --all --check`，缺少所需工具链时直接报错阻断提交（`.githooks/pre-commit`, `package.json`, `AGENTS.md`）。
 - 抽取 Web 远程输入框共享附件列表、附加菜单与剪贴板粘贴辅助模块：新增无状态 `RemoteAttachmentList`（`apps/web/src/components/remote/RemoteAttachmentList.tsx`）、支持 `extraMenuItems` 插槽的 `RemoteAttachMenu`（`apps/web/src/components/remote/RemoteAttachMenu.tsx`，统一 `useMenuKeyboard` 与三项主菜单图标/ARIA 语义）及共享 `remote-clipboard.ts`（统一 `image/*` MIME `+` 后缀安全解析与可选 8192 字符 `.txt` 转换/聚焦/文案参数）；重构 `RemoteComposer.tsx`、`RemoteLaunchComposer.tsx`（保留 `pasteFromLaunchClipboard` 与 `LaunchClipboardPasteDeps` 导出）及 `useRemoteComposer.ts` 消除约 240 行重复实现，并更新 `apps/web/test/aria-hooks.test.ts` 的共享菜单 ARIA 断言与剪贴板单测。
 - 远端历史含图片、命令只剩附件标签时，按图片名、数量和正文匹配同一轮次的用户消息，避免重复显示。
