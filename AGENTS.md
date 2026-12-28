@@ -7,7 +7,7 @@
 - **单一事实源**：`README.md` 放导航，本文件放约束，`docs/` 放协议与部署，`docs/CHANGELOG.md` 放历史，`MEMORY.md` 放偏好。
 - **格式与纯净度**：UTF-8 无 BOM + 纯 LF（`\n`）+ 半角双引号 `""`；禁直角引号、相对时间词、内网 IP 或私有主机名。
 - **安全红线**：禁提交凭据、私钥、Cookie、个人资料或运行数据库（`*.db`、`*-identity.json`）。
-- **产物与收尾**：发版同步递增全仓版本（含 Android `versionCode`/`versionName`），安装包归档至 `Deliverables/AgentHub/` 并删旧包；收尾清理临时进程。
+- **产物与收尾**：发版同步递增全仓版本（含 Android `versionCode`/`versionName`），安装包归档至 `Deliverables/AgentHub/` 并删旧包；GitHub Release 发布时由 `.github/workflows/release-checksums.yml` 自动校验已上传的 `AgentHub-<tag>-SHA256.txt`（要求纯 LF、小写 64 位 SHA-256、`LC_ALL=C` 排序且与二进制资产精确一致；缺失时自动生成并仅在条件 `publish` 任务中补传），随后在 `attest` 任务中为二进制产物签发 GitHub Artifact Attestations；历史版本补跑或复核可通过 `workflow_dispatch` 传入 `tag`（`vX.Y.Z`）手动触发；收尾清理临时进程。
 - **Karpathy 四原则、奥卡姆剃刀与两步减法法**：动工前亮明假设、取舍与 Non-goals（**Think Before Coding**）；优先满足当前真实需求的最简实现、Fail Fast，禁为极低概率竞态或假想未来私自加抽象层、静默兜底、跨进程锁、墓碑状态机或无必要的同仓双轨兼容（**Simplicity First & 奥卡姆剃刀**）；只改直接相关代码，替换架构后删死代码并同步更新守卫脚本（**Surgical Changes**）；过商定门禁即停，不指望 one-pass 写出极简代码，大改动做通后对 `git diff` 专门跑一轮去冗余防御的减法审查（**Bounded Verification + 二次减法 Pass**）。
 
 ## 项目边界
