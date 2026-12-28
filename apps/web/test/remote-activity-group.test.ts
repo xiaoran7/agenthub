@@ -5,11 +5,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { RemoteToolCard } from "../src/components/RemoteToolCard";
 import { RemoteActivityGroup } from "../src/components/remote/RemoteActivityGroup";
+import { RemoteLiveProgress } from "../src/components/remote/RemoteLiveProgress";
 import { RemoteTimeline } from "../src/components/remote/RemoteTimeline";
 import type {
   ConversationActivityEntry,
   ConversationGroup,
   ConversationItem,
+  PlanStepEntry,
   RemoteSession,
 } from "@xiaoran7/agenthub-remote-core/fold";
 
@@ -287,7 +289,12 @@ function makeRemoteSession(overrides?: {
 function renderTimeline(
   session: RemoteSession,
   itemGroups: ConversationGroup[],
-  options?: { connected?: boolean; isReadOnlyExternal?: boolean },
+  options?: {
+    connected?: boolean;
+    isReadOnlyExternal?: boolean;
+    isTurnExecuting?: boolean;
+    planSteps?: ReadonlyArray<PlanStepEntry>;
+  },
 ): string {
   return renderToStaticMarkup(
     createElement(RemoteTimeline, {
@@ -302,7 +309,8 @@ function renderTimeline(
       sessionLoading: false,
       itemsCount: itemGroups.length,
       itemGroups,
-      isTurnExecuting: false,
+      planSteps: options?.planSteps,
+      isTurnExecuting: options?.isTurnExecuting ?? false,
       isWaitingFirstAssistant: false,
       optimisticPrompts: [],
       hasInFlightPrompt: false,
@@ -441,4 +449,104 @@ test("RemoteTimeline caller chain renders offline thinking-only unclosed group a
   assert.match(onlineLiveMarkup, /<span class="status-label">进行中<\/span>/);
   assert.match(onlineLiveMarkup, /remote-tool-pulse-dots/);
   assert.doesNotMatch(onlineLiveMarkup, /state-unknown/);
+});
+
+test("RemoteTimeline passes allowLiveRunning to RemoteLiveProgress to suppress offline background task shimmer and pulsing plan steps", () => {
+  const groupsWithBgAndPlan: ConversationGroup[] = [
+    {
+      type: "single",
+      item: { id: "u-bg-1", kind: "user", text: "Run background job" },
+    },
+    {
+      type: "activity_group",
+      entries: [
+        {
+          type: "tool",
+          item: {
+            id: "tool-steps-1",
+            kind: "tool",
+            title: "update_steps",
+            text: "updated",
+            command: JSON.stringify({
+              steps: [
+                { title: "Prepare env", status: "done" },
+                { title: "Run build", status: "in_progress" },
+              ],
+            }),
+            status: "completed",
+          },
+        },
+        {
+          type: "tool",
+          item: {
+            id: "tool-bg-live-1",
+            kind: "tool",
+            title: "run_command",
+            command: "npm run dev",
+            text: "Tool is running as a background task",
+            status: "running",
+            background: true,
+          },
+        },
+      ],
+    },
+  ];
+  const eventPlanSteps: PlanStepEntry[] = [
+    { step: "Prepare env", status: "completed" },
+    { step: "Run build", status: "in_progress" },
+  ];
+
+  // Offline session: RemoteTimeline computes canShowLiveRunning=false -> RemoteLiveProgress renders nothing.
+  const offlineMarkup = renderTimeline(
+    makeRemoteSession({
+      online: false,
+      execution_state: "running",
+      current_turn_id: "turn-bg-1",
+    }),
+    groupsWithBgAndPlan,
+    {
+      connected: false,
+      isTurnExecuting: false,
+      planSteps: eventPlanSteps,
+    },
+  );
+  assert.doesNotMatch(offlineMarkup, /remote-live-progress/);
+  assert.doesNotMatch(offlineMarkup, /remote-bg-tasks-block/);
+  assert.doesNotMatch(offlineMarkup, /remote-text-shimmer/);
+  assert.doesNotMatch(offlineMarkup, /remote-plan-checklist/);
+  assert.doesNotMatch(offlineMarkup, /remote-plan-dots/);
+
+  // Direct RemoteLiveProgress with allowLiveRunning=false suppresses shimmer, bg tasks, and plan steps even if isTurnExecuting=true.
+  const directGatedMarkup = renderToStaticMarkup(
+    createElement(RemoteLiveProgress, {
+      itemGroups: groupsWithBgAndPlan,
+      eventPlanSteps,
+      isTurnExecuting: true,
+      allowLiveRunning: false,
+      hasPendingInterventions: false,
+      isStreamingAssistant: false,
+      retryingText: "Reconnecting",
+    }),
+  );
+  assert.equal(directGatedMarkup, "");
+
+  // Online active turn still renders RemoteLiveProgress plan steps and background task shimmer normally.
+  const onlineMarkup = renderTimeline(
+    makeRemoteSession({
+      online: true,
+      execution_state: "running",
+      current_turn_id: "turn-bg-1",
+    }),
+    groupsWithBgAndPlan,
+    {
+      connected: true,
+      isTurnExecuting: true,
+      planSteps: eventPlanSteps,
+    },
+  );
+  assert.match(onlineMarkup, /remote-live-progress/);
+  assert.match(onlineMarkup, /remote-plan-checklist/);
+  assert.match(onlineMarkup, /remote-plan-dots/);
+  assert.match(onlineMarkup, /remote-bg-tasks-block/);
+  assert.match(onlineMarkup, /remote-text-shimmer/);
 });

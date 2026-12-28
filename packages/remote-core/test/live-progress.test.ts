@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   extractLivePlanStepsFromGroups,
+  extractLivePlanStepsFromItems,
   extractRunningBackgroundTasksFromGroups,
   formatElapsedCompact,
   formatWebToolActionPhrase,
@@ -153,5 +154,36 @@ test("isWebAwaitingPromptDelivery treats trailing pending user item as awaiting 
       ],
     }),
     true,
+  );
+});
+
+test("extractLivePlanStepsFromGroups and extractLivePlanStepsFromItems return empty when allowLiveRunning is false", () => {
+  const activeSteps = [
+    { step: "Build", status: "completed" as const },
+    { step: "Deploy", status: "in_progress" as const },
+  ];
+  assert.deepEqual(
+    extractLivePlanStepsFromGroups([], activeSteps, true, {
+      allowLiveRunning: false,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    extractLivePlanStepsFromItems([], activeSteps, true, {
+      allowLiveRunning: false,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    extractLivePlanStepsFromGroups([], activeSteps, false, {
+      allowLiveRunning: true,
+    }),
+    activeSteps,
+  );
+  assert.deepEqual(
+    extractLivePlanStepsFromItems([], activeSteps, false, {
+      allowLiveRunning: true,
+    }),
+    activeSteps,
   );
 });
