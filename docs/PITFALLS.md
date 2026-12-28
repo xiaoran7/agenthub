@@ -10,5 +10,5 @@
 - 目录浏览区分"只读浏览"与"新建/授权工作区"（禁选根目录）；Compose `@Composable` 禁直传局部函数引用 `::fn`；轮询设 3 次连续失败阈值防误判"设备离线"；`willRetry: true` 展示"连接重试中"；Antigravity `StartCascade` 必传非零 `source` 与 `requestedModel`。
 
 ## 3. 反代与跨平台进程
-- Nginx 子 `location` 禁写局部 `proxy_set_header`，`ENVSUBST_FILTER` 限 `^(GATEWAY_|WEB_)`，`/v3/remote/stream` 背压等 `drain`，验证/重置页配精确路由保 `#token`。
+- Nginx 子 `location` 禁写局部 `proxy_set_header`，`NGINX_ENVSUBST_FILTER` 限 `^(GATEWAY_|WEB_)`，`/v3/remote/stream` 背压等 `drain`，验证/重置页配精确路由保 `#token`。
 - Windows 子进程绑 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`；Android 模拟器用 `x86_64`/universal 包，真机用 `arm64-v8a`。

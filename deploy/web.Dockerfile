@@ -29,7 +29,7 @@ FROM nginx:1.29-alpine
 # Only GATEWAY_*/WEB_* are substituted at container start, so the nginx
 # runtime variables ($host, $http_cookie, ...) are never mistaken for
 # environment placeholders and blanked out.
-ENV ENVSUBST_FILTER=^(GATEWAY_|WEB_)
+ENV NGINX_ENVSUBST_FILTER=^(GATEWAY_|WEB_)
 ENV WEB_HOST=0.0.0.0
 ENV WEB_PORT=3100
 ENV WEB_ROOT=/usr/share/nginx/html

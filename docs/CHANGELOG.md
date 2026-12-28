@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 Web 容器 Nginx 模板环境变量过滤失效问题：将 `deploy/web.Dockerfile`、`.github/workflows/ci.yml`（Validate Web Proxy Config）、`scripts/test-web-proxy.sh` 与 `docs/PITFALLS.md` 中的 `ENVSUBST_FILTER` 更正为官方 `nginx:1.29-alpine` 入口脚本识别的 `NGINX_ENVSUBST_FILTER=^(GATEWAY_|WEB_)`；在 CI 与 `scripts/test-web-proxy.sh` 注入金丝雀环境变量 `scheme=canary_overwrite` 校验 `/etc/nginx/conf.d/default.conf` 保留字面量 `$scheme` 且无残留 `${...}` 占位符，并新增 `apps/web/test/web-dockerfile-contract.test.ts` 锁定 Dockerfile 过滤正则与模板占位符契约。
 - API 的内容、插件和 Runner 在线状态通知按所有者分组；旧的全局订阅仍可接收通知，缺少所有者的在线事件由 SSE 端核对 Runner 归属。
 - 优化 SQLite `sync_events` 批量写入与会话查询性能：在 `sync_events` 物化 `agent_type` 与 `agent_session_id` 列，移除与 `UNIQUE(device_id, sequence)` 重复的 `idx_sync_events_device_seq` 索引，并将 `idx_sync_events_session` 由 `json_extract` 表达式索引替换为列索引 `(device_id, agent_type, agent_session_id, sequence DESC)`；存量库首次升级时自动补列、按 `event_data` 一次性回填历史行并在重建列索引后清理旧索引，已完成迁移的库后续重启以已建列索引且无旧索引为完成标志，跳过 `UPDATE sync_events` 全表回填扫描以保持常数级启动开销（`services/api/src/store-schemas.ts`, `services/api/src/sqlite-store-helpers.ts`, `services/api/test/sqlite-stores.test.ts`, `services/api/test/sqlite-ingest-batch.test.ts`）。
 - Web 会话状态、重试警告和 Runner 洞察错误提示统一使用亮暗主题配色。开启减少动态效果时清除警告文字的渐变背景，避免同色文字被遮住。
