@@ -1076,3 +1076,198 @@ test("upgrading a disabled plugin preserves disabled intent in confirm copy, req
     globalThis.fetch = originalFetch;
   }
 });
+
+test("translatePluginActionError translates A2 version, probe, rollback and A3 security, limit, install errors without leaking raw prefixes or Runner jargon", () => {
+  // Compound rollback errors must take precedence over primary error prefixes
+  const rollbackCases = [
+    "plugin_probe_failed:demo: timeout; rollback_restore_backup: permission denied",
+    "plugin_probe_failed:demo: exit 1 ; rollback_move_failed_dir: resource busy",
+    "save_state_failed: io error; rollback_restore_backup: eacces",
+    "rollback_move_failed_dir: sharing violation",
+    "rollback_restore_backup: backup missing",
+  ];
+  for (const raw of rollbackCases) {
+    const translated = translatePluginActionError(raw);
+    assert.match(translated, /自动回滚/);
+    assert.match(translated, /目标电脑/);
+    assert.doesNotMatch(
+      translated,
+      /rollback_|plugin_probe_failed|save_state_failed/i,
+    );
+    assert.doesNotMatch(translated, /runner/i);
+  }
+
+  // A2 version errors with and without extracted version numbers
+  const versionFull = translatePluginActionError(
+    "runner_version_too_old: requires >= 2.9.0, current 2.8.80",
+  );
+  assert.match(versionFull, /当前 v2\.8\.80/);
+  assert.match(versionFull, /v2\.9\.0/);
+  assert.match(versionFull, /升级客户端/);
+  assert.doesNotMatch(versionFull, /runner_version_too_old|runner/i);
+
+  const versionWithVPrefix = translatePluginActionError(
+    "runner_version_too_old: requires >= v3.0.0-rc.1, current v2.9.1",
+  );
+  assert.match(versionWithVPrefix, /当前 v2\.9\.1/);
+  assert.match(versionWithVPrefix, /v3\.0\.0-rc\.1/);
+  assert.doesNotMatch(versionWithVPrefix, /vv|runner/i);
+
+  const versionRequiredOnly = translatePluginActionError(
+    "runner_version_too_old: requires >= 2.9.0",
+  );
+  assert.match(versionRequiredOnly, /v2\.9\.0/);
+  assert.match(versionRequiredOnly, /升级客户端/);
+  assert.doesNotMatch(versionRequiredOnly, /runner/i);
+
+  const versionBare = translatePluginActionError("runner_version_too_old");
+  assert.match(versionBare, /客户端版本过低/);
+  assert.match(versionBare, /升级客户端/);
+  assert.doesNotMatch(versionBare, /runner/i);
+
+  // Remaining A2 and A3 prefix rules
+  const a2AndA3Cases: Array<{
+    prefix: string;
+    raw: string;
+    expectedPattern: RegExp;
+  }> = [
+    {
+      prefix: "invalid_min_runner_version",
+      raw: "invalid_min_runner_version:not-a-semver",
+      expectedPattern: /最低客户端版本格式无效/,
+    },
+    {
+      prefix: "invalid_runner_version",
+      raw: "invalid_runner_version:dev-build",
+      expectedPattern: /客户端版本号/,
+    },
+    {
+      prefix: "plugin_probe_failed",
+      raw: "plugin_probe_failed:demo: rpc timeout",
+      expectedPattern: /健康检查未通过/,
+    },
+    {
+      prefix: "plugin_start_failed",
+      raw: "plugin_start_failed:demo: ENOENT",
+      expectedPattern: /进程启动失败/,
+    },
+    {
+      prefix: "plugin_too_many_files",
+      raw: "plugin_too_many_files:256",
+      expectedPattern: /文件数量超出安全限制/,
+    },
+    {
+      prefix: "plugin_not_installed",
+      raw: "plugin_not_installed:demo",
+      expectedPattern: /尚未在目标电脑上安装/,
+    },
+    {
+      prefix: "forbidden_private_plugin_host",
+      raw: "forbidden_private_plugin_host",
+      expectedPattern: /本机或内网地址/,
+    },
+    {
+      prefix: "forbidden_private_plugin_ip",
+      raw: "forbidden_private_plugin_ip",
+      expectedPattern: /本机或内网地址/,
+    },
+    {
+      prefix: "remote_url_credentials_forbidden",
+      raw: "remote_url_credentials_forbidden",
+      expectedPattern: /用户名或密码凭据/,
+    },
+    {
+      prefix: "insecure_plugin_url_scheme",
+      raw: "insecure_plugin_url_scheme:http",
+      expectedPattern: /HTTPS/,
+    },
+    {
+      prefix: "unsupported_plugin_url_scheme",
+      raw: "unsupported_plugin_url_scheme:ftp",
+      expectedPattern: /不支持的协议/,
+    },
+    {
+      prefix: "remote_url_missing_host",
+      raw: "remote_url_missing_host",
+      expectedPattern: /缺少有效的主机名/,
+    },
+    {
+      prefix: "unresolvable_plugin_host",
+      raw: "unresolvable_plugin_host",
+      expectedPattern: /无法解析/,
+    },
+    {
+      prefix: "forbidden_runtime_command",
+      raw: "forbidden_runtime_command:bash",
+      expectedPattern: /运行命令被安全策略禁止/,
+    },
+    {
+      prefix: "forbidden_node_runtime_arg",
+      raw: "forbidden_node_runtime_arg:--eval",
+      expectedPattern: /受限的 Node 运行参数/,
+    },
+    {
+      prefix: "forbidden_plugin_env_key",
+      raw: "forbidden_plugin_env_key:NODE_OPTIONS",
+      expectedPattern: /受限的环境变量/,
+    },
+    {
+      prefix: "missing_runtime_command",
+      raw: "missing_runtime_command",
+      expectedPattern: /缺少有效的启动命令/,
+    },
+    {
+      prefix: "invalid_node_entrypoint",
+      raw: "invalid_node_entrypoint:index.py",
+      expectedPattern: /Node 入口文件配置无效/,
+    },
+    {
+      prefix: "unsafe_plugin_entrypoint_symlink",
+      raw: "unsafe_plugin_entrypoint_symlink:index.js",
+      expectedPattern: /入口文件路径不安全/,
+    },
+    {
+      prefix: "unsafe_plugin_entrypoint_escape",
+      raw: "unsafe_plugin_entrypoint_escape:../escape.js",
+      expectedPattern: /入口文件路径不安全/,
+    },
+    {
+      prefix: "unsafe_plugin_file_path",
+      raw: "unsafe_plugin_file_path:/etc/passwd",
+      expectedPattern: /不安全的文件路径/,
+    },
+    {
+      prefix: "unsafe_plugin_file_segment",
+      raw: "unsafe_plugin_file_segment:../secret.js",
+      expectedPattern: /不安全的文件路径/,
+    },
+  ];
+
+  for (const { prefix, raw, expectedPattern } of a2AndA3Cases) {
+    const translated = translatePluginActionError(raw);
+    assert.match(
+      translated,
+      expectedPattern,
+      `unexpected translation for ${raw}`,
+    );
+    assert.ok(
+      !translated.includes(prefix),
+      `raw prefix ${prefix} leaked into "${translated}"`,
+    );
+    assert.ok(
+      !translated.startsWith("操作失败："),
+      `${raw} fell through to raw fallback: "${translated}"`,
+    );
+    assert.doesNotMatch(
+      translated,
+      /runner/i,
+      `Runner jargon leaked into "${translated}" for ${raw}`,
+    );
+  }
+
+  // Unknown custom errors still fall through cleanly
+  assert.equal(
+    translatePluginActionError("custom_unknown_error:42"),
+    "操作失败：custom_unknown_error:42",
+  );
+});
