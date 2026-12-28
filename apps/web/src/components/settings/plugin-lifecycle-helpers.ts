@@ -1,10 +1,15 @@
 import type {
   AgentPlugin,
   PluginActionRequest,
+  PluginCapabilities,
   RemotePluginsResponse,
 } from "@agent-pulse/contracts";
 import { getDeviceLabel } from "../../lib/session-tree";
 import type { DeviceRecord } from "../../lib/types";
+import {
+  PLUGIN_CAPABILITY_LABELS,
+  getPluginCapabilityChips,
+} from "./plugin-catalog-model";
 
 export const DEFAULT_PLUGIN_REGISTRY_URL =
   "https://raw.githubusercontent.com/xiaoran7/agenthub-plugins/main/registry.json";
@@ -28,22 +33,12 @@ export function getPluginActionBlockReason(
 }
 
 export {
+  PLUGIN_CAPABILITY_LABELS,
   createPendingPluginUninstall,
   getPluginUninstallConfirmCopy,
   isPendingPluginUninstallValid,
   type PendingPluginUninstall,
 } from "./plugin-catalog-model";
-
-export const PLUGIN_CAPABILITY_LABELS: ReadonlyArray<
-  readonly [keyof NonNullable<AgentPlugin["capabilities"]>, string]
-> = [
-  ["discover", "发现会话"],
-  ["launch", "远程启动"],
-  ["resume", "恢复会话"],
-  ["models", "模型列表"],
-  ["history", "历史消息"],
-  ["approvals", "审批交互"],
-];
 
 export type PluginBadgeTone =
   "running" | "idle" | "ready" | "downloading" | "disabled" | "error";
@@ -256,7 +251,7 @@ export function hasPluginUpgradeAvailable(
 }
 
 export function getPluginCapabilityLabels(
-  capabilities: AgentPlugin["capabilities"],
+  capabilities: Partial<PluginCapabilities> | undefined,
   includeDefaultWhenMissing = true,
 ): string[] {
   if (!capabilities) {
@@ -264,9 +259,7 @@ export function getPluginCapabilityLabels(
       ? PLUGIN_CAPABILITY_LABELS.map(([, label]) => label)
       : [];
   }
-  return PLUGIN_CAPABILITY_LABELS.filter(
-    ([k]) => capabilities[k] !== false,
-  ).map(([, label]) => label);
+  return getPluginCapabilityChips({ capabilities });
 }
 
 export function formatPluginCategory(category?: string): string {

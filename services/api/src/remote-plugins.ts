@@ -113,14 +113,18 @@ export function parsePluginActionRequest(body: unknown): PluginActionRequest {
   };
 }
 
-function normalizeCapabilities(raw: unknown): PluginCapabilities | null {
+function normalizeCapabilities(
+  raw: unknown,
+  category: PluginCategory,
+): PluginCapabilities | null {
+  const chatDefault = category === "agent";
   if (raw === undefined || raw === null) {
     return {
-      discover: true,
-      launch: true,
-      resume: true,
-      models: true,
-      history: true,
+      discover: chatDefault,
+      launch: chatDefault,
+      resume: chatDefault,
+      models: chatDefault,
+      history: chatDefault,
       approvals: false,
     };
   }
@@ -128,11 +132,11 @@ function normalizeCapabilities(raw: unknown): PluginCapabilities | null {
     return null;
   }
   return {
-    discover: raw.discover ?? true,
-    launch: raw.launch ?? true,
-    resume: raw.resume ?? true,
-    models: raw.models ?? true,
-    history: raw.history ?? true,
+    discover: raw.discover ?? chatDefault,
+    launch: raw.launch ?? chatDefault,
+    resume: raw.resume ?? chatDefault,
+    models: raw.models ?? chatDefault,
+    history: raw.history ?? chatDefault,
     approvals: raw.approvals ?? false,
   };
 }
@@ -176,7 +180,7 @@ export function normalizePluginItem(
     if (!isValidPluginCategory(obj.category)) return null;
     category = obj.category;
   }
-  const capabilities = normalizeCapabilities(obj.capabilities);
+  const capabilities = normalizeCapabilities(obj.capabilities, category);
   if (!capabilities) return null;
   const statusRaw = obj.runtimeStatus ?? obj.runtime_status;
   const runtimeStatus: PluginRuntimeStatus =
