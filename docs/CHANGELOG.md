@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复非智能体（`gateway`/`tool`）插件在省略或部分声明 `capabilities` 时错误展示聊天能力的问题：`services/api/src/remote-plugins.ts` 中 `normalizeCapabilities` 改为按 `category` 区分缺省值（`agent` 保留历史默认 `discover`/`launch`/`resume`/`models`/`history` 为 `true`、`approvals` 为 `false`，`gateway` 与 `tool` 缺省全部为 `false` 并保留显式布尔值）；`apps/web/src/components/settings/plugin-lifecycle-helpers.ts` 复用 `plugin-catalog-model.ts` 导出的共享能力标签表与 `getPluginCapabilityChips` 严格 `=== true` 校验，确保安装/升级确认弹窗与卡片徽章一致并在无启用能力时显示 `未声明额外能力`，同时补齐 API 与 Web 回归单测。
 - Web 插件管理页将客户端版本不足、启动入口缺失、安装限制和回滚失败等错误转为中文提示，避免在已知错误中展示原始路径与地址。
 
 - Runner 默认关闭内置 Magpie 网关发现。请用 Claude CLI 环境变量、`~/.claude/settings.json` 或 cc-switch 配置路由；设置 `AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0` 可临时恢复旧发现方式。Magpie 插件只提供健康检查和模型发现。

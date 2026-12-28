@@ -16,6 +16,7 @@ import {
   getPluginBadgeState,
 } from "../src/components/PluginSettingsSection";
 import { CatalogPluginCard } from "../src/components/settings/PluginCardViews";
+import { getPluginCapabilityChips } from "../src/components/settings/plugin-catalog-model";
 import {
   DEFAULT_PLUGIN_REGISTRY_URL,
   buildPluginInstallActionRequest,
@@ -23,6 +24,7 @@ import {
   createPendingPluginInstall,
   formatPluginCategory,
   formatPluginRegistryOrigin,
+  getPluginCapabilityLabels,
   getPluginInstallConfirmCopy,
   getPluginInstallSuccessMessage,
   hasPluginUpgradeAvailable,
@@ -1280,4 +1282,179 @@ test("translatePluginActionError translates A2 version, probe, rollback and A3 s
     translatePluginActionError("custom_unknown_error:42"),
     "操作失败：custom_unknown_error:42",
   );
+});
+
+test("getPluginCapabilityLabels matches getPluginCapabilityChips strictly and falls back to 未声明额外能力", () => {
+  const cases = [
+    {
+      label: "tool with partial capabilities ({ discover: true })",
+      capabilities: { discover: true },
+      expected: ["发现会话"],
+    },
+    {
+      label: "gateway with empty capabilities object ({})",
+      capabilities: {},
+      expected: [],
+    },
+    {
+      label: "gateway with all false capabilities",
+      capabilities: {
+        discover: false,
+        launch: false,
+        resume: false,
+        models: false,
+        history: false,
+        approvals: false,
+      },
+      expected: [],
+    },
+    {
+      label: "gateway with only models enabled",
+      capabilities: {
+        discover: false,
+        launch: false,
+        resume: false,
+        models: true,
+        history: false,
+        approvals: false,
+      },
+      expected: ["模型列表"],
+    },
+    {
+      label: "legacy agent default capabilities (approvals false)",
+      capabilities: {
+        discover: true,
+        launch: true,
+        resume: true,
+        models: true,
+        history: true,
+        approvals: false,
+      },
+      expected: ["发现会话", "远程启动", "恢复会话", "模型列表", "历史消息"],
+    },
+  ];
+
+  for (const tc of cases) {
+    assert.deepEqual(
+      getPluginCapabilityLabels(tc.capabilities),
+      tc.expected,
+      tc.label,
+    );
+    assert.deepEqual(
+      getPluginCapabilityLabels(tc.capabilities),
+      getPluginCapabilityChips({ capabilities: tc.capabilities }),
+      `${tc.label} must match card chips`,
+    );
+  }
+  assert.deepEqual(getPluginCapabilityLabels(undefined), []);
+  assert.deepEqual(getPluginCapabilityChips({ capabilities: undefined }), []);
+
+  // Tool plugin with partial capabilities shows only declared true capability
+  const partialTool = makePlugin({
+    id: "usage-tool",
+    name: "usage-tool",
+    displayName: "Usage Tool",
+    category: "tool",
+    installed: false,
+    capabilities: { discover: true } as NonNullable<
+      AgentPlugin["capabilities"]
+    >,
+  });
+  const pendingPartialTool = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    partialTool,
+    "install",
+    "",
+    [ONLINE_DEVICE],
+  );
+  assert.ok(pendingPartialTool);
+  assert.deepEqual(pendingPartialTool.capabilities, ["发现会话"]);
+  assert.deepEqual(
+    pendingPartialTool.capabilities,
+    getPluginCapabilityChips(partialTool),
+  );
+  const partialToolCopy = getPluginInstallConfirmCopy(
+    pendingPartialTool,
+    false,
+  );
+  assert.match(partialToolCopy.description, /声明能力：发现会话。/);
+  assert.doesNotMatch(
+    partialToolCopy.description,
+    /远程启动|恢复会话|模型列表|历史消息|审批交互/,
+  );
+
+  // Gateway plugin with all-false or omitted capabilities displays 未声明额外能力
+  for (const capabilities of [
+    undefined,
+    {
+      discover: false,
+      launch: false,
+      resume: false,
+      models: false,
+      history: false,
+      approvals: false,
+    },
+  ]) {
+    const gatewayPlugin = makePlugin({
+      id: "relay-gateway",
+      name: "relay-gateway",
+      displayName: "Relay Gateway",
+      category: "gateway",
+      installed: false,
+      ...(capabilities ? { capabilities } : {}),
+    });
+    if (!capabilities) {
+      delete gatewayPlugin.capabilities;
+    }
+    const pendingGateway = createPendingPluginInstall(
+      ONLINE_DEVICE.device_id,
+      gatewayPlugin,
+      "install",
+      "",
+      [ONLINE_DEVICE],
+    );
+    assert.ok(pendingGateway);
+    assert.deepEqual(pendingGateway.capabilities, []);
+    assert.deepEqual(
+      pendingGateway.capabilities,
+      getPluginCapabilityChips(gatewayPlugin),
+    );
+    const gatewayCopy = getPluginInstallConfirmCopy(pendingGateway, false);
+    assert.match(gatewayCopy.description, /声明能力：未声明额外能力。/);
+  }
+
+  // Legacy agent plugin with 5 default capabilities does not add approvals
+  const legacyAgent = makePlugin({
+    id: "legacy-agent",
+    name: "legacy-agent",
+    displayName: "Legacy Agent",
+    category: "agent",
+    installed: false,
+    capabilities: {
+      discover: true,
+      launch: true,
+      resume: true,
+      models: true,
+      history: true,
+      approvals: false,
+    },
+  });
+  const pendingAgent = createPendingPluginInstall(
+    ONLINE_DEVICE.device_id,
+    legacyAgent,
+    "install",
+    "",
+    [ONLINE_DEVICE],
+  );
+  assert.ok(pendingAgent);
+  assert.deepEqual(
+    pendingAgent.capabilities,
+    getPluginCapabilityChips(legacyAgent),
+  );
+  const agentCopy = getPluginInstallConfirmCopy(pendingAgent, false);
+  assert.match(
+    agentCopy.description,
+    /声明能力：发现会话、远程启动、恢复会话、模型列表、历史消息。/,
+  );
+  assert.doesNotMatch(agentCopy.description, /审批交互/);
 });
