@@ -1037,6 +1037,11 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
     "var(--remote-amber)",
     "Reduced-motion .remote-text-shimmer.is-warn must use var(--remote-amber)",
   );
+  assert.equal(
+    reducedMotionWarnRule.declarations.get("background-image"),
+    "none",
+    "Reduced-motion warning must clear the higher-specificity amber gradient",
+  );
 
   // Verify 02-session-tree.css has no redundant dark-theme overrides for running/waiting/reconnecting badges
   const sessionTreeCss = fs.readFileSync(

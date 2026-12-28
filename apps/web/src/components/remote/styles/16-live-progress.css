@@ -248,6 +248,7 @@
     color: var(--cds-text-secondary, var(--remote-muted));
   }
   .remote-text-shimmer.is-warn {
+    background-image: none;
     color: var(--remote-amber);
   }
   .remote-plan-dots i {
