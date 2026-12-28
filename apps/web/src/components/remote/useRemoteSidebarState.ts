@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentPlugin } from "@agent-pulse/contracts";
-import { copyTextToClipboard } from "../../lib/clipboard";
+import { useClipboardCopy } from "../../lib/useClipboardCopy";
 import { matchGlobalShortcut } from "../../lib/console-shortcuts";
 import type {
   DiscoveryCandidate,
@@ -113,24 +113,18 @@ export function useRemoteSidebarState({
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [sessionSearchQuery, setSessionSearchQuery] = useState("");
-  const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
+  const { copiedKey: copiedSessionId, copy: copySessionIdText } =
+    useClipboardCopy({
+      resetMs: 1500,
+      defaultAnnouncement: "已复制会话 ID",
+    });
   const [visibleSessionCount, setVisibleSessionCount] = useState(30);
 
   const deviceMenuRef = useRef<HTMLDivElement>(null);
   const deviceMenuButtonRef = useRef<HTMLButtonElement>(null);
   const agentMenuRef = useRef<HTMLDivElement>(null);
   const agentMenuButtonRef = useRef<HTMLButtonElement>(null);
-  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
   const lastSelectedForSyncRef = useRef<string>("");
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
-    };
-  }, []);
 
   const applySidebarCollapsed = (next: boolean, moveFocus: boolean) => {
     pendingSidebarFocusRef.current = resolveSidebarToggleFocusTarget(
@@ -219,16 +213,7 @@ export function useRemoteSidebarState({
 
   const handleCopySessionId = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    void copyTextToClipboard(id).then((ok) => {
-      if (!ok || !mountedRef.current) return;
-      setCopiedSessionId(id);
-      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
-      copyTimeoutRef.current = setTimeout(() => {
-        if (mountedRef.current) {
-          setCopiedSessionId((cur) => (cur === id ? null : cur));
-        }
-      }, 1500);
-    });
+    void copySessionIdText(id, { key: id });
   };
 
   const setProviderFilterPersisted = (next: ProviderKind | "all") => {

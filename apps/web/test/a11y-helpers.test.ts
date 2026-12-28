@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createElement } from "react";
+import React, { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
@@ -42,6 +42,7 @@ import {
   type RemoteSidebarProps,
 } from "../src/components/remote/RemoteSidebar";
 import { RemoteApprovalCard } from "../src/components/remote/RemoteApprovalCard";
+import { PluginSettingsSection } from "../src/components/PluginSettingsSection";
 import { RemoteSessionTree } from "../src/components/remote/RemoteSessionTree";
 import { SidebarSubagentBranch } from "../src/components/remote/RemoteSubagentSwitcher";
 import { resolveSidebarToggleFocusTarget } from "../src/components/remote/useRemoteSidebarState";
@@ -1057,4 +1058,576 @@ test("RemoteHeader sets aria-current=page only on the active breadcrumb segment"
     /<button type="button" class="remote-main-breadcrumb-crumb" data-current="true" aria-current="page">agenthub<\/button>/,
   );
   assert.equal((markup.match(/aria-current="page"/g) ?? []).length, 1);
+});
+
+type AnyReactElement = ReactElement<Record<string, unknown>>;
+
+function createComponentTestHarness(renderFn: () => ReactElement) {
+  const internals = (
+    React as unknown as {
+      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
+        H: unknown;
+      };
+    }
+  ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+
+  const stateSlots: unknown[] = [];
+  const refSlots: Array<{ current: unknown }> = [];
+  const memoSlots: Array<{
+    value: unknown;
+    deps: readonly unknown[] | undefined;
+  }> = [];
+  const effectSlots: Array<{
+    deps: readonly unknown[] | undefined;
+    create: () => void | (() => void);
+    cleanup: (() => void) | undefined;
+  }> = [];
+
+  let initialized = false;
+  let stateCursor = 0;
+  let refCursor = 0;
+  let memoCursor = 0;
+  let effectCursor = 0;
+  let idCursor = 0;
+  const pendingEffects: number[] = [];
+
+  const depsChanged = (
+    prev: readonly unknown[] | undefined,
+    next: readonly unknown[] | undefined,
+  ): boolean => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  };
+
+  const dispatcher = {
+    useId() {
+      return `:test-id-${idCursor++}:`;
+    },
+    useContext<C>(context: { _currentValue: C }) {
+      return context._currentValue;
+    },
+    useState<S>(initial: S | (() => S)) {
+      const idx = stateCursor++;
+      if (!initialized) {
+        stateSlots[idx] =
+          typeof initial === "function" ? (initial as () => S)() : initial;
+      }
+      const setState = (next: S | ((prev: S) => S)) => {
+        stateSlots[idx] =
+          typeof next === "function"
+            ? (next as (prev: S) => S)(stateSlots[idx] as S)
+            : next;
+      };
+      return [stateSlots[idx] as S, setState] as const;
+    },
+    useRef<R>(initial: R) {
+      const idx = refCursor++;
+      if (!initialized) {
+        refSlots[idx] = { current: initial };
+      }
+      return refSlots[idx] as { current: R };
+    },
+    useCallback<F>(fn: F, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        memoSlots[idx] = { value: fn, deps };
+      }
+      return memoSlots[idx]!.value as F;
+    },
+    useMemo<M>(factory: () => M, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        memoSlots[idx] = { value: factory(), deps };
+      }
+      return memoSlots[idx]!.value as M;
+    },
+    useEffect(create: () => void | (() => void), deps?: readonly unknown[]) {
+      const idx = effectCursor++;
+      const prev = effectSlots[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        effectSlots[idx] = { deps, create, cleanup: prev?.cleanup };
+        pendingEffects.push(idx);
+      }
+    },
+  };
+
+  const render = (): { tree: ReactElement; markup: string } => {
+    stateCursor = 0;
+    refCursor = 0;
+    memoCursor = 0;
+    effectCursor = 0;
+    idCursor = 0;
+    pendingEffects.length = 0;
+    const prevDispatcher = internals.H;
+    internals.H = dispatcher;
+    let tree: ReactElement;
+    try {
+      tree = renderFn();
+    } finally {
+      internals.H = prevDispatcher;
+    }
+    initialized = true;
+    for (const idx of pendingEffects) {
+      const slot = effectSlots[idx]!;
+      slot.cleanup?.();
+      slot.cleanup = slot.create() || undefined;
+    }
+    return { tree, markup: renderToStaticMarkup(tree) };
+  };
+
+  return {
+    render,
+    unmount() {
+      for (const slot of effectSlots) {
+        slot.cleanup?.();
+      }
+    },
+  };
+}
+
+function findElement(
+  node: ReactNode,
+  predicate: (el: AnyReactElement) => boolean,
+): AnyReactElement | null {
+  if (!node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElement(child, predicate);
+      if (found) return found;
+    }
+    return null;
+  }
+  const el = node as AnyReactElement;
+  if (predicate(el)) return el;
+  if (typeof el.type === "function") {
+    const rendered = (el.type as (props: Record<string, unknown>) => ReactNode)(
+      el.props,
+    );
+    const foundInComponent = findElement(rendered, predicate);
+    if (foundInComponent) return foundInComponent;
+  }
+  return findElement(el.props?.children as ReactNode, predicate);
+}
+
+test("RemoteApprovalCard binds feedback input aria-invalid and aria-describedby to FormFieldError and clears on edit", async () => {
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (cb) => {
+    cb(0);
+    return 0;
+  };
+  const approval: RemotePendingApproval = {
+    approval_id: "appr-err-1",
+    hub_session_id: "hub-1",
+    host_generation: "gen-1",
+    turn_id: "turn-1",
+    can_approve: true,
+    can_decline: true,
+    tool_name: "bash",
+  };
+  const harness = createComponentTestHarness(() =>
+    RemoteApprovalCard({
+      approval,
+      providerName: "Codex",
+      connected: true,
+      busy: false,
+      submittingApproval: null,
+      onResolve: () => {},
+      onDeclineWithFeedback: async () => ({
+        ok: false,
+        error: "提交失败，请重试",
+      }),
+    }),
+  );
+
+  try {
+    const initial = harness.render();
+    const openFeedbackBtn = findElement(
+      initial.tree,
+      (el) =>
+        el.type === "button" &&
+        el.props.className === "remote-approval-btn-feedback",
+    );
+    assert.ok(openFeedbackBtn, "Expected feedback trigger button");
+    (openFeedbackBtn.props.onClick as () => void)();
+
+    const opened = harness.render();
+    assert.doesNotMatch(opened.markup, /aria-invalid=/);
+    assert.doesNotMatch(opened.markup, /aria-describedby=/);
+    assert.doesNotMatch(opened.markup, /role="alert"/);
+
+    const feedbackInput = findElement(
+      opened.tree,
+      (el) =>
+        el.type === "input" &&
+        el.props.className === "remote-approval-feedback-input",
+    );
+    assert.ok(feedbackInput, "Expected feedback text input");
+    (
+      feedbackInput.props.onChange as (e: { target: { value: string } }) => void
+    )({
+      target: { value: "请先不要修改生产配置" },
+    });
+
+    const typed = harness.render();
+    const form = findElement(
+      typed.tree,
+      (el) =>
+        el.type === "form" &&
+        el.props.className === "remote-approval-feedback-form",
+    );
+    assert.ok(form, "Expected feedback form");
+    (form.props.onSubmit as (e: { preventDefault: () => void }) => void)({
+      preventDefault: () => {},
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const errored = harness.render();
+    const alertMatch = errored.markup.match(
+      /<p id="([^"]+)" class="remote-approval-feedback-error" role="alert">[^<]+<\/p>/,
+    );
+    assert.ok(
+      alertMatch?.[1],
+      "Expected FormFieldError alert with stable id on feedback submission failure",
+    );
+    assert.doesNotMatch(errored.markup, /aria-live="assertive"/);
+    assert.match(
+      errored.markup,
+      new RegExp(
+        `<input[^>]*class="remote-approval-feedback-input"[^>]*aria-invalid="true"[^>]*aria-describedby="${alertMatch[1]}"`,
+      ),
+    );
+
+    const erroredInput = findElement(
+      errored.tree,
+      (el) =>
+        el.type === "input" &&
+        el.props.className === "remote-approval-feedback-input",
+    );
+    assert.ok(erroredInput);
+    (erroredInput.props.onChange as (e: { target: { value: string } }) => void)(
+      {
+        target: { value: "改为只读检查" },
+      },
+    );
+
+    const cleared = harness.render();
+    assert.doesNotMatch(cleared.markup, /aria-invalid=/);
+    assert.doesNotMatch(cleared.markup, /aria-describedby=/);
+    assert.doesNotMatch(cleared.markup, /role="alert"/);
+  } finally {
+    harness.unmount();
+    globalThis.requestAnimationFrame = originalRaf;
+  }
+});
+
+test("PluginSettingsSection scopes registry input aria-invalid/aria-describedby to set_registry errors only", async () => {
+  const originalFetch = globalThis.fetch;
+  let runnerId = "runner-1";
+  let nextActionError = "invalid_plugin_registry_url";
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (init?.method === "POST" || url.includes("/plugins/action")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: false, error: nextActionError }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    if (url.includes("/v3/remote/plugins")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            runners: [{ runner: "runner-1", plugins: [], registry_url: "" }],
+            plugins: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      });
+    });
+  }) as typeof fetch;
+
+  const harness = createComponentTestHarness(() =>
+    PluginSettingsSection({
+      controlledRunnerId: runnerId,
+      config: { gatewayBase: "https://gateway.example.test", userId: "dev" },
+      identity: { userId: "dev" },
+      devices: [
+        {
+          device_id: "runner-1",
+          display_name: "Dev Mac",
+          online: true,
+          revoked: false,
+        } as never,
+      ],
+      onEnsureDevices: () => {},
+    }),
+  );
+
+  try {
+    const idle = harness.render();
+    assert.doesNotMatch(
+      idle.markup,
+      /aria-label="插件仓库地址"[^>]*aria-invalid=/,
+    );
+    assert.doesNotMatch(
+      idle.markup,
+      /aria-label="插件仓库地址"[^>]*aria-describedby=/,
+    );
+
+    const registryForm = findElement(idle.tree, (el) => el.type === "form");
+    assert.ok(registryForm, "Expected registry URL form");
+    (
+      registryForm.props.onSubmit as (e: { preventDefault: () => void }) => void
+    )({
+      preventDefault: () => {},
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const registryErrored = harness.render();
+    const alertMatch = registryErrored.markup.match(
+      /<p id="([^"]+)" class="error-text" role="alert">[^<]+<\/p>/,
+    );
+    assert.ok(
+      alertMatch?.[1],
+      "Expected FormFieldError alert when set_registry fails",
+    );
+    assert.match(
+      registryErrored.markup,
+      new RegExp(
+        `<input[^>]*aria-label="插件仓库地址"[^>]*aria-invalid="true"[^>]*aria-describedby="${alertMatch[1]}"`,
+      ),
+    );
+
+    runnerId = "runner-2";
+    assert.doesNotMatch(harness.render().markup, /aria-invalid=/);
+    runnerId = "runner-1";
+
+    const registryInput = findElement(
+      registryErrored.tree,
+      (el) => el.type === "input" && el.props["aria-label"] === "插件仓库地址",
+    );
+    assert.ok(registryInput);
+    (
+      registryInput.props.onChange as (e: { target: { value: string } }) => void
+    )({
+      target: { value: "https://plugins.example.test/registry.json" },
+    });
+
+    const clearedAfterEdit = harness.render();
+    assert.doesNotMatch(clearedAfterEdit.markup, /aria-invalid=/);
+    assert.doesNotMatch(clearedAfterEdit.markup, /role="alert"/);
+
+    nextActionError = "plugin_busy";
+    const refreshBtn = findElement(
+      clearedAfterEdit.tree,
+      (el) => el.type === "button" && el.props.children === "刷新目录",
+    );
+    assert.ok(refreshBtn, "Expected refresh catalog button");
+    (refreshBtn.props.onClick as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const refreshErrored = harness.render();
+    assert.match(
+      refreshErrored.markup,
+      /<p id="[^"]+" class="error-text" role="alert">[^<]+<\/p>/,
+    );
+    assert.doesNotMatch(
+      refreshErrored.markup,
+      /aria-invalid=/,
+      "Non-field refresh_catalog error must not mark registry input as invalid",
+    );
+    assert.doesNotMatch(
+      refreshErrored.markup,
+      /aria-label="插件仓库地址"[^>]*aria-describedby=/,
+    );
+  } finally {
+    harness.unmount();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("RemoteFolderBrowserModal scopes aria-invalid and aria-describedby strictly to path, mkdir, or general errors", async () => {
+  const originalWindow = globalThis.window;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+  let mode: "ok" | "path-err" | "mkdir-err" | "select-err" = "ok";
+  const requestWithIdentity = async (url: string) => {
+    if (url.includes("/fs/dirs")) {
+      if (mode === "path-err") {
+        return { ok: false, error: "path_not_found" };
+      }
+      return {
+        ok: true,
+        current_path: "/work/repo",
+        display_path: "/work/repo",
+        entries: [],
+      };
+    }
+    if (url.includes("/fs/mkdir")) {
+      return mode === "mkdir-err"
+        ? { ok: false, error: "dir_exists" }
+        : { ok: true, created_path: "/work/repo/sub" };
+    }
+    if (url.includes("/fs/select")) {
+      return mode === "select-err"
+        ? { ok: false, error: "forbidden_workspace" }
+        : { ok: true, workspace_id: "ws-1" };
+    }
+    return { ok: true };
+  };
+
+  const harness = createComponentTestHarness(
+    () =>
+      RemoteFolderBrowserModal({
+        open: true,
+        runnerId: "runner-1",
+        runnerLabel: "Dev Mac",
+        requestWithIdentity: requestWithIdentity as never,
+        onClose: () => {},
+        onAuthorized: () => {},
+      }) as ReactElement,
+  );
+
+  try {
+    harness.render();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const idle = harness.render();
+    assert.doesNotMatch(idle.markup, /aria-invalid=/);
+    assert.doesNotMatch(idle.markup, /role="alert"/);
+
+    // 1. Path submission failure flags ONLY host path input
+    mode = "path-err";
+    const pathForm = findElement(
+      idle.tree,
+      (el) => el.type === "form" && el.props.className === "remote-fs-pathbar",
+    );
+    assert.ok(pathForm);
+    (pathForm.props.onSubmit as (e: { preventDefault: () => void }) => void)({
+      preventDefault: () => {},
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const pathErrored = harness.render();
+    const pathAlert = pathErrored.markup.match(
+      /<p id="([^"]+)" class="remote-fs-error" role="alert">[^<]+<\/p>/,
+    );
+    assert.ok(pathAlert?.[1], "Expected FormFieldError alert on path failure");
+    assert.match(
+      pathErrored.markup,
+      new RegExp(
+        `<input[^>]*aria-label="当前主机路径"[^>]*aria-invalid="true"[^>]*aria-describedby="${pathAlert[1]}"`,
+      ),
+    );
+
+    // Editing host path clears path error
+    const pathInputEl = findElement(
+      pathErrored.tree,
+      (el) => el.type === "input" && el.props["aria-label"] === "当前主机路径",
+    );
+    assert.ok(pathInputEl);
+    (pathInputEl.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "/work/valid" },
+    });
+    const pathCleared = harness.render();
+    assert.doesNotMatch(pathCleared.markup, /aria-invalid=/);
+    assert.doesNotMatch(pathCleared.markup, /role="alert"/);
+
+    // 2. Open mkdir form and trigger mkdir failure: flags ONLY new folder input
+    const mkdirToggle = findElement(
+      pathCleared.tree,
+      (el) => el.type === "button" && el.props.children === "新建文件夹",
+    );
+    assert.ok(mkdirToggle);
+    (mkdirToggle.props.onClick as () => void)();
+    const mkdirOpened = harness.render();
+
+    const mkdirInput = findElement(
+      mkdirOpened.tree,
+      (el) => el.type === "input" && el.props["aria-label"] === "新文件夹名称",
+    );
+    assert.ok(mkdirInput);
+    (mkdirInput.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "existing-dir" },
+    });
+    const mkdirTyped = harness.render();
+
+    mode = "mkdir-err";
+    const mkdirForm = findElement(
+      mkdirTyped.tree,
+      (el) => el.type === "form" && el.props.className === "remote-fs-mkdir",
+    );
+    assert.ok(mkdirForm);
+    (mkdirForm.props.onSubmit as (e: { preventDefault: () => void }) => void)({
+      preventDefault: () => {},
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const mkdirErrored = harness.render();
+    const mkdirAlert = mkdirErrored.markup.match(
+      /<p id="([^"]+)" class="remote-fs-error" role="alert">[^<]+<\/p>/,
+    );
+    assert.ok(
+      mkdirAlert?.[1],
+      "Expected FormFieldError alert on mkdir failure",
+    );
+    assert.doesNotMatch(
+      mkdirErrored.markup,
+      /<input[^>]*aria-label="当前主机路径"[^>]*aria-invalid=/,
+      "Host path input must stay valid during mkdir error",
+    );
+    assert.match(
+      mkdirErrored.markup,
+      new RegExp(
+        `<input[^>]*aria-label="新文件夹名称"[^>]*aria-invalid="true"[^>]*aria-describedby="${mkdirAlert[1]}"`,
+      ),
+    );
+
+    // 3. Authorization failure sets general error: NEITHER input is marked invalid
+    mode = "select-err";
+    const selectBtn = findElement(
+      mkdirErrored.tree,
+      (el) => el.type === "button" && el.props.children === "选择此目录",
+    );
+    assert.ok(selectBtn);
+    (selectBtn.props.onClick as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const selectErrored = harness.render();
+    assert.match(
+      selectErrored.markup,
+      /<p id="[^"]+" class="remote-fs-error" role="alert">[^<]+<\/p>/,
+    );
+    assert.doesNotMatch(
+      selectErrored.markup,
+      /aria-invalid=/,
+      "General authorization error must not mark either text input as invalid",
+    );
+    assert.doesNotMatch(selectErrored.markup, /aria-describedby=/);
+  } finally {
+    harness.unmount();
+    if (originalWindow === undefined) {
+      Reflect.deleteProperty(globalThis, "window");
+    } else {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: originalWindow,
+      });
+    }
+  }
 });

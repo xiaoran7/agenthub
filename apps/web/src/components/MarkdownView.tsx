@@ -9,7 +9,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { copyTextToClipboard } from "../lib/clipboard";
+import { useClipboardCopy } from "../lib/useClipboardCopy";
 import {
   splitMarkdownBlocks,
   normalizeLatexDelimiters,
@@ -28,27 +28,14 @@ interface MarkdownViewProps {
  * the async clipboard API is unavailable (older browsers, non-secure origins).
  */
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const mountedRef = useRef(true);
+  const { copied, copy } = useClipboardCopy({
+    resetMs: 2000,
+    defaultAnnouncement: "已复制代码",
+  });
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearTimeout(timer.current);
-    };
-  }, []);
-
-  const handleCopy = useCallback(async () => {
-    const ok = await copyTextToClipboard(text);
-    if (!ok || !mountedRef.current) return;
-    setCopied(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      if (mountedRef.current) setCopied(false);
-    }, 2000);
-  }, [text]);
+  const handleCopy = useCallback(() => {
+    void copy(text);
+  }, [copy, text]);
 
   return (
     <button

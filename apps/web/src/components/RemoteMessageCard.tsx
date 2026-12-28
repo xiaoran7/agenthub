@@ -1,5 +1,5 @@
-import { memo, useEffect, useRef, useState } from "react";
-import { copyTextToClipboard } from "../lib/clipboard";
+import { memo } from "react";
+import { useClipboardCopy } from "../lib/useClipboardCopy";
 import {
   isRedactedPathOnly,
   readableRemoteText,
@@ -88,18 +88,10 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
   providerName,
   anchorKey,
 }: RemoteMessageCardProps) {
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  );
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearTimeout(copyTimerRef.current);
-    };
-  }, []);
+  const { copied, copy } = useClipboardCopy({
+    resetMs: 1800,
+    defaultAnnouncement: "已复制回复内容",
+  });
 
   const text = answerText ?? item.text;
   const hasImages = Boolean(item.images && item.images.length > 0);
@@ -124,14 +116,7 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
 
   const copyMessage = () => {
     if (!cleanText) return;
-    void copyTextToClipboard(cleanText).then((ok) => {
-      if (!ok || !mountedRef.current) return;
-      setCopied(true);
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current) setCopied(false);
-      }, 1800);
-    });
+    void copy(cleanText);
   };
 
   return (

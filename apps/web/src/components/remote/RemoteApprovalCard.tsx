@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RemotePendingApproval } from "@agent-pulse/contracts/remote";
 import { getDisclosureAriaProps } from "../../lib/aria-state";
-import { copyTextToClipboard } from "../../lib/clipboard";
+import { useClipboardCopy } from "../../lib/useClipboardCopy";
+import { FormFieldError, useFormFieldError } from "../FormFieldError";
 import { ChevronDownIcon } from "../remote-console-constants";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
 import { parseDiffStats } from "../RemoteToolCard";
@@ -35,7 +36,7 @@ export function RemoteApprovalCard({
   onResolve,
   onDeclineWithFeedback,
 }: RemoteApprovalCardProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copiedKey: copiedId, copy } = useClipboardCopy({ resetMs: 2000 });
   const [diffCollapsed, setDiffCollapsed] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -44,8 +45,8 @@ export function RemoteApprovalCard({
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const diffBodyId = useId();
   const feedbackInputId = useId();
+  const feedbackFieldError = useFormFieldError(feedbackError ?? undefined);
   const feedbackInputRef = useRef<HTMLInputElement>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittingFeedbackRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -53,21 +54,15 @@ export function RemoteApprovalCard({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
-  const handleCopyText = (id: string, textToCopy: string) => {
-    void copyTextToClipboard(textToCopy).then((ok) => {
-      if (!ok || !mountedRef.current) return;
-      setCopiedId(id);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current) {
-          setCopiedId((current) => (current === id ? null : current));
-        }
-      }, 2000);
-    });
+  const handleCopyText = (
+    id: string,
+    textToCopy: string,
+    announcement: string,
+  ) => {
+    void copy(textToCopy, { key: id, announcement });
   };
 
   const isSubmittingThis =
@@ -213,7 +208,11 @@ export function RemoteApprovalCard({
               type="button"
               className="remote-card-mini-copy"
               onClick={() =>
-                handleCopyText(approval.approval_id, approval.command_preview!)
+                handleCopyText(
+                  approval.approval_id,
+                  approval.command_preview!,
+                  "已复制待执行命令",
+                )
               }
               title="复制完整命令"
             >
@@ -248,7 +247,11 @@ export function RemoteApprovalCard({
               type="button"
               className="remote-card-mini-copy"
               onClick={() =>
-                handleCopyText(approval.approval_id, approval.path!)
+                handleCopyText(
+                  approval.approval_id,
+                  approval.path!,
+                  "已复制文件路径",
+                )
               }
               title="复制文件路径"
             >
@@ -302,7 +305,11 @@ export function RemoteApprovalCard({
                 type="button"
                 className="remote-card-mini-copy"
                 onClick={() =>
-                  handleCopyText(`${approval.approval_id}-diff`, approval.diff!)
+                  handleCopyText(
+                    `${approval.approval_id}-diff`,
+                    approval.diff!,
+                    "已复制代码变更",
+                  )
                 }
                 title="复制完整 Diff 内容"
               >
@@ -354,6 +361,7 @@ export function RemoteApprovalCard({
                             handleCopyText(
                               `${approval.approval_id}-diff-del`,
                               diffStats.oldText!,
+                              "已复制变更前代码",
                             )
                           }
                         >
@@ -384,6 +392,7 @@ export function RemoteApprovalCard({
                             handleCopyText(
                               `${approval.approval_id}-diff-add`,
                               diffStats.newText!,
+                              "已复制变更后代码",
                             )
                           }
                         >
@@ -433,6 +442,7 @@ export function RemoteApprovalCard({
             placeholder="告诉 Agent 为什么拒绝以及希望如何调整…"
             disabled={!canDecline}
             value={feedbackText}
+            {...feedbackFieldError.inputProps()}
             onChange={(e) => {
               setFeedbackText(e.target.value);
               if (feedbackError) setFeedbackError(null);
@@ -452,15 +462,11 @@ export function RemoteApprovalCard({
               }
             }}
           />
-          {feedbackError && (
-            <div
-              role="alert"
-              className="remote-approval-feedback-error"
-              aria-live="assertive"
-            >
-              {feedbackError}
-            </div>
-          )}
+          <FormFieldError
+            id={feedbackFieldError.id}
+            message={feedbackError ?? undefined}
+            className="remote-approval-feedback-error"
+          />
           <div className="remote-approval-feedback-actions">
             <button
               type="button"

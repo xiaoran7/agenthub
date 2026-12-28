@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Web 会话状态、重试警告和 Runner 洞察错误提示统一使用亮暗主题配色。开启减少动态效果时清除警告文字的渐变背景，避免同色文字被遮住。
+- Web 审批反馈、插件仓库与目录表单的错误提示关联到对应字段。复制成功和筛选结果由读屏器播报；隐藏侧栏时取消待播报结果，切换电脑后不再标记上一台电脑的错误。
 - GitHub Release 发布后自动校验 SHA-256 清单，仅在缺失时补传。按发布 ID 复核附件后签发校验声明，不声明构建来源。补跑条件和清单格式见 [发布清单](OPEN_SOURCE_GUIDE.md)。
 - 全链路透传 Runner 版本号（`runner_version`）至设备列表与洞察面板，激活 Web 插件市场前置 SemVer 兼容性门禁（零数据库迁移，兼容旧版 Runner）：Runner `remote_ready_payload_with_plugins` 在 Remote v3 `ready` 帧中发布 `"runner_version": env!("CARGO_PKG_VERSION")`；`packages/contracts` 与 `packages/remote-core` 在 `RemoteReady` / `parseRemoteReady` / `RemoteRunnerHello` 中新增可选 `runner_version`（校验非空去空白、<=64 字符、无控制字符）；API `RUNNER_HELLO_LIST_FIELDS` 在薄 `hello` 快照中保留 `runner_version`，`mergeBootstrapReadyHello` 在快速引导帧省略时沿用既有版本，`GET /v1/devices` 通过 `RemoteContentStore.runnerVersions` 按需暴露 `runner_version`；Web `RunnerInsightsPanel` 透传 `r.hello?.runner_version` 至 `DeviceRecord.runner_version`，使设置页与洞察插件页均可按真实客户端版本拦截不兼容安装与升级，并补齐四端单测。
 - 修复非智能体（`gateway`/`tool`）插件在省略或部分声明 `capabilities` 时错误展示聊天能力的问题：`services/api/src/remote-plugins.ts` 中 `normalizeCapabilities` 改为按 `category` 区分缺省值（`agent` 保留历史默认 `discover`/`launch`/`resume`/`models`/`history` 为 `true`、`approvals` 为 `false`，`gateway` 与 `tool` 缺省全部为 `false` 并保留显式布尔值）；`apps/web/src/components/settings/plugin-lifecycle-helpers.ts` 复用 `plugin-catalog-model.ts` 导出的共享能力标签表与 `getPluginCapabilityChips` 严格 `=== true` 校验，确保安装/升级确认弹窗与卡片徽章一致并在无启用能力时显示 `未声明额外能力`，同时补齐 API 与 Web 回归单测。

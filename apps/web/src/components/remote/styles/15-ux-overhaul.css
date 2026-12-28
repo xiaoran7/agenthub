@@ -294,6 +294,7 @@
   gap: 10px;
 }
 .remote-approval-feedback-error {
+  margin: 0;
   padding: 6px 10px;
   border-radius: 8px;
   font-size: 12.5px;

@@ -6,6 +6,7 @@ import {
   loadRemoteConsoleModule,
 } from "./ConsoleEntryGuard";
 import { LogoutConfirmBottomSheet } from "./SettingsActionSheets";
+import { StatusAnnouncerProvider } from "./StatusAnnouncer";
 import {
   accountErrorMessage,
   currentAccount,
@@ -104,8 +105,9 @@ export function ConsoleEntryShell({
     setAccount(null);
   }, []);
 
+  let content;
   if (bootstrapError !== undefined) {
-    return (
+    content = (
       <AuthBootstrapErrorScreen
         message={bootstrapError}
         onRetry={probeAccount}
@@ -115,14 +117,10 @@ export function ConsoleEntryShell({
         }}
       />
     );
-  }
-
-  if (account === undefined) {
-    return <LoadingScreen rows={skeletonRows} />;
-  }
-
-  if (account === null) {
-    return (
+  } else if (account === undefined) {
+    content = <LoadingScreen rows={skeletonRows} />;
+  } else if (account === null) {
+    content = (
       <AccountGate
         notice={authNotice}
         onAuthenticated={(authenticated) => {
@@ -131,29 +129,31 @@ export function ConsoleEntryShell({
         }}
       />
     );
+  } else {
+    content = (
+      <>
+        <ConsoleErrorBoundary onRetryLogin={handleRequireLogin}>
+          <Suspense fallback={<LoadingScreen rows={skeletonRows} />}>
+            <RemoteConsole
+              account={account}
+              {...(config !== undefined ? { config } : {})}
+              onAccountUpdated={setAccount}
+              onAuthenticationRequired={handleRequireLogin}
+              onLoggedOut={handleLoggedOut}
+              onLogout={() => setShowLogoutSheet(true)}
+            />
+          </Suspense>
+        </ConsoleErrorBoundary>
+        {showLogoutSheet && (
+          <LogoutConfirmBottomSheet
+            email={account.user.email}
+            onLoggedOut={handleLoggedOut}
+            onClose={() => setShowLogoutSheet(false)}
+          />
+        )}
+      </>
+    );
   }
 
-  return (
-    <>
-      <ConsoleErrorBoundary onRetryLogin={handleRequireLogin}>
-        <Suspense fallback={<LoadingScreen rows={skeletonRows} />}>
-          <RemoteConsole
-            account={account}
-            {...(config !== undefined ? { config } : {})}
-            onAccountUpdated={setAccount}
-            onAuthenticationRequired={handleRequireLogin}
-            onLoggedOut={handleLoggedOut}
-            onLogout={() => setShowLogoutSheet(true)}
-          />
-        </Suspense>
-      </ConsoleErrorBoundary>
-      {showLogoutSheet && (
-        <LogoutConfirmBottomSheet
-          email={account.user.email}
-          onLoggedOut={handleLoggedOut}
-          onClose={() => setShowLogoutSheet(false)}
-        />
-      )}
-    </>
-  );
+  return <StatusAnnouncerProvider>{content}</StatusAnnouncerProvider>;
 }
