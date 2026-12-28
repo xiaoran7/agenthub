@@ -349,6 +349,12 @@ class PluginHostGateTest {
         assertTrue(gatewayForcedLaunch.capabilities.launch)
         assertFalse(toolDefault.capabilities.launch)
         assertTrue(toolForcedLaunch.capabilities.launch)
+        val gate = evaluatePluginHostGate(host(pluginsV2 = true), null)
+        for (nonAgent in listOf(gatewayForcedLaunch, toolForcedLaunch)) {
+            val row = evaluatePluginRowGate(gate, nonAgent.copy(capabilities = PluginCapabilities.Default))
+            assertTrue(row.canToggle)
+            assertFalse(row.canLaunch || row.canResume || row.canDiscover)
+        }
 
         val allPlugins =
             listOf(

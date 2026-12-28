@@ -107,7 +107,7 @@ internal fun evaluatePluginRowGate(
     plugin: AgentPlugin,
 ): PluginRowGateState {
     val canMutate = hostGate.canMutatePlugins && !hostGate.targetRunnerId.isNullOrBlank()
-    val active = canMutate && plugin.installed && plugin.enabled
+    val active = canMutate && plugin.installed && plugin.enabled && plugin.isAgent
     return PluginRowGateState(
         targetRunnerId = hostGate.targetRunnerId,
         canInstall = canMutate && !plugin.installed,

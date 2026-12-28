@@ -404,24 +404,11 @@ data class PluginCapabilities(
 ) {
     companion object {
         val Default = PluginCapabilities()
-        val Empty = Default
+        val Empty = PluginCapabilities(discover = false, launch = false, resume = false, models = false, history = false)
 
         fun parse(json: JSONObject?, category: String = "agent"): PluginCapabilities {
             val chatDefault = category.trim().equals("agent", ignoreCase = true)
-            if (json == null) {
-                return if (chatDefault) {
-                    Default
-                } else {
-                    PluginCapabilities(
-                        discover = false,
-                        launch = false,
-                        resume = false,
-                        models = false,
-                        history = false,
-                        approvals = false,
-                    )
-                }
-            }
+            if (json == null) return if (chatDefault) Default else Empty
             return PluginCapabilities(
                 discover = json.optBoolean("discover", chatDefault),
                 launch = json.optBoolean("launch", chatDefault),
@@ -451,11 +438,13 @@ data class AgentPlugin(
     val sessionPrefix: String? = null,
     val sessionPrefixes: List<String> = emptyList(),
     val aliases: List<String> = emptyList(),
-    val capabilities: PluginCapabilities = PluginCapabilities.Empty,
+    val capabilities: PluginCapabilities = PluginCapabilities.parse(null, category),
     val runnerId: String? = null,
 ) {
     val label: String
         get() = displayName?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
+    val isAgent: Boolean
+        get() = category.trim().equals("agent", ignoreCase = true)
     val allSessionPrefixes: List<String>
         get() = (sessionPrefixes + listOfNotNull(sessionPrefix?.takeIf { it.isNotBlank() })).distinct()
 
