@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 Web 远端控制台 `useRemoteCommandDispatch` 将 `submittingInterrupt` 存为全局布尔值导致跨会话串扰的问题：改为按会话键引用计数（`submittingInterruptBySession`）并与 `busyBySession` 共用计数更新辅助函数，切至其他运行中会话时不再禁用其"停止"按钮，切回原会话时仍保持"停止中…"直至请求在 `finally` 中结算并清理零计数键，同时补齐单元与 `RemoteComposer` 组件回归测试（`apps/web/src/components/remote/useRemoteCommandDispatch.ts`, `apps/web/test/remote-command-helpers.test.ts`）。
 - API 的内容、插件和 Runner 在线状态通知按所有者分组；旧的全局订阅仍可接收通知，缺少所有者的在线事件由 SSE 端核对 Runner 归属。
 - 优化 SQLite `sync_events` 批量写入与会话查询性能：在 `sync_events` 物化 `agent_type` 与 `agent_session_id` 列，移除与 `UNIQUE(device_id, sequence)` 重复的 `idx_sync_events_device_seq` 索引，并将 `idx_sync_events_session` 由 `json_extract` 表达式索引替换为列索引 `(device_id, agent_type, agent_session_id, sequence DESC)`；存量库首次升级时自动补列、按 `event_data` 一次性回填历史行并在重建列索引后清理旧索引，已完成迁移的库后续重启以已建列索引且无旧索引为完成标志，跳过 `UPDATE sync_events` 全表回填扫描以保持常数级启动开销（`services/api/src/store-schemas.ts`, `services/api/src/sqlite-store-helpers.ts`, `services/api/test/sqlite-stores.test.ts`, `services/api/test/sqlite-ingest-batch.test.ts`）。
 - Web 会话状态、重试警告和 Runner 洞察错误提示统一使用亮暗主题配色。开启减少动态效果时清除警告文字的渐变背景，避免同色文字被遮住。

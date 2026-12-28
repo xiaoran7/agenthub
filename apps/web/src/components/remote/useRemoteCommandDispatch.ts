@@ -51,6 +51,28 @@ export interface UseRemoteCommandDispatchParams {
   }>;
 }
 
+export function updateSessionCounter(
+  prev: Record<string, number>,
+  sKey: string,
+  delta: 1 | -1,
+): Record<string, number> {
+  const nextCount = Math.max(0, (prev[sKey] ?? 0) + delta);
+  if (nextCount === 0) {
+    if (!(sKey in prev)) return prev;
+    const copy = { ...prev };
+    delete copy[sKey];
+    return copy;
+  }
+  return { ...prev, [sKey]: nextCount };
+}
+
+export function isSessionCounterActive(
+  counters: Readonly<Record<string, number>>,
+  selected: string,
+): boolean {
+  return Boolean(selected && (counters[selected] ?? 0) > 0);
+}
+
 export function useRemoteCommandDispatch({
   selected,
   session,
@@ -77,7 +99,8 @@ export function useRemoteCommandDispatch({
   const [submittingQuestionId, setSubmittingQuestionId] = useState<
     string | null
   >(null);
-  const [submittingInterrupt, setSubmittingInterrupt] = useState(false);
+  const [submittingInterruptBySession, setSubmittingInterruptBySession] =
+    useState<Record<string, number>>({});
   const [busyBySession, setBusyBySession] = useState<Record<string, number>>(
     {},
   );
@@ -86,20 +109,21 @@ export function useRemoteCommandDispatch({
   const declineReceipts = useRef(new Map<string, (ok: boolean) => void>());
 
   const setSessionBusy = (sKey: string, delta: 1 | -1) => {
-    setBusyBySession((prev) => {
-      const nextCount = Math.max(0, (prev[sKey] ?? 0) + delta);
-      if (nextCount === 0) {
-        if (!(sKey in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[sKey];
-        return copy;
-      }
-      return { ...prev, [sKey]: nextCount };
-    });
+    setBusyBySession((prev) => updateSessionCounter(prev, sKey, delta));
+  };
+
+  const setSessionSubmittingInterrupt = (sKey: string, delta: 1 | -1) => {
+    setSubmittingInterruptBySession((prev) =>
+      updateSessionCounter(prev, sKey, delta),
+    );
   };
 
   const busy = Boolean(
-    launchBusy || (selected && (busyBySession[selected] ?? 0) > 0),
+    launchBusy || isSessionCounterActive(busyBySession, selected),
+  );
+  const submittingInterrupt = isSessionCounterActive(
+    submittingInterruptBySession,
+    selected,
   );
 
   const submit: SubmitCommandFn = async (
@@ -120,7 +144,7 @@ export function useRemoteCommandDispatch({
     } else if (action.action === "answer_question") {
       setSubmittingQuestionId(action.question_id);
     } else if (action.action === "interrupt") {
-      setSubmittingInterrupt(true);
+      setSessionSubmittingInterrupt(targetKey, 1);
     }
     setError("");
     const targetRunner = runners.find(
@@ -240,7 +264,7 @@ export function useRemoteCommandDispatch({
           current === action.question_id ? null : current,
         );
       } else if (action.action === "interrupt") {
-        setSubmittingInterrupt(false);
+        setSessionSubmittingInterrupt(targetKey, -1);
       }
     }
   };
