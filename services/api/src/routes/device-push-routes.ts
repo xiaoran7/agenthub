@@ -264,17 +264,24 @@ export function registerDevicePushRoutes(ctx: GatewayRouteContext): void {
     // A device id is a key, not a label. The name the Runner advertises is
     // what the settings list shows, so the id never has to.
     const names = options.remoteContent?.deviceNames(ownerId);
+    const versions = options.remoteContent?.runnerVersions(ownerId);
     return reply.send({
-      devices: devices.map((device) => ({
-        ...device,
-        // A Runner that holds the v3 stream is online even when its HTTP
-        // heartbeat stopped: `daemon`/`web` only open the WebSocket, so
-        // `last_seen_at` is pairing time and the two surfaces disagreed.
-        online: device.revoked
-          ? false
-          : device.online || presence.isOnline(device.device_id),
-        ...(names ? { display_name: names.get(device.device_id) } : {}),
-      })),
+      devices: devices.map((device) => {
+        const runnerVersion = versions?.get(device.device_id);
+        return {
+          ...device,
+          // A Runner that holds the v3 stream is online even when its HTTP
+          // heartbeat stopped: `daemon`/`web` only open the WebSocket, so
+          // `last_seen_at` is pairing time and the two surfaces disagreed.
+          online: device.revoked
+            ? false
+            : device.online || presence.isOnline(device.device_id),
+          ...(names ? { display_name: names.get(device.device_id) } : {}),
+          ...(runnerVersion !== undefined
+            ? { runner_version: runnerVersion }
+            : {}),
+        };
+      }),
     });
   });
 

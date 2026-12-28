@@ -4,6 +4,7 @@
 - 4 字节小端长度前缀 JSON（`<=1 MiB`），Windows 用户 ACL + `PIPE_REJECT_REMOTE_CLIENTS` 管道，Unix `0600` Socket；先读 `snapshot + cursor` 再订阅增量，越界返 `snapshot_required`。
 
 ## 2. 设备验签与发现节流
+- Remote v3 `ready.runner_version` 为可选字符串，长度 1 至 64，不含首尾空白或 ASCII 控制字符。设备列表和洞察按账号读取。启动时 `discovery` 为空且未报告版本可暂用旧值；完整发现快照未携带版本时清除旧值，避免客户端降级后沿用过期版本判断插件兼容性。
 - Ed25519 出站 WSS，`connection_epoch` / `host_generation` 隔离新旧连接，`AGENTHUB_RUNNER_OFFLINE_GRACE_MS=6000` 防闪断。`clamp_ready_payload_limits` 限 `plugins <= 128`、`candidates <= 1024`（`<=960 KiB`），纯 token/时间戳跳变冷却 `120s`。
 
 ## 3. 身份权限与瘦列表投影

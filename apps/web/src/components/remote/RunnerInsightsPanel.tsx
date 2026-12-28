@@ -53,6 +53,22 @@ export function reconcileInsightsRunnerScope(
   );
 }
 
+export function buildRunnerInsightsDeviceRecords(
+  activeRunners: readonly RemoteRunner[],
+): DeviceRecord[] {
+  return activeRunners.map((r) => ({
+    device_id: r.runner_id,
+    display_name: getDeviceLabel(r.runner_id, r.hello),
+    created_at: "",
+    last_seen_at: "",
+    online: r.online,
+    revoked: Boolean(r.revoked),
+    ...(r.hello?.runner_version
+      ? { runner_version: r.hello.runner_version }
+      : {}),
+  }));
+}
+
 export interface RunnerInsightsPanelProps {
   open: boolean;
   initialRunnerId?: string | undefined;
@@ -127,15 +143,7 @@ export function RunnerInsightsPanel({
   const isSingleRunnerTab = tab === "capabilities" || tab === "plugins";
 
   const deviceRecords = useMemo<DeviceRecord[]>(
-    () =>
-      activeRunners.map((r) => ({
-        device_id: r.runner_id,
-        display_name: getDeviceLabel(r.runner_id, r.hello),
-        created_at: "",
-        last_seen_at: "",
-        online: r.online,
-        revoked: Boolean(r.revoked),
-      })),
+    () => buildRunnerInsightsDeviceRecords(activeRunners),
     [activeRunners],
   );
 
