@@ -24,33 +24,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -69,7 +51,6 @@ import com.agentplatform.mobile.data.RemoteAttachment
 import com.agentplatform.mobile.data.RemoteCommandRecord
 import com.agentplatform.mobile.data.SessionPhase
 import com.agentplatform.mobile.data.findActivity
-import com.agentplatform.mobile.data.optStringOrEmpty
 
 /** Keeps the phone display awake while a remote Agent turn is actively running. */
 @Composable
@@ -511,60 +492,16 @@ internal fun QueuedPromptResendDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DetachSessionConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = OrcaColors.bgPanel,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
-        ) {
-            Text(
-                text = "退出远程托管？",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "退出远程托管后，本机 CLI 会话历史仍会保留，可随时从历史候选重新接入。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Surface(
-                onClick = onConfirm,
-                modifier = Modifier.fillMaxWidth().heightIn(min = OrcaSpace.touch),
-                shape = RoundedCornerShape(OrcaRadius.button),
-                color = OrcaColors.accentRed,
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "确认退出托管",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onError,
-                    )
-                }
-            }
-            OrcaSecondaryButton(
-                label = "取消",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onDismiss,
-            )
-        }
-    }
+    OrcaDestructiveConfirmSheet(
+        title = "退出远程托管？",
+        description = "退出远程托管后，本机 CLI 会话历史仍会保留，可随时从历史候选重新接入。",
+        confirmLabel = "确认退出托管",
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
 }

@@ -6,18 +6,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -338,64 +331,21 @@ internal fun ActiveSessionsScreen(
         }
 
     LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        modifier = Modifier.orcaScreenInsets(),
         contentPadding = PaddingValues(start = OrcaSpace.lg, end = OrcaSpace.lg, top = OrcaSpace.sm, bottom = OrcaSpace.xl),
         verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
     ) {
         item(key = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
-                ) {
-                    if (onBack != null) {
-                        MobileRoundButton(label = "返回", onClick = onBack) {
-                            OrcaBackChevron(MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "正在工作",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "集中查看正在执行与待处理的会话",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                MobileRoundButton(
-                    label = if (refreshing) "刷新中" else "刷新状态",
-                    enabled = !refreshing,
-                    onClick = onRefresh,
-                ) {
-                    if (refreshing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = OrcaColors.accentBlue,
-                        )
-                    } else {
-                        OrcaRefreshIcon(MaterialTheme.colorScheme.onSurface, 18.dp)
-                    }
-                }
-            }
+            OrcaScreenHeader(
+                title = "正在工作",
+                subtitle = "集中查看正在执行与待处理的会话",
+                onBack = onBack,
+                refreshing = refreshing,
+                refreshEnabled = !refreshing,
+                refreshLabel = "刷新状态",
+                refreshingLabel = "刷新中",
+                onRefresh = onRefresh,
+            )
         }
 
         item(key = "summary_strip") {

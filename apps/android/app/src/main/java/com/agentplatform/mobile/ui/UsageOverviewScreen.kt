@@ -6,23 +6,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,8 +34,6 @@ import com.agentplatform.mobile.AppController
 import com.agentplatform.mobile.data.Snapshot
 import com.agentplatform.mobile.data.UsagePeriod
 import com.agentplatform.mobile.data.describeGatewayError
-import com.agentplatform.mobile.data.formatCompactTokens
-import com.agentplatform.mobile.data.formatUsd
 import com.agentplatform.mobile.data.staleReasonLabel
 import com.agentplatform.mobile.fetchUsageSummary
 import com.agentplatform.mobile.isUsageSummaryFresh
@@ -136,65 +125,22 @@ fun UsageOverviewScreen(
         else selectedRunnerItem?.cachedAt
 
     LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        modifier = Modifier.orcaScreenInsets(),
         contentPadding = PaddingValues(start = OrcaSpace.lg, end = OrcaSpace.lg, top = OrcaSpace.sm, bottom = OrcaSpace.xl),
         verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
     ) {
         item(key = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(OrcaSpace.sm),
-                ) {
-                    if (onBack != null) {
-                        MobileRoundButton(label = "返回", onClick = onBack) {
-                            OrcaBackChevron(MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "用量统计",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "汇总各电脑的 Token 与费用",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                val syncing = loading || (controller.state.usagePreloading && summary == null)
-                MobileRoundButton(
-                    label = if (syncing) "同步中" else "刷新用量",
-                    enabled = !loading,
-                    onClick = { load(targetPeriod = period, force = true) },
-                ) {
-                    if (syncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = OrcaColors.accentBlue,
-                        )
-                    } else {
-                        OrcaRefreshIcon(MaterialTheme.colorScheme.onSurface, 18.dp)
-                    }
-                }
-            }
+            val syncing = loading || (controller.state.usagePreloading && summary == null)
+            OrcaScreenHeader(
+                title = "用量统计",
+                subtitle = "汇总各电脑的 Token 与费用",
+                onBack = onBack,
+                refreshing = syncing,
+                refreshEnabled = !loading,
+                refreshLabel = "刷新用量",
+                refreshingLabel = "同步中",
+                onRefresh = { load(targetPeriod = period, force = true) },
+            )
         }
 
         if (activeHosts.isNotEmpty()) {

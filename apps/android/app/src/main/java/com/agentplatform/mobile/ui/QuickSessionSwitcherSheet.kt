@@ -2,7 +2,6 @@ package com.agentplatform.mobile.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,11 +31,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.PendingApproval
@@ -454,76 +451,35 @@ private fun SwitcherSessionRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     val subtitle =
         listOfNotNull(
             statusLabel.takeIf { it.isNotBlank() },
             workspaceLabel.takeIf { it.isNotBlank() },
             entry.deviceNameLabel.takeIf { showDevice && it.isNotBlank() },
         ).joinToString(" · ")
-    Surface(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = OrcaSpace.md, vertical = 2.dp),
-        shape = RoundedCornerShape(OrcaRadius.tile),
-        color = if (isCurrent) OrcaColors.accentBlue.copy(alpha = 0.10f) else androidx.compose.ui.graphics.Color.Transparent,
+    OrcaSelectableSwitcherRow(
+        title = entry.title,
+        subtitle = subtitle,
+        statusColor = statusColor,
+        isCurrent = isCurrent,
+        enabled = enabled,
+        outerPadding = PaddingValues(horizontal = OrcaSpace.md, vertical = 2.dp),
+        containerColor =
+            if (isCurrent) OrcaColors.accentBlue.copy(alpha = 0.10f)
+            else androidx.compose.ui.graphics.Color.Transparent,
         border = if (isCurrent) BorderStroke(1.dp, OrcaColors.accentBlue.copy(alpha = 0.30f)) else null,
+        minHeight = 56.dp,
+        rowPadding = PaddingValues(horizontal = OrcaSpace.sm, vertical = 8.dp),
+        contentSpacing = 10.dp,
+        subtitleStyle = MaterialTheme.typography.labelSmall,
+        onClick = onClick,
     ) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                    .padding(horizontal = OrcaSpace.sm, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AgentBrandBadge(
-                engine = entry.provider,
-                reportedProvider = entry.agentLabel,
-                tileSize = 32.dp,
-                iconSize = 18.dp,
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = entry.title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OrcaStatusDot(statusColor, 5.dp)
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (isCurrent) {
-                Surface(
-                    shape = RoundedCornerShape(OrcaRadius.pill),
-                    color = OrcaColors.accentBlue.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        text = "当前",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = OrcaColors.accentBlue,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-            } else if (enabled) {
-                OrcaChevronRight(colors.onSurfaceVariant, 14.dp)
-            }
-        }
+        AgentBrandBadge(
+            engine = entry.provider,
+            reportedProvider = entry.agentLabel,
+            tileSize = 32.dp,
+            iconSize = 18.dp,
+        )
     }
 }
 

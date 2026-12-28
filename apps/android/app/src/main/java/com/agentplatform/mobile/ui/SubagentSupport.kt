@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -526,7 +527,6 @@ internal fun SwitcherSubagentRow(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     val dotColor = if (link.isRunning) OrcaColors.accentAmber else OrcaColors.accentGreen
     val statusText = if (link.isRunning) "正在工作" else "已完成"
     val startIndent = (OrcaSpace.md.value + (link.depth.coerceAtMost(3) * 10)).dp
@@ -536,76 +536,36 @@ internal fun SwitcherSubagentRow(
             link.kind.takeIf { it.isNotBlank() && it != "subagent" },
             link.subagent.model?.takeIf { it.isNotBlank() },
         ).joinToString(" · ")
-    Surface(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(start = startIndent, end = OrcaSpace.md, top = 2.dp, bottom = 2.dp),
-        shape = RoundedCornerShape(OrcaRadius.tile),
-        color = if (isCurrent) OrcaColors.accentBlue.copy(alpha = 0.10f) else OrcaColors.bgRaised.copy(alpha = 0.45f),
+    OrcaSelectableSwitcherRow(
+        title = link.title,
+        subtitle = meta,
+        statusColor = dotColor,
+        isCurrent = isCurrent,
+        enabled = enabled,
+        outerPadding = PaddingValues(start = startIndent, end = OrcaSpace.md, top = 2.dp, bottom = 2.dp),
+        containerColor =
+            if (isCurrent) OrcaColors.accentBlue.copy(alpha = 0.10f)
+            else OrcaColors.bgRaised.copy(alpha = 0.45f),
         border =
             BorderStroke(
                 1.dp,
                 if (isCurrent) OrcaColors.accentBlue.copy(alpha = 0.34f) else OrcaColors.borderSubtle.copy(alpha = 0.7f),
             ),
+        minHeight = 50.dp,
+        rowPadding = PaddingValues(horizontal = OrcaSpace.sm, vertical = 7.dp),
+        contentSpacing = 9.dp,
+        subtitleStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+        onClick = onClick,
     ) {
-        Row(
+        Box(
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                    .padding(horizontal = OrcaSpace.sm, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(dotColor.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(dotColor.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                ToolCategoryIcon(category = ToolCategory.SUBAGENT, tint = dotColor, size = 15.dp)
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = link.title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OrcaStatusDot(dotColor, 5.dp)
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (isCurrent) {
-                Surface(
-                    shape = RoundedCornerShape(OrcaRadius.pill),
-                    color = OrcaColors.accentBlue.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        text = "当前",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = OrcaColors.accentBlue,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-            } else if (enabled) {
-                OrcaChevronRight(colors.onSurfaceVariant, 14.dp)
-            }
+            ToolCategoryIcon(category = ToolCategory.SUBAGENT, tint = dotColor, size = 15.dp)
         }
     }
 }

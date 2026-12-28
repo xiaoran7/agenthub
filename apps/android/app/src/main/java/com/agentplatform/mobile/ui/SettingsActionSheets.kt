@@ -233,68 +233,24 @@ internal fun ConnectionStatusSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LogoutConfirmSheet(
     accountLabel: String?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = OrcaColors.bgPanel,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
-        ) {
-            Text(
-                text = "退出当前账号？",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(
-                text =
-                    if (!accountLabel.isNullOrBlank()) {
-                        "将清除本机保存的 $accountLabel 登录凭据；电脑端正在运行的任务不会中断。"
-                    } else {
-                        "将清除本机保存的登录凭据；电脑端正在运行的任务不会中断。"
-                    },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Surface(
-                onClick = onConfirm,
-                modifier = Modifier.fillMaxWidth().heightIn(min = OrcaSpace.touch),
-                shape = RoundedCornerShape(OrcaRadius.button),
-                color = MaterialTheme.colorScheme.error,
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "确认退出登录",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onError,
-                    )
-                }
-            }
-            OrcaSecondaryButton(
-                label = "取消",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onDismiss,
-            )
-        }
-    }
+    OrcaDestructiveConfirmSheet(
+        title = "退出当前账号？",
+        description =
+            if (!accountLabel.isNullOrBlank()) {
+                "将清除本机保存的 $accountLabel 登录凭据；电脑端正在运行的任务不会中断。"
+            } else {
+                "将清除本机保存的登录凭据；电脑端正在运行的任务不会中断。"
+            },
+        confirmLabel = "确认退出登录",
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -391,62 +347,17 @@ internal fun AppearanceSwatch(theme: AppearanceTheme) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun UninstallPluginConfirmSheet(
     pluginLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = OrcaColors.bgPanel,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
-        ) {
-            Text(
-                text = "卸载插件「$pluginLabel」？",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(
-                text = "卸载后将从电脑 Runner 移除该扩展，随时可在插件列表中重新安装。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Surface(
-                onClick = onConfirm,
-                modifier = Modifier.fillMaxWidth().heightIn(min = OrcaSpace.touch),
-                shape = RoundedCornerShape(OrcaRadius.button),
-                color = MaterialTheme.colorScheme.error,
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "确认卸载",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onError,
-                    )
-                }
-            }
-            OrcaSecondaryButton(
-                label = "取消",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onDismiss,
-            )
-        }
-    }
+    OrcaDestructiveConfirmSheet(
+        title = "卸载插件「$pluginLabel」？",
+        description = "卸载后将从电脑 Runner 移除该扩展，随时可在插件列表中重新安装。",
+        confirmLabel = "确认卸载",
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
 }
