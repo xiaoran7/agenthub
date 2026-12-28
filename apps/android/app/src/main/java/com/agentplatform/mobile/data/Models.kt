@@ -404,16 +404,17 @@ data class PluginCapabilities(
 ) {
     companion object {
         val Default = PluginCapabilities()
-        val Empty = Default
+        val Empty = PluginCapabilities(discover = false, launch = false, resume = false, models = false, history = false)
 
-        fun parse(json: JSONObject?): PluginCapabilities {
-            if (json == null) return Default
+        fun parse(json: JSONObject?, category: String = "agent"): PluginCapabilities {
+            val chatDefault = category.trim().equals("agent", ignoreCase = true)
+            if (json == null) return if (chatDefault) Default else Empty
             return PluginCapabilities(
-                discover = json.optBoolean("discover", true),
-                launch = json.optBoolean("launch", true),
-                resume = json.optBoolean("resume", true),
-                models = json.optBoolean("models", true),
-                history = json.optBoolean("history", true),
+                discover = json.optBoolean("discover", chatDefault),
+                launch = json.optBoolean("launch", chatDefault),
+                resume = json.optBoolean("resume", chatDefault),
+                models = json.optBoolean("models", chatDefault),
+                history = json.optBoolean("history", chatDefault),
                 approvals = json.optBoolean("approvals", false),
             )
         }
@@ -437,11 +438,13 @@ data class AgentPlugin(
     val sessionPrefix: String? = null,
     val sessionPrefixes: List<String> = emptyList(),
     val aliases: List<String> = emptyList(),
-    val capabilities: PluginCapabilities = PluginCapabilities.Empty,
+    val capabilities: PluginCapabilities = PluginCapabilities.parse(null, category),
     val runnerId: String? = null,
 ) {
     val label: String
         get() = displayName?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
+    val isAgent: Boolean
+        get() = category.trim().equals("agent", ignoreCase = true)
     val allSessionPrefixes: List<String>
         get() = (sessionPrefixes + listOfNotNull(sessionPrefix?.takeIf { it.isNotBlank() })).distinct()
 
@@ -455,13 +458,14 @@ data class AgentPlugin(
             val installed =
                 if (json.has("installed")) json.optBoolean("installed", false)
                 else runtimeStatus != "not_installed"
+            val category = json.optNullableString("category") ?: "agent"
             return AgentPlugin(
                 id = id,
                 name = json.optNullableString("name") ?: id,
                 displayName = json.optNullableString("display_name") ?: json.optNullableString("displayName"),
                 version = json.optNullableString("version") ?: "1.0.0",
                 description = json.optNullableString("description").orEmpty(),
-                category = json.optNullableString("category") ?: "agent",
+                category = category,
                 enabled = json.optBoolean("enabled", false),
                 installed = installed,
                 installedVersion = json.optNullableString("installed_version") ?: json.optNullableString("installedVersion"),
@@ -471,7 +475,7 @@ data class AgentPlugin(
                 sessionPrefix = json.optNullableString("session_prefix") ?: json.optNullableString("sessionPrefix"),
                 sessionPrefixes = (json.optJSONArray("sessionPrefixes") ?: json.optJSONArray("session_prefixes"))?.strings().orEmpty(),
                 aliases = json.optJSONArray("aliases")?.strings().orEmpty(),
-                capabilities = PluginCapabilities.parse(json.optJSONObject("capabilities")),
+                capabilities = PluginCapabilities.parse(json.optJSONObject("capabilities"), category),
                 runnerId = json.optNullableString("runner_id") ?: json.optNullableString("runner"),
             )
         }

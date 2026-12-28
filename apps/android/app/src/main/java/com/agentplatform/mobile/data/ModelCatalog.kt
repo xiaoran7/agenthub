@@ -156,13 +156,10 @@ enum class EngineKind(
             }
         }
 
-        private fun isGatewayPlugin(plugin: AgentPlugin): Boolean =
-            plugin.category.trim().equals("gateway", ignoreCase = true)
-
         private fun isLaunchablePlugin(plugin: AgentPlugin): Boolean =
             plugin.enabled &&
                 plugin.installed &&
-                !isGatewayPlugin(plugin) &&
+                plugin.isAgent &&
                 (plugin.available || plugin.runtimeStatus == "ready" || plugin.runtimeStatus == "active") &&
                 plugin.capabilities.launch
 

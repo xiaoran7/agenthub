@@ -273,4 +273,41 @@ class WorkstationPluginStateTest {
         assertEquals(listOf(pluginA), nextRunners.first { it.runnerId == "r-a" }.plugins)
         assertEquals(listOf(pluginC), nextRunners.first { it.runnerId == "r-c" }.plugins)
     }
+
+    @Test
+    fun `SettingsPluginActions blocks uninstall request and confirmation when canMutatePlugins is false on online host`() {
+        var invocations = 0
+        val actions =
+            SettingsPluginActions { _, _, _, _, _, onResult ->
+                invocations += 1
+                onResult(Result.success(emptyList()))
+            }
+        val pluginA = testPlugin("alpha", runnerId = "r-online")
+
+        // Online host without plugin snapshot or pluginsV2=true has canMutatePlugins = false.
+        val onlineHostMissingSnapshot = testHost("r-online", online = true)
+        val blockedGate = evaluatePluginHostGate(onlineHostMissingSnapshot, runnerSnapshot = null)
+        assertEquals(PluginHostBlockReason.MISSING_SNAPSHOT, blockedGate.blockReason)
+        assertEquals(false, blockedGate.canMutatePlugins)
+
+        actions.syncRunner(onlineHostMissingSnapshot.runnerId, onlineHostMissingSnapshot.online)
+        actions.requestUninstall(pluginA, onlineHostMissingSnapshot.runnerId, runnerOnline = blockedGate.canMutatePlugins)
+        assertNull(actions.pendingUninstall)
+        assertNotNull(actions.error)
+        assertEquals(0, invocations)
+
+        // When gate initially allows mutation and then flips to unsupported on an online host,
+        // confirmUninstall gated by canMutatePlugins must block execution.
+        val unsupportedHost = onlineHostMissingSnapshot.copy(pluginsV2 = false)
+        val unsupportedGate = evaluatePluginHostGate(unsupportedHost, runnerSnapshot = null)
+        assertEquals(PluginHostBlockReason.UNSUPPORTED_HOST, unsupportedGate.blockReason)
+        assertEquals(false, unsupportedGate.canMutatePlugins)
+
+        actions.requestUninstall(pluginA, onlineHostMissingSnapshot.runnerId, runnerOnline = true)
+        assertEquals("alpha", actions.pendingUninstall?.plugin?.id)
+        actions.confirmUninstall(runnerOnline = unsupportedGate.canMutatePlugins)
+        assertNull(actions.pendingUninstall)
+        assertNotNull(actions.error)
+        assertEquals(0, invocations)
+    }
 }
