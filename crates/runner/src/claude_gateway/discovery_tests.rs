@@ -49,6 +49,7 @@ fn parity_fixture_custom_anthropic_base_url_and_source_naming() {
         &[providers_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |url| url == "https://relay.example.com/v1",
         |url, token| {
             fetch_calls.fetch_add(1, Ordering::SeqCst);
@@ -96,6 +97,7 @@ fn parity_fixture_local_3425_fallback_default_and_explicit_tokens() {
         &[empty_key_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |url| url == MAGPIE_LOCAL_FALLBACK_URL,
         |url, token| {
             assert_eq!(url, "http://127.0.0.1:3425/v1");
@@ -165,6 +167,7 @@ fn parity_fixture_unreachable_endpoints_skip_and_fall_through() {
         std::slice::from_ref(&providers_path),
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |_| false,
         |_, _| {
             fetch_calls.fetch_add(1, Ordering::SeqCst);
@@ -185,6 +188,7 @@ fn parity_fixture_unreachable_endpoints_skip_and_fall_through() {
         &[providers_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |url| url == "https://settings.example.com/v1",
         |url, token| {
             assert_eq!(url, "https://settings.example.com/v1");
@@ -216,6 +220,7 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         std::slice::from_ref(&providers_path),
         Some(tmp.path()),
         BuiltinMagpieFallback::Disabled,
+        false,
         |_| true,
         |_, _| {
             fetch_calls.fetch_add(1, Ordering::SeqCst);
@@ -230,6 +235,16 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         .as_deref()
         .expect("expected migration hint when Magpie config exists and fallback is disabled");
     assert_eq!(hint, MAGPIE_MIGRATION_HINT);
+    assert!(hint.contains("ANTHROPIC_BASE_URL"));
+    assert!(hint.contains("ANTHROPIC_AUTH_TOKEN"));
+    assert!(hint.contains("~/.claude/settings.json"));
+    assert!(hint.contains("cc-switch"));
+    assert!(hint.contains("read-only"));
+    assert!(hint.contains("never copies, logs, or stores Magpie API keys"));
+    assert!(
+        !hint.contains("to continue routing through Magpie"),
+        "migration hint must not claim the P2 plugin routes Claude CLI traffic"
+    );
     assert!(
         !hint.contains(secret_key),
         "migration hint must never contain Magpie API keys"
@@ -252,6 +267,7 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         &[providers_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Disabled,
+        false,
         |url| url == "https://settings.example.com/v1",
         |_, _| sample_models("claude-sonnet-5"),
     );
@@ -262,8 +278,8 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
     assert_eq!(profile.auth_token, "sk-fixture-settings-api");
     assert_eq!(profile.source, "claude-settings");
     assert_eq!(
-        with_settings.migration_hint.as_deref(),
-        Some(MAGPIE_MIGRATION_HINT)
+        with_settings.migration_hint, None,
+        "migration hint must be suppressed when claude-settings resolves"
     );
 
     // Without Magpie config on disk (absent, 0-byte file, or directory), no migration hint is emitted.
@@ -273,6 +289,7 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         &absent_paths,
         Some(empty_dir.path()),
         BuiltinMagpieFallback::Disabled,
+        false,
         |_| true,
         |_, _| sample_models("unused"),
     );
@@ -376,5 +393,205 @@ fn magpie_candidate_paths_order_appdata_before_home_config() {
             appdata.join("magpie").join("providers.json"),
             home.join(".config").join("magpie").join("providers.json"),
         ]
+    );
+}
+
+#[test]
+fn discover_claude_gateway_outcome_propagates_and_suppresses_migration_hint() {
+    use std::ffi::OsString;
+
+    struct Guard(&'static str, Option<OsString>);
+    impl Guard {
+        fn set(key: &'static str, val: Option<&str>) -> Self {
+            let prev = env::var_os(key);
+            unsafe {
+                match val {
+                    Some(v) => env::set_var(key, v),
+                    None => env::remove_var(key),
+                }
+            }
+            Self(key, prev)
+        }
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                match self.1.take() {
+                    Some(v) => env::set_var(self.0, v),
+                    None => env::remove_var(self.0),
+                }
+            }
+        }
+    }
+
+    let _env_lock = GATEWAY_TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home_str = dir.path().to_string_lossy().to_string();
+    let providers_path = write_magpie_providers(
+        dir.path(),
+        r#"[{"name":"SecretMagpie","anthropic":"https://magpie.example.com/v1","key":"sk-magpie-never-read"}]"#,
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&providers_path, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    }
+
+    let _g_home = Guard::set("HOME", Some(&home_str));
+    let _g_userprofile = Guard::set("USERPROFILE", Some(&home_str));
+    let _g_appdata = Guard::set("APPDATA", Some(&home_str));
+    let _g_localappdata = Guard::set("LOCALAPPDATA", Some(&home_str));
+    let _g_disable = Guard::set(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV, None);
+    let _g_url = Guard::set("ANTHROPIC_BASE_URL", None);
+    let _g_tok = Guard::set("ANTHROPIC_AUTH_TOKEN", None);
+    let _g_key = Guard::set("ANTHROPIC_API_KEY", None);
+
+    // 1. Default-off Desktop discovery with local providers.json and no other gateway
+    //    returns no profile and propagates the secret-free migration hint without reading the file.
+    let desktop_outcome = discover_claude_gateway_outcome_for_client(true);
+    assert_eq!(desktop_outcome.profile, None);
+    assert_eq!(
+        desktop_outcome.migration_hint.as_deref(),
+        Some(MAGPIE_MIGRATION_HINT)
+    );
+
+    // 2. Claude Code CLI discovery does not emit the Desktop Magpie hint.
+    let cli_outcome = discover_claude_gateway_outcome_for_client(false);
+    assert_eq!(cli_outcome.profile, None);
+    assert_eq!(cli_outcome.migration_hint, None);
+
+    // 3. When another gateway resolves (e.g. Desktop context tier 1), migration_hint is suppressed.
+    let always_reachable = |_: &str| true;
+    let no_models = |_: &str, _: &str| Vec::new();
+    let ctx = DesktopDiscoveryContext {
+        home_dir: Some(dir.path().to_path_buf()),
+        appdata_dir: None,
+        search_roots: Vec::new(),
+        env_gateway: Some((
+            "https://other.example.com/v1".to_string(),
+            "sk-other-live-token".to_string(),
+        )),
+        cc_desktop: None,
+        is_reachable: &always_reachable,
+        fetch_models: &no_models,
+    };
+    let resolved = discover_claude_desktop_gateway_outcome_with(&ctx);
+    assert!(resolved.profile.is_some());
+    assert_eq!(resolved.migration_hint, None);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&providers_path, fs::Permissions::from_mode(0o644))
+            .expect("restore permissions");
+    }
+}
+
+#[test]
+fn desktop_outcome_for_client_propagates_hint_and_clears_on_claude_code_fallback() {
+    let code_profile = ClaudeGatewayProfile::new(
+        "https://code-fallback.example/v1",
+        "sk-code-fallback",
+        "cc-switch:ClaudeCode",
+        sample_models("claude-sonnet-5"),
+    );
+
+    // 1. Desktop unresolved with Magpie migration hint and no Claude Code fallback -> preserves hint.
+    let unresolved = discover_claude_gateway_outcome_for_client_with(
+        true,
+        || ClaudeGatewayDiscoveryOutcome {
+            profile: None,
+            migration_hint: Some(MAGPIE_MIGRATION_HINT.to_string()),
+        },
+        || None,
+    );
+    assert_eq!(unresolved.profile, None);
+    assert_eq!(
+        unresolved.migration_hint.as_deref(),
+        Some(MAGPIE_MIGRATION_HINT)
+    );
+
+    // 2. Desktop unresolved with hint, but Claude Code fallback succeeds -> clears hint.
+    let code_fallback = discover_claude_gateway_outcome_for_client_with(
+        true,
+        || ClaudeGatewayDiscoveryOutcome {
+            profile: None,
+            migration_hint: Some(MAGPIE_MIGRATION_HINT.to_string()),
+        },
+        || Some(code_profile.clone()),
+    );
+    assert_eq!(code_fallback.profile, Some(code_profile.clone()));
+    assert_eq!(code_fallback.migration_hint, None);
+
+    // 3. Desktop resolved directly -> returns desktop outcome without invoking Claude Code fallback.
+    let code_calls = AtomicUsize::new(0);
+    let desktop_profile = ClaudeGatewayProfile::new(
+        "https://desktop.example/v1",
+        "sk-desktop",
+        "configLibrary:Main",
+        sample_models("claude-opus-5"),
+    );
+    let desktop_hit = discover_claude_gateway_outcome_for_client_with(
+        true,
+        || ClaudeGatewayDiscoveryOutcome {
+            profile: Some(desktop_profile.clone()),
+            migration_hint: None,
+        },
+        || {
+            code_calls.fetch_add(1, Ordering::SeqCst);
+            Some(code_profile.clone())
+        },
+    );
+    assert_eq!(code_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(desktop_hit.profile, Some(desktop_profile));
+    assert_eq!(desktop_hit.migration_hint, None);
+
+    // 4. Non-desktop client skips desktop discovery and never emits a Magpie hint.
+    let desktop_calls = AtomicUsize::new(0);
+    let cli_outcome = discover_claude_gateway_outcome_for_client_with(
+        false,
+        || {
+            desktop_calls.fetch_add(1, Ordering::SeqCst);
+            ClaudeGatewayDiscoveryOutcome {
+                profile: None,
+                migration_hint: Some(MAGPIE_MIGRATION_HINT.to_string()),
+            }
+        },
+        || Some(code_profile.clone()),
+    );
+    assert_eq!(desktop_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(cli_outcome.profile, Some(code_profile));
+    assert_eq!(cli_outcome.migration_hint, None);
+}
+
+#[test]
+fn enabled_gateway_plugin_suppresses_magpie_migration_hint_even_with_local_config() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let providers_path = write_magpie_providers(
+        tmp.path(),
+        r#"[{"name":"WorkMagpie","anthropic":"https://magpie.example.com/v1","key":"sk-fixture-secret"}]"#,
+    );
+
+    let fetch_calls = AtomicUsize::new(0);
+    let outcome = resolve_claude_desktop_fallback_in(
+        std::slice::from_ref(&providers_path),
+        Some(tmp.path()),
+        BuiltinMagpieFallback::Disabled,
+        true,
+        |_| true,
+        |_, _| {
+            fetch_calls.fetch_add(1, Ordering::SeqCst);
+            sample_models("should-not-fetch")
+        },
+    );
+
+    assert_eq!(fetch_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(outcome.profile, None);
+    assert_eq!(
+        outcome.migration_hint, None,
+        "enabled gateway plugin must suppress MAGPIE_MIGRATION_HINT"
     );
 }

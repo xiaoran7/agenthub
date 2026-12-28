@@ -80,6 +80,78 @@ pub(crate) fn desktop_models_for_gateway(
     models
 }
 
+pub(crate) fn merge_plugin_catalog_models(
+    out: &mut Vec<(String, Vec<Value>)>,
+    plugin_models: Vec<(String, Vec<Value>)>,
+    gateway_plugin_ids: &HashSet<String>,
+) {
+    let mut gateway_models: Vec<Value> = Vec::new();
+    let mut gateway_seen: HashSet<String> = HashSet::new();
+    let mut standalone_plugins: Vec<(String, Vec<Value>)> = Vec::new();
+
+    for (plugin_id, models) in plugin_models {
+        if models.is_empty() {
+            continue;
+        }
+        if gateway_plugin_ids.contains(&plugin_id) {
+            for item in models {
+                let Some(id) = item
+                    .get("id")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if !gateway_seen.insert(id.to_ascii_lowercase()) {
+                    continue;
+                }
+                let mut normalized = item.clone();
+                if let Some(obj) = normalized.as_object_mut() {
+                    obj.entry("id").or_insert_with(|| json!(id));
+                    obj.entry("name").or_insert_with(|| json!(id));
+                    obj.entry("display_name").or_insert_with(|| json!(id));
+                    obj.entry("upstream_provider")
+                        .or_insert_with(|| json!(plugin_id));
+                }
+                gateway_models.push(normalized);
+            }
+        } else {
+            standalone_plugins.push((plugin_id, models));
+        }
+    }
+
+    if !gateway_models.is_empty() {
+        for target in ["claude_code", "claude_desktop"] {
+            if let Some((_, existing)) = out.iter_mut().find(|(k, _)| k == target) {
+                let mut seen: HashSet<String> = existing
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Value::as_str))
+                    .map(|id| id.trim().to_ascii_lowercase())
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                for model in &gateway_models {
+                    let Some(id) = model.get("id").and_then(Value::as_str).map(str::trim) else {
+                        continue;
+                    };
+                    if !id.is_empty() && seen.insert(id.to_ascii_lowercase()) {
+                        existing.push(model.clone());
+                    }
+                }
+            } else {
+                out.push((target.to_string(), gateway_models.clone()));
+            }
+        }
+    }
+
+    for (plugin_id, models) in standalone_plugins {
+        if !out.iter().any(|(k, _)| k == &plugin_id) {
+            out.push((plugin_id, models));
+        }
+    }
+}
+
 pub fn agent_model_catalogs() -> Vec<(String, Vec<Value>)> {
     #[cfg(not(test))]
     if let Ok(guard) = agent_catalogs_cache().read()
@@ -89,8 +161,27 @@ pub fn agent_model_catalogs() -> Vec<(String, Vec<Value>)> {
         return cached.clone();
     }
 
+    let gateway_plugin_ids: HashSet<String> = crate::claude_gateway::enabled_gateway_plugin_ids()
+        .into_iter()
+        .collect();
+    let plugin_models = crate::plugins::collect_plugin_models();
+    let out = agent_model_catalogs_with_plugins(plugin_models, &gateway_plugin_ids);
+
+    #[cfg(not(test))]
+    if let Ok(mut guard) = agent_catalogs_cache().write() {
+        *guard = Some((Instant::now(), out.clone()));
+    }
+
+    out
+}
+
+pub(crate) fn agent_model_catalogs_with_plugins(
+    plugin_models: Vec<(String, Vec<Value>)>,
+    gateway_plugin_ids: &HashSet<String>,
+) -> Vec<(String, Vec<Value>)> {
     let mut out: Vec<(String, Vec<Value>)> = Vec::new();
     let home = crate::collectors::home_dir();
+    let gateway_plugin_enabled = !gateway_plugin_ids.is_empty();
 
     // 1. Claude Code (`claude_code`)
     {
@@ -197,10 +288,11 @@ pub fn agent_model_catalogs() -> Vec<(String, Vec<Value>)> {
     // 2. Claude Desktop (`claude_desktop`)
     {
         let cfg_lib_models = crate::claude_gateway::discover_config_library_models();
-        let profile = crate::claude_gateway::discover_claude_desktop_gateway();
-        if profile.is_none() {
-            super::discovery::log_magpie_migration_notice_once(false);
+        let desktop_outcome = crate::claude_gateway::discover_claude_desktop_gateway_outcome();
+        if desktop_outcome.profile.is_none() && desktop_outcome.migration_hint.is_some() {
+            super::discovery::log_magpie_migration_notice_once_with(false, gateway_plugin_enabled);
         }
+        let profile = desktop_outcome.profile;
         let route_models = if cfg_lib_models.is_empty() {
             profile
                 .as_ref()
@@ -455,17 +547,8 @@ pub fn agent_model_catalogs() -> Vec<(String, Vec<Value>)> {
         }
     }
 
-    // 5. Installed and enabled ACP plugins
-    for (plugin_id, models) in crate::plugins::collect_plugin_models() {
-        if !models.is_empty() && !out.iter().any(|(k, _)| k == &plugin_id) {
-            out.push((plugin_id, models));
-        }
-    }
-
-    #[cfg(not(test))]
-    if let Ok(mut guard) = agent_catalogs_cache().write() {
-        *guard = Some((Instant::now(), out.clone()));
-    }
+    // 5. Installed and enabled ACP plugins (partitioned by gateway vs standalone)
+    merge_plugin_catalog_models(&mut out, plugin_models, gateway_plugin_ids);
 
     out
 }
