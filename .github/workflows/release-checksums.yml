@@ -1,0 +1,161 @@
+name: Release Checksums
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Verify, fill in missing checksums and attest a published release (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify published release assets
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      release_id: ${{ steps.check.outputs.release_id }}
+      manifest_sha256: ${{ steps.check.outputs.manifest_sha256 }}
+      needs_upload: ${{ steps.check.outputs.needs_upload }}
+    steps:
+      - id: check
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: &check_assets |
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          job = os.environ["GITHUB_JOB"]
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit("Expected release tag vX.Y.Z")
+          if job == "verify" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              if os.environ["GITHUB_REF"] != "refs/heads/" + os.environ["DEFAULT_BRANCH"]:
+                  raise SystemExit("Dispatch from the default branch only")
+
+          releases = "repos/" + os.environ["GITHUB_REPOSITORY"] + "/releases"
+          release = json.loads(subprocess.check_output(["gh", "api", f"{releases}/tags/{tag}"]))
+          release_id = str(release["id"])
+          if release["draft"] or release["tag_name"] != tag or not release_id.isdecimal():
+              raise SystemExit("Expected a published release")
+          if (job != "verify" or os.environ["GITHUB_EVENT_NAME"] == "release") and release_id != os.environ["RELEASE_ID"]:
+              raise SystemExit("Release identity changed")
+
+          def assets():
+              pages = json.loads(subprocess.check_output([
+                  "gh", "api", "--paginate", "--slurp", f"{releases}/{release_id}/assets?per_page=100"
+              ]))
+              result = {}
+              for page in pages:
+                  for asset in page:
+                      name = asset["name"]
+                      if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in (".", "..", "-") or name in result:
+                          raise SystemExit("Invalid or duplicate release asset name")
+                      if asset["state"] != "uploaded" or not isinstance(asset["id"], int):
+                          raise SystemExit("Incomplete release asset")
+                      result[name] = asset["id"]
+              return result
+
+          snapshot = assets()
+          manifest = f"AgentHub-{tag}-SHA256.txt"
+          names = sorted(name for name in snapshot if name != manifest and not name.endswith(".json"))
+          if not 1 <= len(names) <= 1024:
+              raise SystemExit("Expected 1 to 1024 binary release assets")
+          missing = manifest not in snapshot
+          if (job == "publish" and not missing) or (job == "attest" and missing):
+              raise SystemExit("Unexpected checksum manifest state")
+
+          with tempfile.TemporaryDirectory() as directory:
+              for name in names + ([] if missing else [manifest]):
+                  with (Path(directory) / name).open("xb") as output:
+                      subprocess.run([
+                          "gh", "api", "-H", "Accept: application/octet-stream",
+                          f"{releases}/assets/{snapshot[name]}"
+                      ], stdout=output, check=True)
+
+              expected = subprocess.check_output(["sha256sum", "--", *names], cwd=directory)
+              path = Path(directory) / manifest
+              if missing:
+                  path.write_bytes(expected)
+              elif path.stat().st_size != len(expected) or path.read_bytes() != expected:
+                  raise SystemExit("Manifest must exactly match binary assets in C order with LF endings")
+              subprocess.run(["sha256sum", "--check", "--strict", manifest], cwd=directory, check=True)
+              digest = hashlib.sha256(expected).hexdigest()
+              if job != "verify" and digest != os.environ["MANIFEST_SHA256"]:
+                  raise SystemExit("Release checksums changed after verification")
+              if assets() != snapshot:
+                  raise SystemExit("Release assets changed during verification")
+
+              if job == "verify":
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      print(f"tag={tag}", f"release_id={release_id}", f"manifest_sha256={digest}",
+                            f"needs_upload={str(missing).lower()}", sep="\n", file=output)
+              elif job == "publish":
+                  subprocess.run([
+                      "gh", "api", "--method", "POST", "--silent", "--input", str(path),
+                      "-H", "Content-Type: text/plain", "-H", f"Content-Length: {len(expected)}",
+                      f"https://uploads.github.com/{releases}/{release_id}/assets?name={manifest}"
+                  ], check=True)
+              elif job == "attest":
+                  (Path(os.environ["RUNNER_TEMP"]) / "verified-checksums.txt").write_bytes(expected)
+
+  publish:
+    name: Upload missing manifest without replacement
+    runs-on: ubuntu-latest
+    needs: verify
+    if: needs.verify.outputs.needs_upload == 'true'
+    permissions:
+      contents: write
+    steps:
+      - name: Recheck the release before uploading
+        shell: python
+        env: &verified_release
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_ID: ${{ needs.verify.outputs.release_id }}
+          MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+        run: *check_assets
+
+  attest:
+    name: Attest verified release checksums
+    runs-on: ubuntu-latest
+    needs: [verify, publish]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      (needs.publish.result == 'success' ||
+      (needs.verify.outputs.needs_upload == 'false' && needs.publish.result == 'skipped'))
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Recheck published manifest and binaries
+        shell: python
+        env: *verified_release
+        run: *check_assets
+      - name: Record release verification, not build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: ${{ runner.temp }}/verified-checksums.txt
+          predicate-type: ${{ github.server_url }}/${{ github.repository }}/attestations/release-checksums/v1
+          predicate: >-
+            {"tag":"${{ needs.verify.outputs.tag }}","releaseId":"${{ needs.verify.outputs.release_id }}","manifestSha256":"${{ needs.verify.outputs.manifest_sha256 }}"}
+          create-storage-record: false
