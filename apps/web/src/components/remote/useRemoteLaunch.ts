@@ -10,6 +10,7 @@ import type { AgentPlugin } from "@agent-pulse/contracts";
 import {
   captureNavigationIntent,
   shouldApplyAsyncSessionSwitch,
+  type NavigationIntentSnapshot,
 } from "../../lib/remote-command-helpers";
 import { buildLaunchConnectCommand } from "../../lib/remote-ux-helpers";
 import { safeRandomUUID } from "../../lib/uuid";
@@ -166,7 +167,6 @@ export interface UseRemoteLaunchParams {
   setError: (msg: string) => void;
   selectedRef: MutableRefObject<string>;
   navigationEpochRef: MutableRefObject<number>;
-  setSelected: (key: string) => void;
   setSelectedRunnerId: (id: string) => void;
   setProviderFilter: (provider: ProviderKind) => void;
   userSelectedProviderRef: MutableRefObject<boolean>;
@@ -212,7 +212,6 @@ export function useRemoteLaunch({
   setError,
   selectedRef,
   navigationEpochRef,
-  setSelected,
   setSelectedRunnerId,
   setProviderFilter,
   userSelectedProviderRef,
@@ -243,6 +242,39 @@ export function useRemoteLaunch({
 
   const prevActiveRunnerRef = useRef(activeRunnerId);
   const prevProviderFilterRef = useRef(providerFilter);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const pendingStaleSelectedRef = useRef<NavigationIntentSnapshot | null>(null);
+
+  useEffect(() => {
+    const pending = pendingStaleSelectedRef.current;
+    if (!pending) return;
+    if (
+      !shouldApplyAsyncSessionSwitch(
+        pending,
+        selectedRef.current,
+        navigationEpochRef.current,
+      )
+    ) {
+      pendingStaleSelectedRef.current = null;
+      return;
+    }
+    const stillExists = snapshot.sessions.some(
+      (item) =>
+        `${item.runner_id}/${item.binding.hub_session_id}` ===
+        pending.selectedAtStart,
+    );
+    if (!stillExists) {
+      pendingStaleSelectedRef.current = null;
+      onSelectSession("");
+    }
+  }, [
+    snapshot.sessions,
+    selected,
+    selectedRef,
+    navigationEpochRef,
+    onSelectSession,
+  ]);
 
   const runnerInfo = runners.find((item) => item.runner_id === runner);
 
@@ -519,7 +551,7 @@ export function useRemoteLaunch({
           optimisticImages,
         );
       }
-      setSelected(launchedKey);
+      onSelectSession(launchedKey);
       if (isMobile) setMobileDrawerOpen(false);
       refresh.current();
     } catch (err) {
@@ -540,6 +572,7 @@ export function useRemoteLaunch({
     const runnerObj = runners.find((item) => item.runner_id === targetRunnerId);
     const generation = runnerObj?.hello?.host_generation;
     if (!runnerObj || !generation || launchBusy) return;
+    pendingStaleSelectedRef.current = null;
     navigationEpochRef.current += 1;
     const navIntent = captureNavigationIntent(
       selectedRef.current,
@@ -602,7 +635,7 @@ export function useRemoteLaunch({
         refresh.current();
         return;
       }
-      setSelected(`${targetRunnerId}/${command.hub_session_id}`);
+      onSelectSession(`${targetRunnerId}/${command.hub_session_id}`);
       refresh.current();
       refreshSessionDetail.current();
     } catch (err) {
@@ -610,6 +643,26 @@ export function useRemoteLaunch({
         attempts.current.delete(attemptKey);
       }
       setError(remoteError(err));
+      const currentSelected = selectedRef.current;
+      if (
+        currentSelected &&
+        shouldApplyAsyncSessionSwitch(
+          navIntent,
+          currentSelected,
+          navigationEpochRef.current,
+        )
+      ) {
+        const stillExists = snapshotRef.current.sessions.some(
+          (item) =>
+            `${item.runner_id}/${item.binding.hub_session_id}` ===
+            currentSelected,
+        );
+        if (!stillExists) {
+          onSelectSession("");
+        } else {
+          pendingStaleSelectedRef.current = navIntent;
+        }
+      }
     } finally {
       setLaunchBusy(false);
       setResumingCandidateKey(null);

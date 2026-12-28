@@ -182,7 +182,6 @@ export function RemoteConsole({
     setError: sync.setError,
     selectedRef,
     navigationEpochRef,
-    setSelected,
     setSelectedRunnerId: sidebar.setSelectedRunnerId,
     setProviderFilter: sidebar.setProviderFilter,
     userSelectedProviderRef: sidebar.userSelectedProviderRef,
@@ -362,10 +361,13 @@ export function RemoteConsole({
 
   const handleDetachSession = () => {
     const targetKey = selected;
+    const navigationEpochAtStart = navigationEpochRef.current;
     void completeDetachSession({
       targetKey,
+      navigationEpochAtStart,
       submitDetach: () => dispatch.submit({ action: "detach_session" }),
       getCurrentSelected: () => selectedRef.current,
+      getCurrentNavigationEpoch: () => navigationEpochRef.current,
       clearSelection: () => selectUserSession(""),
       refresh: () => sync.refresh.current?.(),
     });
