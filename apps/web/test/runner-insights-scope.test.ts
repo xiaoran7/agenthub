@@ -17,8 +17,12 @@ import { SettingsPage } from "../src/components/SettingsPage";
 import { RunnerInsightsCapabilitiesTab } from "../src/components/remote/RunnerInsightsCapabilitiesTab";
 import {
   RunnerInsightsPanel,
+  buildRunnerInsightsDeviceRecords,
   reconcileInsightsRunnerScope,
 } from "../src/components/remote/RunnerInsightsPanel";
+import { evaluatePluginCompatibility } from "../src/lib/plugin-compatibility";
+import { CatalogPluginCard } from "../src/components/settings/PluginCardViews";
+import type { AgentPlugin } from "@agent-pulse/contracts";
 import type { PanelConfig } from "../src/lib/config";
 import type { DeviceRecord } from "../src/lib/types";
 
@@ -430,4 +434,91 @@ test("RunnerInsightsPanel keeps header selector consistent across tabs after sel
     usageAllPreserved,
     /<option value="all" selected="">全部电脑汇总 \(1\)<\/option>/,
   );
+});
+
+test("buildRunnerInsightsDeviceRecords forwards r.hello.runner_version and omits it when absent", () => {
+  const versionedRunner: RemoteRunner = {
+    ...ONLINE_RUNNER,
+    hello: {
+      ...ONLINE_RUNNER.hello!,
+      runner_version: "2.8.80",
+    },
+  };
+  const records = buildRunnerInsightsDeviceRecords([
+    versionedRunner,
+    OFFLINE_RUNNER,
+  ]);
+
+  assert.equal(records.length, 2);
+  assert.equal(records[0]!.device_id, "runner_online");
+  assert.equal(records[0]!.runner_version, "2.8.80");
+  assert.equal(records[1]!.device_id, "runner_offline");
+  assert.equal("runner_version" in records[1]!, false);
+  assert.equal(records[1]!.runner_version, undefined);
+});
+
+test("forwarded runner_version activates incompatible plugin gating in both Settings and Runner Insights", () => {
+  const plugin: AgentPlugin = {
+    id: "future_plugin",
+    name: "future_plugin",
+    displayName: "Future Plugin",
+    category: "agent",
+    description: "Requires newer Runner",
+    version: "1.0.0",
+    installed: false,
+    enabled: false,
+    runtimeStatus: "not_installed",
+    minRunnerVersion: "2.9.0",
+    updatedAt: "2026-12-27T00:00:00Z",
+  };
+
+  // 1. Runner Insights path: r.hello.runner_version -> buildRunnerInsightsDeviceRecords -> PluginSettingsSection
+  const insightsDevices = buildRunnerInsightsDeviceRecords([
+    {
+      ...ONLINE_RUNNER,
+      hello: { ...ONLINE_RUNNER.hello!, runner_version: "2.8.80" },
+    },
+  ]);
+  const insightsCompat = evaluatePluginCompatibility(
+    insightsDevices[0]!.runner_version,
+    plugin.minRunnerVersion,
+  );
+  assert.equal(insightsCompat.status, "incompatible");
+
+  // 2. Settings path: GET /v1/devices DeviceRecord.runner_version -> PluginSettingsSection
+  const settingsDevice: DeviceRecord = {
+    ...ONLINE_DEVICE,
+    runner_version: "2.8.80",
+  };
+  const settingsCompat = evaluatePluginCompatibility(
+    settingsDevice.runner_version,
+    plugin.minRunnerVersion,
+  );
+  assert.equal(settingsCompat.status, "incompatible");
+
+  // Both paths pass runnerVersion into CatalogPluginCard, disabling the install button before dispatch.
+  for (const device of [insightsDevices[0]!, settingsDevice]) {
+    const cardMarkup = renderToStaticMarkup(
+      createElement(CatalogPluginCard, {
+        plugin,
+        busyKey: null,
+        isSelectedRunnerOffline: false,
+        selectedRunner: device.device_id,
+        runnerVersion: device.runner_version,
+        onRetryFailure: () => {},
+        onRequestInstall: () => {},
+      }),
+    );
+    assert.match(cardMarkup, /disabled=""/);
+    assert.match(cardMarkup, /版本不兼容/);
+    assert.match(cardMarkup, /需升级至 v2\.9\.0/);
+  }
+
+  // Older Runner without runner_version falls back cleanly to unknown without blocking.
+  const legacyDevices = buildRunnerInsightsDeviceRecords([ONLINE_RUNNER]);
+  const legacyCompat = evaluatePluginCompatibility(
+    legacyDevices[0]!.runner_version,
+    plugin.minRunnerVersion,
+  );
+  assert.equal(legacyCompat.status, "unknown");
 });
