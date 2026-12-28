@@ -342,3 +342,122 @@ fn non_magpie_gateways_continue_to_resolve_when_magpie_is_disabled() {
         assert_eq!(magpie_srv.hits(), 0);
     }
 }
+
+#[test]
+fn discover_claude_gateway_outcome_for_client_wires_magpie_migration_hint_end_to_end() {
+    let _env_lock = GATEWAY_TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let secret_key = "sk-magpie-e2e-never-leak-7c4d";
+
+    // 1. Missing local Magpie config with disabled fallback -> no profile, no hint.
+    let empty_dir = tempfile::tempdir().unwrap();
+    {
+        let _env = IsolatedGatewayEnv::new(empty_dir.path(), Some("1"));
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        assert_eq!(outcome.profile, None);
+        assert_eq!(outcome.migration_hint, None);
+    }
+
+    // 2. Empty (0-byte) providers.json with disabled fallback -> no profile, no hint.
+    let empty_magpie_dir = empty_dir.path().join(".config").join("magpie");
+    fs::create_dir_all(&empty_magpie_dir).unwrap();
+    fs::write(empty_magpie_dir.join("providers.json"), "").unwrap();
+    {
+        let _env = IsolatedGatewayEnv::new(empty_dir.path(), Some("1"));
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        assert_eq!(outcome.profile, None);
+        assert_eq!(outcome.migration_hint, None);
+    }
+
+    // 3. Disabled fallback with local providers.json -> emits secret-free migration_hint, no probes.
+    let dir = tempfile::tempdir().unwrap();
+    let magpie_srv = StubGatewayServer::start("claude-sonnet-4-5");
+    write_magpie_fixture(dir.path(), Some(&magpie_srv.base_url), secret_key);
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        assert_eq!(outcome.profile, None);
+        let hint = outcome
+            .migration_hint
+            .as_deref()
+            .expect("expected migration_hint when built-in Magpie discovery is disabled");
+        assert_eq!(hint, MAGPIE_MIGRATION_HINT);
+        assert!(!hint.contains(secret_key));
+        assert_eq!(magpie_srv.hits(), 0);
+    }
+
+    // 4. On Unix, unreadable (chmod 000) providers.json still emits migration_hint via metadata only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let unreadable_dir = tempfile::tempdir().unwrap();
+        write_magpie_fixture(
+            unreadable_dir.path(),
+            Some(&magpie_srv.base_url),
+            secret_key,
+        );
+        let providers_path = unreadable_dir
+            .path()
+            .join(".config")
+            .join("magpie")
+            .join("providers.json");
+        fs::set_permissions(&providers_path, fs::Permissions::from_mode(0o000)).unwrap();
+        let outcome = {
+            let _env = IsolatedGatewayEnv::new(unreadable_dir.path(), Some("1"));
+            discover_claude_gateway_outcome_for_client(true)
+        };
+        fs::set_permissions(&providers_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(outcome.profile, None);
+        assert_eq!(
+            outcome.migration_hint.as_deref(),
+            Some(MAGPIE_MIGRATION_HINT)
+        );
+        assert_eq!(magpie_srv.hits(), 0);
+    }
+
+    // 5. Active fallback (toggle unset) -> resolves Magpie profile with no migration_hint.
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), None);
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        let profile = outcome
+            .profile
+            .expect("expected active Magpie fallback profile when toggle is unset");
+        assert_eq!(profile.base_url, magpie_srv.base_url);
+        assert_eq!(profile.source, "magpie:LocalMagpie");
+        assert_eq!(outcome.migration_hint, None);
+    }
+
+    // 6. Disabled fallback with non-Magpie configLibrary gateway -> resolves profile, no hint.
+    let alt_srv = StubGatewayServer::start("claude-opus-4-6");
+    let cfg_lib_root = if cfg!(windows) {
+        dir.path().join("Claude-3p").join("configLibrary")
+    } else {
+        dir.path()
+            .join(".config")
+            .join("Claude-3p")
+            .join("configLibrary")
+    };
+    fs::create_dir_all(&cfg_lib_root).unwrap();
+    fs::write(cfg_lib_root.join("_meta.json"), r#"{"appliedId":"alt"}"#).unwrap();
+    fs::write(
+        cfg_lib_root.join("alt.json"),
+        serde_json::json!({
+            "name": "AltGateway",
+            "inferenceGatewayBaseUrl": alt_srv.base_url,
+            "inferenceGatewayApiKey": "sk-alt-gateway-key"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    {
+        let _env = IsolatedGatewayEnv::new(dir.path(), Some("1"));
+        let outcome = discover_claude_gateway_outcome_for_client(true);
+        let profile = outcome
+            .profile
+            .expect("expected non-Magpie configLibrary profile");
+        assert_eq!(profile.base_url, alt_srv.base_url);
+        assert!(profile.source.starts_with("configLibrary:"));
+        assert_eq!(outcome.migration_hint, None);
+    }
+}

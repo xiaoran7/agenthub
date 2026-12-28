@@ -44,6 +44,9 @@ pub use route_summary::*;
 pub mod network;
 pub use network::*;
 
+pub mod magpie;
+pub use magpie::*;
+
 pub mod discovery;
 pub use discovery::*;
 

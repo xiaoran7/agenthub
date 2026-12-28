@@ -378,3 +378,80 @@ fn magpie_candidate_paths_order_appdata_before_home_config() {
         ]
     );
 }
+
+#[test]
+fn desktop_outcome_for_client_propagates_hint_and_clears_on_claude_code_fallback() {
+    let code_profile = ClaudeGatewayProfile::new(
+        "https://code-fallback.example/v1",
+        "sk-code-fallback",
+        "cc-switch:ClaudeCode",
+        sample_models("claude-sonnet-5"),
+    );
+
+    // 1. Desktop unresolved with Magpie migration hint and no Claude Code fallback -> preserves hint.
+    let unresolved = discover_claude_gateway_outcome_for_client_with(
+        true,
+        || ClaudeGatewayDiscoveryOutcome {
+            profile: None,
+            migration_hint: Some(MAGPIE_MIGRATION_HINT.to_string()),
+        },
+        || None,
+    );
+    assert_eq!(unresolved.profile, None);
+    assert_eq!(
+        unresolved.migration_hint.as_deref(),
+        Some(MAGPIE_MIGRATION_HINT)
+    );
+
+    // 2. Desktop unresolved with hint, but Claude Code fallback succeeds -> clears hint.
+    let code_fallback = discover_claude_gateway_outcome_for_client_with(
+        true,
+        || ClaudeGatewayDiscoveryOutcome {
+            profile: None,
+            migration_hint: Some(MAGPIE_MIGRATION_HINT.to_string()),
+        },
+        || Some(code_profile.clone()),
+    );
+    assert_eq!(code_fallback.profile, Some(code_profile.clone()));
+    assert_eq!(code_fallback.migration_hint, None);
+
+    // 3. Desktop resolved directly -> returns desktop outcome without invoking Claude Code fallback.
+    let code_calls = AtomicUsize::new(0);
+    let desktop_profile = ClaudeGatewayProfile::new(
+        "https://desktop.example/v1",
+        "sk-desktop",
+        "configLibrary:Main",
+        sample_models("claude-opus-5"),
+    );
+    let desktop_hit = discover_claude_gateway_outcome_for_client_with(
+        true,
+        || ClaudeGatewayDiscoveryOutcome {
+            profile: Some(desktop_profile.clone()),
+            migration_hint: None,
+        },
+        || {
+            code_calls.fetch_add(1, Ordering::SeqCst);
+            Some(code_profile.clone())
+        },
+    );
+    assert_eq!(code_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(desktop_hit.profile, Some(desktop_profile));
+    assert_eq!(desktop_hit.migration_hint, None);
+
+    // 4. Non-desktop client skips desktop discovery and never emits a Magpie hint.
+    let desktop_calls = AtomicUsize::new(0);
+    let cli_outcome = discover_claude_gateway_outcome_for_client_with(
+        false,
+        || {
+            desktop_calls.fetch_add(1, Ordering::SeqCst);
+            ClaudeGatewayDiscoveryOutcome {
+                profile: None,
+                migration_hint: Some(MAGPIE_MIGRATION_HINT.to_string()),
+            }
+        },
+        || Some(code_profile.clone()),
+    );
+    assert_eq!(desktop_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(cli_outcome.profile, Some(code_profile));
+    assert_eq!(cli_outcome.migration_hint, None);
+}
