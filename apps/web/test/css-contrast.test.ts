@@ -230,8 +230,8 @@ const TEXT_CHECKS: ContrastCheck[] = [
       minRatio: 4.5,
     })),
   ),
-  // Status amber & red on core surfaces
-  ...["--remote-amber", "--remote-red"].flatMap((fg) =>
+  // Status amber, strong amber shimmer peak, & red on core surfaces
+  ...["--remote-amber", "--remote-amber-strong", "--remote-red"].flatMap((fg) =>
     [
       "--remote-bg",
       "--remote-sidebar",
@@ -244,6 +244,12 @@ const TEXT_CHECKS: ContrastCheck[] = [
       minRatio: 4.5,
     })),
   ),
+  {
+    label: "--remote-red on --remote-status-error-bg (.ri-banner-error)",
+    fgToken: "--remote-red",
+    bgToken: "--remote-status-error-bg",
+    minRatio: 4.5,
+  },
   // Tinted warning (16%) and .account-error (12%) banners
   {
     label: "--remote-amber on 16% tinted --remote-bg",
@@ -700,7 +706,13 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
       scope: string,
       selectors: string[],
       baseLayers: Array<string | Rgba>,
-      opts?: { checkBorderAgainst?: Rgba; fgSelector?: string[] },
+      opts?: {
+        checkBorderAgainst?: Rgba;
+        fgSelector?: string[];
+        requireOpaqueBg?: boolean;
+        allowInheritedBg?: boolean;
+        requireTokenBorder?: boolean;
+      },
     ) => {
       const { props, importantErrors } = resolveRuleChain(
         rules,
@@ -709,14 +721,29 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
       );
       failures.push(...importantErrors);
       const bgEntry = props.get("background-color") ?? props.get("background");
-      assert.ok(bgEntry, `[${theme}] ${scope} missing background declaration`);
-      const bgRes = resolveCssColorExpr(
-        tokens,
-        bgEntry.value,
-        `[${theme}] ${scope} (${bgEntry.sourceFile})`,
-      );
-      if (bgRes.error) failures.push(bgRes.error);
-      const effectiveBg = compositeStack(tokens, [...baseLayers, bgRes.color]);
+      let effectiveBg: Rgba;
+      if (bgEntry) {
+        const bgRes = resolveCssColorExpr(
+          tokens,
+          bgEntry.value,
+          `[${theme}] ${scope} (${bgEntry.sourceFile})`,
+        );
+        if (bgRes.error) failures.push(bgRes.error);
+        if (opts?.requireOpaqueBg && bgRes.color.a < 1) {
+          failures.push(
+            `[${theme}] ${scope} (${bgEntry.sourceFile}) must use an opaque background, got alpha=${bgRes.color.a}: ${bgEntry.value}`,
+          );
+        }
+        effectiveBg = compositeStack(tokens, [...baseLayers, bgRes.color]);
+      } else if (opts?.allowInheritedBg) {
+        effectiveBg = compositeStack(tokens, baseLayers);
+      } else {
+        assert.ok(
+          bgEntry,
+          `[${theme}] ${scope} missing background declaration`,
+        );
+        return;
+      }
 
       const fgSource = opts?.fgSelector
         ? resolveRuleChain(rules, opts.fgSelector, theme)
@@ -735,6 +762,25 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
         failures.push(
           `[${theme}] ${scope} text contrast ${ratio.toFixed(2)}:1 < 4.5:1`,
         );
+      }
+
+      if (opts?.requireTokenBorder) {
+        const borderEntry = props.get("border-color") ?? props.get("border");
+        assert.ok(
+          borderEntry,
+          `[${theme}] ${scope} missing border declaration`,
+        );
+        const borderRes = resolveCssColorExpr(
+          tokens,
+          borderEntry.value,
+          `[${theme}] ${scope} border (${borderEntry.sourceFile})`,
+        );
+        if (borderRes.error) failures.push(borderRes.error);
+        if (!/var\(--[a-zA-Z0-9_-]+/.test(borderEntry.value)) {
+          failures.push(
+            `[${theme}] ${scope} border (${borderEntry.sourceFile}) must use a semantic CSS token: ${borderEntry.value}`,
+          );
+        }
       }
 
       if (opts?.checkBorderAgainst) {
@@ -869,7 +915,146 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
         [surface],
       );
     }
+
+    // 6. Runner Insights status selectors: .ri-banner-error, .ri-pill-danger, .ri-warn
+    for (const surface of ["--remote-bg", "--remote-surface"]) {
+      checkRule(
+        cascadeRules,
+        `.ri-banner-error on ${surface}`,
+        [".ri-banner", ".ri-banner-error"],
+        [surface],
+        { requireOpaqueBg: true, requireTokenBorder: true },
+      );
+      checkRule(
+        cascadeRules,
+        `.ri-pill-danger on ${surface}`,
+        [".ri-pill", ".ri-pill-danger"],
+        [surface],
+        { requireOpaqueBg: true, requireTokenBorder: true },
+      );
+      checkRule(
+        cascadeRules,
+        `.ri-warn on ${surface}`,
+        [".ri-warn"],
+        [surface],
+        {
+          allowInheritedBg: true,
+        },
+      );
+    }
+
+    // 7. Live progress warning states: .remote-text-shimmer.is-warn (gradient stops + reduced motion) and .remote-live-status-plain.is-warn
+    const shimmerWarn = resolveRuleChain(
+      cascadeRules,
+      [".remote-text-shimmer.is-warn"],
+      theme,
+    );
+    failures.push(...shimmerWarn.importantErrors);
+    const shimmerBgImage = shimmerWarn.props.get("background-image");
+    assert.ok(
+      shimmerBgImage,
+      `[${theme}] .remote-text-shimmer.is-warn missing background-image`,
+    );
+    if (
+      /#[0-9a-fA-F]{3,8}\b/.test(shimmerBgImage.value) ||
+      /\brgba?\s*\(/i.test(shimmerBgImage.value)
+    ) {
+      failures.push(
+        `[${theme}] .remote-text-shimmer.is-warn (${shimmerBgImage.sourceFile}) must not hardcode hex/rgba gradient stops: ${shimmerBgImage.value}`,
+      );
+    }
+    const stopTokens = [
+      ...new Set(
+        Array.from(
+          shimmerBgImage.value.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g),
+          (m) => m[1]!,
+        ),
+      ),
+    ];
+    assert.ok(
+      stopTokens.includes("--remote-amber") &&
+        stopTokens.includes("--remote-amber-strong"),
+      `[${theme}] .remote-text-shimmer.is-warn must use --remote-amber and --remote-amber-strong stops, got: ${stopTokens.join(", ")}`,
+    );
+    for (const surface of ["--remote-bg", "--remote-surface"]) {
+      const surfaceColor = compositeStack(tokens, [surface]);
+      for (const stopToken of stopTokens) {
+        const stopColor = parseColor(resolveTokenValue(tokens, stopToken));
+        const ratio = contrastRatio(stopColor, surfaceColor);
+        if (ratio < 4.5) {
+          failures.push(
+            `[${theme}] .remote-text-shimmer.is-warn stop ${stopToken} on ${surface} contrast ${ratio.toFixed(2)}:1 < 4.5:1`,
+          );
+        }
+      }
+      checkRule(
+        cascadeRules,
+        `.remote-live-status-plain.is-warn on ${surface}`,
+        [".remote-live-status-plain", ".remote-live-status-plain.is-warn"],
+        [surface],
+        { allowInheritedBg: true },
+      );
+    }
+
+    // 8. Session tree status badges across default sidebar and selected-row backgrounds
+    for (const state of ["running", "waiting", "reconnecting"]) {
+      const sels = [".remote-session-badge", `.remote-session-badge.${state}`];
+      for (const [rowName, layers] of [
+        ["sidebar", ["--remote-sidebar"]],
+        ["selected", ["--remote-sidebar", "--remote-selected"]],
+      ] as const) {
+        checkRule(
+          cascadeRules,
+          `.remote-session-badge.${state} (${rowName})`,
+          sels,
+          [...layers],
+          { requireOpaqueBg: true },
+        );
+      }
+    }
   }
+
+  // Verify reduced-motion fallback for .remote-text-shimmer.is-warn uses --remote-amber
+  const liveProgressCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/16-live-progress.css"),
+    "utf8",
+  );
+  const liveProgressAtRules = collectStyleRules(liveProgressCss, {
+    includeAtRules: true,
+  });
+  const reducedMotionWarnRule = liveProgressAtRules.find(
+    (rule) =>
+      rule.atRules.some((at) =>
+        /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/i.test(at),
+      ) && rule.selectors.includes(".remote-text-shimmer.is-warn"),
+  );
+  assert.ok(
+    reducedMotionWarnRule,
+    "Expected @media (prefers-reduced-motion: reduce) .remote-text-shimmer.is-warn rule in 16-live-progress.css",
+  );
+  assert.equal(
+    reducedMotionWarnRule.declarations.get("color"),
+    "var(--remote-amber)",
+    "Reduced-motion .remote-text-shimmer.is-warn must use var(--remote-amber)",
+  );
+
+  // Verify 02-session-tree.css has no redundant dark-theme overrides for running/waiting/reconnecting badges
+  const sessionTreeCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/02-session-tree.css"),
+    "utf8",
+  );
+  const redundantDarkBadges = collectStyleRules(sessionTreeCss).filter((rule) =>
+    rule.selectors.some((sel) =>
+      /data-theme="dark".*\.remote-session-badge\.(running|waiting|reconnecting)\b/.test(
+        sel,
+      ),
+    ),
+  );
+  assert.deepEqual(
+    redundantDarkBadges,
+    [],
+    "02-session-tree.css must not keep redundant dark-theme overrides for running/waiting/reconnecting badges",
+  );
 
   assert.deepEqual(failures, []);
 });

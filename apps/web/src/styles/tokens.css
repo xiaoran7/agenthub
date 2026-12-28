@@ -57,8 +57,11 @@
   --remote-blue: #267861;
   --remote-green: #1f7a5a;
   --remote-amber: #8a5514;
+  --remote-amber-strong: #6b3f0d;
   --remote-red: #b32833;
   --remote-on-danger: #ffffff;
+  --remote-status-error-bg: #fdf2f2;
+  --remote-status-error-border: #e7b9bc;
 
   /* Legacy Bridge Tokens */
   --background: var(--remote-bg);
@@ -128,8 +131,11 @@
   --remote-blue: #73cd94;
   --remote-green: #8ee5a1;
   --remote-amber: #f6c85f;
+  --remote-amber-strong: #fde68a;
   --remote-red: #ff6b70;
   --remote-on-danger: #160607;
+  --remote-status-error-bg: #2b1617;
+  --remote-status-error-border: #6b2b2e;
 
   /* Legacy Bridge Tokens */
   --background: var(--remote-bg);

@@ -357,35 +357,20 @@
   white-space: nowrap;
 }
 .remote-session-badge.running {
-  color: var(--remote-green, #15803d);
-  background: rgba(34, 197, 94, 0.12);
+  color: var(--remote-badge-live-fg);
+  background: var(--remote-badge-live-bg);
 }
 .remote-session-badge.waiting {
-  color: #b45309;
-  background: rgba(245, 158, 11, 0.12);
+  color: var(--remote-badge-warn-fg);
+  background: var(--remote-badge-warn-bg);
 }
 .remote-session-badge.reconnecting {
-  color: var(--cds-clay, #d97757);
-  background: color-mix(in srgb, var(--remote-terracotta) 12%, transparent);
+  color: var(--remote-badge-current-fg);
+  background: var(--remote-badge-current-bg);
 }
 .remote-session-badge.candidate {
   color: var(--cds-text-muted, var(--remote-muted));
   background: var(--cds-alpha-1, var(--remote-hover));
-}
-[data-theme="dark"] .remote-session-badge.running,
-:root[data-theme="dark"] .remote-session-badge.running {
-  color: #4ade80;
-  background: rgba(74, 222, 128, 0.15);
-}
-[data-theme="dark"] .remote-session-badge.waiting,
-:root[data-theme="dark"] .remote-session-badge.waiting {
-  color: #fbbf24;
-  background: rgba(251, 191, 36, 0.15);
-}
-[data-theme="dark"] .remote-session-badge.reconnecting,
-:root[data-theme="dark"] .remote-session-badge.reconnecting {
-  color: #fb923c;
-  background: rgba(251, 146, 60, 0.15);
 }
 .remote-session-pill-tag {
   display: inline-block;
