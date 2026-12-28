@@ -1696,18 +1696,8 @@ fn digest_agg_session_latest_t_and_truncation_preserve_semantics() {
         FastMap, FxBuildHasher, SESSION_ROW_LIMIT, SessionAgg, finalize_session_rows,
     };
 
-    // Default latest_t is 0 (digest.rs) vs i64::MIN in new_cold (cold_rollup_digest.rs)
     let neg_rec = record(-1_000, "claude_code", "claude-opus-4-6", 100, 50);
-    let mut default_agg = SessionAgg {
-        id: "s-neg",
-        first: neg_rec.t,
-        ..SessionAgg::default()
-    };
-    default_agg.observe(&neg_rec, false);
-    assert_eq!(default_agg.latest_t, 0);
-    assert!(default_agg.model.is_empty());
-
-    let mut cold_agg = SessionAgg::new_cold("s-neg", neg_rec.t);
+    let mut cold_agg = SessionAgg::new("s-neg", neg_rec.t);
     cold_agg.observe(&neg_rec, false);
     assert_eq!(cold_agg.latest_t, -1_000);
     assert_eq!(cold_agg.model, "claude-opus-4-6");
@@ -1729,11 +1719,7 @@ fn digest_agg_session_latest_t_and_truncation_preserve_semantics() {
     for r in &recs {
         sessions
             .entry(r.session.as_ref())
-            .or_insert_with(|| SessionAgg {
-                id: r.session.as_ref(),
-                first: r.t,
-                ..SessionAgg::default()
-            })
+            .or_insert_with(|| SessionAgg::new(r.session.as_ref(), r.t))
             .observe(r, false);
     }
     let rows = finalize_session_rows(sessions);
@@ -1747,7 +1733,7 @@ fn digest_agg_session_latest_t_and_truncation_preserve_semantics() {
 }
 
 #[test]
-fn hot_only_digest_matches_unified_cold_optional_pipeline() {
+fn hot_only_digest_preserves_totals_recent_limit_and_precomputed_heat() {
     let now = chrono::Local::now().timestamp_millis();
     let hour = 3_600_000i64;
     let day = 86_400_000i64;
@@ -1788,39 +1774,21 @@ fn hot_only_digest_matches_unified_cold_optional_pipeline() {
         pre_epoch,
     ];
 
-    for period in [
-        Period::Today,
-        Period::Days(7),
-        Period::Days(30),
-        Period::All,
-    ] {
-        let via_digest = digest(&records, period, 3);
-        let via_unified = digest_with_cold_rollup(&records, None, Vec::new(), period, 3, None);
+    let week = digest(&records, Period::Days(7), 2);
+    assert_eq!(week.calls, 3);
+    assert_eq!(week.tokens, 1600);
+    assert_eq!(week.retried, 1);
+    assert_eq!(week.recovered, 1);
+    assert_eq!(week.errors, 1);
+    assert_eq!(week.sessions, 2);
+    assert_eq!(week.recent.len(), 2);
+    assert_eq!(week.recent[0].t, records[0].t);
+    assert_eq!(week.recent[1].t, records[1].t);
 
-        assert_eq!(via_digest.calls, via_unified.calls);
-        assert_eq!(via_digest.errors, via_unified.errors);
-        assert_eq!(via_digest.recovered, via_unified.recovered);
-        assert_eq!(via_digest.retried, via_unified.retried);
-        assert_eq!(via_digest.sessions, via_unified.sessions);
-        assert_eq!(via_digest.tokens, via_unified.tokens);
-        assert_eq!(via_digest.cost, via_unified.cost);
-        assert_eq!(via_digest.series.len(), via_unified.series.len());
-        assert_eq!(via_digest.by.model.len(), via_unified.by.model.len());
-        assert_eq!(via_digest.by.provider.len(), via_unified.by.provider.len());
-        assert_eq!(via_digest.heat.len(), via_unified.heat.len());
-        assert_eq!(
-            via_digest.session_rows.len(),
-            via_unified.session_rows.len()
-        );
-        assert_eq!(via_digest.recent.len(), via_unified.recent.len());
-        for (a, b) in via_digest.recent.iter().zip(via_unified.recent.iter()) {
-            assert_eq!(a.t, b.t);
-            assert_eq!(a.session, b.session);
-        }
-    }
-
-    // Unified SessionAgg::new_cold accepts pre-epoch timestamps in Period::All.
-    let all_digest = digest(&records, Period::All, 10);
+    let all_digest = digest(&records, Period::All, 0);
+    assert_eq!(all_digest.calls, 5);
+    assert_eq!(all_digest.tokens, 3000);
+    assert!(all_digest.recent.is_empty());
     let pre_row = all_digest
         .session_rows
         .iter()
@@ -1828,6 +1796,7 @@ fn hot_only_digest_matches_unified_cold_optional_pipeline() {
         .expect("pre-epoch session row present");
     assert_eq!(pre_row.model, "claude-sonnet-4-6");
     assert_eq!(pre_row.context, 300);
+    assert_eq!((pre_row.first, pre_row.last), (-5_000, -5_000));
 
     // Precomputed heatmap is passed through unchanged without recomputation.
     let sentinel = vec![DayPoint {

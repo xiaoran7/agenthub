@@ -483,8 +483,6 @@ class AgentGateway(
     private fun postJson(path: String, body: JSONObject): JSONObject =
         execute(path, "POST", body, Credentials.All).body
 
-    internal fun getJsonInternal(path: String): JSONObject = getJson(path)
-
     internal fun postJsonInternal(path: String, body: JSONObject): JSONObject = postJson(path, body)
 
     private fun execute(

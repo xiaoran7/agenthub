@@ -98,7 +98,7 @@ pub(crate) fn digest_with_cold_rollup(
 
         sessions
             .entry(record.session.as_ref())
-            .or_insert_with(|| SessionAgg::new_cold(record.session.as_ref(), record.t))
+            .or_insert_with(|| SessionAgg::new(record.session.as_ref(), record.t))
             .observe(record, failed);
     }
 
@@ -135,7 +135,7 @@ pub(crate) fn digest_with_cold_rollup(
             }
             sessions
                 .entry(s.session.as_ref())
-                .or_insert_with(|| SessionAgg::new_cold(s.session.as_ref(), s.first_t))
+                .or_insert_with(|| SessionAgg::new(s.session.as_ref(), s.first_t))
                 .observe_cold(s);
         }
     }
