@@ -322,20 +322,11 @@ impl Upload {
     }
 
     unsafe fn put(&self, image: &[u8], y0: i32, y1: i32) {
-        if self.w <= 0 || self.h <= 0 || self.dib.bits.is_null() {
-            return;
-        }
         let y0 = y0.clamp(0, self.h);
         let y1 = y1.clamp(y0, self.h);
-        let Some(total_bytes) = (self.w as usize)
-            .checked_mul(self.h as usize)
-            .and_then(|px| px.checked_mul(4))
-        else {
-            return;
-        };
         let start = (y0 as usize) * (self.w as usize) * 4;
         let end = (y1 as usize) * (self.w as usize) * 4;
-        if end <= start || end > total_bytes || end > image.len() {
+        if end <= start || end > self.dib.len || end > image.len() {
             return;
         }
         unsafe {
