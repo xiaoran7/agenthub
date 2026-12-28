@@ -104,6 +104,7 @@ export interface RemoteLiveProgressProps {
   itemGroups: ReadonlyArray<ConversationGroup>;
   eventPlanSteps: ReadonlyArray<PlanStepEntry>;
   isTurnExecuting: boolean;
+  allowLiveRunning?: boolean | undefined;
   awaitingPromptDelivery?: boolean | undefined;
   hasPendingInterventions: boolean;
   isStreamingAssistant: boolean;
@@ -115,6 +116,7 @@ export function RemoteLiveProgress({
   itemGroups,
   eventPlanSteps,
   isTurnExecuting,
+  allowLiveRunning = true,
   awaitingPromptDelivery = false,
   hasPendingInterventions,
   isStreamingAssistant,
@@ -127,14 +129,18 @@ export function RemoteLiveProgress({
   const [bgStartMs, setBgStartMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const effectiveTurnExecuting = isTurnExecuting && !awaitingPromptDelivery;
+  const effectiveTurnExecuting =
+    allowLiveRunning && isTurnExecuting && !awaitingPromptDelivery;
   const turnScopeGroups = awaitingPromptDelivery ? [] : itemGroups;
   const planSteps = extractLivePlanStepsFromGroups(
     turnScopeGroups,
     eventPlanSteps,
     effectiveTurnExecuting,
+    { allowLiveRunning },
   );
-  const runningTasks = extractRunningBackgroundTasksFromGroups(itemGroups);
+  const runningTasks = allowLiveRunning
+    ? extractRunningBackgroundTasksFromGroups(itemGroups)
+    : [];
   const currentTurnTools = collectCurrentTurnToolsFromGroups(turnScopeGroups);
 
   const hasBg = runningTasks.length > 0;

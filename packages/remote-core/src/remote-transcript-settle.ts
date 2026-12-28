@@ -55,4 +55,5 @@ export function closeOpenThinkingAndToolsOnHostLost(
   }
   fold.runningToolsByTurn.clear();
   fold.runningToolsByCmd.clear();
+  fold.planSteps = [];
 }

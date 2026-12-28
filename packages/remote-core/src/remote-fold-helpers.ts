@@ -40,6 +40,15 @@ function reduceTurnFailure(
   hubSessionId: string,
 ): (state: TurnFailureState, envelope: RemoteEvent) => void {
   return (state, envelope) => {
+    if (envelope.payload.type === "host_lost") {
+      if (state.failure?.retrying) {
+        state.failure = {
+          ...state.failure,
+          retrying: false,
+        };
+      }
+      return;
+    }
     const native = envelope.payload.event;
     if (!native) return;
     const belongsToSession =

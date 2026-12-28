@@ -7,6 +7,8 @@ import {
 
 import {
   conversationItems,
+  latestPlanStepsForScope,
+  latestTurnFailure,
   pendingOptimisticPrompts,
   pruneOptimisticPrompts,
   rebaseOptimisticPromptsAfterSeed,
@@ -16,6 +18,8 @@ import {
 } from "../src/fold.js";
 import {
   collectCurrentTurnToolsFromItems,
+  extractLivePlanStepsFromItems,
+  extractRunningBackgroundTasksFromItems,
   resolveLiveActivityLabelFromItems,
 } from "../src/live-progress.js";
 import { parseDirectSseBatch } from "../src/remote-sse-sync.js";
@@ -1254,4 +1258,253 @@ test("host_lost settles open thinking and all running/background tools while nor
   const preservedBg = afterComplete.find((item) => item.id === "tool-bg-1");
   assert.equal(preservedBg?.status, "running");
   assert.equal(preservedBg?.background, true);
+});
+
+test("host_lost clears fold.planSteps and reconnect turn/started restores new plan steps and background tasks", () => {
+  const scope = "r1/hub-host-lost-plan/";
+  const turn1Start: RemoteEvent = {
+    cursor: 1,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turnId: "turn-plan-1" } },
+      },
+    },
+  };
+  const turn1Plan: RemoteEvent = {
+    cursor: 2,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/plan/updated",
+        raw: {
+          params: {
+            turnId: "turn-plan-1",
+            plan: [
+              { step: "Inspect logs", status: "completed" },
+              { step: "Apply fix", status: "in_progress" },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const hostLost: RemoteEvent = {
+    cursor: 3,
+    runner_id: "r1",
+    payload: { type: "host_lost" },
+  };
+
+  const beforeLostItems = conversationItems(
+    [turn1Start, turn1Plan],
+    [],
+    scope,
+    "turn-plan-1",
+  );
+  const beforeLostSteps = latestPlanStepsForScope(scope);
+  assert.deepEqual(beforeLostSteps, [
+    { step: "Inspect logs", status: "completed" },
+    { step: "Apply fix", status: "in_progress" },
+  ]);
+  assert.equal(
+    extractLivePlanStepsFromItems(beforeLostItems, beforeLostSteps, false)
+      .length,
+    2,
+  );
+
+  // Incremental fold receiving host_lost must clear fold.planSteps so no pulsing steps remain.
+  const afterLostItems = conversationItems(
+    [turn1Start, turn1Plan, hostLost],
+    [],
+    scope,
+    null,
+  );
+  const afterLostSteps = latestPlanStepsForScope(scope);
+  assert.deepEqual(afterLostSteps, []);
+  assert.deepEqual(
+    extractLivePlanStepsFromItems(afterLostItems, afterLostSteps, false),
+    [],
+  );
+
+  // Reconnect with a new turn/started, turn/plan/updated, and background task resumes normally.
+  const turn2Start: RemoteEvent = {
+    cursor: 4,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        raw: { params: { turnId: "turn-plan-2" } },
+      },
+    },
+  };
+  const turn2Plan: RemoteEvent = {
+    cursor: 5,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/plan/updated",
+        raw: {
+          params: {
+            turnId: "turn-plan-2",
+            plan: [{ step: "Verify recovery", status: "in_progress" }],
+          },
+        },
+      },
+    },
+  };
+  const turn2BgTool: RemoteEvent = {
+    cursor: 6,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "item/started",
+        raw: {
+          params: {
+            turnId: "turn-plan-2",
+            item: {
+              id: "tool-bg-2",
+              type: "commandExecution",
+              command: "npm test",
+              background: true,
+              status: "inProgress",
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const afterReconnectItems = conversationItems(
+    [turn1Start, turn1Plan, hostLost, turn2Start, turn2Plan, turn2BgTool],
+    [],
+    scope,
+    "turn-plan-2",
+  );
+  const afterReconnectSteps = latestPlanStepsForScope(scope);
+  assert.deepEqual(afterReconnectSteps, [
+    { step: "Verify recovery", status: "in_progress" },
+  ]);
+  assert.deepEqual(
+    extractLivePlanStepsFromItems(
+      afterReconnectItems,
+      afterReconnectSteps,
+      true,
+    ),
+    [{ step: "Verify recovery", status: "in_progress" }],
+  );
+  assert.deepEqual(
+    extractRunningBackgroundTasksFromItems(afterReconnectItems).map(
+      (t) => t.id,
+    ),
+    ["tool-bg-2"],
+  );
+});
+
+test("latestTurnFailure settles retrying to false on host_lost while preserving terminal error text", () => {
+  const makeBinding = (hubSessionId: string) => ({
+    hub_session_id: hubSessionId,
+    provider_session_id: `prov-${hubSessionId}`,
+    workspace_path: "/workspace/agenthub",
+    host_generation: "gen-1",
+    control_connected: true,
+    execution_state: "running",
+    current_turn_id: "turn-r1",
+  });
+  const retryingError: RemoteEvent = {
+    cursor: 1,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "error",
+        binding: makeBinding("hub-retry-lost"),
+        raw: {
+          params: {
+            turnId: "turn-r1",
+            willRetry: true,
+            error: { message: "Upstream 429 rate limit, retrying..." },
+          },
+        },
+      },
+    },
+  };
+  const hostLost: RemoteEvent = {
+    cursor: 2,
+    runner_id: "r1",
+    payload: { type: "host_lost" },
+  };
+  const nextTurnStart: RemoteEvent = {
+    cursor: 3,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "turn/started",
+        binding: makeBinding("hub-retry-lost"),
+        raw: { params: { turnId: "turn-r2" } },
+      },
+    },
+  };
+
+  assert.deepEqual(latestTurnFailure([retryingError], "hub-retry-lost"), {
+    turnId: "turn-r1",
+    message: "Upstream 429 rate limit, retrying...",
+    retrying: true,
+  });
+
+  // host_lost must settle retrying -> false while keeping the failure message.
+  assert.deepEqual(
+    latestTurnFailure([retryingError, hostLost], "hub-retry-lost"),
+    {
+      turnId: "turn-r1",
+      message: "Upstream 429 rate limit, retrying...",
+      retrying: false,
+    },
+  );
+
+  // Starting a new turn after reconnect clears the previous failure.
+  assert.equal(
+    latestTurnFailure(
+      [retryingError, hostLost, nextTurnStart],
+      "hub-retry-lost",
+    ),
+    null,
+  );
+
+  // Terminal non-retrying failure message is preserved intact across host_lost.
+  const terminalError: RemoteEvent = {
+    cursor: 1,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "error",
+        binding: makeBinding("hub-terminal-lost"),
+        raw: {
+          params: {
+            turnId: "turn-t1",
+            willRetry: false,
+            error: { message: "Authentication failed" },
+          },
+        },
+      },
+    },
+  };
+  assert.deepEqual(
+    latestTurnFailure([terminalError, hostLost], "hub-terminal-lost"),
+    {
+      turnId: "turn-t1",
+      message: "Authentication failed",
+      retrying: false,
+    },
+  );
+
+  // host_lost with no prior failure stays null.
+  assert.equal(latestTurnFailure([hostLost], "hub-no-failure-lost"), null);
 });

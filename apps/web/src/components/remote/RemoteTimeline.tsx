@@ -489,6 +489,7 @@ export function RemoteTimeline({
         itemGroups={itemGroups}
         eventPlanSteps={planSteps ?? []}
         isTurnExecuting={isTurnExecuting}
+        allowLiveRunning={canShowLiveRunning}
         awaitingPromptDelivery={isWebAwaitingPromptDelivery({
           executionState: session?.binding.execution_state,
           hasOptimisticPrompts: optimisticPrompts.length > 0,

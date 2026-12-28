@@ -327,7 +327,9 @@ export function extractLivePlanStepsFromGroups(
   groups: ReadonlyArray<ConversationGroup>,
   eventSteps: ReadonlyArray<PlanStepEntry>,
   isTurnExecuting: boolean,
+  options?: { allowLiveRunning?: boolean | undefined } | undefined,
 ): PlanStepEntry[] {
+  if (options?.allowLiveRunning === false) return [];
   let lastUserIdx = -1;
   for (let i = groups.length - 1; i >= 0; i--) {
     const g = groups[i]!;
@@ -510,8 +512,14 @@ export function extractLivePlanStepsFromItems(
   items: ReadonlyArray<FlatLiveToolSnapshot>,
   eventSteps: ReadonlyArray<PlanStepEntry>,
   isTurnExecuting: boolean,
-  options?: { isolateEmptyTurn?: boolean | undefined } | undefined,
+  options?:
+    | {
+        isolateEmptyTurn?: boolean | undefined;
+        allowLiveRunning?: boolean | undefined;
+      }
+    | undefined,
 ): PlanStepEntry[] {
+  if (options?.allowLiveRunning === false) return [];
   const turnTools = collectCurrentTurnToolsFromItems(items, options);
   let fromTools: PlanStepEntry[] = [];
   for (const tool of turnTools) {
