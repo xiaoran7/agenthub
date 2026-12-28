@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AgentPlugin,
   RemotePluginsResponse,
@@ -21,7 +15,12 @@ import type { DeviceRecord } from "../lib/types";
 import { followContentStream } from "@xiaoran7/agenthub-remote-core/transport";
 import { PluginsIcon } from "./settings-constants";
 import { Confirm } from "./Confirm";
+import { FormFieldError, useFormFieldError } from "./FormFieldError";
 import { evaluatePluginCompatibility } from "../lib/plugin-compatibility";
+import {
+  formatPluginFilterAnnouncement,
+  useDebouncedFilterAnnouncement,
+} from "../lib/useDebouncedFilterAnnouncement";
 import { SectionErrorBanner } from "./settings/SectionErrorBanner";
 import {
   OFFLINE_ACTION_TOOLTIP,
@@ -57,11 +56,11 @@ export {
   type InstalledPluginCardProps,
 } from "./settings/PluginCardViews";
 import { PluginCatalogToolbar } from "./settings/PluginCatalogToolbar";
+import { PluginRegistryForm } from "./settings/PluginRegistryForm";
 import {
   classifyPluginRegistryUrl,
   countPluginsByCategory,
   filterPlugins,
-  OFFICIAL_PLUGIN_REGISTRY_URL,
   type PluginCategoryFilter,
 } from "./settings/plugin-catalog-model";
 
@@ -133,7 +132,14 @@ export function PluginSettingsSection({
   const [pluginsLoadError, setPluginsLoadError] = useState<string | undefined>(
     undefined,
   );
-  const [actionError, setActionError] = useState<string | undefined>(undefined);
+  const [actionErrorState, setActionErrorState] = useState<
+    { message: string; isRegistry: boolean } | undefined
+  >(undefined);
+  const actionError = actionErrorState?.message;
+  const isRegistryError = actionErrorState?.isRegistry === true;
+  const setActionError = (message: string | undefined, isRegistry = false) =>
+    setActionErrorState(message ? { message, isRegistry } : undefined);
+  const registryFieldError = useFormFieldError(actionError);
   const [receipt, setReceipt] = useState<string | undefined>(undefined);
 
   const ensuredDevicesRef = useRef(false);
@@ -234,6 +240,19 @@ export function PluginSettingsSection({
     categoryFilter,
   );
   const hasActiveFilter = searchQuery.trim() !== "" || categoryFilter !== "all";
+  const showCatalog = !(
+    devices === undefined &&
+    devicesError !== undefined &&
+    runnerIds.length === 0
+  );
+  useDebouncedFilterAnnouncement(
+    `${searchQuery.trim()}\0${categoryFilter}`,
+    formatPluginFilterAnnouncement({
+      installedCount: filteredInstalled.length,
+      catalogCount: filteredCatalog.length,
+    }),
+    { enabled: showCatalog && !(loading && response === undefined) },
+  );
   const activeRegistryUrl = currentRunnerSnap?.registry_url;
   const registryTrust = classifyPluginRegistryUrl(activeRegistryUrl);
 
@@ -256,7 +275,7 @@ export function PluginSettingsSection({
         : getPluginActionBlockReason(targetRunner, activeDevices);
     if (blockReason !== undefined) {
       setReceipt(undefined);
-      setActionError(blockReason);
+      setActionError(blockReason, action.action === "set_registry");
       onSettled?.();
       return;
     }
@@ -290,7 +309,7 @@ export function PluginSettingsSection({
             },
           }));
         } else {
-          setActionError(message);
+          setActionError(message, action.action === "set_registry");
         }
         return;
       }
@@ -300,7 +319,7 @@ export function PluginSettingsSection({
       }
       setReceipt(okMessage);
     } catch (err) {
-      setActionError(describeApiError(err));
+      setActionError(describeApiError(err), action.action === "set_registry");
     } finally {
       setBusyKey(null);
       onSettled?.();
@@ -561,63 +580,30 @@ export function PluginSettingsSection({
       </div>
 
       {selectedRunner && (
-        <>
-          <form
-            className="settings-toggle"
-            style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}
-            onSubmit={(event: FormEvent<HTMLFormElement>) => {
-              event.preventDefault();
-              if (busyKey !== null) return;
-              void runAction(
-                "set_registry",
-                {
-                  action: "set_registry",
-                  registry_url: registryInput.trim(),
-                },
-                registryInput.trim()
-                  ? "已更新插件仓库地址。"
-                  : "已恢复默认官方插件仓库地址。",
-              );
-            }}
-          >
-            <input
-              value={registryInput}
-              onChange={(e) => setRegistryInput(e.target.value)}
-              placeholder={OFFICIAL_PLUGIN_REGISTRY_URL}
-              aria-label="插件仓库地址"
-              disabled={isSelectedRunnerOffline}
-              title={
-                isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined
-              }
-              style={{ flex: 1, minWidth: 220 }}
-            />
-            <button
-              type="submit"
-              className="secondary"
-              disabled={busyKey !== null || isSelectedRunnerOffline}
-              title={
-                isSelectedRunnerOffline ? OFFLINE_ACTION_TOOLTIP : undefined
-              }
-            >
-              {busyKey === "set_registry" ? "保存中…" : "保存仓库"}
-            </button>
-          </form>
-          <div
-            className={`settings-plugin-registry-trust ${registryTrust.kind}`}
-            role={registryTrust.kind === "custom" ? "status" : undefined}
-          >
-            <span
-              className={`settings-plugin-trust-badge ${registryTrust.kind}`}
-            >
-              {registryTrust.host
-                ? `${registryTrust.label} · ${registryTrust.host}`
-                : registryTrust.label}
-            </span>
-            <span className="settings-plugin-registry-detail">
-              {registryTrust.detail}
-            </span>
-          </div>
-        </>
+        <PluginRegistryForm
+          registryInput={registryInput}
+          onRegistryInputChange={(next) => {
+            setRegistryInput(next);
+            if (isRegistryError) setActionError(undefined);
+          }}
+          onSubmit={() => {
+            void runAction(
+              "set_registry",
+              {
+                action: "set_registry",
+                registry_url: registryInput.trim(),
+              },
+              registryInput.trim()
+                ? "已更新插件仓库地址。"
+                : "已恢复默认官方插件仓库地址。",
+            );
+          }}
+          busy={busyKey !== null}
+          isSaving={busyKey === "set_registry"}
+          isOffline={isSelectedRunnerOffline}
+          registryTrust={registryTrust}
+          inputAriaProps={registryFieldError.inputProps(isRegistryError)}
+        />
       )}
 
       {isSelectedRunnerOffline && (
@@ -639,11 +625,11 @@ export function PluginSettingsSection({
           retrying={loading}
         />
       )}
-      {actionError && (
-        <p className="error-text" role="alert">
-          {actionError}
-        </p>
-      )}
+      <FormFieldError
+        id={registryFieldError.id}
+        message={actionError}
+        className="error-text"
+      />
       {receipt && (
         <p className="settings-receipt" role="status">
           {receipt}
@@ -654,11 +640,7 @@ export function PluginSettingsSection({
         <p className="settings-hint">正在读取电脑上的插件状态…</p>
       )}
 
-      {!(
-        devices === undefined &&
-        devicesError !== undefined &&
-        runnerIds.length === 0
-      ) && (
+      {showCatalog && (
         <>
           <PluginCatalogToolbar
             query={searchQuery}

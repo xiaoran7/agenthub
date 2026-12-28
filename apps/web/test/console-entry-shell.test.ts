@@ -59,6 +59,10 @@ test("PanelPage and RemotePage render identical initial loading skeleton via Con
   const remoteMarkup = renderToStaticMarkup(createElement(RemotePage));
 
   assert.equal(panelMarkup, remoteMarkup);
+  assert.match(
+    panelMarkup,
+    /<div class="sr-only" role="status" aria-live="polite" aria-atomic="true"><\/div>/,
+  );
   assert.deepEqual(extractSkeletonRows(panelMarkup), [
     "remote-skel-row",
     "remote-skel-row is-short",

@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { copyTextToClipboard } from "../lib/clipboard";
+import { memo, useMemo } from "react";
+import { useClipboardCopy } from "../lib/useClipboardCopy";
 import {
   readableRemoteText,
   type ConversationItem,
@@ -179,30 +179,18 @@ export const RemoteToolCard = memo(function RemoteToolCard({
     [item.command],
   );
   const hasDiff = diffStats.additions > 0 || diffStats.deletions > 0;
-  const [copiedSection, setCopiedSection] = useState<string | null>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
+  const { copiedKey: copiedSection, copy } = useClipboardCopy({
+    resetMs: 1800,
+  });
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-
-  const handleCopy = (section: string, text: string, e: React.MouseEvent) => {
+  const handleCopy = (
+    section: string,
+    text: string,
+    announcement: string,
+    e: React.MouseEvent,
+  ) => {
     e.stopPropagation();
-    void copyTextToClipboard(text).then((ok) => {
-      if (!ok || !mountedRef.current) return;
-      setCopiedSection(section);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current) {
-          setCopiedSection((cur) => (cur === section ? null : cur));
-        }
-      }, 1800);
-    });
+    void copy(text, { key: section, announcement });
   };
 
   return (
@@ -333,7 +321,12 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                       type="button"
                       className="remote-card-mini-copy"
                       onClick={(e) =>
-                        handleCopy("diff-del", diffStats.oldText!, e)
+                        handleCopy(
+                          "diff-del",
+                          diffStats.oldText!,
+                          "已复制变更前代码",
+                          e,
+                        )
                       }
                     >
                       {copiedSection === "diff-del" ? (
@@ -360,7 +353,12 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                       type="button"
                       className="remote-card-mini-copy"
                       onClick={(e) =>
-                        handleCopy("diff-add", diffStats.newText!, e)
+                        handleCopy(
+                          "diff-add",
+                          diffStats.newText!,
+                          "已复制变更后代码",
+                          e,
+                        )
                       }
                     >
                       {copiedSection === "diff-add" ? (
@@ -387,7 +385,9 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                 <button
                   type="button"
                   className="remote-card-mini-copy"
-                  onClick={(e) => handleCopy("cmd", item.command!, e)}
+                  onClick={(e) =>
+                    handleCopy("cmd", item.command!, "已复制命令输入", e)
+                  }
                 >
                   {copiedSection === "cmd" ? (
                     <span className="remote-copied-badge">
@@ -414,7 +414,9 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                 <button
                   type="button"
                   className="remote-card-mini-copy"
-                  onClick={(e) => handleCopy("output", item.output!, e)}
+                  onClick={(e) =>
+                    handleCopy("output", item.output!, "已复制执行结果", e)
+                  }
                 >
                   {copiedSection === "output" ? (
                     <span className="remote-copied-badge">

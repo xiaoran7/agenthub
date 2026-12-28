@@ -7,7 +7,7 @@ import {
   type DeviceBinding,
   type GatewayIdentity,
 } from "../../lib/api";
-import { copyTextToClipboard } from "../../lib/clipboard";
+import { useClipboardCopy } from "../../lib/useClipboardCopy";
 import type { PanelConfig } from "../../lib/config";
 import { getDeviceLabel } from "../../lib/session-tree";
 import type { DeviceRecord } from "../../lib/types";
@@ -35,7 +35,14 @@ export function DevicesSettingsSection({
   onDevicesChange,
 }: DevicesSettingsSectionProps) {
   const [binding, setBinding] = useState<DeviceBinding | undefined>(undefined);
-  const [bindingCopied, setBindingCopied] = useState(false);
+  const {
+    copied: bindingCopied,
+    copy: copyBindingText,
+    reset: resetBindingCopied,
+  } = useClipboardCopy({
+    resetMs: 0,
+    defaultAnnouncement: "已复制一次性绑定码",
+  });
   const [bindingBusy, setBindingBusy] = useState(false);
   const [devicesLoading, setDevicesLoading] = useState(devices === undefined);
   const [devicesLoadError, setDevicesLoadError] = useState<string | undefined>(
@@ -156,7 +163,7 @@ export function DevicesSettingsSection({
   async function generateBindingCode() {
     setBindingBusy(true);
     setDeviceActionError(undefined);
-    setBindingCopied(false);
+    resetBindingCopied();
     try {
       setBinding(await createDeviceBinding(config, identity));
     } catch (cause) {
@@ -169,10 +176,8 @@ export function DevicesSettingsSection({
   async function copyBindingCode() {
     if (binding === undefined) return;
     setDeviceActionError(undefined);
-    const copied = await copyTextToClipboard(binding.binding_code);
-    if (copied) {
-      setBindingCopied(true);
-    } else {
+    const copied = await copyBindingText(binding.binding_code);
+    if (!copied) {
       setDeviceActionError("无法自动复制，请点按绑定码后手动复制。");
     }
   }

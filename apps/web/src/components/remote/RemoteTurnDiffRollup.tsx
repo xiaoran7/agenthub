@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { copyTextToClipboard } from "../../lib/clipboard";
+import { useClipboardCopy } from "../../lib/useClipboardCopy";
 import type { ConversationItem } from "@xiaoran7/agenthub-remote-core/fold";
 import { buildWebTurnDiffRollup } from "../../lib/remote-ux-helpers";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
@@ -15,22 +15,20 @@ export const RemoteTurnDiffRollup = memo(function RemoteTurnDiffRollup({
   const rollup = useMemo(() => buildWebTurnDiffRollup(tools), [tools]);
   const [expanded, setExpanded] = useState(false);
   const [openFilePath, setOpenFilePath] = useState<string | null>(null);
-  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const { copiedKey: copiedPath, copy } = useClipboardCopy({ resetMs: 1800 });
 
   if (!rollup) return null;
 
   const handleCopyDiff = (
     path: string,
+    fileName: string,
     content: string,
     e: React.MouseEvent,
   ) => {
     e.stopPropagation();
-    void copyTextToClipboard(content).then((ok) => {
-      if (!ok) return;
-      setCopiedPath(path);
-      setTimeout(() => {
-        setCopiedPath((cur) => (cur === path ? null : cur));
-      }, 1800);
+    void copy(content, {
+      key: path,
+      announcement: `已复制 ${fileName} 的文件变更`,
     });
   };
 
@@ -132,7 +130,9 @@ export const RemoteTurnDiffRollup = memo(function RemoteTurnDiffRollup({
                     type="button"
                     className="remote-card-mini-copy"
                     title="复制文件变更"
-                    onClick={(e) => handleCopyDiff(file.path, combinedRaw, e)}
+                    onClick={(e) =>
+                      handleCopyDiff(file.path, file.fileName, combinedRaw, e)
+                    }
                   >
                     {copiedPath === file.path ? (
                       <span className="remote-copied-badge">

@@ -458,8 +458,15 @@ function mountStatefulComponent(renderFn: () => ReactElement): {
   };
 
   const pendingEffects: number[] = [];
+  let idCursor = 0;
 
   const dispatcher = {
+    useId() {
+      return `:r${idCursor++}:`;
+    },
+    useContext<C>(context: { _currentValue: C }) {
+      return context._currentValue;
+    },
     useState<S>(initial: S | (() => S)) {
       const idx = stateCursor++;
       if (!initialized) {
@@ -512,6 +519,7 @@ function mountStatefulComponent(renderFn: () => ReactElement): {
     refCursor = 0;
     memoCursor = 0;
     effectCursor = 0;
+    idCursor = 0;
     pendingEffects.length = 0;
     const prevDispatcher = internals.H;
     internals.H = dispatcher;

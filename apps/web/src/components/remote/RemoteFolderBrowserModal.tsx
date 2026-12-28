@@ -18,6 +18,9 @@ import {
 } from "@xiaoran7/agenthub-remote-core/fold";
 import { validateNewFolderName } from "../../lib/remote-command-helpers";
 import { useListboxNavigation } from "../../lib/useListboxNavigation";
+import { FormFieldError, useFormFieldError } from "../FormFieldError";
+
+export type FolderBrowserErrorTarget = "path" | "mkdir" | "general" | null;
 
 export interface RemoteFsEntry {
   name: string;
@@ -119,21 +122,40 @@ export function RemoteFolderBrowserModal({
   const [entries, setEntries] = useState<RemoteFsEntry[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState("");
+  const [errorTarget, setErrorTarget] =
+    useState<FolderBrowserErrorTarget>(null);
+  const fieldError = useFormFieldError(error || undefined);
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+
+  const clearError = useCallback(() => {
+    setError("");
+    setErrorTarget(null);
+  }, []);
+
+  const setScopedError = useCallback(
+    (message: string, target: FolderBrowserErrorTarget) => {
+      setError(message);
+      setErrorTarget(message ? target : null);
+    },
+    [],
+  );
 
   const busy = selecting || creatingDir;
   const isRootDir = isFilesystemRootPath(currentPath);
 
   const loadDirectory = useCallback(
-    async (targetPath?: string) => {
+    async (
+      targetPath?: string,
+      errorSource: "path" | "general" = "general",
+    ) => {
       if (!runnerId) return;
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
       const seq = (loadSeqRef.current += 1);
       setLoading(true);
-      setError("");
+      clearError();
       const trimmed = targetPath?.trim() ?? "";
       const query =
         trimmed !== "" ? `?path=${encodeURIComponent(trimmed)}` : "";
@@ -147,7 +169,10 @@ export function RemoteFolderBrowserModal({
         );
         if (seq !== loadSeqRef.current) return;
         if (!res.ok) {
-          setError(describeFsCode(res.error, "无法读取该目录"));
+          setScopedError(
+            describeFsCode(res.error, "无法读取该目录"),
+            errorSource,
+          );
           return;
         }
         const resolvedCurrent = res.current_path ?? trimmed;
@@ -164,14 +189,14 @@ export function RemoteFolderBrowserModal({
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
         if (err instanceof Error && err.message === "request_aborted") return;
-        setError(remoteError(err));
+        setScopedError(remoteError(err), errorSource);
       } finally {
         if (seq === loadSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [runnerId, requestWithIdentity],
+    [runnerId, requestWithIdentity, clearError, setScopedError],
   );
 
   useEffect(() => {
@@ -180,14 +205,14 @@ export function RemoteFolderBrowserModal({
       setMkdirOpen(false);
       setNewDirName("");
       setFilterText("");
-      setError("");
+      clearError();
       return;
     }
     void loadDirectory();
     return () => {
       abortRef.current?.abort();
     };
-  }, [open, runnerId, loadDirectory]);
+  }, [open, runnerId, loadDirectory, clearError]);
 
   useEffect(() => {
     if (!open) return;
@@ -219,11 +244,11 @@ export function RemoteFolderBrowserModal({
     if (!currentPath || creatingDir) return;
     const validationError = validateNewFolderName(newDirName);
     if (validationError) {
-      setError(validationError);
+      setScopedError(validationError, "mkdir");
       return;
     }
     setCreatingDir(true);
-    setError("");
+    clearError();
     try {
       const res = await requestWithIdentity<RemoteFsMkdirResponse>(
         `/runners/${encodeURIComponent(runnerId)}/fs/mkdir`,
@@ -231,14 +256,14 @@ export function RemoteFolderBrowserModal({
         15_000,
       );
       if (!res.ok) {
-        setError(describeFsCode(res.error, "新建文件夹失败"));
+        setScopedError(describeFsCode(res.error, "新建文件夹失败"), "mkdir");
         return;
       }
       setNewDirName("");
       setMkdirOpen(false);
       await loadDirectory(res.created_path || currentPath);
     } catch (err) {
-      setError(remoteError(err));
+      setScopedError(remoteError(err), "mkdir");
     } finally {
       setCreatingDir(false);
     }
@@ -247,7 +272,7 @@ export function RemoteFolderBrowserModal({
   const handleAuthorizeCurrent = async () => {
     if (!currentPath || selecting) return;
     setSelecting(true);
-    setError("");
+    clearError();
     try {
       const res = await requestWithIdentity<RemoteFsSelectResponse>(
         `/runners/${encodeURIComponent(runnerId)}/fs/select`,
@@ -255,7 +280,10 @@ export function RemoteFolderBrowserModal({
         15_000,
       );
       if (!res.ok || !res.workspace_id) {
-        setError(describeFsCode(res.error, "授权工作区目录失败"));
+        setScopedError(
+          describeFsCode(res.error, "授权工作区目录失败"),
+          "general",
+        );
         return;
       }
       onAuthorized({
@@ -264,7 +292,7 @@ export function RemoteFolderBrowserModal({
         displayPath: res.display_path || displayPath || currentPath,
       });
     } catch (err) {
-      setError(remoteError(err));
+      setScopedError(remoteError(err), "general");
     } finally {
       setSelecting(false);
     }
@@ -323,16 +351,20 @@ export function RemoteFolderBrowserModal({
           className="remote-fs-pathbar"
           onSubmit={(event) => {
             event.preventDefault();
-            if (pathInput.trim()) void loadDirectory(pathInput.trim());
+            if (pathInput.trim()) void loadDirectory(pathInput.trim(), "path");
           }}
         >
           <input
             type="text"
             className="remote-fs-input"
             value={pathInput}
-            onChange={(event) => setPathInput(event.target.value)}
+            onChange={(event) => {
+              setPathInput(event.target.value);
+              if (errorTarget === "path") clearError();
+            }}
             placeholder="输入主机绝对路径跳转…"
             aria-label="当前主机路径"
+            {...fieldError.inputProps(errorTarget === "path")}
           />
           <button
             type="submit"
@@ -400,7 +432,7 @@ export function RemoteFolderBrowserModal({
             disabled={loading || busy || !currentPath || isRootDir}
             onClick={() => {
               setMkdirOpen((prev) => !prev);
-              setError("");
+              clearError();
             }}
           >
             {mkdirOpen ? "取消新建" : "新建文件夹"}
@@ -420,10 +452,14 @@ export function RemoteFolderBrowserModal({
               type="text"
               className="remote-fs-input"
               value={newDirName}
-              onChange={(event) => setNewDirName(event.target.value)}
+              onChange={(event) => {
+                setNewDirName(event.target.value);
+                if (errorTarget === "mkdir") clearError();
+              }}
               placeholder="输入新文件夹名称…"
               aria-label="新文件夹名称"
               autoFocus
+              {...fieldError.inputProps(errorTarget === "mkdir")}
             />
             <button
               type="submit"
@@ -448,11 +484,11 @@ export function RemoteFolderBrowserModal({
           </div>
         )}
 
-        {error && (
-          <div className="remote-fs-error" role="alert">
-            <span>{error}</span>
-          </div>
-        )}
+        <FormFieldError
+          id={fieldError.id}
+          message={error || undefined}
+          className="remote-fs-error"
+        />
 
         <div
           className="sr-only"

@@ -4,6 +4,10 @@ import type { AccountView } from "../../lib/account";
 import { getDisclosureAriaProps } from "../../lib/aria-state";
 import { formatShortcutTooltip } from "../../lib/console-shortcuts";
 import { useDialogFocus } from "../../lib/dialog-focus";
+import {
+  formatSessionFilterAnnouncement,
+  useDebouncedFilterAnnouncement,
+} from "../../lib/useDebouncedFilterAnnouncement";
 import type {
   RemoteRunner,
   RemoteSession,
@@ -190,6 +194,22 @@ export function RemoteSidebar({
   const searchPanelId = useId();
   const searchExpanded = Boolean(searchOpen || sessionSearchQuery);
   const hasPairedDevices = deviceList.length > 0;
+  useDebouncedFilterAnnouncement(
+    sessionSearchQuery.trim(),
+    formatSessionFilterAnnouncement({
+      query: sessionSearchQuery,
+      matchCount: flatSessionsForDevice.length,
+      activeDeviceOnline: Boolean(activeDevice?.online),
+      providerFilter,
+      currentAgentName: currentAgentInfo.name,
+    }),
+    {
+      enabled:
+        Boolean(activeRunnerId) &&
+        !isActiveRunnerHelloPending &&
+        availableAgentsForCurrentDevice.length > 0,
+    },
+  );
   const handleOpenDevicePairing = () => onOpenSettings("devices");
   const isSidebarHidden = isMobile ? !mobileDrawerOpen : sidebarCollapsed;
   const narrowBtnRef = useRef<HTMLButtonElement>(null);
