@@ -383,4 +383,13 @@ test("ready frame runner_version propagates to thin runner hello and GET /v1/dev
   assert.equal(afterDevices.statusCode, 200);
   assert.equal(afterDevices.json().devices[0].runner_version, "2.8.81");
   assert.equal(afterDevices.json().devices[0].display_name, "工作本");
+
+  gateway.ws.send(JSON.stringify({ type: "data", seq: 3, payload: fullReady }));
+  assert.equal((await gateway.next("ack")).seq, 3);
+  const legacyDevices = await gateway.app.inject({
+    url: "/v1/devices",
+    headers: ownerHeaders,
+  });
+  assert.equal(legacyDevices.statusCode, 200);
+  assert.equal("runner_version" in legacyDevices.json().devices[0], false);
 });

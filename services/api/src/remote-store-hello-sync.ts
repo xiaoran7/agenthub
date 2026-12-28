@@ -188,6 +188,7 @@ export function mergeBootstrapReadyHello(
   const merged: Record<string, unknown> = { ...incoming };
   if (
     merged.runner_version == null &&
+    merged.discovery == null &&
     typeof previous.runner_version === "string" &&
     previous.runner_version.trim() !== ""
   ) {
