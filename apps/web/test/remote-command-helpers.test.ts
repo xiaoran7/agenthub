@@ -414,3 +414,86 @@ test("completeDetachSession clears selection when user stays on detached session
   assert.equal(clearCount, 1);
   assert.equal(refreshCount, 1);
 });
+
+test("completeDetachSession skips clearSelection when navigationEpoch advances for concurrent resumeCandidate", async () => {
+  let selected = "r1/hub-A";
+  let navigationEpoch = 1;
+  let clearCount = 0;
+  let refreshCount = 0;
+  let resolveDetach!: (ok: boolean) => void;
+
+  const selectUserSession = (next: string) => {
+    navigationEpoch += 1;
+    selected = next;
+  };
+
+  const detachPromise = completeDetachSession({
+    targetKey: selected,
+    navigationEpochAtStart: navigationEpoch,
+    submitDetach: () =>
+      new Promise<boolean>((resolve) => {
+        resolveDetach = resolve;
+      }),
+    getCurrentSelected: () => selected,
+    getCurrentNavigationEpoch: () => navigationEpoch,
+    clearSelection: () => {
+      clearCount += 1;
+      selectUserSession("");
+    },
+    refresh: () => {
+      refreshCount += 1;
+    },
+  });
+
+  // Concurrent resumeCandidate(B) bumps navigationEpoch while selected is still Session A.
+  navigationEpoch += 1;
+  const resumeIntent = captureNavigationIntent(selected, navigationEpoch);
+
+  // detach_session(A) resolves before connect(B) finishes.
+  resolveDetach(true);
+  const ok = await detachPromise;
+
+  assert.equal(ok, true);
+  assert.equal(clearCount, 0);
+  assert.equal(refreshCount, 1);
+  assert.equal(selected, "r1/hub-A");
+  assert.equal(navigationEpoch, 2);
+  assert.equal(
+    shouldApplyAsyncSessionSwitch(resumeIntent, selected, navigationEpoch),
+    true,
+  );
+
+  // connect(B) resolves and applies selection via selectUserSession.
+  selectUserSession("r1/hub-B");
+  assert.equal(selected, "r1/hub-B");
+  assert.equal(navigationEpoch, 3);
+});
+
+test("completeDetachSession clears to Welcome when navigationEpoch is unchanged", async () => {
+  let selected = "r1/hub-A";
+  let navigationEpoch = 4;
+  let clearCount = 0;
+  let refreshCount = 0;
+
+  const ok = await completeDetachSession({
+    targetKey: selected,
+    navigationEpochAtStart: navigationEpoch,
+    submitDetach: async () => true,
+    getCurrentSelected: () => selected,
+    getCurrentNavigationEpoch: () => navigationEpoch,
+    clearSelection: () => {
+      clearCount += 1;
+      navigationEpoch += 1;
+      selected = "";
+    },
+    refresh: () => {
+      refreshCount += 1;
+    },
+  });
+
+  assert.equal(ok, true);
+  assert.equal(clearCount, 1);
+  assert.equal(refreshCount, 1);
+  assert.equal(selected, "");
+  assert.equal(navigationEpoch, 5);
+});

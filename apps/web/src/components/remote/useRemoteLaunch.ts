@@ -166,7 +166,6 @@ export interface UseRemoteLaunchParams {
   setError: (msg: string) => void;
   selectedRef: MutableRefObject<string>;
   navigationEpochRef: MutableRefObject<number>;
-  setSelected: (key: string) => void;
   setSelectedRunnerId: (id: string) => void;
   setProviderFilter: (provider: ProviderKind) => void;
   userSelectedProviderRef: MutableRefObject<boolean>;
@@ -212,7 +211,6 @@ export function useRemoteLaunch({
   setError,
   selectedRef,
   navigationEpochRef,
-  setSelected,
   setSelectedRunnerId,
   setProviderFilter,
   userSelectedProviderRef,
@@ -243,6 +241,25 @@ export function useRemoteLaunch({
 
   const prevActiveRunnerRef = useRef(activeRunnerId);
   const prevProviderFilterRef = useRef(providerFilter);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const pendingStaleSelectedRef = useRef("");
+
+  useEffect(() => {
+    const staleKey = pendingStaleSelectedRef.current;
+    if (!staleKey) return;
+    if (selected !== staleKey) {
+      pendingStaleSelectedRef.current = "";
+      return;
+    }
+    const stillExists = snapshot.sessions.some(
+      (item) => `${item.runner_id}/${item.binding.hub_session_id}` === staleKey,
+    );
+    if (!stillExists) {
+      pendingStaleSelectedRef.current = "";
+      onSelectSession("");
+    }
+  }, [snapshot.sessions, selected, onSelectSession]);
 
   const runnerInfo = runners.find((item) => item.runner_id === runner);
 
@@ -519,7 +536,7 @@ export function useRemoteLaunch({
           optimisticImages,
         );
       }
-      setSelected(launchedKey);
+      onSelectSession(launchedKey);
       if (isMobile) setMobileDrawerOpen(false);
       refresh.current();
     } catch (err) {
@@ -540,6 +557,7 @@ export function useRemoteLaunch({
     const runnerObj = runners.find((item) => item.runner_id === targetRunnerId);
     const generation = runnerObj?.hello?.host_generation;
     if (!runnerObj || !generation || launchBusy) return;
+    pendingStaleSelectedRef.current = "";
     navigationEpochRef.current += 1;
     const navIntent = captureNavigationIntent(
       selectedRef.current,
@@ -602,7 +620,7 @@ export function useRemoteLaunch({
         refresh.current();
         return;
       }
-      setSelected(`${targetRunnerId}/${command.hub_session_id}`);
+      onSelectSession(`${targetRunnerId}/${command.hub_session_id}`);
       refresh.current();
       refreshSessionDetail.current();
     } catch (err) {
@@ -610,6 +628,26 @@ export function useRemoteLaunch({
         attempts.current.delete(attemptKey);
       }
       setError(remoteError(err));
+      const currentSelected = selectedRef.current;
+      if (
+        currentSelected &&
+        shouldApplyAsyncSessionSwitch(
+          navIntent,
+          currentSelected,
+          navigationEpochRef.current,
+        )
+      ) {
+        const stillExists = snapshotRef.current.sessions.some(
+          (item) =>
+            `${item.runner_id}/${item.binding.hub_session_id}` ===
+            currentSelected,
+        );
+        if (!stillExists) {
+          onSelectSession("");
+        } else {
+          pendingStaleSelectedRef.current = currentSelected;
+        }
+      }
     } finally {
       setLaunchBusy(false);
       setResumingCandidateKey(null);

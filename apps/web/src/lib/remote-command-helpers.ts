@@ -87,22 +87,32 @@ export function shouldApplyAsyncSessionSwitch(
 
 export interface CompleteDetachSessionOptions {
   targetKey: string;
+  navigationEpochAtStart?: number | undefined;
   submitDetach: () => Promise<boolean>;
   getCurrentSelected: () => string;
+  getCurrentNavigationEpoch?: (() => number) | undefined;
   clearSelection: () => void;
   refresh: () => void;
 }
 
 export async function completeDetachSession({
   targetKey,
+  navigationEpochAtStart = 0,
   submitDetach,
   getCurrentSelected,
+  getCurrentNavigationEpoch,
   clearSelection,
   refresh,
 }: CompleteDetachSessionOptions): Promise<boolean> {
+  const intent = captureNavigationIntent(targetKey, navigationEpochAtStart);
   const ok = await submitDetach();
   if (!ok) return false;
-  if (getCurrentSelected() === targetKey) {
+  const currentEpoch = getCurrentNavigationEpoch
+    ? getCurrentNavigationEpoch()
+    : navigationEpochAtStart;
+  if (
+    shouldApplyAsyncSessionSwitch(intent, getCurrentSelected(), currentEpoch)
+  ) {
     clearSelection();
   }
   refresh();
