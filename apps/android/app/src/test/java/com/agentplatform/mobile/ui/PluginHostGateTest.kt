@@ -1,10 +1,13 @@
 package com.agentplatform.mobile.ui
 
 import com.agentplatform.mobile.data.AgentPlugin
+import com.agentplatform.mobile.data.AvailableAgent
+import com.agentplatform.mobile.data.EngineKind
 import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.HostHello
 import com.agentplatform.mobile.data.PluginCapabilities
 import com.agentplatform.mobile.data.RunnerPluginSnapshot
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -252,5 +255,139 @@ class PluginHostGateTest {
                 pluginRunners = runnersWithB,
             )
         assertEquals("runner-b", defaultTarget?.runnerId)
+    }
+
+    @Test
+    fun `PluginCapabilities parse applies category-aware defaults and honors explicit overrides`() {
+        // Backward-compatible single-argument parse defaults to agent chat capabilities.
+        val legacyDefault = PluginCapabilities.parse(null)
+        assertTrue(legacyDefault.discover && legacyDefault.launch && legacyDefault.resume && legacyDefault.models && legacyDefault.history)
+        assertFalse(legacyDefault.approvals)
+
+        // Explicit agent category defaults chat capabilities to true and approvals to false.
+        val agentOmitted = PluginCapabilities.parse(null, "agent")
+        assertTrue(agentOmitted.discover && agentOmitted.launch && agentOmitted.resume && agentOmitted.models && agentOmitted.history)
+        assertFalse(agentOmitted.approvals)
+
+        val agentOverride = PluginCapabilities.parse(JSONObject().put("launch", false).put("approvals", true), " Agent ")
+        assertTrue(agentOverride.discover)
+        assertFalse(agentOverride.launch)
+        assertTrue(agentOverride.resume && agentOverride.models && agentOverride.history)
+        assertTrue(agentOverride.approvals)
+
+        // Gateway and tool categories default all chat capabilities to false when omitted.
+        for (nonAgentCategory in listOf("gateway", "tool", "GATEWAY", " Tool ")) {
+            val omitted = PluginCapabilities.parse(null, nonAgentCategory)
+            assertFalse(omitted.discover)
+            assertFalse(omitted.launch)
+            assertFalse(omitted.resume)
+            assertFalse(omitted.models)
+            assertFalse(omitted.history)
+            assertFalse(omitted.approvals)
+
+            val emptyObj = PluginCapabilities.parse(JSONObject(), nonAgentCategory)
+            assertFalse(emptyObj.discover)
+            assertFalse(emptyObj.launch)
+            assertFalse(emptyObj.resume)
+            assertFalse(emptyObj.models)
+            assertFalse(emptyObj.history)
+            assertFalse(emptyObj.approvals)
+        }
+
+        // Explicit booleans in JSON still override non-agent category defaults.
+        val toolOverride =
+            PluginCapabilities.parse(
+                JSONObject().put("discover", true).put("launch", true).put("approvals", true),
+                "tool",
+            )
+        assertTrue(toolOverride.discover)
+        assertTrue(toolOverride.launch)
+        assertFalse(toolOverride.resume)
+        assertFalse(toolOverride.models)
+        assertFalse(toolOverride.history)
+        assertTrue(toolOverride.approvals)
+
+        val gatewayOverride = PluginCapabilities.parse(JSONObject().put("models", true), "gateway")
+        assertFalse(gatewayOverride.discover)
+        assertFalse(gatewayOverride.launch)
+        assertTrue(gatewayOverride.models)
+        assertFalse(gatewayOverride.approvals)
+    }
+
+    @Test
+    fun `AgentPlugin parse and EngineKind launchableAgents exclude gateway and tool plugins even with launch override`() {
+        fun parsedPlugin(
+            id: String,
+            category: String,
+            capabilities: JSONObject? = null,
+        ): AgentPlugin {
+            val json =
+                JSONObject()
+                    .put("id", id)
+                    .put("name", id)
+                    .put("category", category)
+                    .put("installed", true)
+                    .put("enabled", true)
+                    .put("available", true)
+                    .put("runtimeStatus", "ready")
+            if (capabilities != null) {
+                json.put("capabilities", capabilities)
+            }
+            return requireNotNull(AgentPlugin.parse(json))
+        }
+
+        val agentDefault = parsedPlugin("acp-agent", "agent")
+        val agentNoLaunch = parsedPlugin("acp-no-launch", "agent", JSONObject().put("launch", false))
+        val gatewayDefault = parsedPlugin("gw-default", "gateway")
+        val gatewayForcedLaunch = parsedPlugin("gw-launch", "gateway", JSONObject().put("launch", true))
+        val toolDefault = parsedPlugin("tool-default", "tool")
+        val toolForcedLaunch = parsedPlugin("tool-launch", "tool", JSONObject().put("launch", true))
+
+        assertTrue(agentDefault.capabilities.launch)
+        assertFalse(agentNoLaunch.capabilities.launch)
+        assertFalse(gatewayDefault.capabilities.launch)
+        assertTrue(gatewayForcedLaunch.capabilities.launch)
+        assertFalse(toolDefault.capabilities.launch)
+        assertTrue(toolForcedLaunch.capabilities.launch)
+
+        val allPlugins =
+            listOf(
+                agentDefault,
+                agentNoLaunch,
+                gatewayDefault,
+                gatewayForcedLaunch,
+                toolDefault,
+                toolForcedLaunch,
+            )
+
+        val launchableWires = EngineKind.launchableAgents(allPlugins).map { it.wire }
+        assertTrue("acp-agent" in launchableWires)
+        assertFalse("acp-no-launch" in launchableWires)
+        assertFalse("gw-default" in launchableWires)
+        assertFalse("gw-launch" in launchableWires)
+        assertFalse("tool-default" in launchableWires)
+        assertFalse("tool-launch" in launchableWires)
+
+        // Probed host listing non-agent plugins as launchable must still filter them out.
+        val probedHost =
+            HostDevice(
+                runnerId = "r-probed",
+                online = true,
+                revoked = false,
+                hello =
+                    HostHello.Empty.copy(
+                        hostGeneration = "g1",
+                        availableAgents =
+                            listOf(
+                                AvailableAgent("codex", "Codex", "native", available = true, launchable = true),
+                                AvailableAgent("acp-agent", "ACP Agent", "plugin", available = true, launchable = true),
+                                AvailableAgent("tool-launch", "Tool Launch", "plugin", available = true, launchable = true),
+                                AvailableAgent("gw-launch", "Gateway Launch", "plugin", available = true, launchable = true),
+                            ),
+                        plugins = allPlugins,
+                    ),
+            )
+        val resolvedWires = EngineKind.resolveAvailableAgents(probedHost, allPlugins).map { it.wire }
+        assertEquals(listOf("codex", "acp-agent"), resolvedWires)
     }
 }

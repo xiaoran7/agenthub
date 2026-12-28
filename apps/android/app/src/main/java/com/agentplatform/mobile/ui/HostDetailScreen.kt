@@ -78,12 +78,24 @@ fun HostDetailScreen(
     var capLoading by remember(host.runnerId) { mutableStateOf(false) }
     var capError by remember(host.runnerId) { mutableStateOf<String?>(null) }
 
-    val pluginActions = remember(controller) { SettingsPluginActions(controller) }
+    val pluginActions = rememberWorkstationPluginActions(controller, host.runnerId)
     val preloadedUsage = controller.cachedRunnerUsage(host.runnerId, period)
     val usageResp = usageByPeriod[period] ?: preloadedUsage
 
-    LaunchedEffect(host.runnerId, host.online) {
+    val runnerSnapshot =
+        remember(controller.state.pluginRunners, host.runnerId) {
+            controller.state.pluginRunners.firstOrNull { it.runnerId == host.runnerId }
+        }
+    val pluginHostGate =
+        remember(host, runnerSnapshot) {
+            evaluatePluginHostGate(host, runnerSnapshot)
+        }
+
+    LaunchedEffect(host.runnerId, host.online, pluginHostGate.canMutatePlugins) {
         pluginActions.syncRunner(host.runnerId, host.online)
+        if (!pluginHostGate.canMutatePlugins) {
+            pluginActions.dismissUninstall()
+        }
     }
 
     fun loadUsage(targetPeriod: UsagePeriod, force: Boolean) {
@@ -132,20 +144,8 @@ fun HostDetailScreen(
         }
     }
 
-    val runnerSnapshot =
-        remember(controller.state.pluginRunners, host.runnerId) {
-            controller.state.pluginRunners.firstOrNull { it.runnerId == host.runnerId }
-        }
-    val pluginHostGate =
-        remember(host, runnerSnapshot) {
-            evaluatePluginHostGate(host, runnerSnapshot)
-        }
-
     var prevOnline by remember(host.runnerId) { mutableStateOf(host.online) }
     LaunchedEffect(host.runnerId, host.online) {
-        if (!host.online) {
-            pluginActions.dismissUninstall()
-        }
         val cameOnline = !prevOnline && host.online
         prevOnline = host.online
         if (cameOnline) {
@@ -162,12 +162,6 @@ fun HostDetailScreen(
                     controller.loadPlugins(force = true)
                 }
             }
-        }
-    }
-
-    LaunchedEffect(host.runnerId, pluginHostGate.canMutatePlugins) {
-        if (!pluginHostGate.canMutatePlugins) {
-            pluginActions.dismissUninstall()
         }
     }
 
@@ -386,7 +380,7 @@ fun HostDetailScreen(
                             titleColor = refreshColor,
                             leading = { OrcaRefreshIcon(refreshColor, 18.dp) },
                             enabled = pluginActions.pendingAction == null && pluginHostGate.canRefreshCatalog,
-                            onClick = { pluginActions.run("refresh_catalog", host.runnerId) },
+                            onClick = { pluginActions.run("refresh_catalog", host.runnerId, runnerOnline = host.online) },
                         )
                     }
                 }
@@ -451,17 +445,17 @@ fun HostDetailScreen(
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else "安装",
                                             enabled = pluginActions.pendingAction == null && rowGate.canInstall,
-                                        ) { pluginActions.run("install", host.runnerId, plugin) }
+                                        ) { pluginActions.run("install", host.runnerId, plugin, runnerOnline = host.online) }
                                     } else {
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
                                             enabled = pluginActions.pendingAction == null && rowGate.canToggle,
-                                        ) { pluginActions.run("toggle", host.runnerId, plugin, !plugin.enabled) }
+                                        ) { pluginActions.run("toggle", host.runnerId, plugin, !plugin.enabled, runnerOnline = host.online) }
                                         OrcaTextAction(
                                             label = "卸载",
                                             enabled = pluginActions.pendingAction == null && rowGate.canUninstall,
                                             color = MaterialTheme.colorScheme.error,
-                                        ) { pluginActions.requestUninstall(plugin, host.runnerId, runnerOnline = host.online) }
+                                        ) { pluginActions.requestUninstall(plugin, host.runnerId, runnerOnline = pluginHostGate.canMutatePlugins) }
                                     }
                                 }
                             }
@@ -498,7 +492,7 @@ fun HostDetailScreen(
     pluginActions.pendingUninstall?.let { target ->
         UninstallPluginConfirmSheet(
             pluginLabel = target.plugin.label,
-            onConfirm = { pluginActions.confirmUninstall(runnerOnline = host.online) },
+            onConfirm = { pluginActions.confirmUninstall(runnerOnline = pluginHostGate.canMutatePlugins) },
             onDismiss = { pluginActions.dismissUninstall() },
         )
     }
