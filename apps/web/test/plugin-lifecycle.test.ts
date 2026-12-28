@@ -1217,6 +1217,16 @@ test("translatePluginActionError translates A2 version, probe, rollback and A3 s
       expectedPattern: /缺少有效的启动命令/,
     },
     {
+      prefix: "missing_node_entrypoint",
+      raw: "missing_node_entrypoint",
+      expectedPattern: /缺少启动入口文件/,
+    },
+    {
+      prefix: "missing_plugin_entrypoint",
+      raw: "missing_plugin_entrypoint:adapter/entry.js",
+      expectedPattern: /缺少启动入口文件/,
+    },
+    {
       prefix: "invalid_node_entrypoint",
       raw: "invalid_node_entrypoint:index.py",
       expectedPattern: /Node 入口文件配置无效/,

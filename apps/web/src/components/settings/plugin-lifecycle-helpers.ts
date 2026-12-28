@@ -555,6 +555,10 @@ const PLUGIN_ACTION_ERROR_PREFIX_RULES: ReadonlyArray<
     "插件清单缺少有效的启动命令配置，无法安装或运行。",
   ],
   [
+    ["missing_node_entrypoint", "missing_plugin_entrypoint"],
+    "插件缺少启动入口文件，请检查插件包和启动命令后重试。",
+  ],
+  [
     ["invalid_node_entrypoint"],
     "插件的 Node 入口文件配置无效（仅支持 .js 或 .mjs 文件），无法安装或运行。",
   ],
