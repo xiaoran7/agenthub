@@ -113,8 +113,9 @@ fun describeGatewayError(error: Throwable): String =
                 "invalid_email" -> "邮箱格式无效。"
                 "invalid_password" -> "密码不符合要求。"
                 else ->
-                    if (error.status in 500..599) "Gateway 暂时不可用，请稍后重试。"
-                    else "Gateway 返回错误（${error.status} ${error.code}）。"
+                    translatePluginActionError(error.code)
+                        ?: if (error.status in 500..599) "Gateway 暂时不可用，请稍后重试。"
+                        else "Gateway 返回错误（${error.status} ${error.code}）。"
             }
         is IOException -> "无法连接 Gateway，请检查地址与网络。"
         else -> "读取数据时发生未知错误。"

@@ -183,4 +183,106 @@ class AppDevicePluginActionsTest {
         assertFalse(reloaded)
         assertTrue(captured?.exceptionOrNull() is CancellationException)
     }
+
+    @Test
+    fun `executePerformPluginAction reloads catalog on HTTP 400 GatewayException and surfaces original error`() = runBlocking {
+        var stateUpdated = false
+        var reloadCount = 0
+        var captured: Result<List<AgentPlugin>>? = null
+        val original = GatewayException(400, "plugin_probe_failed:gemini: rpc timeout")
+
+        executePerformPluginAction(
+            runnerId = "host-a",
+            action = "install",
+            pluginId = "gemini",
+            hasGateway = true,
+            currentSessionEpoch = { 5L },
+            currentState = { AppUiState() },
+            invokeGateway = { _, _, _, _, _ -> throw original },
+            onPluginsUpdated = { _, _ -> stateUpdated = true },
+            onReloadCatalog = { reloadCount += 1 },
+            onResult = { captured = it },
+        )
+
+        assertFalse(stateUpdated)
+        assertEquals(1, reloadCount)
+        assertEquals(original, captured?.exceptionOrNull())
+    }
+
+    @Test
+    fun `executePerformPluginAction swallows reload error on HTTP 400 without masking original GatewayException`() = runBlocking {
+        var reloadCount = 0
+        var captured: Result<List<AgentPlugin>>? = null
+        val original = GatewayException(400, "rollback_restore_backup: permission denied")
+
+        executePerformPluginAction(
+            runnerId = "host-a",
+            action = "install",
+            pluginId = "gemini",
+            hasGateway = true,
+            currentSessionEpoch = { 5L },
+            currentState = { AppUiState() },
+            invokeGateway = { _, _, _, _, _ -> throw original },
+            onPluginsUpdated = { _, _ -> },
+            onReloadCatalog = {
+                reloadCount += 1
+                throw IllegalStateException("transient reload failure")
+            },
+            onResult = { captured = it },
+        )
+
+        assertEquals(1, reloadCount)
+        assertEquals(original, captured?.exceptionOrNull())
+    }
+
+    @Test
+    fun `executePerformPluginAction skips reload on HTTP 400 when session epoch changes`() = runBlocking {
+        var epoch = 1L
+        var reloadCount = 0
+        var captured: Result<List<AgentPlugin>>? = null
+
+        executePerformPluginAction(
+            runnerId = "host-a",
+            action = "install",
+            pluginId = "gemini",
+            hasGateway = true,
+            currentSessionEpoch = { epoch },
+            currentState = { AppUiState() },
+            invokeGateway = { _, _, _, _, _ ->
+                epoch = 2L
+                throw GatewayException(400, "plugin_probe_failed:gemini: timeout")
+            },
+            onPluginsUpdated = { _, _ -> },
+            onReloadCatalog = { reloadCount += 1 },
+            onResult = { captured = it },
+        )
+
+        assertEquals(0, reloadCount)
+        assertTrue(captured?.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
+    fun `executePerformPluginAction skips reload on HTTP 403 and 503 GatewayExceptions`() = runBlocking {
+        for ((status, code) in listOf(403 to "plugin_permission_denied", 503 to "runner_offline")) {
+            var reloadCount = 0
+            var captured: Result<List<AgentPlugin>>? = null
+            val original = GatewayException(status, code)
+
+            executePerformPluginAction(
+                runnerId = "host-a",
+                action = "install",
+                pluginId = "gemini",
+                hasGateway = true,
+                currentSessionEpoch = { 7L },
+                currentState = { AppUiState() },
+                invokeGateway = { _, _, _, _, _ -> throw original },
+                onPluginsUpdated = { _, _ -> },
+                onReloadCatalog = { reloadCount += 1 },
+                onResult = { captured = it },
+            )
+
+            assertEquals("Expected no reload for HTTP $status", 0, reloadCount)
+            assertEquals(original, captured?.exceptionOrNull())
+        }
+    }
 }

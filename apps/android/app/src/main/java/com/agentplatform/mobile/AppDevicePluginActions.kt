@@ -94,6 +94,14 @@ internal suspend fun executePerformPluginAction(
         onPluginsUpdated(mergedPlugins, nextRunners)
         onReloadCatalog()
     }
+    val failure = res.exceptionOrNull()
+    if (failure is GatewayException && failure.status == 400 && epoch == currentSessionEpoch()) {
+        val reloadRes = runCatching { onReloadCatalog() }
+        if (reloadRes.exceptionOrNull() is CancellationException) {
+            onResult(Result.failure(CancellationException("session_changed")))
+            return
+        }
+    }
     if (epoch != currentSessionEpoch()) {
         onResult(Result.failure(CancellationException("session_changed")))
         return
