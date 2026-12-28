@@ -1,22 +1,5 @@
 use super::*;
 
-/// Default local loopback endpoint used by Magpie when a provider entry omits `anthropic`.
-pub const MAGPIE_LOCAL_FALLBACK_URL: &str = "http://127.0.0.1:3425/v1";
-
-/// Actionable, secret-free hint emitted when local Magpie config exists on disk while
-/// built-in Magpie discovery is disabled and no other gateway resolved the session.
-pub const MAGPIE_MIGRATION_HINT: &str = "Local Magpie configuration detected, but built-in Magpie gateway discovery is disabled by default. Configure Claude CLI routing with ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN, ~/.claude/settings.json, or cc-switch (set AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0 for temporary legacy fallback). The official Magpie plugin provides read-only health probing and model discovery; AgentHub never copies, logs, or stores Magpie API keys.";
-
-/// Controls whether built-in `discover_magpie_provider` participates in Claude Desktop fallback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuiltinMagpieFallback {
-    /// Explicit legacy opt-in (`AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0` / `false` / `no` / `off`).
-    Enabled,
-    /// Default post-cutover state where built-in Magpie discovery is disabled and a local Magpie
-    /// config without another resolved gateway surfaces [`MAGPIE_MIGRATION_HINT`].
-    Disabled,
-}
-
 /// Structured result of Claude gateway discovery, separating the resolved profile from
 /// any secret-free migration guidance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,65 +8,8 @@ pub struct ClaudeGatewayDiscoveryOutcome {
     pub migration_hint: Option<String>,
 }
 
-/// Environment variable controlling built-in Magpie gateway discovery.
-/// Defaults to disabled when unset; set to a falsy value (`0`, `false`, `no`, `off`)
-/// to temporarily re-enable legacy `providers.json` fallback.
-pub const DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV: &str = "AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY";
-
-/// Static, read-only migration hint surfaced when built-in Magpie discovery is
-/// disabled and no other gateway resolved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct MagpieMigrationNotice {
-    pub code: &'static str,
-    pub env_var: &'static str,
-    pub summary: &'static str,
-    pub action: &'static str,
-}
-
-const BUILTIN_MAGPIE_MIGRATION_NOTICE: MagpieMigrationNotice = MagpieMigrationNotice {
-    code: "builtin_magpie_discovery_disabled",
-    env_var: DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
-    summary: "Built-in Magpie gateway discovery is disabled by default and no active Claude gateway was resolved.",
-    action: "Configure Claude CLI routing via ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN, ~/.claude/settings.json, cc-switch, or configLibrary (or set AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0 for temporary legacy fallback). The official Magpie plugin handles read-only health probing and model discovery; AgentHub never copies, logs, or stores Magpie API keys.",
-};
-
 #[cfg(test)]
 pub(crate) use crate::TEST_ENV_LOCK as GATEWAY_TEST_ENV_LOCK;
-
-pub(crate) fn is_disable_toggle_active(raw: Option<&str>) -> bool {
-    !raw.map(str::trim).is_some_and(|v| {
-        v.eq_ignore_ascii_case("0")
-            || v.eq_ignore_ascii_case("false")
-            || v.eq_ignore_ascii_case("no")
-            || v.eq_ignore_ascii_case("off")
-    })
-}
-
-/// Returns `true` when built-in Magpie gateway discovery is disabled (the default
-/// when `AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY` is unset). Set the variable to
-/// `0`, `false`, `no`, or `off` to explicitly opt into temporary legacy fallback.
-pub fn is_builtin_magpie_discovery_disabled() -> bool {
-    let raw = env::var(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV).ok();
-    is_disable_toggle_active(raw.as_deref())
-}
-
-pub(crate) fn magpie_migration_notice_for(
-    magpie_disabled: bool,
-    gateway_resolved: bool,
-) -> Option<MagpieMigrationNotice> {
-    if magpie_disabled && !gateway_resolved {
-        Some(BUILTIN_MAGPIE_MIGRATION_NOTICE)
-    } else {
-        None
-    }
-}
-
-/// Returns a static, read-only migration notice when built-in Magpie discovery
-/// is disabled and no active gateway resolved. Never opens Magpie config files
-/// or accesses API keys.
-pub fn magpie_migration_notice(gateway_resolved: bool) -> Option<MagpieMigrationNotice> {
-    magpie_migration_notice_for(is_builtin_magpie_discovery_disabled(), gateway_resolved)
-}
 
 /// Discovers active Claude gateway configuration for a specific client (`desktop == true` for Claude Desktop,
 /// `desktop == false` for Claude Code CLI).
@@ -96,24 +22,37 @@ pub fn discover_claude_gateway_for_client(desktop: bool) -> Option<ClaudeGateway
 /// Discovers active Claude gateway configuration and any secret-free migration guidance
 /// for a specific client (`desktop == true` for Claude Desktop, `desktop == false` for Claude Code CLI).
 pub fn discover_claude_gateway_outcome_for_client(desktop: bool) -> ClaudeGatewayDiscoveryOutcome {
+    discover_claude_gateway_outcome_for_client_with(
+        desktop,
+        discover_claude_desktop_gateway_outcome,
+        discover_claude_code_gateway,
+    )
+}
+
+pub(crate) fn discover_claude_gateway_outcome_for_client_with<D, C>(
+    desktop: bool,
+    discover_desktop: D,
+    discover_code: C,
+) -> ClaudeGatewayDiscoveryOutcome
+where
+    D: FnOnce() -> ClaudeGatewayDiscoveryOutcome,
+    C: FnOnce() -> Option<ClaudeGatewayProfile>,
+{
     if desktop {
-        let outcome = discover_claude_desktop_gateway_outcome();
-        if outcome.profile.is_some() {
-            return ClaudeGatewayDiscoveryOutcome {
-                profile: outcome.profile,
-                migration_hint: None,
-            };
+        let desktop_outcome = discover_desktop();
+        if desktop_outcome.profile.is_some() {
+            return desktop_outcome;
         }
-        if let Some(profile) = discover_claude_code_gateway() {
+        if let Some(profile) = discover_code() {
             return ClaudeGatewayDiscoveryOutcome {
                 profile: Some(profile),
                 migration_hint: None,
             };
         }
-        outcome
+        desktop_outcome
     } else {
         ClaudeGatewayDiscoveryOutcome {
-            profile: discover_claude_code_gateway(),
+            profile: discover_code(),
             migration_hint: None,
         }
     }
@@ -381,7 +320,9 @@ pub fn discover_claude_desktop_gateway() -> Option<ClaudeGatewayProfile> {
     discover_claude_desktop_gateway_outcome().profile
 }
 
-pub(crate) fn discover_claude_desktop_gateway_outcome() -> ClaudeGatewayDiscoveryOutcome {
+/// Discovers active gateway configuration and any secret-free migration hint
+/// specifically for Claude Desktop (`claude-desktop`).
+pub fn discover_claude_desktop_gateway_outcome() -> ClaudeGatewayDiscoveryOutcome {
     #[cfg(not(test))]
     if !is_builtin_magpie_discovery_disabled()
         && let Ok(guard) = CLAUDE_DESKTOP_GATEWAY_CACHE.read()
@@ -457,6 +398,10 @@ pub(crate) fn discover_claude_desktop_gateway_with(
 pub(crate) fn discover_claude_desktop_gateway_outcome_with(
     ctx: &DesktopDiscoveryContext<'_>,
 ) -> ClaudeGatewayDiscoveryOutcome {
+    let resolved = |profile: ClaudeGatewayProfile| ClaudeGatewayDiscoveryOutcome {
+        profile: Some(profile),
+        migration_hint: None,
+    };
     let cc_desktop = ctx.cc_desktop.as_ref();
     let roots = &ctx.search_roots;
 
@@ -479,15 +424,12 @@ pub(crate) fn discover_claude_desktop_gateway_outcome_with(
         if models.is_empty() {
             models = (ctx.fetch_models)(base_url, auth_token);
         }
-        return ClaudeGatewayDiscoveryOutcome {
-            profile: Some(ClaudeGatewayProfile::new(
-                base_url.clone(),
-                auth_token.clone(),
-                "environment",
-                models,
-            )),
-            migration_hint: None,
-        };
+        return resolved(ClaudeGatewayProfile::new(
+            base_url.clone(),
+            auth_token.clone(),
+            "environment",
+            models,
+        ));
     }
 
     // 2. Discover from Claude Desktop's applied configLibrary (`Claude-3p/configLibrary/<appliedId>.json`)
@@ -522,10 +464,7 @@ pub(crate) fn discover_claude_desktop_gateway_outcome_with(
             );
             // This branch explicitly bypasses the local route translator. Route
             // aliases are only meaningful when requests actually traverse CCS.
-            return ClaudeGatewayDiscoveryOutcome {
-                profile: Some(profile.with_model_namespace(GatewayModelNamespace::Upstream)),
-                migration_hint: None,
-            };
+            return resolved(profile.with_model_namespace(GatewayModelNamespace::Upstream));
         }
 
         // Only adopt configLibrary directly if the endpoint is reachable and not an orphaned ccs-* token
@@ -545,15 +484,12 @@ pub(crate) fn discover_claude_desktop_gateway_outcome_with(
                     models = (ctx.fetch_models)(&base_url, &auth_token);
                 }
             }
-            return ClaudeGatewayDiscoveryOutcome {
-                profile: Some(ClaudeGatewayProfile::new(
-                    base_url,
-                    auth_token,
-                    source_name,
-                    models,
-                )),
-                migration_hint: None,
-            };
+            return resolved(ClaudeGatewayProfile::new(
+                base_url,
+                auth_token,
+                source_name,
+                models,
+            ));
         }
     }
 
@@ -584,15 +520,12 @@ pub(crate) fn discover_claude_desktop_gateway_outcome_with(
         {
             models = (ctx.fetch_models)(upstream_url, upstream_token);
         }
-        return ClaudeGatewayDiscoveryOutcome {
-            profile: Some(ClaudeGatewayProfile::new(
-                proxy_url,
-                proxy_token,
-                source_name,
-                models,
-            )),
-            migration_hint: None,
-        };
+        return resolved(ClaudeGatewayProfile::new(
+            proxy_url,
+            proxy_token,
+            source_name,
+            models,
+        ));
     }
 
     // 4. Fallback directly to cc-switch.db upstream if local proxy is unavailable
@@ -608,18 +541,15 @@ pub(crate) fn discover_claude_desktop_gateway_outcome_with(
         if models.is_empty() {
             models = (ctx.fetch_models)(upstream_url, upstream_token);
         }
-        return ClaudeGatewayDiscoveryOutcome {
-            profile: Some(
-                ClaudeGatewayProfile::new(
-                    upstream_url.clone(),
-                    upstream_token.clone(),
-                    format!("cc-switch:upstream:{}", cc.name),
-                    models,
-                )
-                .with_model_namespace(GatewayModelNamespace::Upstream),
-            ),
-            migration_hint: None,
-        };
+        return resolved(
+            ClaudeGatewayProfile::new(
+                upstream_url.clone(),
+                upstream_token.clone(),
+                format!("cc-switch:upstream:{}", cc.name),
+                models,
+            )
+            .with_model_namespace(GatewayModelNamespace::Upstream),
+        );
     }
 
     let home = ctx.home_dir.as_deref();
@@ -627,11 +557,7 @@ pub(crate) fn discover_claude_desktop_gateway_outcome_with(
     resolve_claude_desktop_fallback_in(
         &magpie_paths,
         home,
-        if is_builtin_magpie_discovery_disabled() {
-            BuiltinMagpieFallback::Disabled
-        } else {
-            BuiltinMagpieFallback::Enabled
-        },
+        current_builtin_magpie_fallback(),
         ctx.is_reachable,
         ctx.fetch_models,
     )
@@ -656,10 +582,8 @@ where
             BuiltinMagpieFallback::Disabled => None,
         })
         .map(|(url, token, models, source)| ClaudeGatewayProfile::new(url, token, source, models));
-    let migration_hint = (profile.is_none()
-        && magpie_fallback == BuiltinMagpieFallback::Disabled
-        && has_local_magpie_config_in(magpie_paths))
-    .then(|| MAGPIE_MIGRATION_HINT.to_string());
+    let migration_hint = magpie_migration_notice_in(magpie_fallback, profile.is_some(), magpie_paths)
+        .map(|notice| notice.summary.to_string());
     ClaudeGatewayDiscoveryOutcome {
         profile,
         migration_hint,

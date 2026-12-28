@@ -1,5 +1,86 @@
 use super::*;
 
+/// Default local loopback endpoint used by Magpie when a provider entry omits `anthropic`.
+pub const MAGPIE_LOCAL_FALLBACK_URL: &str = "http://127.0.0.1:3425/v1";
+
+/// Actionable, secret-free hint emitted when local Magpie config exists on disk after
+/// built-in Magpie discovery is disabled and no gateway plugin resolved the session.
+pub const MAGPIE_MIGRATION_HINT: &str = "Local Magpie configuration detected, but built-in discovery is disabled by default. Configure Claude CLI routing with ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN, ~/.claude/settings.json, or cc-switch. The official Magpie plugin provides read-only health probing and model discovery; AgentHub never copies, logs, or stores Magpie API keys.";
+
+pub const DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV: &str = "AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY";
+
+/// Controls whether built-in `discover_magpie_provider` participates in Claude Desktop fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinMagpieFallback {
+    Enabled,
+    /// Post-cutover state where built-in Magpie discovery is disabled and a local Magpie
+    /// config without an installed gateway plugin surfaces [`MAGPIE_MIGRATION_HINT`].
+    Disabled,
+}
+
+/// Static, read-only migration notice surfaced when built-in Magpie discovery is
+/// explicitly disabled, local Magpie config exists on disk, and no other gateway resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MagpieMigrationNotice {
+    pub code: &'static str,
+    pub env_var: &'static str,
+    pub summary: &'static str,
+    pub action: &'static str,
+}
+
+pub(crate) const BUILTIN_MAGPIE_MIGRATION_NOTICE: MagpieMigrationNotice = MagpieMigrationNotice {
+    code: "builtin_magpie_discovery_disabled",
+    env_var: DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+    summary: MAGPIE_MIGRATION_HINT,
+    action: "Set AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0 for temporary legacy fallback.",
+};
+
+pub(crate) fn is_disable_toggle_active(raw: Option<&str>) -> bool {
+    !raw.map(str::trim).is_some_and(|v| {
+        v.eq_ignore_ascii_case("0")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
+            || v.eq_ignore_ascii_case("off")
+    })
+}
+
+pub fn is_builtin_magpie_discovery_disabled() -> bool {
+    let raw = env::var(DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV).ok();
+    is_disable_toggle_active(raw.as_deref())
+}
+
+pub(crate) fn current_builtin_magpie_fallback() -> BuiltinMagpieFallback {
+    if is_builtin_magpie_discovery_disabled() {
+        BuiltinMagpieFallback::Disabled
+    } else {
+        BuiltinMagpieFallback::Enabled
+    }
+}
+
+pub(crate) fn magpie_migration_notice_in(
+    magpie_fallback: BuiltinMagpieFallback,
+    gateway_resolved: bool,
+    candidate_paths: &[PathBuf],
+) -> Option<MagpieMigrationNotice> {
+    (magpie_fallback == BuiltinMagpieFallback::Disabled
+        && !gateway_resolved
+        && has_local_magpie_config_in(candidate_paths))
+    .then_some(BUILTIN_MAGPIE_MIGRATION_NOTICE)
+}
+
+/// Returns a static, read-only migration notice when built-in Magpie discovery
+/// is disabled, local Magpie configuration exists on disk, and no active gateway
+/// resolved. Uses filesystem metadata only and never opens Magpie config files
+/// or accesses API keys.
+pub fn magpie_migration_notice(gateway_resolved: bool) -> Option<MagpieMigrationNotice> {
+    let candidate_paths = magpie_provider_candidate_paths();
+    magpie_migration_notice_in(
+        current_builtin_magpie_fallback(),
+        gateway_resolved,
+        &candidate_paths,
+    )
+}
+
 pub(crate) fn magpie_provider_candidate_paths_for(
     home: Option<&Path>,
     appdata: Option<&Path>,

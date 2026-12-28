@@ -197,10 +197,11 @@ pub fn agent_model_catalogs() -> Vec<(String, Vec<Value>)> {
     // 2. Claude Desktop (`claude_desktop`)
     {
         let cfg_lib_models = crate::claude_gateway::discover_config_library_models();
-        let profile = crate::claude_gateway::discover_claude_desktop_gateway();
-        if profile.is_none() {
+        let desktop_outcome = crate::claude_gateway::discover_claude_desktop_gateway_outcome();
+        if desktop_outcome.profile.is_none() && desktop_outcome.migration_hint.is_some() {
             super::discovery::log_magpie_migration_notice_once(false);
         }
+        let profile = desktop_outcome.profile;
         let route_models = if cfg_lib_models.is_empty() {
             profile
                 .as_ref()
