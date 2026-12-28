@@ -1920,6 +1920,7 @@ mod inbound_journal_tests {
                 binding.execution_state,
                 crate::remote_host::ExecutionState::Running
             );
+            assert!(binding.current_turn_id.is_some());
         }
         (dir, durable, generation, seq)
     }
@@ -1970,6 +1971,10 @@ mod inbound_journal_tests {
                 binding.execution_state,
                 crate::remote_host::ExecutionState::Unknown,
                 "{hub_id} should have execution_state = Unknown"
+            );
+            assert!(
+                binding.current_turn_id.is_none(),
+                "{hub_id} should have current_turn_id = None"
             );
         }
     }
