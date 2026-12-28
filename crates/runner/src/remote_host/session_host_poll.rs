@@ -58,6 +58,7 @@ impl<T: NativeTransport> NativeSessionHost<T> {
         for binding in self.sessions.values_mut() {
             binding.control_connected = false;
             binding.execution_state = ExecutionState::Unknown;
+            binding.current_turn_id = None;
         }
     }
 
