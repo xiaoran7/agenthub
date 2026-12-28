@@ -16,8 +16,9 @@ use super::digest_agg::{
 };
 use super::*;
 
-/// Computes a full [`LedgerDigest`] by merging hot RAM records with the
-/// pre-aggregated [`ColdRollupSnapshot`] in a single O(|hot| + |cold_buckets|) pass.
+/// Computes a full [`LedgerDigest`] by folding hot RAM records and, when
+/// provided, merging pre-aggregated [`ColdRollupSnapshot`] buckets and session
+/// slices in a single O(|hot| + |cold_buckets|) pass.
 pub(crate) fn digest_with_cold_rollup(
     hot_records: &[LedgerRecord],
     cold: Option<&ColdRollupSnapshot>,

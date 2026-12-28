@@ -1746,6 +1746,103 @@ fn digest_agg_session_latest_t_and_truncation_preserve_semantics() {
     }
 }
 
+#[test]
+fn hot_only_digest_matches_unified_cold_optional_pipeline() {
+    let now = chrono::Local::now().timestamp_millis();
+    let hour = 3_600_000i64;
+    let day = 86_400_000i64;
+
+    let mut failed_recovered = record(now - 2 * hour, "claude_code", "claude-opus-4-6", 0, 0);
+    failed_recovered.session = intern("sess-hot-1");
+    failed_recovered.error = Some(intern("rate_limit"));
+    failed_recovered.recovered = true;
+
+    let mut retried_ok = record(
+        now - 2 * hour + 30_000,
+        "claude_code",
+        "claude-opus-4-6",
+        1200,
+        400,
+    );
+    retried_ok.session = intern("sess-hot-1");
+    retried_ok.retried = true;
+    retried_ok.cost = 0.034;
+
+    let mut unrecovered_err = record(now - 3 * day, "codex", "gpt-5", 0, 0);
+    unrecovered_err.session = intern("sess-hot-2");
+    unrecovered_err.error = Some(intern("timeout"));
+
+    let mut older_ok = record(now - 15 * day, "codex", "gpt-5", 800, 200);
+    older_ok.session = intern("sess-hot-2");
+    older_ok.cost = 0.012;
+
+    let mut pre_epoch = record(-5_000, "claude_code", "claude-sonnet-4-6", 300, 100);
+    pre_epoch.session = intern("sess-pre-epoch");
+    pre_epoch.cost = 0.005;
+
+    let records = vec![
+        retried_ok,
+        failed_recovered,
+        unrecovered_err,
+        older_ok,
+        pre_epoch,
+    ];
+
+    for period in [
+        Period::Today,
+        Period::Days(7),
+        Period::Days(30),
+        Period::All,
+    ] {
+        let via_digest = digest(&records, period, 3);
+        let via_unified = digest_with_cold_rollup(&records, None, Vec::new(), period, 3, None);
+
+        assert_eq!(via_digest.calls, via_unified.calls);
+        assert_eq!(via_digest.errors, via_unified.errors);
+        assert_eq!(via_digest.recovered, via_unified.recovered);
+        assert_eq!(via_digest.retried, via_unified.retried);
+        assert_eq!(via_digest.sessions, via_unified.sessions);
+        assert_eq!(via_digest.tokens, via_unified.tokens);
+        assert_eq!(via_digest.cost, via_unified.cost);
+        assert_eq!(via_digest.series.len(), via_unified.series.len());
+        assert_eq!(via_digest.by.model.len(), via_unified.by.model.len());
+        assert_eq!(via_digest.by.provider.len(), via_unified.by.provider.len());
+        assert_eq!(via_digest.heat.len(), via_unified.heat.len());
+        assert_eq!(
+            via_digest.session_rows.len(),
+            via_unified.session_rows.len()
+        );
+        assert_eq!(via_digest.recent.len(), via_unified.recent.len());
+        for (a, b) in via_digest.recent.iter().zip(via_unified.recent.iter()) {
+            assert_eq!(a.t, b.t);
+            assert_eq!(a.session, b.session);
+        }
+    }
+
+    // Unified SessionAgg::new_cold accepts pre-epoch timestamps in Period::All.
+    let all_digest = digest(&records, Period::All, 10);
+    let pre_row = all_digest
+        .session_rows
+        .iter()
+        .find(|row| row.id == "sess-pre-epoch")
+        .expect("pre-epoch session row present");
+    assert_eq!(pre_row.model, "claude-sonnet-4-6");
+    assert_eq!(pre_row.context, 300);
+
+    // Precomputed heatmap is passed through unchanged without recomputation.
+    let sentinel = vec![DayPoint {
+        date: "2026-01-01".to_string(),
+        calls: 42,
+        tokens: 999,
+        cost: 1.23,
+        errors: 1,
+    }];
+    let with_precomputed = digest::digest_with_heat(&records, Period::Today, 3, Some(sentinel));
+    assert_eq!(with_precomputed.heat.len(), 1);
+    assert_eq!(with_precomputed.heat[0].date, "2026-01-01");
+    assert_eq!(with_precomputed.heat[0].calls, 42);
+}
+
 mod cold_gateway;
 
 mod disabled;
