@@ -212,11 +212,11 @@
 .remote-text-shimmer.is-warn {
   background-image: linear-gradient(
     90deg,
-    rgba(217, 119, 6, 0.7) 0%,
-    rgba(217, 119, 6, 0.7) 40%,
-    #f59e0b 50%,
-    rgba(217, 119, 6, 0.7) 60%,
-    rgba(217, 119, 6, 0.7) 100%
+    var(--remote-amber) 0%,
+    var(--remote-amber) 40%,
+    var(--remote-amber-strong) 50%,
+    var(--remote-amber) 60%,
+    var(--remote-amber) 100%
   );
 }
 
@@ -229,7 +229,7 @@
 }
 
 .remote-live-status-plain.is-warn {
-  color: #d97706;
+  color: var(--remote-amber);
 }
 
 @keyframes remote-text-shimmer {
@@ -246,6 +246,10 @@
     animation: none;
     background: none;
     color: var(--cds-text-secondary, var(--remote-muted));
+  }
+  .remote-text-shimmer.is-warn {
+    background-image: none;
+    color: var(--remote-amber);
   }
   .remote-plan-dots i {
     animation: none;
