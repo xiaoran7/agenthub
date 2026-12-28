@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - API 的内容、插件和 Runner 在线状态通知按所有者分组；旧的全局订阅仍可接收通知，缺少所有者的在线事件由 SSE 端核对 Runner 归属。
+- 优化 SQLite `sync_events` 批量写入与会话查询性能：在 `sync_events` 物化 `agent_type` 与 `agent_session_id` 列，移除与 `UNIQUE(device_id, sequence)` 重复的 `idx_sync_events_device_seq` 索引，并将 `idx_sync_events_session` 由 `json_extract` 表达式索引替换为列索引 `(device_id, agent_type, agent_session_id, sequence DESC)`；存量库首次升级时自动补列、按 `event_data` 一次性回填历史行并在重建列索引后清理旧索引，已完成迁移的库后续重启以已建列索引且无旧索引为完成标志，跳过 `UPDATE sync_events` 全表回填扫描以保持常数级启动开销（`services/api/src/store-schemas.ts`, `services/api/src/sqlite-store-helpers.ts`, `services/api/test/sqlite-stores.test.ts`, `services/api/test/sqlite-ingest-batch.test.ts`）。
 - Web 会话状态、重试警告和 Runner 洞察错误提示统一使用亮暗主题配色。开启减少动态效果时清除警告文字的渐变背景，避免同色文字被遮住。
 - Web 审批反馈、插件仓库与目录表单的错误提示关联到对应字段。复制成功和筛选结果由读屏器播报；隐藏侧栏时取消待播报结果，切换电脑后不再标记上一台电脑的错误。
 - GitHub Release 发布后自动校验 SHA-256 清单，仅在缺失时补传。按发布 ID 复核附件后签发校验声明，不声明构建来源。补跑条件和清单格式见 [发布清单](OPEN_SOURCE_GUIDE.md)。
