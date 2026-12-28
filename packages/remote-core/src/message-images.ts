@@ -147,9 +147,9 @@ export function stripRedundantDehydratedImageLabels(
       if (cleaned.includes(token)) {
         cleaned = cleaned
           .split(token)
-          .join(" ")
-          .replace(/[ \t]{2,}/gu, " ")
-          .trim();
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .join(" ");
       }
     }
     if (cleaned.startsWith("请查看附件：")) {
