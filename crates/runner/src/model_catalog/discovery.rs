@@ -8,18 +8,29 @@ static MAGPIE_MIGRATION_NOTICE_LOGGED: AtomicBool = AtomicBool::new(false);
 pub(crate) fn take_magpie_migration_notice_once(
     logged: &AtomicBool,
     gateway_resolved: bool,
+    gateway_plugin_enabled: bool,
 ) -> Option<crate::claude_gateway::MagpieMigrationNotice> {
-    let notice = crate::claude_gateway::magpie_migration_notice(gateway_resolved)?;
+    let notice = crate::claude_gateway::magpie_migration_notice_in(
+        crate::claude_gateway::current_builtin_magpie_fallback(),
+        gateway_resolved,
+        gateway_plugin_enabled,
+        &crate::claude_gateway::magpie_provider_candidate_paths(),
+    )?;
     logged
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
         .then_some(notice)
 }
 
-pub(crate) fn log_magpie_migration_notice_once(gateway_resolved: bool) {
-    if let Some(notice) =
-        take_magpie_migration_notice_once(&MAGPIE_MIGRATION_NOTICE_LOGGED, gateway_resolved)
-    {
+pub(crate) fn log_magpie_migration_notice_once_with(
+    gateway_resolved: bool,
+    gateway_plugin_enabled: bool,
+) {
+    if let Some(notice) = take_magpie_migration_notice_once(
+        &MAGPIE_MIGRATION_NOTICE_LOGGED,
+        gateway_resolved,
+        gateway_plugin_enabled,
+    ) {
         eprintln!(
             "[ModelCatalog] {} ({}): {} {}",
             notice.code, notice.env_var, notice.summary, notice.action
@@ -62,6 +73,7 @@ pub fn discover_active_upstream() -> Option<(String, String, String)> {
         crate::claude_gateway::discover_antigravity_gateway,
         crate::claude_gateway::discover_cc_switch_active_provider,
         crate::claude_gateway::discover_claude_desktop_gateway,
+        crate::claude_gateway::has_enabled_gateway_plugin,
     )
 }
 
@@ -71,42 +83,73 @@ pub(crate) fn discover_active_upstream_with(
     antigravity: impl FnOnce() -> Option<crate::claude_gateway::AntigravityGatewayProfile>,
     cc_switch: impl FnOnce() -> Option<crate::claude_gateway::CcSwitchActiveProvider>,
     claude_desktop: impl FnOnce() -> Option<crate::claude_gateway::ClaudeGatewayProfile>,
+    gateway_plugin_enabled: impl FnOnce() -> bool,
 ) -> Option<(String, String, String)> {
+    let (upstream, notice) = discover_active_upstream_with_notice(
+        claude_code,
+        codex,
+        antigravity,
+        cc_switch,
+        claude_desktop,
+        gateway_plugin_enabled,
+        &MAGPIE_MIGRATION_NOTICE_LOGGED,
+    );
+    if let Some(notice) = notice {
+        eprintln!(
+            "[ModelCatalog] {} ({}): {} {}",
+            notice.code, notice.env_var, notice.summary, notice.action
+        );
+    }
+    upstream
+}
+
+pub(crate) fn discover_active_upstream_with_notice(
+    claude_code: impl FnOnce() -> Option<crate::claude_gateway::ClaudeGatewayProfile>,
+    codex: impl FnOnce() -> Option<crate::claude_gateway::CodexGatewayProfile>,
+    antigravity: impl FnOnce() -> Option<crate::claude_gateway::AntigravityGatewayProfile>,
+    cc_switch: impl FnOnce() -> Option<crate::claude_gateway::CcSwitchActiveProvider>,
+    claude_desktop: impl FnOnce() -> Option<crate::claude_gateway::ClaudeGatewayProfile>,
+    gateway_plugin_enabled: impl FnOnce() -> bool,
+    logged: &AtomicBool,
+) -> (
+    Option<(String, String, String)>,
+    Option<crate::claude_gateway::MagpieMigrationNotice>,
+) {
     if let Some(prof) = claude_code()
         && let Some(hit) =
             validated_upstream_candidate(&prof.base_url, &prof.auth_token, &prof.source)
     {
-        return Some(hit);
+        return (Some(hit), None);
     }
 
     if let Some(prof) = codex()
         && let Some(hit) = validated_upstream_candidate(&prof.base_url, &prof.api_key, &prof.source)
     {
-        return Some(hit);
+        return (Some(hit), None);
     }
 
     if let Some(prof) = antigravity()
         && let Some(hit) = validated_upstream_candidate(&prof.base_url, &prof.api_key, &prof.source)
     {
-        return Some(hit);
+        return (Some(hit), None);
     }
 
     if let Some(cc) = cc_switch()
         && let (Some(base), Some(token)) = (cc.upstream_base_url, cc.upstream_auth_token)
         && let Some(hit) = validated_upstream_candidate(&base, &token, &cc.name)
     {
-        return Some(hit);
+        return (Some(hit), None);
     }
 
     if let Some(prof) = claude_desktop()
         && let Some(hit) =
             validated_upstream_candidate(&prof.base_url, &prof.auth_token, &prof.source)
     {
-        return Some(hit);
+        return (Some(hit), None);
     }
 
-    log_magpie_migration_notice_once(false);
-    None
+    let notice = take_magpie_migration_notice_once(logged, false, gateway_plugin_enabled());
+    (None, notice)
 }
 
 fn load_matching_disk_cache(active_base_url: Option<&str>) -> Vec<LiveCatalogModel> {

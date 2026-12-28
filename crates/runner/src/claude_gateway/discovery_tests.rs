@@ -49,6 +49,7 @@ fn parity_fixture_custom_anthropic_base_url_and_source_naming() {
         &[providers_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |url| url == "https://relay.example.com/v1",
         |url, token| {
             fetch_calls.fetch_add(1, Ordering::SeqCst);
@@ -96,6 +97,7 @@ fn parity_fixture_local_3425_fallback_default_and_explicit_tokens() {
         &[empty_key_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |url| url == MAGPIE_LOCAL_FALLBACK_URL,
         |url, token| {
             assert_eq!(url, "http://127.0.0.1:3425/v1");
@@ -165,6 +167,7 @@ fn parity_fixture_unreachable_endpoints_skip_and_fall_through() {
         std::slice::from_ref(&providers_path),
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |_| false,
         |_, _| {
             fetch_calls.fetch_add(1, Ordering::SeqCst);
@@ -185,6 +188,7 @@ fn parity_fixture_unreachable_endpoints_skip_and_fall_through() {
         &[providers_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Enabled,
+        false,
         |url| url == "https://settings.example.com/v1",
         |url, token| {
             assert_eq!(url, "https://settings.example.com/v1");
@@ -216,6 +220,7 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         std::slice::from_ref(&providers_path),
         Some(tmp.path()),
         BuiltinMagpieFallback::Disabled,
+        false,
         |_| true,
         |_, _| {
             fetch_calls.fetch_add(1, Ordering::SeqCst);
@@ -262,6 +267,7 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         &[providers_path],
         Some(tmp.path()),
         BuiltinMagpieFallback::Disabled,
+        false,
         |url| url == "https://settings.example.com/v1",
         |_, _| sample_models("claude-sonnet-5"),
     );
@@ -283,6 +289,7 @@ fn parity_fixture_missing_plugin_state_emits_secret_free_migration_hint() {
         &absent_paths,
         Some(empty_dir.path()),
         BuiltinMagpieFallback::Disabled,
+        false,
         |_| true,
         |_, _| sample_models("unused"),
     );
@@ -558,4 +565,33 @@ fn desktop_outcome_for_client_propagates_hint_and_clears_on_claude_code_fallback
     assert_eq!(desktop_calls.load(Ordering::SeqCst), 0);
     assert_eq!(cli_outcome.profile, Some(code_profile));
     assert_eq!(cli_outcome.migration_hint, None);
+}
+
+#[test]
+fn enabled_gateway_plugin_suppresses_magpie_migration_hint_even_with_local_config() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let providers_path = write_magpie_providers(
+        tmp.path(),
+        r#"[{"name":"WorkMagpie","anthropic":"https://magpie.example.com/v1","key":"sk-fixture-secret"}]"#,
+    );
+
+    let fetch_calls = AtomicUsize::new(0);
+    let outcome = resolve_claude_desktop_fallback_in(
+        std::slice::from_ref(&providers_path),
+        Some(tmp.path()),
+        BuiltinMagpieFallback::Disabled,
+        true,
+        |_| true,
+        |_, _| {
+            fetch_calls.fetch_add(1, Ordering::SeqCst);
+            sample_models("should-not-fetch")
+        },
+    );
+
+    assert_eq!(fetch_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(outcome.profile, None);
+    assert_eq!(
+        outcome.migration_hint, None,
+        "enabled gateway plugin must suppress MAGPIE_MIGRATION_HINT"
+    );
 }

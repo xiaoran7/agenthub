@@ -558,6 +558,7 @@ pub(crate) fn discover_claude_desktop_gateway_outcome_with(
         &magpie_paths,
         home,
         current_builtin_magpie_fallback(),
+        has_enabled_gateway_plugin(),
         ctx.is_reachable,
         ctx.fetch_models,
     )
@@ -567,6 +568,7 @@ pub(crate) fn resolve_claude_desktop_fallback_in<R, F>(
     magpie_paths: &[PathBuf],
     home: Option<&Path>,
     magpie_fallback: BuiltinMagpieFallback,
+    gateway_plugin_enabled: bool,
     is_reachable: R,
     fetch_models: F,
 ) -> ClaudeGatewayDiscoveryOutcome
@@ -582,8 +584,13 @@ where
             BuiltinMagpieFallback::Disabled => None,
         })
         .map(|(url, token, models, source)| ClaudeGatewayProfile::new(url, token, source, models));
-    let migration_hint = magpie_migration_notice_in(magpie_fallback, profile.is_some(), magpie_paths)
-        .map(|notice| notice.summary.to_string());
+    let migration_hint = magpie_migration_notice_in(
+        magpie_fallback,
+        profile.is_some(),
+        gateway_plugin_enabled,
+        magpie_paths,
+    )
+    .map(|notice| notice.summary.to_string());
     ClaudeGatewayDiscoveryOutcome {
         profile,
         migration_hint,

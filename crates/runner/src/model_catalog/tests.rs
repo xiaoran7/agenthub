@@ -202,6 +202,7 @@ fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
         || None,
         || None,
         || crate::claude_gateway::discover_claude_desktop_gateway_with(&ctx),
+        || false,
     );
     assert_eq!(
         hit,
@@ -234,6 +235,7 @@ fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
             || None,
             || None,
             || crate::claude_gateway::discover_claude_desktop_gateway_with(&fallback_ctx),
+            || false,
         );
         assert_eq!(default_hit, None);
 
@@ -250,6 +252,7 @@ fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
             || None,
             || None,
             || crate::claude_gateway::discover_claude_desktop_gateway_with(&fallback_ctx),
+            || false,
         );
         unsafe {
             match prev {
@@ -286,6 +289,7 @@ fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
         || None,
         || None,
         || crate::claude_gateway::discover_claude_desktop_gateway_with(&ctx),
+        || false,
     );
     assert_eq!(
         claude_code_hit,

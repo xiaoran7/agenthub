@@ -4,6 +4,7 @@
 
 - Runner 默认关闭内置 Magpie 网关发现。请用 Claude CLI 环境变量、`~/.claude/settings.json` 或 cc-switch 配置路由；设置 `AGENTHUB_DISABLE_BUILTIN_MAGPIE_DISCOVERY=0` 可临时恢复旧发现方式。Magpie 插件只提供健康检查和模型发现。
 - Claude Desktop 仅在本机有非空 Magpie 配置、内置发现已关闭且无可用路由时提示迁移。只检查文件元数据，提示不包含凭据。Desktop 和 CLI 回退成功时不提示。
+- 启用 `gateway` 分类插件后不再提示迁移。网关插件提供的模型按 ID 去重后并入 Claude Code 和 Claude Desktop 目录，保留已有模型与路由优先级。
 - 修复 `NativeSessionHost::mark_lost` 在宿主失活收敛会话时未清空 `current_turn_id` 导致内存快照与 SQLite `remote_sessions` 残留陈旧回合 ID 的问题：在 `crates/runner/src/remote_host/session_host_poll.rs` 的 `mark_lost` 循环中同步置 `binding.current_turn_id = None`，并在 `crates/runner/src/remote_journal/tests.rs` 的 `setup_dual_running_sessions` 与 `assert_both_sessions_converged` 补齐活跃回合前置校验与失活后清空断言。
 - Runner 统一检查 Node 参数及其 `=` 写法，补齐短参数与含空白的环境变量测试；插件入口区分直接符号链接和经父目录越界的错误。先比较规范化路径，再为 Windows 启动简化已确认安全的路径。
 - 加固 Runner 插件运行时参数、环境变量与入口路径安全校验：`is_forbidden_node_arg` 扩展拦截 `--env-file`、`--env-file-if-exists`、`--inspect`、`--inspect-brk`、`--inspect-port`、`--inspect-wait`、`-C`、`--conditions` 及对应 `=` 形式（含首尾空白修剪）；`is_forbidden_plugin_env_key` 补充大小写不敏感拦截 `NODE_PATH` 与 `SSL_KEYLOG_FILE`；新增共享入口包含校验 `resolve_contained_entrypoint`（校验相对路径、`fs::symlink_metadata` 拒绝符号链接与非普通文件、基于 `dunce::canonicalize` 确认解析目标位于 `install_dir` 内以兼容 Windows 路径）并统一接入 `validate_runtime_spec` 与 `resolve_runtime_command`，补齐合成回归单测（`crates/runner/src/plugins/{security,installer,runtime}.rs`, `crates/runner/src/plugins/tests/{security_cases,trust}.rs`）。

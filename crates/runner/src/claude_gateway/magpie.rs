@@ -19,7 +19,7 @@ pub enum BuiltinMagpieFallback {
 }
 
 /// Static, read-only migration notice surfaced when built-in Magpie discovery is
-/// explicitly disabled, local Magpie config exists on disk, and no other gateway resolved.
+/// disabled, local Magpie config exists on disk, and no other gateway resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MagpieMigrationNotice {
     pub code: &'static str,
@@ -57,15 +57,27 @@ pub(crate) fn current_builtin_magpie_fallback() -> BuiltinMagpieFallback {
     }
 }
 
+pub(crate) fn magpie_migration_notice_for(
+    magpie_disabled: bool,
+    gateway_resolved: bool,
+    gateway_plugin_enabled: bool,
+) -> Option<MagpieMigrationNotice> {
+    (magpie_disabled && !gateway_resolved && !gateway_plugin_enabled)
+        .then_some(BUILTIN_MAGPIE_MIGRATION_NOTICE)
+}
+
 pub(crate) fn magpie_migration_notice_in(
     magpie_fallback: BuiltinMagpieFallback,
     gateway_resolved: bool,
+    gateway_plugin_enabled: bool,
     candidate_paths: &[PathBuf],
 ) -> Option<MagpieMigrationNotice> {
-    (magpie_fallback == BuiltinMagpieFallback::Disabled
-        && !gateway_resolved
-        && has_local_magpie_config_in(candidate_paths))
-    .then_some(BUILTIN_MAGPIE_MIGRATION_NOTICE)
+    magpie_migration_notice_for(
+        magpie_fallback == BuiltinMagpieFallback::Disabled,
+        gateway_resolved,
+        gateway_plugin_enabled,
+    )
+    .filter(|_| has_local_magpie_config_in(candidate_paths))
 }
 
 /// Returns a static, read-only migration notice when built-in Magpie discovery
@@ -77,6 +89,7 @@ pub fn magpie_migration_notice(gateway_resolved: bool) -> Option<MagpieMigration
     magpie_migration_notice_in(
         current_builtin_magpie_fallback(),
         gateway_resolved,
+        has_enabled_gateway_plugin(),
         &candidate_paths,
     )
 }
