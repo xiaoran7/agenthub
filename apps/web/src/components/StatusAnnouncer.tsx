@@ -95,12 +95,6 @@ export function StatusAnnouncerProvider({
   const [message, setMessage] = useState("");
   const controllerRef = useRef<StatusAnnouncerController | null>(null);
 
-  if (controllerRef.current === null) {
-    controllerRef.current = createStatusAnnouncerController({
-      onChange: setMessage,
-    });
-  }
-
   useEffect(() => {
     const controller = createStatusAnnouncerController({
       onChange: setMessage,
@@ -108,6 +102,7 @@ export function StatusAnnouncerProvider({
     controllerRef.current = controller;
     return () => {
       controller.dispose();
+      controllerRef.current = null;
     };
   }, []);
 

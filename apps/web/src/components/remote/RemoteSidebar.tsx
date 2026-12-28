@@ -194,8 +194,9 @@ export function RemoteSidebar({
   const searchPanelId = useId();
   const searchExpanded = Boolean(searchOpen || sessionSearchQuery);
   const hasPairedDevices = deviceList.length > 0;
+  const isSidebarHidden = isMobile ? !mobileDrawerOpen : sidebarCollapsed;
   useDebouncedFilterAnnouncement(
-    sessionSearchQuery.trim(),
+    `${sessionSearchQuery.trim()}\0${providerFilter}`,
     formatSessionFilterAnnouncement({
       query: sessionSearchQuery,
       matchCount: flatSessionsForDevice.length,
@@ -205,13 +206,13 @@ export function RemoteSidebar({
     }),
     {
       enabled:
+        !isSidebarHidden &&
         Boolean(activeRunnerId) &&
         !isActiveRunnerHelloPending &&
         availableAgentsForCurrentDevice.length > 0,
     },
   );
   const handleOpenDevicePairing = () => onOpenSettings("devices");
-  const isSidebarHidden = isMobile ? !mobileDrawerOpen : sidebarCollapsed;
   const narrowBtnRef = useRef<HTMLButtonElement>(null);
   const widenBtnRef = useRef<HTMLButtonElement>(null);
   const atMinWidth = sidebarWidth <= SIDEBAR_WIDTH_MIN;

@@ -34,7 +34,7 @@ export function PluginRegistryForm({
         style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}
         onSubmit={(event: FormEvent<HTMLFormElement>) => {
           event.preventDefault();
-          if (busy) return;
+          if (busy || isOffline) return;
           onSubmit();
         }}
       >
@@ -44,6 +44,7 @@ export function PluginRegistryForm({
           placeholder={OFFICIAL_PLUGIN_REGISTRY_URL}
           aria-label="插件仓库地址"
           disabled={isOffline}
+          readOnly={isSaving}
           title={isOffline ? OFFLINE_ACTION_TOOLTIP : undefined}
           style={{ flex: 1, minWidth: 220 }}
           {...inputAriaProps}

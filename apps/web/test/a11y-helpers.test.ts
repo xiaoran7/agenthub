@@ -1327,6 +1327,7 @@ test("RemoteApprovalCard binds feedback input aria-invalid and aria-describedby 
 
 test("PluginSettingsSection scopes registry input aria-invalid/aria-describedby to set_registry errors only", async () => {
   const originalFetch = globalThis.fetch;
+  let runnerId = "runner-1";
   let nextActionError = "invalid_plugin_registry_url";
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -1358,6 +1359,7 @@ test("PluginSettingsSection scopes registry input aria-invalid/aria-describedby 
 
   const harness = createComponentTestHarness(() =>
     PluginSettingsSection({
+      controlledRunnerId: runnerId,
       config: { gatewayBase: "https://gateway.example.test", userId: "dev" },
       identity: { userId: "dev" },
       devices: [
@@ -1406,6 +1408,10 @@ test("PluginSettingsSection scopes registry input aria-invalid/aria-describedby 
         `<input[^>]*aria-label="插件仓库地址"[^>]*aria-invalid="true"[^>]*aria-describedby="${alertMatch[1]}"`,
       ),
     );
+
+    runnerId = "runner-2";
+    assert.doesNotMatch(harness.render().markup, /aria-invalid=/);
+    runnerId = "runner-1";
 
     const registryInput = findElement(
       registryErrored.tree,

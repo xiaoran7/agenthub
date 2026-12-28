@@ -37,6 +37,11 @@ export function createDebouncedFilterAnnouncer(options: {
   return {
     update(filterKey: string, message: string, enabled = true) {
       if (disposed) return;
+      if (!enabled) {
+        lastFilterKey = filterKey;
+        cancelPending();
+        return;
+      }
       if (filterKey === lastFilterKey) {
         // Keep latest message fresh if a debounced announcement is already queued.
         if (timerId !== null) {
@@ -46,7 +51,6 @@ export function createDebouncedFilterAnnouncer(options: {
       }
       lastFilterKey = filterKey;
       cancelPending();
-      if (!enabled) return;
       pendingMessage = message;
       timerId = setTimer(() => {
         timerId = null;

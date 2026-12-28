@@ -345,6 +345,13 @@ test("createDebouncedFilterAnnouncer suppresses initial mount, debounces changes
     "没有匹配当前筛选条件的插件。",
   ]);
 
+  announcer.update("same", "search results", true);
+  assert.equal(timers.size, 1);
+  announcer.update("same", "results are hidden", false);
+  assert.equal(timers.size, 0);
+  announcer.update("same", "unchanged after reopening", true);
+  assert.equal(timers.size, 0);
+
   // Dispose cancels pending timer cleanly
   announcer.update(
     "codex\0agent",

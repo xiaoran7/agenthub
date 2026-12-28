@@ -133,12 +133,17 @@ export function PluginSettingsSection({
     undefined,
   );
   const [actionErrorState, setActionErrorState] = useState<
-    { message: string; isRegistry: boolean } | undefined
+    { message: string; isRegistry: boolean; runner: string } | undefined
   >(undefined);
-  const actionError = actionErrorState?.message;
+  const actionError =
+    actionErrorState?.runner === selectedRunner
+      ? actionErrorState.message
+      : undefined;
   const isRegistryError = actionErrorState?.isRegistry === true;
   const setActionError = (message: string | undefined, isRegistry = false) =>
-    setActionErrorState(message ? { message, isRegistry } : undefined);
+    setActionErrorState(
+      message ? { message, isRegistry, runner: selectedRunner } : undefined,
+    );
   const registryFieldError = useFormFieldError(actionError);
   const [receipt, setReceipt] = useState<string | undefined>(undefined);
 
