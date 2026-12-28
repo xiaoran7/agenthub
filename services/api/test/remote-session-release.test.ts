@@ -878,3 +878,197 @@ test("dropped stale host_lost over WebSocket acks sequence without triggering FC
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("same-generation receipt_replay preserves receipt_replay and omits stale binding in remote_events and SSE", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-receipt-replay-binding-"));
+  const store = new RemoteContentStore(join(dir, "remote.db"));
+  const notifiedOwners: string[] = [];
+  const unsubscribe = store.onChange((ownerId) => {
+    notifiedOwners.push(ownerId);
+  });
+  try {
+    const owner = "owner-rr";
+    const runner = "runner-rr";
+    const hub = "hub-rr-1";
+    const gen1 = "gen-rr-1";
+    const ws = "ws-rr-0123456789abcdef";
+    const staleRunningBinding = {
+      hub_session_id: hub,
+      provider_session_id: "codex-rr-1",
+      workspace_path: ws,
+      host_generation: gen1,
+      control_connected: true,
+      execution_state: "running" as const,
+      current_turn_id: "turn-1",
+    };
+    const newerIdleBinding = {
+      ...staleRunningBinding,
+      control_connected: false,
+      execution_state: "idle" as const,
+      current_turn_id: null,
+    };
+
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-replay-1",
+      hub_session_id: hub,
+      host_generation: gen1,
+      command: {
+        action: "send_prompt",
+        text: "hello",
+      },
+    });
+    store.submit(owner, runner, {
+      client_cmd_id: "cmd-live-2",
+      hub_session_id: hub,
+      host_generation: gen1,
+      command: {
+        action: "send_prompt",
+        text: "follow-up",
+      },
+    });
+
+    // Latest authoritative ready frame reports idle / control_connected: false.
+    store.receive(
+      owner,
+      runner,
+      1,
+      {
+        type: "ready",
+        provider: "codex_app_server",
+        host_generation: gen1,
+        workspaces: [ws],
+        sessions: [newerIdleBinding],
+      },
+      gen1,
+    );
+
+    // Replayed receipt from before reconnect carries stale running binding + turn id.
+    store.receive(
+      owner,
+      runner,
+      2,
+      {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-replay-1",
+          hub_session_id: hub,
+          status: "accepted",
+          code: null,
+          result: {
+            binding: staleRunningBinding,
+            turn: { id: "turn-1" },
+          },
+        },
+      },
+      gen1,
+    );
+
+    // SQLite remote_sessions stays idle / control_connected: false.
+    const afterReplay = store.session(owner, runner, hub);
+    assert.equal(afterReplay?.execution_state, "idle");
+    assert.equal(afterReplay?.control_connected, false);
+    assert.equal(afterReplay?.current_turn_id, null);
+
+    // Stored remote_events and raw JSON stream payload preserve receipt_replay: true, keep turn/client_cmd_id/status, and omit stale binding.
+    const replayEvents = store.events(owner, 1, runner, hub, 10);
+    assert.equal(replayEvents.length, 1);
+    assert.deepEqual(replayEvents[0]?.payload, {
+      type: "receipt",
+      receipt_replay: true,
+      receipt: {
+        client_cmd_id: "cmd-replay-1",
+        hub_session_id: hub,
+        status: "accepted",
+        code: null,
+        result: {
+          turn: { id: "turn-1" },
+        },
+      },
+    });
+    assert.ok(notifiedOwners.includes(owner));
+    const rawPage = JSON.parse(
+      `[${store.eventsRawJson(owner, 1, runner, hub)}]`,
+    ) as Array<{ payload: Record<string, unknown> }>;
+    assert.deepEqual(rawPage[0]?.payload, replayEvents[0]?.payload);
+
+    // Idempotent re-delivery of the same seq with receipt_replay: true succeeds without sequence_conflict.
+    assert.equal(
+      store.receive(
+        owner,
+        runner,
+        2,
+        {
+          type: "receipt",
+          receipt_replay: true,
+          receipt: {
+            client_cmd_id: "cmd-replay-1",
+            hub_session_id: hub,
+            status: "accepted",
+            code: null,
+            result: {
+              binding: staleRunningBinding,
+              turn: { id: "turn-1" },
+            },
+          },
+        },
+        gen1,
+      ),
+      2,
+    );
+
+    // Normal live receipt (receipt_replay unset) still updates binding in SQLite and remote_events.
+    const liveRunningBinding = {
+      ...staleRunningBinding,
+      current_turn_id: "turn-2",
+    };
+    store.receive(
+      owner,
+      runner,
+      3,
+      {
+        type: "receipt",
+        receipt: {
+          client_cmd_id: "cmd-live-2",
+          hub_session_id: hub,
+          status: "accepted",
+          code: null,
+          result: {
+            binding: liveRunningBinding,
+            turn: { id: "turn-2" },
+          },
+        },
+      },
+      gen1,
+    );
+    const afterLive = store.session(owner, runner, hub);
+    assert.equal(afterLive?.execution_state, "running");
+    assert.equal(afterLive?.control_connected, true);
+    assert.equal(afterLive?.current_turn_id, "turn-2");
+    const liveEvents = store.events(
+      owner,
+      replayEvents[0]!.cursor,
+      runner,
+      hub,
+      10,
+    );
+    assert.equal(liveEvents.length, 1);
+    assert.deepEqual(liveEvents[0]?.payload, {
+      type: "receipt",
+      receipt: {
+        client_cmd_id: "cmd-live-2",
+        hub_session_id: hub,
+        status: "accepted",
+        code: null,
+        result: {
+          binding: liveRunningBinding,
+          turn: { id: "turn-2" },
+        },
+      },
+    });
+  } finally {
+    unsubscribe();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

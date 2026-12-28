@@ -142,9 +142,37 @@ export function extractDiscoveryProviders(
 export function storableFrame(
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (payload.type === "receipt" && "receipt_replay" in payload) {
-    const { receipt_replay: _replay, ...rest } = payload;
-    return rest;
+  if (payload.type === "receipt") {
+    if (payload.receipt_replay === true) {
+      const receipt = payload.receipt;
+      if (receipt && typeof receipt === "object" && !Array.isArray(receipt)) {
+        const result = (receipt as Record<string, unknown>).result;
+        if (
+          result &&
+          typeof result === "object" &&
+          !Array.isArray(result) &&
+          "binding" in result
+        ) {
+          const { binding: _binding, ...restResult } = result as Record<
+            string,
+            unknown
+          >;
+          return {
+            ...payload,
+            receipt: {
+              ...(receipt as Record<string, unknown>),
+              result: restResult,
+            },
+          };
+        }
+      }
+      return payload;
+    }
+    if ("receipt_replay" in payload) {
+      const { receipt_replay: _replay, ...rest } = payload;
+      return rest;
+    }
+    return payload;
   }
   if (payload.type !== "ready") return payload;
   const {

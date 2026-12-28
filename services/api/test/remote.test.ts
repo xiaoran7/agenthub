@@ -756,10 +756,19 @@ test("a missing receipt is recovered without reapplying the command or old bindi
           content.session("owner", runner, "hub-one")?.control_connected,
           false,
         );
-        assert.deepEqual(content.events("owner", seq - 1)[0]?.payload, {
-          type: "receipt",
-          receipt,
-        });
+        assert.deepEqual(
+          content.events("owner", seq - 1)[0]?.payload,
+          replay
+            ? {
+                type: "receipt",
+                receipt_replay: true,
+                receipt: { ...receipt, result: {} },
+              }
+            : {
+                type: "receipt",
+                receipt,
+              },
+        );
       }
     } finally {
       ws.terminate();

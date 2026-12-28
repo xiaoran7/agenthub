@@ -106,6 +106,7 @@ export function parseDirectSseBatch(
         payload?: {
           type?: unknown;
           hub_session_id?: unknown;
+          receipt_replay?: unknown;
           event?: {
             hub_session_id?: unknown;
             kind?: unknown;
@@ -179,6 +180,7 @@ export function parseDirectSseBatch(
         relevant = true;
         needsDetailReconcile = true;
         if (
+          payload.receipt_replay !== true &&
           isRemoteBinding(payload.receipt?.result?.binding) &&
           payload.receipt.result.binding.hub_session_id === hubSessionId
         ) {
@@ -498,6 +500,7 @@ export function extractSnapshotBindingUpdates(
         runner_id?: unknown;
         payload?: {
           type?: unknown;
+          receipt_replay?: unknown;
           event?: { binding?: unknown };
           receipt?: { result?: { binding?: unknown } };
         };
@@ -508,7 +511,7 @@ export function extractSnapshotBindingUpdates(
       const candidate =
         payload.type === "event"
           ? payload.event?.binding
-          : payload.type === "receipt"
+          : payload.type === "receipt" && payload.receipt_replay !== true
             ? payload.receipt?.result?.binding
             : undefined;
       if (isRemoteBinding(candidate)) {
