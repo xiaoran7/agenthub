@@ -118,14 +118,14 @@ export const SQLITE_GATEWAY_SCHEMA = `
   CREATE TABLE IF NOT EXISTS sync_events (
     event_id TEXT PRIMARY KEY,
     device_id TEXT NOT NULL,
+    agent_type TEXT,
+    agent_session_id TEXT,
     sequence INTEGER NOT NULL,
     observed_at TEXT NOT NULL,
     received_at TEXT NOT NULL,
     event_data TEXT NOT NULL,
     UNIQUE(device_id, sequence)
   );
-  CREATE INDEX IF NOT EXISTS idx_sync_events_device_seq ON sync_events(device_id, sequence DESC);
-  CREATE INDEX IF NOT EXISTS idx_sync_events_session ON sync_events(device_id, json_extract(event_data, '$.agent_type'), json_extract(event_data, '$.agent_session_id'), sequence DESC);
   CREATE INDEX IF NOT EXISTS idx_sync_events_observed_at ON sync_events(observed_at, device_id, sequence);
   CREATE TABLE IF NOT EXISTS sync_sessions (
     device_id TEXT NOT NULL,

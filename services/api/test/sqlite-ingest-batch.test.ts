@@ -478,3 +478,128 @@ test("SqliteGatewayStore.ingestBatch handles timezone offsets, confidence/sequen
     store.close();
   }
 });
+
+test("SqliteGatewayStore sync_events maintains 4 indexes and uses optimal EXPLAIN QUERY PLAN for session reads, conflict checks, and pruning", async () => {
+  const store = new SqliteGatewayStore(":memory:", {
+    now: () => new Date("2026-12-01T12:00:00.000Z"),
+  });
+  try {
+    await store.registerDevice("owner-1", "dev-test", "pk-test");
+    await store.ingestBatch(
+      makeBatch([
+        makeEvent({
+          sequence: 1,
+          event_id: "evt-qp-1",
+          agent_type: "codex",
+          agent_session_id: "sess-qp",
+          observed_at: "2026-12-01T00:00:01.000Z",
+        }),
+        makeEvent({
+          sequence: 2,
+          event_id: "evt-qp-2",
+          agent_type: "codex",
+          agent_session_id: "sess-qp",
+          observed_at: "2026-12-01T00:00:02.000Z",
+        }),
+      ]),
+    );
+
+    const db = store.database();
+    const indexNames = (
+      db.prepare("PRAGMA index_list(sync_events)").all() as Array<{
+        name: string;
+      }>
+    )
+      .map((row) => row.name)
+      .sort();
+    assert.deepEqual(indexNames, [
+      "idx_sync_events_observed_at",
+      "idx_sync_events_session",
+      "sqlite_autoindex_sync_events_1",
+      "sqlite_autoindex_sync_events_2",
+    ]);
+
+    const explain = (sql: string, ...params: Array<string | number>) =>
+      (
+        db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{
+          detail?: string;
+        }>
+      )
+        .map((row) => String(row.detail ?? ""))
+        .join("\n");
+
+    // 1. listSqliteSessionEvents uses idx_sync_events_session without temp B-tree sort.
+    const sessionPlan = explain(
+      `SELECT received_at, event_data FROM sync_events
+       WHERE device_id = ?
+         AND agent_type = ?
+         AND agent_session_id = ?
+       ORDER BY sequence DESC LIMIT ?`,
+      "dev-test",
+      "codex",
+      "sess-qp",
+      10,
+    );
+    assert.match(
+      sessionPlan,
+      /USING INDEX idx_sync_events_session/,
+      `expected idx_sync_events_session, got:\n${sessionPlan}`,
+    );
+    assert.doesNotMatch(
+      sessionPlan,
+      /USE TEMP B-TREE FOR ORDER BY/,
+      `expected no temp B-tree sort, got:\n${sessionPlan}`,
+    );
+
+    // 2. ingestSqliteBatch conflict check uses both autoindexes.
+    const conflictPlan = explain(
+      `SELECT event_id, device_id, sequence, event_data
+       FROM sync_events
+       WHERE event_id IN (SELECT value FROM json_each(?))
+          OR (device_id = ? AND sequence BETWEEN ? AND ?)`,
+      JSON.stringify(["evt-qp-1", "evt-qp-2"]),
+      "dev-test",
+      1,
+      2,
+    );
+    assert.match(
+      conflictPlan,
+      /USING INDEX sqlite_autoindex_sync_events_1/,
+      `expected sqlite_autoindex_sync_events_1, got:\n${conflictPlan}`,
+    );
+    assert.match(
+      conflictPlan,
+      /USING INDEX sqlite_autoindex_sync_events_2/,
+      `expected sqlite_autoindex_sync_events_2, got:\n${conflictPlan}`,
+    );
+
+    // 3. pruneSqliteExpiredData keeps covering index idx_sync_events_observed_at.
+    const prunePlan = explain(
+      `DELETE FROM sync_events WHERE rowid IN (
+         SELECT e.rowid FROM sync_events e
+         JOIN registered_devices d ON d.device_id = e.device_id
+         WHERE e.sequence < d.last_sequence AND e.observed_at < ?
+       )`,
+      "2026-09-02T00:00:00.000Z",
+    );
+    assert.match(
+      prunePlan,
+      /USING COVERING INDEX idx_sync_events_observed_at/,
+      `expected covering index idx_sync_events_observed_at, got:\n${prunePlan}`,
+    );
+
+    // Confirm listSessionEvents returns ingested rows in descending sequence order.
+    const listed = await store.listSessionEvents("owner-1", {
+      device_id: "dev-test",
+      agent_type: "codex",
+      agent_session_id: "sess-qp",
+      limit: 10,
+    });
+    assert.deepEqual(
+      listed.map((e) => e.sequence),
+      [2, 1],
+    );
+  } finally {
+    store.close();
+  }
+});

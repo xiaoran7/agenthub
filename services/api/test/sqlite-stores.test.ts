@@ -876,12 +876,51 @@ test("SqliteGatewayStore.pruneExpiredData uses covering index idx_sync_events_ob
   }
 });
 
-test("SqliteGatewayStore creates idx_sync_events_observed_at when upgrading an existing database", () => {
+test("SqliteGatewayStore migrates legacy sync_events schema, backfills session columns, replaces indexes, and reopens idempotently", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agenthub-sqlite-upgrade-"));
   const dbPath = join(dir, "legacy-gateway.db");
+  const dev = makeDevice("legacy-upgrade-dev");
+  const legacyBatch1 = makeSignedSyncBatch(
+    dev,
+    "2026-11-18T12:00:00.000Z",
+    "2026-11-18T12:00:00.000Z",
+    1,
+  );
+  const legacyEvent1 = {
+    ...legacyBatch1.events[0]!,
+    agent_type: "codex" as const,
+    agent_session_id: "sess-legacy-1",
+  };
+  const legacyEvent2 = {
+    ...legacyBatch1.events[0]!,
+    event_id: randomUUID(),
+    sequence: 2,
+    agent_type: "claude_code" as const,
+    agent_session_id: "sess-legacy-2",
+    observed_at: "2026-11-18T12:01:00.000Z",
+  };
+  const legacyEvent3 = {
+    ...legacyBatch1.events[0]!,
+    event_id: randomUUID(),
+    sequence: 3,
+    agent_type: "codex" as const,
+    agent_session_id: "sess-legacy-1",
+    observed_at: "2026-11-18T12:02:00.000Z",
+  };
+
   const legacyDb = new DatabaseSync(dbPath);
   try {
     legacyDb.exec(`
+      CREATE TABLE registered_devices (
+        device_id TEXT PRIMARY KEY,
+        public_key TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        revoked_at TEXT,
+        last_sequence INTEGER NOT NULL DEFAULT 0,
+        last_heartbeat_at TEXT
+      );
       CREATE TABLE sync_events (
         event_id TEXT PRIMARY KEY,
         device_id TEXT NOT NULL,
@@ -892,7 +931,36 @@ test("SqliteGatewayStore creates idx_sync_events_observed_at when upgrading an e
         UNIQUE(device_id, sequence)
       );
       CREATE INDEX idx_sync_events_device_seq ON sync_events(device_id, sequence DESC);
+      CREATE INDEX idx_sync_events_session ON sync_events(device_id, json_extract(event_data, '$.agent_type'), json_extract(event_data, '$.agent_session_id'), sequence DESC);
     `);
+    legacyDb
+      .prepare(
+        `INSERT INTO registered_devices (device_id, public_key, owner_id, created_at, last_seen_at, revoked_at, last_sequence, last_heartbeat_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)`,
+      )
+      .run(
+        dev.deviceId,
+        dev.publicKey,
+        "owner-legacy",
+        "2026-11-18T11:00:00.000Z",
+        "2026-11-18T12:02:00.000Z",
+        3,
+      );
+    const insertLegacyEvent = legacyDb.prepare(
+      `INSERT INTO sync_events (event_id, device_id, sequence, observed_at, received_at, event_data)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const evt of [legacyEvent1, legacyEvent2, legacyEvent3]) {
+      insertLegacyEvent.run(
+        evt.event_id,
+        evt.device_id,
+        evt.sequence,
+        evt.observed_at,
+        "2026-11-18T12:03:00.000Z",
+        JSON.stringify(evt),
+      );
+    }
+
     const beforeIndexes = legacyDb
       .prepare("PRAGMA index_list(sync_events)")
       .all() as Array<{ name: string }>;
@@ -900,30 +968,179 @@ test("SqliteGatewayStore creates idx_sync_events_observed_at when upgrading an e
       beforeIndexes.some((idx) => idx.name === "idx_sync_events_observed_at"),
       false,
     );
+    assert.equal(
+      beforeIndexes.some((idx) => idx.name === "idx_sync_events_device_seq"),
+      true,
+    );
   } finally {
     legacyDb.close();
   }
 
-  const upgraded = new SqliteGatewayStore(dbPath);
+  const upgraded = new SqliteGatewayStore(dbPath, {
+    now: () => new Date("2026-11-18T12:05:00.000Z"),
+  });
   try {
+    const cols = upgraded
+      .database()
+      .prepare("PRAGMA table_info(sync_events)")
+      .all() as Array<{ name: string }>;
+    assert.equal(
+      cols.some((c) => c.name === "agent_type"),
+      true,
+    );
+    assert.equal(
+      cols.some((c) => c.name === "agent_session_id"),
+      true,
+    );
+
     const afterIndexes = upgraded
       .database()
       .prepare("PRAGMA index_list(sync_events)")
       .all() as Array<{ name: string }>;
     assert.equal(
+      afterIndexes.some((idx) => idx.name === "idx_sync_events_device_seq"),
+      false,
+    );
+    assert.equal(
       afterIndexes.some((idx) => idx.name === "idx_sync_events_observed_at"),
       true,
     );
-    const indexCols = upgraded
+    assert.equal(
+      afterIndexes.some((idx) => idx.name === "idx_sync_events_session"),
+      true,
+    );
+
+    const observedIndexCols = upgraded
       .database()
       .prepare("PRAGMA index_info(idx_sync_events_observed_at)")
       .all() as Array<{ name: string }>;
     assert.deepEqual(
-      indexCols.map((col) => col.name),
+      observedIndexCols.map((col) => col.name),
       ["observed_at", "device_id", "sequence"],
+    );
+
+    const sessionIndexCols = upgraded
+      .database()
+      .prepare("PRAGMA index_info(idx_sync_events_session)")
+      .all() as Array<{ name: string }>;
+    assert.deepEqual(
+      sessionIndexCols.map((col) => col.name),
+      ["device_id", "agent_type", "agent_session_id", "sequence"],
+    );
+    const sessionIndexSql = upgraded
+      .database()
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_sync_events_session'",
+      )
+      .get() as { sql: string } | undefined;
+    assert.ok(sessionIndexSql?.sql);
+    assert.doesNotMatch(sessionIndexSql.sql, /json_extract/i);
+
+    const backfilled = upgraded
+      .database()
+      .prepare(
+        "SELECT sequence, agent_type, agent_session_id FROM sync_events ORDER BY sequence ASC",
+      )
+      .all() as Array<{
+      sequence: number;
+      agent_type: string | null;
+      agent_session_id: string | null;
+    }>;
+    assert.deepEqual(
+      backfilled.map((r) => ({
+        sequence: Number(r.sequence),
+        agent_type: r.agent_type,
+        agent_session_id: r.agent_session_id,
+      })),
+      [
+        {
+          sequence: 1,
+          agent_type: "codex",
+          agent_session_id: "sess-legacy-1",
+        },
+        {
+          sequence: 2,
+          agent_type: "claude_code",
+          agent_session_id: "sess-legacy-2",
+        },
+        {
+          sequence: 3,
+          agent_type: "codex",
+          agent_session_id: "sess-legacy-1",
+        },
+      ],
+    );
+
+    const codexEvents = await upgraded.listSessionEvents("owner-legacy", {
+      device_id: dev.deviceId,
+      agent_type: "codex",
+      agent_session_id: "sess-legacy-1",
+      limit: 10,
+    });
+    assert.deepEqual(
+      codexEvents.map((e) => e.sequence),
+      [3, 1],
+    );
+    const claudeEvents = await upgraded.listSessionEvents("owner-legacy", {
+      device_id: dev.deviceId,
+      agent_type: "claude_code",
+      agent_session_id: "sess-legacy-2",
+      limit: 10,
+    });
+    assert.deepEqual(
+      claudeEvents.map((e) => e.sequence),
+      [2],
     );
   } finally {
     upgraded.close();
+  }
+
+  // Reopening an already-migrated DB must be idempotent: no index drop/rebuild, no column ALTER, and 0 row rewrites.
+  const reopenedDb = new DatabaseSync(dbPath);
+  const executedSql: string[] = [];
+  const origExec = reopenedDb.exec.bind(reopenedDb);
+  reopenedDb.exec = ((sql: string) => {
+    executedSql.push(sql);
+    return origExec(sql);
+  }) as typeof reopenedDb.exec;
+
+  const reopened = new SqliteGatewayStore(reopenedDb, {
+    now: () => new Date("2026-11-18T12:06:00.000Z"),
+  });
+  try {
+    assert.equal(
+      executedSql.some((sql) =>
+        /DROP INDEX idx_sync_events_session/i.test(sql),
+      ),
+      false,
+      "reopen must not drop and rebuild idx_sync_events_session",
+    );
+    assert.equal(
+      executedSql.some((sql) => /ALTER TABLE sync_events/i.test(sql)),
+      false,
+      "reopen must not alter sync_events columns again",
+    );
+    const totalChangesRow = reopenedDb
+      .prepare("SELECT total_changes() AS changes")
+      .get() as { changes: number };
+    assert.equal(
+      Number(totalChangesRow.changes),
+      0,
+      "reopen must not rewrite already-backfilled sync_events rows",
+    );
+
+    const codexAfterReopen = await reopened.listSessionEvents("owner-legacy", {
+      device_id: dev.deviceId,
+      agent_type: "codex",
+      agent_session_id: "sess-legacy-1",
+      limit: 10,
+    });
+    assert.deepEqual(
+      codexAfterReopen.map((e) => e.sequence),
+      [3, 1],
+    );
+  } finally {
+    reopened.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

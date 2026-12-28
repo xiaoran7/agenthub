@@ -86,7 +86,34 @@ export function initSqliteGatewayTables(db: DatabaseSync): void {
     );
   }
   db.exec(
-    "CREATE INDEX IF NOT EXISTS idx_push_owner_subscriber ON push_subscriptions(owner_id, subscriber_user_id); CREATE INDEX IF NOT EXISTS idx_sync_events_session ON sync_events(device_id, json_extract(event_data, '$.agent_type'), json_extract(event_data, '$.agent_session_id'), sequence DESC);",
+    "CREATE INDEX IF NOT EXISTS idx_push_owner_subscriber ON push_subscriptions(owner_id, subscriber_user_id);",
+  );
+  db.exec("DROP INDEX IF EXISTS idx_sync_events_device_seq;");
+  const syncEventCols = db
+    .prepare("PRAGMA table_info(sync_events)")
+    .all() as Array<{ name: string }>;
+  if (!syncEventCols.some((c) => c.name === "agent_type")) {
+    db.exec("ALTER TABLE sync_events ADD COLUMN agent_type TEXT");
+  }
+  if (!syncEventCols.some((c) => c.name === "agent_session_id")) {
+    db.exec("ALTER TABLE sync_events ADD COLUMN agent_session_id TEXT");
+  }
+  const sessionIndex = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_sync_events_session'",
+    )
+    .get() as { sql: string | null } | undefined;
+  if (sessionIndex?.sql != null && /json_extract/i.test(sessionIndex.sql)) {
+    db.exec("DROP INDEX idx_sync_events_session");
+  }
+  db.exec(
+    `UPDATE sync_events
+     SET agent_type = COALESCE(agent_type, json_extract(event_data, '$.agent_type')),
+         agent_session_id = COALESCE(agent_session_id, json_extract(event_data, '$.agent_session_id'))
+     WHERE agent_type IS NULL OR agent_session_id IS NULL`,
+  );
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sync_events_session ON sync_events(device_id, agent_type, agent_session_id, sequence DESC);",
   );
 }
 
@@ -333,8 +360,8 @@ export function listSqliteSessionEvents(
     db,
     `SELECT received_at, event_data FROM sync_events
        WHERE device_id = ?
-         AND json_extract(event_data, '$.agent_type') = ?
-         AND json_extract(event_data, '$.agent_session_id') = ?
+         AND agent_type = ?
+         AND agent_session_id = ?
        ORDER BY sequence DESC LIMIT ?`,
   ).all(
     filters.device_id,
@@ -457,7 +484,7 @@ export function ingestSqliteBatch(
     const snapshotEvents = bestSessionEvents(newEvents);
     const insertEvent = cachedSqliteStmt(
       db,
-      "INSERT INTO sync_events (event_id, device_id, sequence, observed_at, received_at, event_data) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO sync_events (event_id, device_id, agent_type, agent_session_id, sequence, observed_at, received_at, event_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     );
     const serializedWinners = new Map<
       SyncEvent,
@@ -472,6 +499,8 @@ export function ingestSqliteBatch(
       insertEvent.run(
         event.event_id,
         event.device_id,
+        event.agent_type,
+        event.agent_session_id,
         event.sequence,
         observedAtUtc,
         receivedAt,
