@@ -13,61 +13,6 @@ pub const PLUGIN_USAGE_SCHEMA_VERSION: u32 = 1;
 
 const MAX_META_FIELD_LEN: usize = 256;
 const MAX_CWD_FIELD_LEN: usize = 1024;
-const MAX_JSON_DEPTH: usize = 8;
-
-const FORBIDDEN_JSON_KEYS: &[&str] = &[
-    "prompt",
-    "prompts",
-    "system_prompt",
-    "user_prompt",
-    "messages",
-    "message",
-    "content",
-    "secret",
-    "secrets",
-    "token",
-    "tokens_raw",
-    "access_token",
-    "refresh_token",
-    "id_token",
-    "auth_token",
-    "bearer",
-    "api_key",
-    "apikey",
-    "authorization",
-    "auth",
-    "cookie",
-    "cookies",
-    "password",
-    "passwd",
-    "credential",
-    "credentials",
-    "headers",
-    "raw_headers",
-    "request_headers",
-    "response_headers",
-    "raw_body",
-    "request_body",
-    "response_body",
-    "body",
-    "private_key",
-    "client_secret",
-];
-
-const FORBIDDEN_KEY_SEGMENTS: &[&str] = &[
-    "prompt",
-    "secret",
-    "password",
-    "passwd",
-    "credential",
-    "cookie",
-    "authorization",
-    "bearer",
-    "apikey",
-    "private_key",
-    "client_secret",
-];
-
 const FORBIDDEN_VALUE_SUBSTRINGS: &[&str] = &[
     "bearer ",
     "sk-",
@@ -162,9 +107,8 @@ pub enum PluginUsageIngestError {
     /// are rejected so built-in and plugin collectors never run concurrently.
     PluginSourceInactive,
     UnsupportedSchemaVersion(u32),
-    InvalidPluginId(String),
-    InvalidJson(String),
-    ForbiddenPayloadField(String),
+    InvalidPluginId,
+    InvalidJson,
     SensitiveFieldValue {
         index: usize,
         field: &'static str,
@@ -202,11 +146,8 @@ impl std::fmt::Display for PluginUsageIngestError {
             Self::UnsupportedSchemaVersion(v) => {
                 write!(f, "unsupported plugin usage schema_version: {v}")
             }
-            Self::InvalidPluginId(id) => write!(f, "invalid plugin_id: {id}"),
-            Self::InvalidJson(err) => write!(f, "invalid plugin usage JSON: {err}"),
-            Self::ForbiddenPayloadField(path) => {
-                write!(f, "forbidden unsanitized field in plugin payload: {path}")
-            }
+            Self::InvalidPluginId => write!(f, "invalid Magpie usage plugin id"),
+            Self::InvalidJson => write!(f, "invalid plugin usage JSON"),
             Self::SensitiveFieldValue { index, field } => {
                 write!(
                     f,
@@ -238,62 +179,13 @@ impl std::fmt::Display for PluginUsageIngestError {
 
 impl std::error::Error for PluginUsageIngestError {}
 
-fn is_forbidden_json_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
-    if FORBIDDEN_JSON_KEYS.contains(&lower.as_str()) {
-        return true;
-    }
-    lower
-        .split(['_', '-'])
-        .any(|seg| FORBIDDEN_KEY_SEGMENTS.contains(&seg))
-}
-
-fn scan_json_for_forbidden_keys(
-    value: &serde_json::Value,
-    prefix: &str,
-    depth: usize,
-) -> Result<(), PluginUsageIngestError> {
-    if depth > MAX_JSON_DEPTH {
-        return Err(PluginUsageIngestError::InvalidJson(
-            "payload nesting exceeds maximum depth".into(),
-        ));
-    }
-    match value {
-        serde_json::Value::Array(items) => {
-            for (i, item) in items.iter().enumerate() {
-                let next = format!("{prefix}[{i}]");
-                scan_json_for_forbidden_keys(item, &next, depth + 1)?;
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for (k, v) in map {
-                let path = if prefix.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{prefix}.{k}")
-                };
-                if is_forbidden_json_key(k) {
-                    return Err(PluginUsageIngestError::ForbiddenPayloadField(path));
-                }
-                scan_json_for_forbidden_keys(v, &path, depth + 1)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
 fn validate_safe_text(
     raw: &str,
     max_len: usize,
     index: usize,
     field: &'static str,
 ) -> Result<(), PluginUsageIngestError> {
-    if raw.len() > max_len
-        || raw
-            .bytes()
-            .any(|b| b == b'\n' || b == b'\r' || b == b'\0' || (b < 0x20 && b != b'\t'))
-    {
+    if raw.len() > max_len || raw.chars().any(char::is_control) {
         return Err(PluginUsageIngestError::SensitiveFieldValue { index, field });
     }
     let lower = raw.to_ascii_lowercase();
@@ -318,7 +210,7 @@ pub fn validate_and_map_plugin_record(
         return Err(PluginUsageIngestError::InvalidTimestamp { index, field: "t" });
     }
     if let Some(asked) = record.asked
-        && (asked < 0 || DateTime::from_timestamp_millis(asked).is_none())
+        && !(0..=record.t).contains(&asked)
     {
         return Err(PluginUsageIngestError::InvalidTimestamp {
             index,
@@ -381,11 +273,9 @@ pub fn validate_and_map_plugin_record(
 
     let duration_ms = record.duration_ms.filter(|&m| m > 0);
     let ttft_ms = record.ttft_ms.filter(|&v| v > 0);
-    let asked = record.asked.unwrap_or_else(|| {
-        duration_ms
-            .map(|d| record.t.saturating_sub(d as i64))
-            .unwrap_or(record.t)
-    });
+    let asked = record
+        .asked
+        .unwrap_or_else(|| (record.t as u64).saturating_sub(duration_ms.unwrap_or(0)) as i64);
     let session = record
         .session
         .as_deref()
@@ -448,11 +338,8 @@ pub fn parse_sanitized_plugin_usage_json(
     raw_json: &str,
     routed: &HashMap<String, String>,
 ) -> Result<Vec<LedgerRecord>, PluginUsageIngestError> {
-    let value: serde_json::Value = serde_json::from_str(raw_json)
-        .map_err(|e| PluginUsageIngestError::InvalidJson(e.to_string()))?;
-    scan_json_for_forbidden_keys(&value, "", 0)?;
-    let parsed: Vec<SanitizedPluginUsageRecord> = serde_json::from_value(value)
-        .map_err(|e| PluginUsageIngestError::InvalidJson(e.to_string()))?;
+    let parsed: Vec<SanitizedPluginUsageRecord> =
+        serde_json::from_str(raw_json).map_err(|_| PluginUsageIngestError::InvalidJson)?;
     parsed
         .iter()
         .enumerate()
@@ -485,11 +372,9 @@ pub fn ingest_plugin_usage_batch_with_routed(
             batch.schema_version,
         ));
     }
-    let plugin_id = batch.plugin_id.trim();
-    if crate::plugins::validate_plugin_id(plugin_id).is_err() {
-        return Err(PluginUsageIngestError::InvalidPluginId(
-            batch.plugin_id.clone(),
-        ));
+    let plugin_id = batch.plugin_id.as_str();
+    if plugin_id != "magpie" {
+        return Err(PluginUsageIngestError::InvalidPluginId);
     }
 
     let mut mapped = Vec::with_capacity(batch.records.len());
@@ -498,20 +383,19 @@ pub fn ingest_plugin_usage_batch_with_routed(
     }
     let accepted_records = mapped.len();
 
-    let mut generation = 1;
-    if let Ok(mut guard) = ledger_cache().write() {
-        guard.plugin_usage.insert(plugin_id.to_owned(), mapped);
-        guard.generation = guard.generation.wrapping_add(1).max(1);
-        guard.heat_cache = None;
-        guard.digests.clear();
-        guard.records_weak = std::sync::Weak::new();
-        generation = guard.generation;
-    }
+    let mut guard = ledger_cache()
+        .write()
+        .unwrap_or_else(|err| err.into_inner());
+    guard.plugin_usage.insert(plugin_id.to_owned(), mapped);
+    guard.generation = guard.generation.wrapping_add(1).max(1);
+    guard.heat_cache = None;
+    guard.digests.clear();
+    guard.records_weak = std::sync::Weak::new();
 
     Ok(PluginUsageIngestOutcome {
         plugin_id: plugin_id.to_owned(),
         accepted_records,
-        generation,
+        generation: guard.generation,
     })
 }
 

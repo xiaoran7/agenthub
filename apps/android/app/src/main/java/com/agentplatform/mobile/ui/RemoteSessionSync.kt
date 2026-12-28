@@ -764,20 +764,3 @@ internal fun rememberIsolatedTranscriptState(
         latestPlanSteps = latestPlanSteps,
     )
 }
-
-/**
- * Viewing a detached session must stay strictly read-only (`ConnectMode.PREVIEW`)
- * for every agent (Codex, Antigravity, Claude Code, ACP/plugins) so inspecting a
- * conversation never triggers `thread/resume`, spawns child servers, or interferes
- * with desktop sessions. Control is acquired lazily only when the user explicitly
- * sends a prompt (`acquire_control = true`) or taps reconnect.
- */
-@Suppress("UNUSED_PARAMETER")
-internal fun shouldAutoReconnectSession(
-    seeded: Boolean,
-    canReconnect: Boolean,
-    codexSession: Boolean,
-    reconnecting: Boolean,
-    lastAttemptKey: String,
-    currentKey: String,
-): Boolean = false

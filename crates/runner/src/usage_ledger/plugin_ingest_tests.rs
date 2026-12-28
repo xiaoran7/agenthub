@@ -180,6 +180,12 @@ fn ingest_plugin_usage_batch_enforces_single_owner_and_cache_invalidation() {
 
     // 2. Switching to Plugin mode accepts batch, bumps generation, and invalidates derived caches.
     let _ = set_magpie_usage_source(MagpieUsageSource::Plugin);
+    let mut other = batch.clone();
+    other.plugin_id = "other".to_owned();
+    assert_eq!(
+        ingest_plugin_usage_batch_with_routed(&other, &HashMap::new()).unwrap_err(),
+        PluginUsageIngestError::InvalidPluginId
+    );
     {
         let mut cache = ledger_cache().write().unwrap();
         cache.digests.insert(
@@ -526,18 +532,33 @@ fn plugin_usage_validation_rejects_malformed_and_secret_bearing_payloads() {
         }
     );
 
-    // Raw JSON with forbidden keys (prompt, api_key, authorization) rejected.
+    let mut future_start = sample_plugin_record(valid_t);
+    future_start.asked = Some(valid_t + 1);
+    assert!(validate_and_map_plugin_record(&future_start, 0, &routed).is_err());
+    future_start.asked = None;
+    future_start.duration_ms = Some(u64::MAX);
+    let mapped = validate_and_map_plugin_record(&future_start, 0, &routed).unwrap();
+    assert_eq!(mapped.asked, 0);
+
     let raw_with_prompt = r#"[{"t":1792058400000,"agent":"claude_code","model":"claude-sonnet-5","input":10,"output":5,"prompt":"secret user prompt"}]"#;
     assert_eq!(
         parse_sanitized_plugin_usage_json(raw_with_prompt, &routed).unwrap_err(),
-        PluginUsageIngestError::ForbiddenPayloadField("[0].prompt".to_owned())
+        PluginUsageIngestError::InvalidJson
     );
 
     let raw_with_api_key = r#"[{"t":1792058400000,"agent":"claude_code","model":"claude-sonnet-5","input":10,"output":5,"api_key":"sk-test"}]"#;
     assert_eq!(
         parse_sanitized_plugin_usage_json(raw_with_api_key, &routed).unwrap_err(),
-        PluginUsageIngestError::ForbiddenPayloadField("[0].api_key".to_owned())
+        PluginUsageIngestError::InvalidJson
     );
+    for raw in [
+        r#"[{"agent":"codex","model":"model","t":123,"input":1,"input":2}]"#,
+        r#"[{"agent":"codex","model":"model","t":123,"input":"private-data"}]"#,
+    ] {
+        let err = parse_sanitized_plugin_usage_json(raw, &routed).unwrap_err();
+        assert_eq!(err, PluginUsageIngestError::InvalidJson);
+        assert!(!err.to_string().contains("private-data"));
+    }
 }
 
 #[test]
@@ -570,7 +591,7 @@ fn select_magpie_usage_source_from_plugins_pure_cases() {
             true,
             &["magpie"],
         )]),
-        MagpieUsageSource::Plugin
+        MagpieUsageSource::Builtin
     );
 }
 
@@ -655,7 +676,7 @@ fn plugin_lifecycle_and_startup_sync_usage_ledger_owner() {
     assert_eq!(ledger_cache().read().unwrap().magpie_gateway.len(), 1);
 
     let sync_root = dir.path().join("sync-plugins");
-    let sync_mgr = PluginManager::with_dir(sync_root.clone()).with_usage_ledger_sync(true);
+    let sync_mgr = PluginManager::with_dir(sync_root).with_usage_ledger_sync();
     sync_mgr
         .install_plugin("magpie", Some(plugin_src.to_str().unwrap()), true)
         .expect("install in sync manager");
@@ -699,7 +720,7 @@ fn plugin_lifecycle_and_startup_sync_usage_ledger_owner() {
     )
     .unwrap();
 
-    let _startup_mgr = PluginManager::init_with_usage_ledger_sync(startup_root);
+    let _startup_mgr = PluginManager::with_dir(startup_root).with_usage_ledger_sync();
     assert_eq!(magpie_usage_source(), MagpieUsageSource::Plugin);
 
     // 7. Explicit AGENTHUB_DISABLE_MAGPIE_LEDGER / set_magpie_ledger_disabled precedence

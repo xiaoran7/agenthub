@@ -82,13 +82,8 @@ pub fn set_magpie_usage_source(source: MagpieUsageSource) -> MagpieUsageSource {
 fn is_enabled_magpie_gateway_plugin(rec: &crate::plugins::InstalledPluginRecord) -> bool {
     rec.enabled
         && crate::plugins::is_gateway_category(&rec.manifest.category)
-        && (rec.id.eq_ignore_ascii_case("magpie")
-            || rec.manifest.id.eq_ignore_ascii_case("magpie")
-            || rec
-                .manifest
-                .aliases
-                .iter()
-                .any(|alias| alias.trim().eq_ignore_ascii_case("magpie")))
+        && rec.id == "magpie"
+        && rec.manifest.id == rec.id
 }
 
 /// Pure owner selection helper inspecting installed plugin records.
