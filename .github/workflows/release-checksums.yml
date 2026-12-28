@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to verify or generate SHA-256 checksums and attestations for (vX.Y.Z)
+        description: Verify, fill in missing checksums and attest a published release (vX.Y.Z)
         required: true
         type: string
 
@@ -14,261 +14,148 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.inputs.tag || github.event.release.tag_name || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   verify:
-    name: Verify or Generate Release Checksums
+    name: Verify published release assets
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.process.outputs.tag }}
-      needs_upload: ${{ steps.process.outputs.needs_upload }}
-      manifest_b64: ${{ steps.process.outputs.manifest_b64 }}
+      tag: ${{ steps.check.outputs.tag }}
+      release_id: ${{ steps.check.outputs.release_id }}
+      manifest_sha256: ${{ steps.check.outputs.manifest_sha256 }}
+      needs_upload: ${{ steps.check.outputs.needs_upload }}
     steps:
-      - name: Validate tag and verify or generate SHA-256 manifest
-        id: process
-        shell: bash
+      - id: check
+        shell: python
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: &check_assets |
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
 
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            TAG="${INPUT_TAG}"
-          else
-            TAG="${RELEASE_TAG}"
-          fi
+          job = os.environ["GITHUB_JOB"]
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit("Expected release tag vX.Y.Z")
+          if job == "verify" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              if os.environ["GITHUB_REF"] != "refs/heads/" + os.environ["DEFAULT_BRANCH"]:
+                  raise SystemExit("Dispatch from the default branch only")
 
-          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid release tag '${TAG}'. Expected vX.Y.Z."
-            exit 1
-          fi
+          releases = "repos/" + os.environ["GITHUB_REPOSITORY"] + "/releases"
+          release = json.loads(subprocess.check_output(["gh", "api", f"{releases}/tags/{tag}"]))
+          release_id = str(release["id"])
+          if release["draft"] or release["tag_name"] != tag or not release_id.isdecimal():
+              raise SystemExit("Expected a published release")
+          if (job != "verify" or os.environ["GITHUB_EVENT_NAME"] == "release") and release_id != os.environ["RELEASE_ID"]:
+              raise SystemExit("Release identity changed")
 
-          MANIFEST_NAME="AgentHub-${TAG}-SHA256.txt"
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "${WORK_DIR}"' EXIT
+          def assets():
+              pages = json.loads(subprocess.check_output([
+                  "gh", "api", "--paginate", "--slurp", f"{releases}/{release_id}/assets?per_page=100"
+              ]))
+              result = {}
+              for page in pages:
+                  for asset in page:
+                      name = asset["name"]
+                      if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in (".", "..", "-") or name in result:
+                          raise SystemExit("Invalid or duplicate release asset name")
+                      if asset["state"] != "uploaded" or not isinstance(asset["id"], int):
+                          raise SystemExit("Incomplete release asset")
+                      result[name] = asset["id"]
+              return result
 
-          mapfile -t ALL_ASSETS < <(gh release view "${TAG}" --repo "${REPO}" --json assets --jq '.assets[].name')
-          if [ "${#ALL_ASSETS[@]}" -eq 0 ]; then
-            echo "::error::Release ${TAG} has no uploaded assets."
-            exit 1
-          fi
+          snapshot = assets()
+          manifest = f"AgentHub-{tag}-SHA256.txt"
+          names = sorted(name for name in snapshot if name != manifest and not name.endswith(".json"))
+          if not 1 <= len(names) <= 1024:
+              raise SystemExit("Expected 1 to 1024 binary release assets")
+          missing = manifest not in snapshot
+          if (job == "publish" and not missing) or (job == "attest" and missing):
+              raise SystemExit("Unexpected checksum manifest state")
 
-          HAS_MANIFEST="false"
-          BINARY_ASSETS=()
-          for asset in "${ALL_ASSETS[@]}"; do
-            if [[ ! "${asset}" =~ ^[A-Za-z0-9._-]+$ ]] || [ "${asset}" = "." ] || [ "${asset}" = ".." ]; then
-              echo "::error::Unsafe release asset filename: '${asset}'."
-              exit 1
-            fi
-            if [ "${asset}" = "${MANIFEST_NAME}" ]; then
-              HAS_MANIFEST="true"
-            elif [[ "${asset}" != *.json ]]; then
-              BINARY_ASSETS+=("${asset}")
-            fi
-          done
+          with tempfile.TemporaryDirectory() as directory:
+              for name in names + ([] if missing else [manifest]):
+                  with (Path(directory) / name).open("xb") as output:
+                      subprocess.run([
+                          "gh", "api", "-H", "Accept: application/octet-stream",
+                          f"{releases}/assets/{snapshot[name]}"
+                      ], stdout=output, check=True)
 
-          if [ "${#BINARY_ASSETS[@]}" -eq 0 ]; then
-            echo "::error::Release ${TAG} has no binary assets to checksum."
-            exit 1
-          fi
+              expected = subprocess.check_output(["sha256sum", "--", *names], cwd=directory)
+              path = Path(directory) / manifest
+              if missing:
+                  path.write_bytes(expected)
+              elif path.stat().st_size != len(expected) or path.read_bytes() != expected:
+                  raise SystemExit("Manifest must exactly match binary assets in C order with LF endings")
+              subprocess.run(["sha256sum", "--check", "--strict", manifest], cwd=directory, check=True)
+              digest = hashlib.sha256(expected).hexdigest()
+              if job != "verify" and digest != os.environ["MANIFEST_SHA256"]:
+                  raise SystemExit("Release checksums changed after verification")
+              if assets() != snapshot:
+                  raise SystemExit("Release assets changed during verification")
 
-          gh release download "${TAG}" --repo "${REPO}" --dir "${WORK_DIR}"
-
-          if [ "${HAS_MANIFEST}" = "true" ]; then
-            MANIFEST_PATH="${WORK_DIR}/${MANIFEST_NAME}"
-            if [ ! -s "${MANIFEST_PATH}" ]; then
-              echo "::error::${MANIFEST_NAME} is empty."
-              exit 1
-            fi
-            if grep -q $'\r' "${MANIFEST_PATH}"; then
-              echo "::error::${MANIFEST_NAME} must use LF line endings."
-              exit 1
-            fi
-
-            LINE_NO=0
-            MANIFEST_FILES=()
-            while IFS= read -r line || [ -n "${line}" ]; do
-              LINE_NO=$((LINE_NO + 1))
-              if [[ ! "${line}" =~ ^([a-f0-9]{64})\ \ ([A-Za-z0-9._-]+)$ ]]; then
-                echo "::error::Malformed line ${LINE_NO} in ${MANIFEST_NAME}: ${line}"
-                exit 1
-              fi
-              entry_file="${BASH_REMATCH[2]}"
-              if [ "${entry_file}" = "." ] || [ "${entry_file}" = ".." ]; then
-                echo "::error::Unsafe filename on line ${LINE_NO} in ${MANIFEST_NAME}: ${entry_file}"
-                exit 1
-              fi
-              MANIFEST_FILES+=("${entry_file}")
-            done < "${MANIFEST_PATH}"
-
-            printf '%s\n' "${MANIFEST_FILES[@]}" > "${WORK_DIR}/manifest-files.actual"
-            printf '%s\n' "${MANIFEST_FILES[@]}" | sort > "${WORK_DIR}/manifest-files.sorted"
-            printf '%s\n' "${MANIFEST_FILES[@]}" | sort -u > "${WORK_DIR}/manifest-files.unique"
-            if ! cmp -s "${WORK_DIR}/manifest-files.sorted" "${WORK_DIR}/manifest-files.unique"; then
-              echo "::error::${MANIFEST_NAME} contains duplicate filenames."
-              exit 1
-            fi
-            if ! cmp -s "${WORK_DIR}/manifest-files.actual" "${WORK_DIR}/manifest-files.sorted"; then
-              echo "::error::${MANIFEST_NAME} entries must be sorted in LC_ALL=C order."
-              exit 1
-            fi
-
-            printf '%s\n' "${BINARY_ASSETS[@]}" | sort > "${WORK_DIR}/binary-files.sorted"
-            if ! diff -u "${WORK_DIR}/binary-files.sorted" "${WORK_DIR}/manifest-files.sorted"; then
-              echo "::error::${MANIFEST_NAME} entries do not match the binary assets attached to ${TAG}."
-              exit 1
-            fi
-
-            (
-              cd "${WORK_DIR}"
-              sha256sum -c --strict "${MANIFEST_NAME}"
-            )
-
-            MANIFEST_B64="$(base64 -w 0 "${MANIFEST_PATH}")"
-            echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-            echo "needs_upload=false" >> "${GITHUB_OUTPUT}"
-            echo "manifest_b64=${MANIFEST_B64}" >> "${GITHUB_OUTPUT}"
-          else
-            mapfile -t SORTED_BINARIES < <(printf '%s\n' "${BINARY_ASSETS[@]}" | sort)
-            (
-              cd "${WORK_DIR}"
-              : > "${MANIFEST_NAME}"
-              for asset in "${SORTED_BINARIES[@]}"; do
-                hash="$(sha256sum -- "${asset}" | awk '{print $1}')"
-                printf '%s  %s\n' "${hash}" "${asset}" >> "${MANIFEST_NAME}"
-              done
-              sha256sum -c --strict "${MANIFEST_NAME}"
-            )
-
-            MANIFEST_B64="$(base64 -w 0 "${WORK_DIR}/${MANIFEST_NAME}")"
-            echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-            echo "needs_upload=true" >> "${GITHUB_OUTPUT}"
-            echo "manifest_b64=${MANIFEST_B64}" >> "${GITHUB_OUTPUT}"
-          fi
+              if job == "verify":
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      print(f"tag={tag}", f"release_id={release_id}", f"manifest_sha256={digest}",
+                            f"needs_upload={str(missing).lower()}", sep="\n", file=output)
+              elif job == "publish":
+                  subprocess.run([
+                      "gh", "api", "--method", "POST", "--silent", "--input", str(path),
+                      "-H", "Content-Type: text/plain", "-H", f"Content-Length: {len(expected)}",
+                      f"https://uploads.github.com/{releases}/{release_id}/assets?name={manifest}"
+                  ], check=True)
+              elif job == "attest":
+                  (Path(os.environ["RUNNER_TEMP"]) / "verified-checksums.txt").write_bytes(expected)
 
   publish:
-    name: Upload Generated Release Checksums
+    name: Upload missing manifest without replacement
     runs-on: ubuntu-latest
-    needs: [verify]
-    if: ${{ needs.verify.outputs.needs_upload == 'true' }}
+    needs: verify
+    if: needs.verify.outputs.needs_upload == 'true'
     permissions:
       contents: write
     steps:
-      - name: Upload SHA-256 checksum manifest to GitHub Release
-        shell: bash
-        env:
+      - name: Recheck the release before uploading
+        shell: python
+        env: &verified_release
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           TAG: ${{ needs.verify.outputs.tag }}
-          MANIFEST_B64: ${{ needs.verify.outputs.manifest_b64 }}
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-
-          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid release tag '${TAG}'. Expected vX.Y.Z."
-            exit 1
-          fi
-
-          MANIFEST_NAME="AgentHub-${TAG}-SHA256.txt"
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "${WORK_DIR}"' EXIT
-          MANIFEST_PATH="${WORK_DIR}/${MANIFEST_NAME}"
-
-          printf '%s' "${MANIFEST_B64}" | base64 -d > "${MANIFEST_PATH}"
-          if [ ! -s "${MANIFEST_PATH}" ] || grep -q $'\r' "${MANIFEST_PATH}"; then
-            echo "::error::Decoded ${MANIFEST_NAME} is empty or contains CR."
-            exit 1
-          fi
-
-          while IFS= read -r line || [ -n "${line}" ]; do
-            if [[ ! "${line}" =~ ^([a-f0-9]{64})\ \ ([A-Za-z0-9._-]+)$ ]]; then
-              echo "::error::Refusing to upload malformed checksum line: ${line}"
-              exit 1
-            fi
-            entry_file="${BASH_REMATCH[2]}"
-            if [ "${entry_file}" = "." ] || [ "${entry_file}" = ".." ]; then
-              echo "::error::Refusing to upload unsafe filename: ${entry_file}"
-              exit 1
-            fi
-          done < "${MANIFEST_PATH}"
-
-          gh release upload "${TAG}" "${MANIFEST_PATH}" --repo "${REPO}"
+          RELEASE_ID: ${{ needs.verify.outputs.release_id }}
+          MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+        run: *check_assets
 
   attest:
-    name: Attest Release Binaries
+    name: Attest verified release checksums
     runs-on: ubuntu-latest
-    needs: [verify]
+    needs: [verify, publish]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      (needs.publish.result == 'success' ||
+      (needs.verify.outputs.needs_upload == 'false' && needs.publish.result == 'skipped'))
     permissions:
+      contents: read
       id-token: write
       attestations: write
-      contents: read
     steps:
-      - name: Download and re-verify release binaries
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ needs.verify.outputs.tag }}
-          MANIFEST_B64: ${{ needs.verify.outputs.manifest_b64 }}
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-
-          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid release tag '${TAG}'. Expected vX.Y.Z."
-            exit 1
-          fi
-
-          MANIFEST_NAME="AgentHub-${TAG}-SHA256.txt"
-          ASSETS_DIR="${RUNNER_TEMP}/attest-assets"
-          MANIFEST_DIR="${RUNNER_TEMP}/attest-manifest"
-          rm -rf "${ASSETS_DIR}" "${MANIFEST_DIR}"
-          mkdir -p "${ASSETS_DIR}" "${MANIFEST_DIR}"
-          MANIFEST_PATH="${MANIFEST_DIR}/${MANIFEST_NAME}"
-
-          printf '%s' "${MANIFEST_B64}" | base64 -d > "${MANIFEST_PATH}"
-          if [ ! -s "${MANIFEST_PATH}" ] || grep -q $'\r' "${MANIFEST_PATH}"; then
-            echo "::error::Decoded ${MANIFEST_NAME} is empty or contains CR."
-            exit 1
-          fi
-
-          VERIFIED_BINARIES=()
-          DOWNLOAD_ARGS=()
-          while IFS= read -r line || [ -n "${line}" ]; do
-            if [[ ! "${line}" =~ ^([a-f0-9]{64})\ \ ([A-Za-z0-9._-]+)$ ]]; then
-              echo "::error::Refusing to attest malformed checksum line: ${line}"
-              exit 1
-            fi
-            entry_file="${BASH_REMATCH[2]}"
-            if [ "${entry_file}" = "." ] || [ "${entry_file}" = ".." ]; then
-              echo "::error::Refusing to attest unsafe filename: ${entry_file}"
-              exit 1
-            fi
-            VERIFIED_BINARIES+=("${entry_file}")
-            DOWNLOAD_ARGS+=(--pattern "${entry_file}")
-          done < "${MANIFEST_PATH}"
-
-          if [ "${#VERIFIED_BINARIES[@]}" -eq 0 ]; then
-            echo "::error::No verified binary assets to attest for ${TAG}."
-            exit 1
-          fi
-
-          gh release download "${TAG}" --repo "${REPO}" --dir "${ASSETS_DIR}" "${DOWNLOAD_ARGS[@]}"
-
-          (
-            cd "${ASSETS_DIR}"
-            sha256sum -c --strict "${MANIFEST_PATH}"
-          )
-
-      - name: Generate GitHub Artifact Attestations
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Recheck published manifest and binaries
+        shell: python
+        env: *verified_release
+        run: *check_assets
+      - name: Record release verification, not build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-path: ${{ runner.temp }}/attest-assets/*
+          subject-checksums: ${{ runner.temp }}/verified-checksums.txt
+          predicate-type: ${{ github.server_url }}/${{ github.repository }}/attestations/release-checksums/v1
+          predicate: >-
+            {"tag":"${{ needs.verify.outputs.tag }}","releaseId":"${{ needs.verify.outputs.release_id }}","manifestSha256":"${{ needs.verify.outputs.manifest_sha256 }}"}
+          create-storage-record: false
