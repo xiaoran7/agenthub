@@ -501,6 +501,7 @@ internal fun DetachSessionConfirmDialog(
         title = "退出远程托管？",
         description = "退出远程托管后，本机 CLI 会话历史仍会保留，可随时从历史候选重新接入。",
         confirmLabel = "确认退出托管",
+        confirmColor = OrcaColors.accentRed,
         onConfirm = onConfirm,
         onDismiss = onDismiss,
     )

@@ -1,6 +1,5 @@
 package com.agentplatform.mobile.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -463,15 +462,6 @@ private fun SwitcherSessionRow(
         statusColor = statusColor,
         isCurrent = isCurrent,
         enabled = enabled,
-        outerPadding = PaddingValues(horizontal = OrcaSpace.md, vertical = 2.dp),
-        containerColor =
-            if (isCurrent) OrcaColors.accentBlue.copy(alpha = 0.10f)
-            else androidx.compose.ui.graphics.Color.Transparent,
-        border = if (isCurrent) BorderStroke(1.dp, OrcaColors.accentBlue.copy(alpha = 0.30f)) else null,
-        minHeight = 56.dp,
-        rowPadding = PaddingValues(horizontal = OrcaSpace.sm, vertical = 8.dp),
-        contentSpacing = 10.dp,
-        subtitleStyle = MaterialTheme.typography.labelSmall,
         onClick = onClick,
     ) {
         AgentBrandBadge(
