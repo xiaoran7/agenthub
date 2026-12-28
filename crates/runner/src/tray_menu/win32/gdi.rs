@@ -9,8 +9,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
     DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect,
-    GetDC, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    GdiFlush, GetDC, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 
 pub(super) struct DibSection {
@@ -36,6 +36,9 @@ impl DibSection {
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = BI_RGB;
             let screen = GetDC(0 as _);
+            if screen.is_null() {
+                return None;
+            }
             let hdc = CreateCompatibleDC(screen);
             ReleaseDC(0 as _, screen);
             if hdc.is_null() {
@@ -58,6 +61,11 @@ impl DibSection {
                 return None;
             }
             let old = SelectObject(hdc, dib as HGDIOBJ);
+            if old.is_null() {
+                DeleteObject(dib as HGDIOBJ);
+                DeleteDC(hdc);
+                return None;
+            }
             Some(Self {
                 hdc,
                 dib,
@@ -115,6 +123,9 @@ impl Gdi {
             return;
         }
         unsafe {
+            if GdiFlush() == 0 {
+                return;
+            }
             let src = std::slice::from_raw_parts(self.dib.bits, px.len());
             for (d, s) in px
                 .as_chunks_mut::<4>()
