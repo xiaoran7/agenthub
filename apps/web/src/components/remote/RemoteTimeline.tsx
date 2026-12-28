@@ -41,6 +41,7 @@ import { RemoteToolCard } from "../RemoteToolCard";
 import { RemoteActivityGroup } from "./RemoteActivityGroup";
 import {
   RemoteLiveProgress,
+  buildActiveTurnKey,
   isWebAwaitingPromptDelivery,
 } from "./RemoteLiveProgress";
 import { useChatViewportStage } from "./useChatViewportStage";
@@ -501,7 +502,11 @@ export function RemoteTimeline({
           lastVisibleItem?.kind === "assistant" && hasLiveTurn,
         )}
         retryingText={retryingText}
-        activeTurnKey={`${sessionKey}:${session?.binding.current_turn_id ?? latestUserTurnIndex}`}
+        activeTurnKey={buildActiveTurnKey(
+          sessionKey,
+          session?.binding.current_turn_id,
+          latestUserTurnIndex,
+        )}
       />
 
       {retryingText && retryingText !== dismissedFailure && (
