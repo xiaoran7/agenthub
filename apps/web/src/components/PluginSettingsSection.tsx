@@ -37,6 +37,7 @@ import {
   isPendingPluginUninstallValid,
   omitPluginFailure,
   reconcileRemotePluginsResponse,
+  resolvePluginActionErrorMessage,
   resolvePluginFailureRetry,
   translatePluginActionError,
   type PendingPluginInstall,
@@ -287,6 +288,23 @@ export function PluginSettingsSection({
     setBusyKey(key);
     setActionError(undefined);
     setReceipt(undefined);
+    const recordFailure = (message: string) => {
+      if (action.plugin_id) {
+        const failureKey = `${targetRunner}:${action.plugin_id}`;
+        setPluginFailures((prev) => ({
+          ...prev,
+          [failureKey]: {
+            pluginId: action.plugin_id!,
+            message,
+            request: action,
+            okMessage,
+            busyKey: key,
+          },
+        }));
+      } else {
+        setActionError(message, action.action === "set_registry");
+      }
+    };
     try {
       const res = await sendPluginAction(
         config,
@@ -299,23 +317,8 @@ export function PluginSettingsSection({
           reconcileRemotePluginsResponse(prev, targetRunner, res),
         );
       }
-      if (res.ok === false) {
-        const message = translatePluginActionError(res.error);
-        if (action.plugin_id) {
-          const failureKey = `${targetRunner}:${action.plugin_id}`;
-          setPluginFailures((prev) => ({
-            ...prev,
-            [failureKey]: {
-              pluginId: action.plugin_id!,
-              message,
-              request: action,
-              okMessage,
-              busyKey: key,
-            },
-          }));
-        } else {
-          setActionError(message, action.action === "set_registry");
-        }
+      if (res.ok !== true) {
+        recordFailure(translatePluginActionError(res.error));
         return;
       }
       if (action.plugin_id) {
@@ -324,7 +327,7 @@ export function PluginSettingsSection({
       }
       setReceipt(okMessage);
     } catch (err) {
-      setActionError(describeApiError(err), action.action === "set_registry");
+      recordFailure(resolvePluginActionErrorMessage(err, describeApiError));
     } finally {
       setBusyKey(null);
       onSettled?.();

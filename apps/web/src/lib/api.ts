@@ -260,6 +260,22 @@ export interface PluginActionResponse {
   error?: string;
 }
 
+function normalizePluginActionResponse(
+  record: Record<string, unknown>,
+  runnerId: string,
+  ok: boolean,
+): PluginActionResponse {
+  return {
+    ok,
+    runner: typeof record.runner === "string" ? record.runner : runnerId,
+    ...(typeof record.registry_url === "string"
+      ? { registry_url: record.registry_url }
+      : {}),
+    plugins: record.plugins as AgentPlugin[],
+    ...(typeof record.error === "string" ? { error: record.error } : {}),
+  };
+}
+
 export async function sendPluginAction(
   config: PanelConfig,
   identity: GatewayIdentity,
@@ -299,16 +315,11 @@ export async function sendPluginAction(
         "plugins" in body &&
         Array.isArray(body.plugins)
       ) {
-        const record = body as Record<string, unknown>;
-        return {
-          ok: false,
-          runner: typeof record.runner === "string" ? record.runner : runnerId,
-          ...(typeof record.registry_url === "string"
-            ? { registry_url: record.registry_url }
-            : {}),
-          plugins: record.plugins as AgentPlugin[],
-          ...(typeof record.error === "string" ? { error: record.error } : {}),
-        };
+        return normalizePluginActionResponse(
+          body as Record<string, unknown>,
+          runnerId,
+          false,
+        );
       }
       const code =
         typeof body === "object" &&
@@ -321,5 +332,31 @@ export async function sendPluginAction(
     }
     throw new ApiError(response.status, await errorCode(response));
   }
-  return (await response.json()) as PluginActionResponse;
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ApiError(500, "invalid_response");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new ApiError(500, "invalid_response");
+  }
+  const record = body as Record<string, unknown>;
+  if (typeof record.ok !== "boolean") {
+    throw new ApiError(500, "invalid_response");
+  }
+  if (record.ok === false) {
+    if (Array.isArray(record.plugins)) {
+      return normalizePluginActionResponse(record, runnerId, false);
+    }
+    const code =
+      typeof record.error === "string" && record.error.trim().length > 0
+        ? record.error.trim()
+        : "invalid_response";
+    throw new ApiError(400, code);
+  }
+  if (!Array.isArray(record.plugins)) {
+    throw new ApiError(500, "invalid_response");
+  }
+  return normalizePluginActionResponse(record, runnerId, true);
 }

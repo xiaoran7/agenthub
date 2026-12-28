@@ -31,11 +31,12 @@ import {
   isPendingPluginInstallValid,
   omitPluginFailure,
   reconcileRemotePluginsResponse,
+  resolvePluginActionErrorMessage,
   resolvePluginFailureRetry,
   translatePluginActionError,
   type PluginActionFailure,
 } from "../src/components/settings/plugin-lifecycle-helpers";
-import { ApiError, sendPluginAction } from "../src/lib/api";
+import { ApiError, describeApiError, sendPluginAction } from "../src/lib/api";
 import type { PanelConfig } from "../src/lib/config";
 import type { DeviceRecord } from "../src/lib/types";
 
@@ -1457,4 +1458,244 @@ test("getPluginCapabilityLabels matches getPluginCapabilityChips strictly and fa
     /声明能力：发现会话、远程启动、恢复会话、模型列表、历史消息。/,
   );
   assert.doesNotMatch(agentCopy.description, /审批交互/);
+});
+
+test("sendPluginAction validates HTTP 200 receipts strictly for ok boolean, plugins array, and non-JSON payloads", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const installedPlugin = makePlugin({ installed: true, enabled: true });
+
+    // 1. Valid HTTP 200 with ok: true and plugins array returns normalized receipt
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          plugins: [installedPlugin],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+
+    const okResult = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      "dev_online_01",
+      { action: "install", plugin_id: "gemini-cli" },
+    );
+    assert.equal(okResult.ok, true);
+    assert.equal(okResult.runner, "dev_online_01");
+    assert.equal(okResult.registry_url, DEFAULT_PLUGIN_REGISTRY_URL);
+    assert.equal(okResult.plugins.length, 1);
+
+    // 2. HTTP 200 missing ok throws ApiError(500, "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ runner: "dev_online_01", plugins: [installedPlugin] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.code === "invalid_response",
+    );
+
+    // 3. HTTP 200 with non-boolean ok throws ApiError(500, "invalid_response")
+    for (const badOk of ["true", 1, null]) {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ ok: badOk, plugins: [installedPlugin] }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        )) as typeof fetch;
+      await assert.rejects(
+        () =>
+          sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+            action: "install",
+            plugin_id: "gemini-cli",
+          }),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.status === 500 &&
+          err.code === "invalid_response",
+      );
+    }
+
+    // 4. HTTP 200 with ok: true but missing plugins array throws ApiError(500, "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: true, runner: "dev_online_01" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.code === "invalid_response",
+    );
+
+    // 5. HTTP 200 with non-JSON body throws ApiError(500, "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response("<html>ok</html>", { status: 200 })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.code === "invalid_response",
+    );
+
+    // 6. HTTP 200 with ok: false and plugins array returns normalized failure receipt
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: false,
+          plugins: [installedPlugin],
+          error: "download_failed:timeout",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    const failedWithPlugins = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      "dev_online_01",
+      { action: "install", plugin_id: "gemini-cli" },
+    );
+    assert.equal(failedWithPlugins.ok, false);
+    assert.equal(failedWithPlugins.runner, "dev_online_01");
+    assert.equal(failedWithPlugins.plugins.length, 1);
+    assert.equal(failedWithPlugins.error, "download_failed:timeout");
+
+    // 7. HTTP 200 with ok: false and no plugins array throws ApiError(400, code || "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ ok: false, error: "unsupported_plugin_action" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.code === "unsupported_plugin_action",
+    );
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: false, error: "   " }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.code === "invalid_response",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("resolvePluginActionErrorMessage translates known plugin ApiError codes and falls back to describeApiError for gateway errors", () => {
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(503, "runner_offline"),
+      describeApiError,
+    ),
+    "目标电脑当前离线，请上线后重试。",
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(403, "plugin_permission_denied"),
+      describeApiError,
+    ),
+    "当前账号没有管理插件的权限。",
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(400, "unsupported_plugin_action"),
+      describeApiError,
+    ),
+    "目标电脑暂不支持此插件操作，请升级客户端后重试。",
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(500, "invalid_response"),
+      describeApiError,
+    ),
+    "网关返回了无法解析的插件操作结果，请刷新后重试。",
+  );
+  assert.equal(
+    translatePluginActionError("invalid_response"),
+    "网关返回了无法解析的插件操作结果，请刷新后重试。",
+  );
+
+  // Gateway transport, auth, and internal errors fall back to describeApiError
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(0, "network_error"),
+      describeApiError,
+    ),
+    describeApiError(new ApiError(0, "network_error")),
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(401, "authentication_required"),
+      describeApiError,
+    ),
+    describeApiError(new ApiError(401, "authentication_required")),
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(500, "internal_error"),
+      describeApiError,
+    ),
+    describeApiError(new ApiError(500, "internal_error")),
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(new Error("boom"), describeApiError),
+    "未知错误",
+  );
+});
+
+test("PluginSettingsSection strictly gates receipts on res.ok === true and records per-plugin failures on thrown errors", () => {
+  const sectionSrc = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/PluginSettingsSection.tsx"),
+    "utf8",
+  );
+  assert.match(sectionSrc, /if\s*\(\s*res\.ok\s*!==\s*true\s*\)/);
+  assert.doesNotMatch(sectionSrc, /if\s*\(\s*res\.ok\s*===\s*false\s*\)/);
+  assert.match(
+    sectionSrc,
+    /resolvePluginActionErrorMessage\(\s*err,\s*describeApiError\s*\)/,
+  );
+  assert.match(
+    sectionSrc,
+    /catch\s*\(\s*err\s*\)\s*\{\s*recordFailure\(\s*resolvePluginActionErrorMessage\(\s*err,\s*describeApiError\s*\)\s*\);/,
+  );
 });
