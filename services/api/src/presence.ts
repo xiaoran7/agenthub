@@ -1,3 +1,5 @@
+import { OwnerListenerRegistry } from "./owner-listeners.js";
+
 /**
  * Which Runners currently hold an authenticated v3 stream.
  *
@@ -17,23 +19,19 @@ export class RunnerPresence {
   readonly #online = new Set<string>();
   readonly #owners = new Map<string, string>();
   readonly #offlineTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  readonly #listeners = new Set<PresenceChangeListener>();
+  readonly #listeners = new OwnerListenerRegistry<PresenceChangeListener>();
 
-  onChange(listener: PresenceChangeListener): () => void {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
+  onChange(listener: PresenceChangeListener): () => void;
+  onChange(owner: string, listener: PresenceChangeListener): () => void;
+  onChange(
+    ownerOrListener: string | PresenceChangeListener,
+    listener?: PresenceChangeListener,
+  ): () => void {
+    return this.#listeners.subscribe(ownerOrListener, listener);
   }
 
   #emit(runner: string, online: boolean, owner?: string): void {
-    for (const listener of [...this.#listeners]) {
-      try {
-        listener(runner, online, owner);
-      } catch {
-        // Presence wakeup failures must never break socket lifecycle.
-      }
-    }
+    this.#listeners.notify(owner, runner, online, owner);
   }
 
   markOnline(runner: string, owner?: string): boolean {

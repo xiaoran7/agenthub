@@ -19,6 +19,7 @@ import {
   type RunnerInsightsCache,
 } from "./remote-insights.js";
 import { RemoteFcmTokenStore } from "./remote-fcm-store.js";
+import { OwnerListenerRegistry } from "./owner-listeners.js";
 import {
   BoundedHelloCache,
   MAX_HELLO_CACHE_BYTES,
@@ -103,8 +104,10 @@ export class RemoteContentStore {
   readonly archives: RemoteArchives;
   readonly queue: RemoteQueue;
   private closed = false;
-  private readonly listeners = new Set<RemoteChangeListener>();
-  private readonly pluginListeners = new Set<RemotePluginChangeListener>();
+  private readonly listeners =
+    new OwnerListenerRegistry<RemoteChangeListener>();
+  private readonly pluginListeners =
+    new OwnerListenerRegistry<RemotePluginChangeListener>();
   private readonly retention: number;
   private readonly retentionBytes: number;
   private readonly maxReceiptedCommands: number;
@@ -208,19 +211,20 @@ export class RemoteContentStore {
     return owner;
   }
 
-  onPluginChange(listener: RemotePluginChangeListener): () => void {
-    this.pluginListeners.add(listener);
-    return () => void this.pluginListeners.delete(listener);
+  onPluginChange(listener: RemotePluginChangeListener): () => void;
+  onPluginChange(
+    owner: string,
+    listener: RemotePluginChangeListener,
+  ): () => void;
+  onPluginChange(
+    ownerOrListener: string | RemotePluginChangeListener,
+    listener?: RemotePluginChangeListener,
+  ): () => void {
+    return this.pluginListeners.subscribe(ownerOrListener, listener);
   }
 
   private notifyPlugins(owner: string, runner: string): void {
-    for (const listener of [...this.pluginListeners]) {
-      try {
-        listener(owner, runner);
-      } catch {
-        // Plugin SSE wakeup failures must never break persistence.
-      }
-    }
+    this.pluginListeners.notify(owner, owner, runner);
   }
 
   listRunnerPlugins(
@@ -230,24 +234,24 @@ export class RemoteContentStore {
     return queryRunnerPluginsResponse(this.getStmt, owner, runnerFilter);
   }
 
-  onChange(listener: RemoteChangeListener): () => void {
-    this.listeners.add(listener);
-    return () => void this.listeners.delete(listener);
+  onChange(listener: RemoteChangeListener): () => void;
+  onChange(owner: string, listener: RemoteChangeListener): () => void;
+  onChange(
+    ownerOrListener: string | RemoteChangeListener,
+    listener?: RemoteChangeListener,
+  ): () => void {
+    return this.listeners.subscribe(ownerOrListener, listener);
   }
 
   notify(owner: string): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(owner);
-      } catch {
-        // Reader wakeup failures must never break durable Runner frame handling.
-      }
-    }
+    this.listeners.notify(owner, owner);
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.listeners.clear();
+    this.pluginListeners.clear();
     this.statements.clear();
     this.runnerEventSizes.clear();
     this.runnerReceiptedCounts.clear();
