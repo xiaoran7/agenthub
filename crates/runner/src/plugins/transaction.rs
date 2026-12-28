@@ -193,6 +193,7 @@ pub(crate) fn commit_staged_plugin_transaction(
     source_url: Option<&str>,
     requested: Option<bool>,
     first_install_default: bool,
+    sync_usage_ledger: bool,
 ) -> Result<InstalledPluginRecord, String> {
     let mutation_guard = mutation_lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut state = {
@@ -210,7 +211,7 @@ pub(crate) fn commit_staged_plugin_transaction(
         probe_staged_plugin(&manifest, staging.path())?;
     }
 
-    let (record, commit_guard) = {
+    let (record, commit_guard, enabled_snapshot) = {
         let _guard = manager_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (mut record, commit_guard) =
             commit_staged_dir(store, staging.keep(), &manifest, source_url, enable_after)?;
@@ -229,12 +230,25 @@ pub(crate) fn commit_staged_plugin_transaction(
             };
         }
         invalidate_runtime_cache(Some(&record.id));
-        (record, commit_guard)
+        let enabled_snapshot: Vec<InstalledPluginRecord> = if sync_usage_ledger {
+            state
+                .installed
+                .values()
+                .filter(|rec| rec.enabled)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (record, commit_guard, enabled_snapshot)
     };
 
     commit_guard.commit();
     bump_state_generation();
     drop(mutation_guard);
+    if sync_usage_ledger {
+        crate::usage_ledger::sync_magpie_usage_source_from_plugins(&enabled_snapshot);
+    }
     if enable_after {
         let _ = query_plugin_metadata(&record);
     }

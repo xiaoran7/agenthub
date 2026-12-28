@@ -124,27 +124,13 @@ fn summarize_magpie_records(records: &[LedgerRecord]) -> MagpieParitySummary {
 /// Synthetic Magpie `usage.jsonl` corpus covering normal requests, agent/model
 /// normalization, provider fallbacks, failed requests, retry recovery, rejected
 /// lines, malformed lines, and exact duplicate records.
-const SYNTHETIC_MAGPIE_USAGE_CORPUS: &str = r#"{"t":"2026-10-15T10:00:00.000Z","agent":"claude","status":200,"served":"cloud/claude-sonnet-5[1m]","model":"ignored-model","req":"ignored-req","in":1000,"out":200,"cache_read":500,"cache_write":100,"ms":1500,"ttft_ms":250,"session":"sess-claude-1","provider":"Anthropic"}
-{"t":"2026-10-15T10:00:00.000Z","agent":"claude_code","status":200,"served":"cloud/claude-sonnet-5[1m]","in":1000,"out":200,"cache_read":500,"cache_write":100,"ms":1500,"ttft_ms":250,"session":"sess-claude-1","provider":"Anthropic"}
-{"t":"2026-10-15T10:01:00.000Z","agent":"claude-desktop","status":200,"model":"models/claude-opus-4-6[1M]","in":400,"out":100,"cache_read":0,"cache_write":0,"ms":900,"native_session":"sess-desktop-1","provider":"session-unknown"}
-{"t":"2026-10-15T10:02:00.000Z","agent":"codex","status":200,"req":"gpt-5","in":300,"out":50,"ms":400,"ttft_ms":80}
-{"t":"2026-10-15T10:03:00.000Z","agent":"gemini-cli","status":200,"served":"gemini-3.5-flash","in":250,"out":75,"session":"sess-gemini-1"}
-{"t":"2026-10-15T10:04:00.000Z","agent":"agy","status":200,"served":"gemini-3.5-pro","in":200,"out":60,"session":"sess-agy-1"}
-{"t":"2026-10-15T10:05:00.000Z","agent":"grok","status":200,"served":"grok-4","in":150,"out":40,"session":"sess-grok-1"}
-{"t":"2026-10-15T10:06:00.000Z","agent":"opencode","status":200,"served":"glm-5","in":120,"out":30,"session":"sess-zcode-1"}
-{"t":"2026-10-15T10:07:00.000Z","agent":"unknown-client","status":200,"served":"claude-haiku-4-5","in":80,"out":20,"session":"sess-fallback-1"}
-{"t":"2026-10-15T10:08:00.000Z","agent":"claude-code","status":429,"err_type":"rate_limit","err":"too many requests","served":"claude-sonnet-5","in":0,"out":0,"session":"sess-retry-1"}
-{"t":"2026-10-15T10:08:05.000Z","agent":"claude-code","status":200,"served":"claude-sonnet-5","in":500,"out":125,"ms":1100,"ttft_ms":180,"session":"sess-retry-1"}
-{"t":"2026-10-15T10:09:00.000Z","agent":"codex","status":503,"err":"upstream_unavailable","in":0,"out":0,"session":"sess-err-1"}
-{"t":"2026-10-15T10:10:00.000Z","agent":"gemini","status":500,"session":"sess-err-2"}
-{"t":"2026-10-15T10:11:00.000Z","agent":"claude","status":200,"served":"claude-sonnet-5","in":999,"out":999,"rejected":true,"session":"sess-rejected"}
-{"t":"2026-10-15T10:12:00.000Z","agent":"claude","status":200,"served":"claude-sonnet-5","in":999,"out":999,"handed_on":true,"session":"sess-handed-on"}
-{not-valid-json}
+const SYNTHETIC_MAGPIE_USAGE_CORPUS: &str = include_str!("fixtures/synthetic_magpie_usage.jsonl");
 
-{"t":"not-a-timestamp","agent":"claude","status":200,"served":"claude-sonnet-5","in":100,"out":50}
-{"t":"2026-10-15T10:13:00.000Z","agent":"claude","status":200,"in":100,"out":50}
-{"t":"2026-10-15T10:14:00.000Z","agent":"claude","status":200,"served":"claude-sonnet-5","in":0,"out":0,"cache_read":0,"cache_write":0}
-"#;
+/// Matching P3-shaped sanitized per-request record JSON fixture emitted for
+/// [`SYNTHETIC_MAGPIE_USAGE_CORPUS`] (including `"provider": "unknown"` and
+/// duplicate row before host cross-source deduplication).
+const SYNTHETIC_MAGPIE_P3_RECORDS_JSON: &str =
+    include_str!("fixtures/synthetic_magpie_p3_records.json");
 
 #[test]
 fn offline_magpie_parity_corpus_exercises_normal_failed_rejected_and_dedupe() {
@@ -448,4 +434,176 @@ fn plugin_source_excludes_magpie_gateway_from_windowed_and_hot_only_collectors()
     let (windowed_after, _) = collect_windowed_records(i64::MIN);
     assert_eq!(windowed_after.len(), 1);
     assert_eq!(windowed_after[0].session.as_ref(), "sess-stale-gw");
+}
+
+#[test]
+fn offline_p3_sanitized_records_match_builtin_magpie_digest_and_summary() {
+    let dir = TempFixtureDir::new("p3-parity");
+    let usage_path = dir.write_usage_jsonl(SYNTHETIC_MAGPIE_USAGE_CORPUS);
+
+    let mut routed = HashMap::new();
+    routed.insert("codex".to_owned(), "CustomCodexGateway".to_owned());
+
+    // 1. Built-in collector_magpie baseline.
+    let mut builtin_records = read_magpie_usage_log(&usage_path, &routed);
+    builtin_records = filter_unmatched_gateway_records(&[], builtin_records, true);
+    builtin_records.sort_by_key(|r| std::cmp::Reverse(r.t));
+    dedupe(&mut builtin_records);
+    mark_retries(&mut builtin_records);
+
+    // 2. Host sanitized P3 ingestion path.
+    let p3_raw = parse_sanitized_plugin_usage_json(SYNTHETIC_MAGPIE_P3_RECORDS_JSON, &routed)
+        .expect("parse P3 sanitized fixture");
+    assert_eq!(
+        p3_raw.len(),
+        13,
+        "raw P3 fixture has 13 rows before cross-source dedup"
+    );
+
+    let mut plugin_records = filter_unmatched_gateway_records(&[], p3_raw, true);
+    plugin_records.sort_by_key(|r| std::cmp::Reverse(r.t));
+    dedupe(&mut plugin_records);
+    mark_retries(&mut plugin_records);
+
+    assert_eq!(plugin_records.len(), 12);
+
+    // Verify provider fallback normalization for desktop and routed Codex.
+    let desktop = plugin_records
+        .iter()
+        .find(|r| r.session.as_ref() == "sess-desktop-1")
+        .expect("desktop record");
+    assert_eq!(desktop.provider.as_ref(), "Anthropic");
+
+    let codex_ok = plugin_records
+        .iter()
+        .find(|r| r.agent == "codex" && r.error.is_none())
+        .expect("codex success record");
+    assert_eq!(codex_ok.provider.as_ref(), "CustomCodexGateway");
+
+    // Exact MagpieParitySummary equality.
+    let builtin_summary = summarize_magpie_records(&builtin_records);
+    let plugin_summary = summarize_magpie_records(&plugin_records);
+    assert_eq!(plugin_summary, builtin_summary);
+    assert_eq!(plugin_summary.total_requests, 12);
+    assert_eq!(plugin_summary.failed_requests, 2);
+    assert_eq!(plugin_summary.recovered_requests, 1);
+    assert_eq!(plugin_summary.retried_requests, 1);
+    assert_eq!(plugin_summary.input_tokens, 3_000);
+    assert_eq!(plugin_summary.output_tokens, 700);
+    assert_eq!(plugin_summary.cache_read_tokens, 500);
+    assert_eq!(plugin_summary.cache_write_tokens, 100);
+
+    // Exact LedgerDigest equality on totals, cost, breakdowns, and provider labels.
+    let builtin_digest = digest(&builtin_records, Period::All, 20);
+    let plugin_digest = digest(&plugin_records, Period::All, 20);
+    assert_eq!(plugin_digest.calls, builtin_digest.calls);
+    assert_eq!(plugin_digest.errors, builtin_digest.errors);
+    assert_eq!(plugin_digest.recovered, builtin_digest.recovered);
+    assert_eq!(plugin_digest.retried, builtin_digest.retried);
+    assert_eq!(plugin_digest.input, builtin_digest.input);
+    assert_eq!(plugin_digest.output, builtin_digest.output);
+    assert_eq!(plugin_digest.cache_read, builtin_digest.cache_read);
+    assert_eq!(plugin_digest.cache_write, builtin_digest.cache_write);
+    assert_eq!(plugin_digest.tokens, builtin_digest.tokens);
+    assert_eq!(plugin_digest.sessions, builtin_digest.sessions);
+    assert!((plugin_digest.cost - builtin_digest.cost).abs() < 1e-9);
+
+    let to_rank_map = |rows: &[RankRow]| -> BTreeMap<String, (u64, u64, u64)> {
+        rows.iter()
+            .map(|r| (r.name.clone(), (r.calls, r.tokens, r.errors)))
+            .collect()
+    };
+    assert_eq!(
+        to_rank_map(&plugin_digest.by.agent),
+        to_rank_map(&builtin_digest.by.agent)
+    );
+    assert_eq!(
+        to_rank_map(&plugin_digest.by.model),
+        to_rank_map(&builtin_digest.by.model)
+    );
+    assert_eq!(
+        to_rank_map(&plugin_digest.by.provider),
+        to_rank_map(&builtin_digest.by.provider)
+    );
+    assert_eq!(plugin_digest.recent.len(), builtin_digest.recent.len());
+    for (p, b) in plugin_digest
+        .recent
+        .iter()
+        .zip(builtin_digest.recent.iter())
+    {
+        assert_eq!(p.t, b.t);
+        assert_eq!(p.agent, b.agent);
+        assert_eq!(p.provider, b.provider);
+        assert_eq!(p.model, b.model);
+        assert_eq!(p.session, b.session);
+        assert_eq!(p.error, b.error);
+        assert_eq!(p.retried, b.retried);
+        assert_eq!(p.recovered, b.recovered);
+    }
+}
+
+#[test]
+fn p3_cross_source_deduplication_covers_empty_and_populated_local_records() {
+    let mut routed = HashMap::new();
+    routed.insert("codex".to_owned(), "CustomCodexGateway".to_owned());
+    let p3_candidates =
+        parse_sanitized_plugin_usage_json(SYNTHETIC_MAGPIE_P3_RECORDS_JSON, &routed)
+            .expect("parse P3 sanitized fixture");
+
+    // Empty local records: 13 P3 rows collapse to 12 unique records with no survivor duplicates.
+    let empty_local_survivors = filter_unmatched_gateway_records(&[], p3_candidates.clone(), true);
+    assert_eq!(empty_local_survivors.len(), 12);
+
+    // Populated local records:
+    // - Match 1: exact session match (sess-claude-1, 60s offset) suppresses both duplicate P3 rows.
+    // - Match 2: 15s window match (different session, 10s offset on sess-desktop-1 tokens) suppresses desktop row.
+    // - Non-match: >15s offset & different session on codex tokens does NOT suppress codex row.
+    let claude_first = &p3_candidates[0];
+    let desktop_row = p3_candidates
+        .iter()
+        .find(|r| r.session.as_ref() == "sess-desktop-1")
+        .expect("desktop row");
+    let codex_row = p3_candidates
+        .iter()
+        .find(|r| r.agent == "codex" && r.error.is_none())
+        .expect("codex row");
+
+    let local_records = vec![
+        LedgerRecord {
+            t: claude_first.t + 60_000,
+            asked: claude_first.asked + 60_000,
+            ..claude_first.clone()
+        },
+        LedgerRecord {
+            t: desktop_row.t + 10_000,
+            asked: desktop_row.asked + 10_000,
+            session: intern("different-local-desktop-session"),
+            ..desktop_row.clone()
+        },
+        LedgerRecord {
+            t: codex_row.t + 60_000,
+            asked: codex_row.asked + 60_000,
+            session: intern("different-local-codex-session"),
+            ..codex_row.clone()
+        },
+    ];
+
+    let survivors = filter_unmatched_gateway_records(&local_records, p3_candidates, true);
+    // 12 unique P3 records minus 2 matched (sess-claude-1 + sess-desktop-1) = 10 survivors.
+    assert_eq!(survivors.len(), 10);
+    assert!(
+        !survivors
+            .iter()
+            .any(|r| r.session.as_ref() == "sess-claude-1")
+    );
+    assert!(
+        !survivors
+            .iter()
+            .any(|r| r.session.as_ref() == "sess-desktop-1")
+    );
+    assert!(
+        survivors
+            .iter()
+            .any(|r| r.agent == "codex" && r.error.is_none())
+    );
 }

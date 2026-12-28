@@ -27,6 +27,9 @@ pub(crate) struct LedgerCache {
     pub(crate) other_files: HashMap<PathBuf, (FileMark, Vec<LedgerRecord>)>,
     /// Magpie gateway `usage.jsonl` caches keyed by file path.
     pub(crate) magpie_gateway: HashMap<PathBuf, (FileMark, Vec<LedgerRecord>)>,
+    /// Validated sanitized usage records ingested from active external plugins,
+    /// keyed by `plugin_id` and kept strictly separate from `magpie_gateway`.
+    pub(crate) plugin_usage: HashMap<String, Vec<LedgerRecord>>,
     /// Non-retaining handle to the last full-ledger merge while active callers borrow it.
     pub(crate) records_weak: std::sync::Weak<Vec<LedgerRecord>>,
     /// Memoised 53-week heatmap keyed by `local_day` for the current generation.
@@ -365,6 +368,10 @@ pub(crate) fn collect_windowed_records(min_since_ms: i64) -> (Vec<LedgerRecord>,
         }
         if is_builtin_magpie_enabled() {
             for (_, recs) in guard.magpie_gateway.values() {
+                gateway_candidates.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
+            }
+        } else if magpie_usage_source() == MagpieUsageSource::Plugin {
+            for recs in guard.plugin_usage.values() {
                 gateway_candidates.extend(recs.iter().filter(|r| r.t >= min_since_ms).cloned());
             }
         }

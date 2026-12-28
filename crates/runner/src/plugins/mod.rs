@@ -54,6 +54,7 @@ mod views;
 pub struct PluginManager {
     store: PluginStore,
     lock: Mutex<()>,
+    sync_usage_ledger: bool,
 }
 
 impl PluginManager {
@@ -61,7 +62,27 @@ impl PluginManager {
         Self {
             store: PluginStore::new(root),
             lock: Mutex::new(()),
+            sync_usage_ledger: false,
         }
+    }
+
+    pub fn with_usage_ledger_sync(mut self, enabled: bool) -> Self {
+        self.sync_usage_ledger = enabled;
+        self
+    }
+
+    pub(crate) fn init_with_usage_ledger_sync(root: PathBuf) -> Self {
+        let manager = Self::with_dir(root).with_usage_ledger_sync(true);
+        manager.sync_usage_ledger_owner();
+        manager
+    }
+
+    pub(crate) fn sync_usage_ledger_owner(&self) {
+        if !self.sync_usage_ledger {
+            return;
+        }
+        let enabled = self.list_installed_enabled();
+        crate::usage_ledger::sync_magpie_usage_source_from_plugins(&enabled);
     }
 
     pub fn registry_url(&self) -> String {
@@ -325,6 +346,7 @@ impl PluginManager {
             Some(&resolved_source),
             enable_after,
             default_on_first_install,
+            self.sync_usage_ledger,
         )
     }
 
@@ -334,7 +356,7 @@ impl PluginManager {
         enabled: Option<bool>,
     ) -> Result<InstalledPluginRecord, String> {
         validate_plugin_id(plugin_id)?;
-        let out = {
+        let (out, enabled_snapshot) = {
             let _mutation_guard = plugin_mutation_lock()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -357,8 +379,21 @@ impl PluginManager {
             self.store.save_state(&state)?;
             bump_state_generation();
             invalidate_runtime_cache(Some(plugin_id));
-            out
+            let enabled_snapshot: Vec<InstalledPluginRecord> = if self.sync_usage_ledger {
+                state
+                    .installed
+                    .values()
+                    .filter(|rec| rec.enabled)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (out, enabled_snapshot)
         };
+        if self.sync_usage_ledger {
+            crate::usage_ledger::sync_magpie_usage_source_from_plugins(&enabled_snapshot);
+        }
         if out.enabled {
             let _ = query_plugin_metadata(&out);
         }
@@ -370,17 +405,32 @@ impl PluginManager {
 
     pub fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
         validate_plugin_id(plugin_id)?;
-        let _mutation_guard = plugin_mutation_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self.store.load_state_for_write()?;
-        state.installed.remove(plugin_id);
-        self.store.save_state(&state)?;
-        bump_state_generation();
-        invalidate_runtime_cache(Some(plugin_id));
+        let enabled_snapshot = {
+            let _mutation_guard = plugin_mutation_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.store.load_state_for_write()?;
+            state.installed.remove(plugin_id);
+            self.store.save_state(&state)?;
+            bump_state_generation();
+            invalidate_runtime_cache(Some(plugin_id));
+            remove_installed_dir(&self.store, plugin_id)?;
+            if self.sync_usage_ledger {
+                state
+                    .installed
+                    .values()
+                    .filter(|rec| rec.enabled)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        if self.sync_usage_ledger {
+            crate::usage_ledger::sync_magpie_usage_source_from_plugins(&enabled_snapshot);
+        }
         crate::remote_host::wake::notify();
-        remove_installed_dir(&self.store, plugin_id)?;
         Ok(())
     }
 
@@ -586,7 +636,9 @@ impl PluginManager {
 
 pub fn global_manager() -> &'static PluginManager {
     static MANAGER: OnceLock<PluginManager> = OnceLock::new();
-    MANAGER.get_or_init(|| PluginManager::with_dir(PluginStore::resolve_default_root()))
+    MANAGER.get_or_init(|| {
+        PluginManager::init_with_usage_ledger_sync(PluginStore::resolve_default_root())
+    })
 }
 
 pub fn state_generation() -> u64 {
