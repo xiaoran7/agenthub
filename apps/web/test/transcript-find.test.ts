@@ -15,6 +15,7 @@ import {
   stepMatchIndex,
 } from "../src/lib/transcript-find";
 import { RemoteMessageCard } from "../src/components/RemoteMessageCard";
+import { RemoteToolCard } from "../src/components/RemoteToolCard";
 import { RemoteActivityGroup } from "../src/components/remote/RemoteActivityGroup";
 import { RemoteFindInChatBar } from "../src/components/remote/RemoteFindInChatBar";
 import { RemoteHeaderMenu } from "../src/components/remote/RemoteHeaderMenu";
@@ -148,6 +149,38 @@ test("splitHighlightSegments handles case-insensitive matches and regex metachar
   assert.deepEqual(splitHighlightSegments("no hit", "xyz"), [
     { text: "no hit", matched: false },
   ]);
+});
+
+test("splitHighlightSegments and findMatchingTranscriptGroups preserve original indices around Unicode case-expanding characters", () => {
+  // 'İ' (\u0130) expands to 2 UTF-16 code units ('i\u0307') under toLowerCase().
+  assert.deepEqual(splitHighlightSegments("İfoo", "foo"), [
+    { text: "İ", matched: false },
+    { text: "foo", matched: true },
+  ]);
+  assert.deepEqual(splitHighlightSegments("AİZ", "z"), [
+    { text: "Aİ", matched: false },
+    { text: "Z", matched: true },
+  ]);
+  assert.deepEqual(splitHighlightSegments("AİZ", "a"), [
+    { text: "A", matched: true },
+    { text: "İZ", matched: false },
+  ]);
+  assert.deepEqual(splitHighlightSegments("İfooİbar", "İ"), [
+    { text: "İ", matched: true },
+    { text: "foo", matched: false },
+    { text: "İ", matched: true },
+    { text: "bar", matched: false },
+  ]);
+
+  const unicodeGroups: ConversationGroup[] = [
+    {
+      type: "single",
+      item: { id: "u-unicode-1", kind: "assistant", text: "İfoo and AİZ" },
+    },
+  ];
+  assert.equal(findMatchingTranscriptGroups(unicodeGroups, "foo").length, 1);
+  assert.equal(findMatchingTranscriptGroups(unicodeGroups, "z").length, 1);
+  assert.equal(findMatchingTranscriptGroups(unicodeGroups, "İ").length, 1);
 });
 
 test("shouldInterceptFindInSession intercepts only when session is active and no modal owns focus", () => {
@@ -310,6 +343,43 @@ test("RemoteMessageCard highlights markdown paragraphs and fenced code blocks wi
     markup,
     /<mark class="remote-find-mark is-active" data-find-active="true">targetToken<\/mark>/,
   );
+});
+
+test("RemoteToolCard highlights interactive question headers, prompts, and options", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RemoteToolCard, {
+      item: {
+        id: "tool-question-1",
+        kind: "tool",
+        title: "AskUserQuestion",
+        command: JSON.stringify({
+          questions: [
+            {
+              header: "DeployTarget",
+              question: "Which DeployTarget should we use?",
+              options: [
+                {
+                  label: "Canary DeployTarget",
+                  description: "Roll out to canary first",
+                  preview: "env=canary-deploytarget",
+                },
+              ],
+            },
+          ],
+        }),
+        text: "",
+        status: "completed",
+      },
+      anchorKey: "tool-question-1",
+      forceOpen: true,
+      highlightQuery: "deploytarget",
+      isActiveMatch: true,
+    }),
+  );
+  const marks = markup.match(
+    /<mark class="remote-find-mark is-active" data-find-active="true">[^<]+<\/mark>/g,
+  );
+  assert.equal(marks?.length, 4);
 });
 
 test("RemoteTimeline expands folded history beyond 80 groups when an older match is active", () => {

@@ -9,6 +9,7 @@ import {
 import { MarkdownView } from "./MarkdownView";
 import { RemoteMessageImages } from "./RemoteMessageImages";
 import { ThinkingAccordion } from "./ThinkingAccordion";
+import { includesCaseInsensitive } from "../lib/transcript-find";
 
 export function CheckIcon({
   size = 12,
@@ -123,12 +124,11 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
     void copy(cleanText);
   };
 
-  const trimmedHighlight = highlightQuery?.trim().toLowerCase() ?? "";
   const forceOpenThinking = Boolean(
     isActiveMatch &&
     thinking &&
-    trimmedHighlight &&
-    thinking.toLowerCase().includes(trimmedHighlight),
+    highlightQuery &&
+    includesCaseInsensitive(thinking, highlightQuery),
   );
 
   return (

@@ -3,13 +3,16 @@ import { describe, it } from "node:test";
 import type { ConversationGroup } from "@xiaoran7/agenthub-remote-core/fold";
 import {
   alignContainerToAnchor,
+  alignContainerToFindMatch,
   captureFirstVisibleAnchor,
   computeFrozenVisibleCount,
   ensureAnchorVisibleCount,
   getGroupAnchorKey,
   hasGroupAnchorKey,
   type AnchorNodeLike,
+  type FindMarkNodeLike,
   type ScrollContainerLike,
+  type ScrollableElementLike,
 } from "../src/lib/timeline-anchor";
 
 function singleGroup(
@@ -222,5 +225,148 @@ describe("timeline-anchor helpers", () => {
     // Fallback re-capture picks the current first visible item instead of leaving a stale anchor
     const fallback = captureFirstVisibleAnchor(container);
     assert.ok(fallback !== null && fallback.anchorItemKey !== "m-47");
+  });
+
+  it("alignContainerToFindMatch scrolls to the active mark inside a tall message card", () => {
+    // Reproduces the 500px viewport case: card top=1000 (height=1200), active mark top=1900 (height=20).
+    const viewportTop = 0;
+    const viewportHeight = 500;
+    const cardDocTop = 1000;
+    const markDocTop = 1900;
+
+    const container: ScrollContainerLike = {
+      scrollTop: 0,
+      clientHeight: viewportHeight,
+      getBoundingClientRect: () => ({
+        top: viewportTop,
+        bottom: viewportTop + viewportHeight,
+      }),
+      querySelectorAll: () => [
+        {
+          getAttribute: (name) =>
+            name === "data-anchor-key" ? "long-msg-1" : null,
+          getBoundingClientRect: () => ({
+            top: viewportTop + (cardDocTop - container.scrollTop),
+            bottom: viewportTop + (cardDocTop + 1200 - container.scrollTop),
+            width: 600,
+            height: 1200,
+          }),
+          querySelectorAll: (): Iterable<FindMarkNodeLike> => [
+            {
+              getBoundingClientRect: () => ({
+                top: viewportTop + (markDocTop - container.scrollTop),
+                bottom: viewportTop + (markDocTop + 20 - container.scrollTop),
+                width: 80,
+                height: 20,
+              }),
+            },
+          ],
+        },
+      ],
+    };
+
+    assert.equal(alignContainerToFindMatch(container, "long-msg-1", 64), true);
+    assert.equal(container.scrollTop, 1836);
+    const markTopInViewport = markDocTop - container.scrollTop;
+    assert.ok(
+      markTopInViewport >= 0 && markTopInViewport + 20 <= viewportHeight,
+      `expected active mark inside [0, ${viewportHeight}], got ${markTopInViewport}`,
+    );
+  });
+
+  it("alignContainerToFindMatch scrolls nested scrollable code regions vertically and horizontally before aligning outer container", () => {
+    const viewportHeight = 500;
+    const codeDocTop = 1100;
+    const codeClientHeight = 200;
+    const codeScrollHeight = 1000;
+    const codeClientWidth = 400;
+    const codeScrollWidth = 1200;
+    const markOffsetInCodeY = 640;
+    const markOffsetInCodeX = 760;
+
+    const container: ScrollContainerLike = {
+      scrollTop: 0,
+      clientHeight: viewportHeight,
+      getBoundingClientRect: () => ({
+        top: 0,
+        bottom: viewportHeight,
+        left: 0,
+        right: 600,
+      }),
+      querySelectorAll: () => [cardNode],
+    };
+
+    const nestedPre: ScrollableElementLike = {
+      scrollTop: 0,
+      scrollLeft: 0,
+      clientHeight: codeClientHeight,
+      scrollHeight: codeScrollHeight,
+      clientWidth: codeClientWidth,
+      scrollWidth: codeScrollWidth,
+      parentElement: container as unknown as ScrollableElementLike,
+      getBoundingClientRect: () => ({
+        top: codeDocTop - container.scrollTop,
+        bottom: codeDocTop + codeClientHeight - container.scrollTop,
+        left: 40,
+        right: 40 + codeClientWidth,
+        width: codeClientWidth,
+        height: codeClientHeight,
+      }),
+    };
+
+    const activeMark: FindMarkNodeLike = {
+      parentElement: nestedPre,
+      getBoundingClientRect: () => {
+        const top =
+          codeDocTop -
+          container.scrollTop +
+          markOffsetInCodeY -
+          nestedPre.scrollTop;
+        const left = 40 + markOffsetInCodeX - (nestedPre.scrollLeft ?? 0);
+        return {
+          top,
+          bottom: top + 20,
+          left,
+          right: left + 60,
+          width: 60,
+          height: 20,
+        };
+      },
+    };
+
+    const cardNode: AnchorNodeLike = {
+      getAttribute: (name) =>
+        name === "data-anchor-key" ? "code-card-1" : null,
+      getBoundingClientRect: () => ({
+        top: 1000 - container.scrollTop,
+        bottom: 1400 - container.scrollTop,
+        left: 20,
+        right: 580,
+        width: 560,
+        height: 400,
+      }),
+      querySelectorAll: () => [activeMark],
+    };
+
+    assert.equal(alignContainerToFindMatch(container, "code-card-1", 64), true);
+
+    const finalPreRect = nestedPre.getBoundingClientRect();
+    const finalMarkRect = activeMark.getBoundingClientRect();
+    // Active mark is visible within the nested scrollable code block (both Y and X)
+    assert.ok(
+      finalMarkRect.top >= finalPreRect.top &&
+        finalMarkRect.bottom <= finalPreRect.bottom,
+      `expected mark Y [${finalMarkRect.top}, ${finalMarkRect.bottom}] within nested pre [${finalPreRect.top}, ${finalPreRect.bottom}]`,
+    );
+    assert.ok(
+      (finalMarkRect.left ?? 0) >= (finalPreRect.left ?? 0) &&
+        (finalMarkRect.right ?? 0) <= (finalPreRect.right ?? 0),
+      `expected mark X [${finalMarkRect.left}, ${finalMarkRect.right}] within nested pre [${finalPreRect.left}, ${finalPreRect.right}]`,
+    );
+    // Active mark is also visible within the outer timeline viewport
+    assert.ok(
+      finalMarkRect.top >= 0 && finalMarkRect.bottom <= viewportHeight,
+      `expected mark Y [${finalMarkRect.top}, ${finalMarkRect.bottom}] within viewport [0, ${viewportHeight}]`,
+    );
   });
 });

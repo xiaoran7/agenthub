@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useId, useState } from "react";
 import { getDisclosureAriaProps } from "../lib/aria-state";
 import { useClipboardCopy } from "../lib/useClipboardCopy";
 import { HighlightText } from "./HighlightText";
@@ -78,9 +78,11 @@ export function ThinkingAccordion({
 }: ThinkingAccordionProps) {
   const bodyId = useId();
   const [userExpanded, setUserExpanded] = useState(forceOpen);
-  useEffect(() => {
+  const [prevForceOpen, setPrevForceOpen] = useState(forceOpen);
+  if (forceOpen !== prevForceOpen) {
+    setPrevForceOpen(forceOpen);
     if (forceOpen) setUserExpanded(true);
-  }, [forceOpen]);
+  }
   const { copied: didCopy, copy } = useClipboardCopy({
     resetMs: 2000,
     defaultAnnouncement: "已复制思考过程",

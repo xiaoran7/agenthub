@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useClipboardCopy } from "../lib/useClipboardCopy";
 import {
   readableRemoteText,
@@ -177,9 +177,11 @@ export const RemoteToolCard = memo(function RemoteToolCard({
   isActiveMatch?: boolean | undefined;
 }) {
   const [open, setOpen] = useState(forceOpen);
-  useEffect(() => {
+  const [prevForceOpen, setPrevForceOpen] = useState(forceOpen);
+  if (forceOpen !== prevForceOpen) {
+    setPrevForceOpen(forceOpen);
     if (forceOpen) setOpen(true);
-  }, [forceOpen]);
+  }
   const rawStatus = item.status ?? "completed";
   const status =
     !allowLiveRunning && rawStatus === "running" ? "unknown" : rawStatus;
@@ -289,9 +291,21 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                 <div key={qIdx} className="remote-question-item">
                   <div className="remote-question-item-header">
                     {q.header && (
-                      <span className="remote-question-tag">{q.header}</span>
+                      <span className="remote-question-tag">
+                        <HighlightText
+                          text={q.header}
+                          query={highlightQuery}
+                          active={isActiveMatch}
+                        />
+                      </span>
                     )}
-                    <span className="remote-question-text">{q.question}</span>
+                    <span className="remote-question-text">
+                      <HighlightText
+                        text={q.question}
+                        query={highlightQuery}
+                        active={isActiveMatch}
+                      />
+                    </span>
                   </div>
                   {q.options && q.options.length > 0 && (
                     <div className="remote-options-list">
@@ -306,7 +320,13 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                             className={`remote-option-item ${isSelected ? "selected" : ""}`}
                           >
                             <div className="remote-option-label">
-                              <span>{opt.label}</span>
+                              <span>
+                                <HighlightText
+                                  text={opt.label}
+                                  query={highlightQuery}
+                                  active={isActiveMatch}
+                                />
+                              </span>
                               {isSelected && (
                                 <span className="remote-option-badge">
                                   已选择
@@ -315,7 +335,11 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                             </div>
                             {opt.description && (
                               <div className="remote-option-desc">
-                                {opt.description}
+                                <HighlightText
+                                  text={opt.description}
+                                  query={highlightQuery}
+                                  active={isActiveMatch}
+                                />
                               </div>
                             )}
                             {opt.preview && (
@@ -324,7 +348,11 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                                 className="remote-option-preview"
                                 label="选项预览"
                               >
-                                {opt.preview}
+                                <HighlightText
+                                  text={opt.preview}
+                                  query={highlightQuery}
+                                  active={isActiveMatch}
+                                />
                               </ScrollableCodeRegion>
                             )}
                           </div>

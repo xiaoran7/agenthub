@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useState } from "react";
 import { readableRemoteText } from "../../lib/remote-client";
 import type { ConversationActivityEntry } from "@xiaoran7/agenthub-remote-core/fold";
 import { summarizeWebActivitySentence } from "../../lib/remote-ux-helpers";
@@ -69,9 +69,11 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
 }: RemoteActivityGroupProps) {
   // Always default collapsed — even while running — so multi-tool turns stay calm and scannable.
   const [open, setOpen] = useState(defaultOpen || forceOpen);
-  useEffect(() => {
+  const [prevForceOpen, setPrevForceOpen] = useState(forceOpen);
+  if (forceOpen !== prevForceOpen) {
+    setPrevForceOpen(forceOpen);
     if (forceOpen) setOpen(true);
-  }, [forceOpen]);
+  }
   const tools = entries.flatMap((entry) =>
     entry.type === "tool" ? [entry.item] : [],
   );

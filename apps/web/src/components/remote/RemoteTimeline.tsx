@@ -10,6 +10,7 @@ import {
 import { groupVisibleIntoTurns } from "@xiaoran7/agenthub-remote-core/chat-ux";
 import {
   alignContainerToAnchor,
+  alignContainerToFindMatch,
   captureFirstVisibleAnchor,
   computeFrozenVisibleCount,
   ensureAnchorVisibleCount,
@@ -401,6 +402,7 @@ export function RemoteTimeline({
     pendingAnchorRef.current = {
       anchorItemKey: activeMatch.anchorKey,
       offsetTop: 64,
+      alignToActiveMark: true,
     };
   }, [findOpen, activeMatch?.anchorKey, findNavSeq, itemGroups, viewportStage]);
 
@@ -408,13 +410,10 @@ export function RemoteTimeline({
     const pending = pendingAnchorRef.current;
     const container = timelineRef.current;
     if (!pending || !container || turns.length === 0) return;
-    if (
-      alignContainerToAnchor(
-        container,
-        pending.anchorItemKey,
-        pending.offsetTop,
-      )
-    ) {
+    const alignFn = pending.alignToActiveMark
+      ? alignContainerToFindMatch
+      : alignContainerToAnchor;
+    if (alignFn(container, pending.anchorItemKey, pending.offsetTop)) {
       pendingAnchorRef.current = null;
       viewportStage.syncScrollPosition();
       persistAnchor(container, false);

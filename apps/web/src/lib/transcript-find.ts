@@ -16,25 +16,57 @@ export interface HighlightSegment {
   matched: boolean;
 }
 
-function includesIgnoreCase(
+const REGEXP_SYNTAX_CHARS = /[.*+?^${}()|[\]\\]/g;
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(REGEXP_SYNTAX_CHARS, "\\$&");
+}
+
+function createLiteralSearchRegex(
+  query: string,
+  global: boolean,
+): RegExp | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const escaped = escapeRegExpLiteral(trimmed);
+  try {
+    return new RegExp(escaped, global ? "giu" : "iu");
+  } catch {
+    return new RegExp(escaped, global ? "gi" : "i");
+  }
+}
+
+function matchesPattern(
   value: string | undefined,
-  needleLower: string,
+  pattern: RegExp | null,
 ): boolean {
-  return Boolean(value && value.toLowerCase().includes(needleLower));
+  return Boolean(value && pattern && pattern.test(value));
+}
+
+export function includesCaseInsensitive(
+  value: string | undefined,
+  query: string,
+): boolean {
+  return matchesPattern(value, createLiteralSearchRegex(query, false));
 }
 
 export function conversationItemMatches(
   item: ConversationItem,
-  needleLower: string,
+  needleOrPattern: string | RegExp,
   answerText?: string,
 ): boolean {
+  const pattern =
+    typeof needleOrPattern === "string"
+      ? createLiteralSearchRegex(needleOrPattern, false)
+      : needleOrPattern;
+  if (!pattern) return false;
   return (
-    includesIgnoreCase(item.text, needleLower) ||
-    includesIgnoreCase(answerText, needleLower) ||
-    includesIgnoreCase(item.title, needleLower) ||
-    includesIgnoreCase(item.command, needleLower) ||
-    includesIgnoreCase(item.output, needleLower) ||
-    includesIgnoreCase(item.description, needleLower)
+    matchesPattern(item.text, pattern) ||
+    matchesPattern(answerText, pattern) ||
+    matchesPattern(item.title, pattern) ||
+    matchesPattern(item.command, pattern) ||
+    matchesPattern(item.output, pattern) ||
+    matchesPattern(item.description, pattern)
   );
 }
 
@@ -42,14 +74,14 @@ export function findMatchingTranscriptGroups(
   itemGroups: ReadonlyArray<ConversationGroup>,
   query: string,
 ): TranscriptMatch[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle || itemGroups.length === 0) return [];
+  const pattern = createLiteralSearchRegex(query, false);
+  if (!pattern || itemGroups.length === 0) return [];
 
   const matches: TranscriptMatch[] = [];
   for (let groupIndex = 0; groupIndex < itemGroups.length; groupIndex += 1) {
     const group = itemGroups[groupIndex]!;
     if (group.type === "single") {
-      if (conversationItemMatches(group.item, needle, group.answerText)) {
+      if (conversationItemMatches(group.item, pattern, group.answerText)) {
         matches.push({
           groupIndex,
           anchorKey: getGroupAnchorKey(group),
@@ -63,10 +95,10 @@ export function findMatchingTranscriptGroups(
     const matchedEntryIds: string[] = [];
     for (const entry of group.entries) {
       if (entry.type === "tool") {
-        if (conversationItemMatches(entry.item, needle)) {
+        if (conversationItemMatches(entry.item, pattern)) {
           matchedEntryIds.push(entry.item.id);
         }
-      } else if (includesIgnoreCase(entry.text, needle)) {
+      } else if (matchesPattern(entry.text, pattern)) {
         matchedEntryIds.push(entry.id);
       }
     }
@@ -102,24 +134,31 @@ export function splitHighlightSegments(
   text: string,
   query: string,
 ): HighlightSegment[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle || !text) {
-    return text ? [{ text, matched: false }] : [];
+  if (!text) return [];
+  const pattern = createLiteralSearchRegex(query, true);
+  if (!pattern) {
+    return [{ text, matched: false }];
   }
 
-  const lower = text.toLowerCase();
   const segments: HighlightSegment[] = [];
   let cursor = 0;
-  let foundAt = lower.indexOf(needle, cursor);
+  let match: RegExpExecArray | null = pattern.exec(text);
 
-  while (foundAt !== -1) {
+  while (match !== null) {
+    const matchedText = match[0];
+    if (matchedText.length === 0) {
+      pattern.lastIndex += 1;
+      match = pattern.exec(text);
+      continue;
+    }
+    const foundAt = match.index;
     if (foundAt > cursor) {
       segments.push({ text: text.slice(cursor, foundAt), matched: false });
     }
-    const end = foundAt + needle.length;
+    const end = foundAt + matchedText.length;
     segments.push({ text: text.slice(foundAt, end), matched: true });
     cursor = end;
-    foundAt = lower.indexOf(needle, cursor);
+    match = pattern.exec(text);
   }
 
   if (cursor < text.length) {
