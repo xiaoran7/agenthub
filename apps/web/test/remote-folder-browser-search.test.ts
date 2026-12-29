@@ -304,22 +304,22 @@ test("RemoteFolderBrowserModal always renders filter input in small dirs and dis
       if (prefix === ".c") {
         return {
           ok: true,
-          current_path: "/home/tanner",
-          display_path: "/home/tanner",
+          current_path: "/home/demo",
+          display_path: "/home/demo",
           entries: [
-            { name: ".claude", path: "/home/tanner/.claude" },
-            { name: ".config", path: "/home/tanner/.config" },
+            { name: ".claude", path: "/home/demo/.claude" },
+            { name: ".config", path: "/home/demo/.config" },
           ],
           has_more: false,
         };
       }
       return {
         ok: true,
-        current_path: "/home/tanner",
-        display_path: "/home/tanner",
+        current_path: "/home/demo",
+        display_path: "/home/demo",
         entries: [
-          { name: "Desktop", path: "/home/tanner/Desktop" },
-          { name: "Projects", path: "/home/tanner/Projects" },
+          { name: "Desktop", path: "/home/demo/Desktop" },
+          { name: "Projects", path: "/home/demo/Projects" },
         ],
         has_more: false,
       };
@@ -386,7 +386,7 @@ test("RemoteFolderBrowserModal always renders filter input in small dirs and dis
       assert.equal(calls.length, 2);
       assert.equal(
         calls[1],
-        "/runners/runner-1/fs/dirs?path=%2Fhome%2Ftanner&prefix=.c",
+        "/runners/runner-1/fs/dirs?path=%2Fhome%2Fdemo&prefix=.c",
       );
       assert.match(afterSearch.markup, /\.claude/);
       assert.match(afterSearch.markup, /\.config/);
@@ -446,7 +446,7 @@ test("RemoteFolderBrowserModal guides keyword filtering on has_more, aborts supe
         current_path: "/srv/monorepo",
         display_path: "/srv/monorepo",
         parent_path: "/srv",
-        home_path: "/home/tanner",
+        home_path: "/home/demo",
         roots: ["/"],
         entries: [
           { name: "alpha", path: "/srv/monorepo/alpha" },
@@ -499,6 +499,7 @@ test("RemoteFolderBrowserModal guides keyword filtering on has_more, aborts supe
           el.type === "input" && el.props["aria-label"] === "筛选子文件夹",
       );
       assert.ok(filterInput2);
+      assert.equal(filterInput2.props.disabled, false);
       (
         filterInput2.props.onChange as (e: {
           target: { value: string };
@@ -591,7 +592,7 @@ test("RemoteFolderBrowserModal resets filterText on directory navigation and fol
         current_path: targetPath,
         display_path: targetPath,
         parent_path: "/srv",
-        home_path: "/home/tanner",
+        home_path: "/home/demo",
         roots: ["/"],
         entries: [{ name: "child", path: `${targetPath}/child` }],
         has_more: false,
@@ -644,6 +645,12 @@ test("RemoteFolderBrowserModal resets filterText on directory navigation and fol
       );
       assert.ok(childBtn);
       (childBtn.props.onClick as () => void)();
+      const navigating = findElement(
+        harness.render().tree,
+        (el) =>
+          el.type === "input" && el.props["aria-label"] === "筛选子文件夹",
+      );
+      assert.equal(navigating?.props.disabled, true);
       assert.equal(timers.pendingCount(), 0);
       await flushMicrotasks();
       state = harness.render();
@@ -656,7 +663,7 @@ test("RemoteFolderBrowserModal resets filterText on directory navigation and fol
       // 2. Parent / home / root pills clear filterText and omit prefix
       for (const [label, expectedPath] of [
         ["上级目录", "%2Fsrv"],
-        ["主目录", "%2Fhome%2Ftanner"],
+        ["主目录", "%2Fhome%2Fdemo"],
         ["/", "%2F"],
       ] as const) {
         setFilter("abc");

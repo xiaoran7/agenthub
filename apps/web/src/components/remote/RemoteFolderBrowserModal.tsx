@@ -622,7 +622,7 @@ export function RemoteFolderBrowserModal({
             type="search"
             className="remote-fs-input"
             value={filterText}
-            disabled={busy}
+            disabled={loading || busy || !currentPath}
             onChange={(event) => handleFilterChange(event.target.value)}
             placeholder="按关键字筛选子文件夹（输入 . 查找隐藏目录）…"
             aria-label="筛选子文件夹"
