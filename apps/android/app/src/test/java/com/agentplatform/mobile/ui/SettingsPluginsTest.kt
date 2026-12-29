@@ -420,4 +420,70 @@ class SettingsPluginsTest {
         assertNull(actions.receipt)
         assertNull(actions.lastErrorPluginId)
     }
+
+    @Test
+    fun `dismissing top error banner for filtered-out plugin clears inline error after filter is reset`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val alpha = samplePlugin("alpha", installed = false).copy(displayName = "Alpha")
+        val beta = samplePlugin("beta", installed = true).copy(displayName = "Beta")
+        val allPlugins = listOf(alpha, beta)
+        val expectedError = "当前账号没有执行该操作的权限。"
+
+        actions.syncRunner("host-a", online = true)
+        actions.run("install", "host-a", alpha)
+        dispatcher.actions[0].onResult(Result.failure(GatewayException(403, "plugin_permission_denied")))
+
+        // Unfiltered: Alpha is visible, so the error stays inline on Alpha's card rather than the top banner.
+        assertNull(resolvePluginTopErrorBanner(actions, allPlugins))
+        assertEquals(expectedError, actions.pluginErrors["alpha"])
+
+        // Filter to Beta: Alpha is hidden, so the top banner surfaces Alpha's error.
+        val filteredToBeta = filterPlugins(allPlugins, "Beta", PluginCategoryFilter.ALL)
+        assertEquals(listOf("beta"), filteredToBeta.map { it.id })
+        val topBanner = resolvePluginTopErrorBanner(actions, filteredToBeta)
+        assertEquals(PluginTopErrorBanner(message = expectedError, pluginId = "alpha"), topBanner)
+
+        // Dismiss the top banner: clears both the global top error and Alpha's inline error.
+        actions.dismissTopError(topBanner?.pluginId)
+        assertNull(actions.error)
+        assertNull(actions.lastErrorPluginId)
+        assertNull(resolvePluginTopErrorBanner(actions, filteredToBeta))
+        assertFalse("alpha" in actions.pluginErrors)
+
+        // Clearing search brings Alpha back without resurfacing the dismissed error.
+        val unfilteredAgain = filterPlugins(allPlugins, "", PluginCategoryFilter.ALL)
+        assertEquals(listOf("alpha", "beta"), unfilteredAgain.map { it.id })
+        assertNull(actions.pluginErrors["alpha"])
+        assertNull(resolvePluginTopErrorBanner(actions, unfilteredAgain))
+    }
+
+    @Test
+    fun `dismissing global top error banner clears global error while keeping unrelated plugin inline error`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val alpha = samplePlugin("alpha", installed = false).copy(displayName = "Alpha")
+        val allPlugins = listOf(alpha)
+        val alphaError = "当前账号没有执行该操作的权限。"
+        val refreshError = "电脑 Runner 离线，恢复连线后可继续。"
+
+        actions.syncRunner("host-a", online = true)
+        actions.run("install", "host-a", alpha)
+        dispatcher.actions[0].onResult(Result.failure(GatewayException(403, "plugin_permission_denied")))
+        assertEquals(alphaError, actions.pluginErrors["alpha"])
+
+        // Global catalog refresh failure sets a global error (pluginId == null) without clearing Alpha's inline error.
+        actions.run("refresh_catalog", "host-a")
+        dispatcher.actions[1].onResult(Result.failure(GatewayException(502, "runner_offline")))
+
+        val topBanner = resolvePluginTopErrorBanner(actions, allPlugins)
+        assertEquals(PluginTopErrorBanner(message = refreshError, pluginId = null), topBanner)
+
+        // Dismissing the global top banner clears only the global error and leaves Alpha's inline error intact.
+        actions.dismissTopError(topBanner?.pluginId)
+        assertNull(actions.error)
+        assertNull(actions.lastErrorAction)
+        assertNull(resolvePluginTopErrorBanner(actions, allPlugins))
+        assertEquals(alphaError, actions.pluginErrors["alpha"])
+    }
 }

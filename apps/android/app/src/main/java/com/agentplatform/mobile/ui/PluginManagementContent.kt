@@ -79,11 +79,7 @@ internal fun PluginManagementContent(
 
     val isRegistryError = actions.error != null && actions.lastErrorAction == "set_registry"
     val isRegistryReceipt = activeReceipt != null && activeReceipt.action == "set_registry"
-    val errorPluginId = actions.lastErrorPluginId
-    val errorVisibleOnCard =
-        errorPluginId != null &&
-            (sections.installed.any { it.id == errorPluginId } ||
-                sections.available.any { it.id == errorPluginId })
+    val topErrorBanner = resolvePluginTopErrorBanner(actions, filteredPlugins)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -157,12 +153,10 @@ internal fun PluginManagementContent(
             OrcaInlineError(notice)
         }
 
-        val topError =
-            actions.error?.takeIf { !isRegistryError && !errorVisibleOnCard }
-        if (topError != null) {
+        if (topErrorBanner != null) {
             OrcaInlineError(
-                message = topError,
-                onDismiss = { actions.clearError() },
+                message = topErrorBanner.message,
+                onDismiss = { actions.dismissTopError(topErrorBanner.pluginId) },
             )
         }
 

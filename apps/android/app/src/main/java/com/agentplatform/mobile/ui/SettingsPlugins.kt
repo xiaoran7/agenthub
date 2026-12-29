@@ -37,6 +37,24 @@ internal data class PluginActionReceipt(
     val action: String,
 )
 
+internal data class PluginTopErrorBanner(
+    val message: String,
+    val pluginId: String?,
+)
+
+internal fun resolvePluginTopErrorBanner(
+    actions: SettingsPluginActions,
+    visiblePlugins: List<AgentPlugin>,
+): PluginTopErrorBanner? {
+    val message = actions.error ?: return null
+    if (actions.lastErrorAction == "set_registry") return null
+    val errorPluginId = actions.lastErrorPluginId
+    if (errorPluginId != null && visiblePlugins.any { it.id == errorPluginId }) {
+        return null
+    }
+    return PluginTopErrorBanner(message = message, pluginId = errorPluginId)
+}
+
 internal fun normalizePluginCategory(category: String?): PluginCategoryFilter =
     when (category?.trim()?.lowercase()) {
         "gateway" -> PluginCategoryFilter.GATEWAY
@@ -334,6 +352,14 @@ internal class SettingsPluginActions(
             error = null
             lastErrorPluginId = null
             lastErrorAction = null
+        }
+    }
+
+    fun dismissTopError(pluginId: String?) {
+        if (pluginId != null) {
+            clearPluginError(pluginId)
+        } else {
+            clearError()
         }
     }
 
