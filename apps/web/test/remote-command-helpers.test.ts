@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type {
-  RemoteAttachment,
-  RemoteRequest,
-  RemoteRunner,
-  RemoteSession,
-  RemoteSnapshot,
+import {
+  conversationItems,
+  pruneOptimisticPrompts,
+  rebaseOptimisticPromptsAfterSeed,
+  settledConversationItems,
+  type OptimisticPrompt,
+  type RemoteAttachment,
+  type RemoteCommandRecord,
+  type RemoteEvent,
+  type RemoteRequest,
+  type RemoteRunner,
+  type RemoteSession,
+  type RemoteSnapshot,
 } from "@xiaoran7/agenthub-remote-core/fold";
 import {
   buildSendPromptPayload,
   captureNavigationIntent,
   completeDetachSession,
+  computeEffectiveConversationItems,
   deriveConsoleSessionFlags,
   isIndeterminateCommandError,
   mergeAuthorizedWorkspaceIntoSnapshot,
@@ -496,4 +504,203 @@ test("completeDetachSession clears to Welcome when navigationEpoch is unchanged"
   assert.equal(refreshCount, 1);
   assert.equal(selected, "");
   assert.equal(navigationEpoch, 5);
+});
+
+test("dual-session switch settles connect.initial_prompt on return without snapshot and after GEN2 history/snapshot reconnect", () => {
+  const now = 1_700_000_000_000;
+  const runner: RemoteRunner = {
+    runner_id: "r1",
+    online: true,
+    revoked: false,
+    hello: { host_generation: "gen-2", workspaces: ["/work/demo"] },
+  };
+  const idleSessionA: RemoteSession = {
+    runner_id: "r1",
+    online: true,
+    binding: {
+      hub_session_id: "hub-A",
+      provider_session_id: "prov-A",
+      workspace_path: "/work/demo",
+      host_generation: "gen-2",
+      control_connected: true,
+      execution_state: "idle",
+      current_turn_id: null,
+    },
+  };
+  const connectCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-init-A",
+      hub_session_id: "hub-A",
+      host_generation: "gen-1",
+      command: {
+        action: "connect",
+        mode: "create",
+        agent_type: "codex",
+        workspace_path: "/work/demo",
+        initial_prompt: { text: "检查构建状态" },
+      },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-A1" } } },
+  };
+  // RemoteConsole seeds connect.initial_prompt with createdUnseeded: false, neededUserRows: 1.
+  const initialOptimistic: OptimisticPrompt[] = [
+    {
+      id: "cmd-init-A",
+      text: "检查构建状态",
+      createdAt: now,
+      neededUserRows: 1,
+      createdUnseeded: false,
+    },
+  ];
+
+  // Case 1: No history/snapshot (Session A finished in background while viewing Session B).
+  const noSnapshotEvents: RemoteEvent[] = [
+    {
+      cursor: 1,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "item/started",
+          raw: {
+            params: {
+              turnId: "turn-A1",
+              item: {
+                id: "user:turn-A1",
+                type: "userMessage",
+                text: "检查构建状态",
+              },
+            },
+          },
+        },
+      },
+    },
+    {
+      cursor: 2,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "item/agentMessage/delta",
+          raw: {
+            params: {
+              turnId: "turn-A1",
+              itemId: "assistant-A1",
+              delta: "构建通过。",
+            },
+          },
+        },
+      },
+    },
+    {
+      cursor: 3,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "turn/completed",
+          raw: { params: { turnId: "turn-A1" } },
+        },
+      },
+    },
+  ];
+
+  // Case 2: Runner reconnects with GEN2 and emits history/snapshot (IDs become history-0 / history-1).
+  const snapshotEvents: RemoteEvent[] = [
+    {
+      cursor: 4,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "history/snapshot",
+          raw: {
+            params: {
+              items: [
+                { role: "user", kind: "message", text: "检查构建状态" },
+                { role: "assistant", kind: "message", text: "构建通过。" },
+              ],
+            },
+          },
+        },
+      },
+    },
+  ];
+
+  const verifyReturnPath = (
+    events: RemoteEvent[],
+    startingOptimistic: OptimisticPrompt[],
+  ) => {
+    const items = conversationItems(events, [connectCmd], "r1/hub-A");
+    const settled = settledConversationItems(
+      items,
+      events,
+      [connectCmd],
+      idleSessionA.binding.current_turn_id,
+    );
+    const renderedItemIds = new Set(items.map((item) => item.id));
+    const flags = deriveConsoleSessionFlags(
+      "r1/hub-A",
+      [idleSessionA],
+      [runner],
+      [connectCmd],
+      "r1",
+    );
+    const sessionIdle = !flags.baseTurnExecuting;
+    const seededRows = settled.filter((i) => i.kind === "user").length;
+    const afterRebase = rebaseOptimisticPromptsAfterSeed(
+      startingOptimistic,
+      seededRows,
+      {
+        commands: [connectCmd],
+        renderedItemIds,
+        userItems: settled,
+        sessionIdle,
+      },
+    );
+    const { kept: optimisticPrompts } = pruneOptimisticPrompts(
+      afterRebase,
+      settled,
+      now + 5_000,
+      {
+        seeded: true,
+        commands: [connectCmd],
+        renderedItemIds,
+        sessionIdle,
+      },
+    );
+    const effective = computeEffectiveConversationItems(
+      items,
+      settled,
+      [connectCmd],
+      optimisticPrompts,
+      true,
+      now + 5_000,
+      sessionIdle,
+    );
+    const isTurnExecuting = Boolean(
+      flags.session &&
+      flags.connected &&
+      (flags.baseTurnExecuting || optimisticPrompts.length > 0),
+    );
+    const canSend =
+      flags.connected &&
+      !isTurnExecuting &&
+      ["idle", "completed", "error", "failed", "interrupted"].includes(
+        flags.session?.binding.execution_state ?? "",
+      );
+    const userMessageCount = effective.filter((i) => i.kind === "user").length;
+
+    assert.equal(optimisticPrompts.length, 0);
+    assert.equal(isTurnExecuting, false);
+    assert.equal(canSend, true);
+    assert.equal(userMessageCount, 1);
+  };
+
+  verifyReturnPath(noSnapshotEvents, initialOptimistic);
+  verifyReturnPath(snapshotEvents, initialOptimistic);
+  // Also verify an unseeded send_prompt that landed before GEN2 history/snapshot settles cleanly.
+  verifyReturnPath(snapshotEvents, [
+    { ...initialOptimistic[0]!, createdUnseeded: true },
+  ]);
 });
