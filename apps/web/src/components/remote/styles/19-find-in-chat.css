@@ -1,0 +1,165 @@
+/* ================= 会话内查找条 (RemoteFindInChatBar) ================= */
+.remote-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 24px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-xl, 14px);
+  background: var(--cds-surface-2, var(--remote-surface));
+  border: 1px solid var(--cds-border-strong, var(--remote-line-strong));
+  box-shadow: var(--cds-shadow-sm);
+  flex-shrink: 0;
+  z-index: 4;
+}
+
+.remote-find-input-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-find-icon {
+  color: var(--cds-text-muted, var(--remote-muted));
+  flex-shrink: 0;
+}
+
+.remote-find-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--cds-text-primary, var(--remote-ink));
+  font-size: 13px;
+  line-height: 1.4;
+  outline: none;
+}
+
+.remote-find-input::placeholder {
+  color: var(--cds-text-muted, var(--remote-muted));
+}
+
+.remote-find-counter {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--cds-text-secondary, var(--remote-secondary));
+  white-space: nowrap;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.remote-find-counter.is-empty {
+  color: var(--cds-text-muted, var(--remote-muted));
+}
+
+.remote-find-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.remote-find-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--cds-border, var(--remote-line));
+  background: var(--cds-surface-1, var(--remote-surface));
+  color: var(--cds-text-primary, var(--remote-ink));
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.remote-find-nav-btn:hover:not(:disabled) {
+  background: var(--cds-fill-ghost-hover, var(--remote-hover));
+  border-color: var(--cds-border-strong, var(--remote-line-strong));
+}
+
+.remote-find-nav-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.remote-find-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-md, 8px);
+  border: none;
+  background: transparent;
+  color: var(--cds-clay-ink, var(--cds-clay));
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease;
+}
+
+.remote-find-close-btn:hover {
+  background: var(--cds-clay-soft);
+}
+
+.remote-find-nav-btn:focus-visible,
+.remote-find-close-btn:focus-visible {
+  outline: var(--cds-focus-ring-width, 2px) solid
+    var(--cds-focus-ring-color, var(--cds-clay));
+  outline-offset: 1px;
+}
+
+/* ================= 匹配高亮与当前激活项 ================= */
+.remote-find-mark {
+  background: rgba(234, 179, 8, 0.28);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.remote-find-mark.is-active {
+  background: rgba(217, 119, 6, 0.45);
+  color: var(--cds-text-primary, var(--remote-ink));
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.65);
+}
+
+[data-theme="dark"] .remote-find-mark,
+.dark .remote-find-mark {
+  background: rgba(250, 204, 21, 0.22);
+}
+
+[data-theme="dark"] .remote-find-mark.is-active,
+.dark .remote-find-mark.is-active {
+  background: rgba(245, 158, 11, 0.45);
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.75);
+}
+
+.remote-message.is-find-active,
+.remote-activity-cluster.is-find-active > .remote-activity-group,
+.remote-tool.is-find-active {
+  box-shadow: 0 0 0 2px var(--cds-clay-soft);
+  border-radius: var(--radius-lg, 12px);
+}
+
+@media (max-width: 768px) {
+  .remote-find-bar {
+    margin: 8px 12px 0;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+}

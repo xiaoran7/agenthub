@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Web 控制台新增客户端会话内查找栏 `RemoteFindInChatBar`（对齐 Android `FindInChatBar` 语义）：支持在已加载会话中通过 `Cmd/Ctrl+F`（仅在有活跃会话且无模态弹窗持有焦点时拦截，保留 `Cmd/Ctrl+Shift+F` 用于侧边栏会话搜索）、`RemoteHeaderMenu`（"在会话中查找"）与 `RemoteCommandPalette`（"在当前会话中查找"）打开；纯函数记忆化匹配器按大小写不敏感检索已加载 `itemGroups` 的消息文本、`answerText` 及工具/思考条目，支持 `Enter`/`Shift+Enter`/`Escape`（尊重 IME 组合态）、`current/total`（空时 `0/0`）循环跳转、命中折叠历史时自动经 `ensureAnchorVisibleCount` 展开并暂停自动跟随以 `alignContainerToAnchor` 对齐、仅自动展开包含当前激活命中的 `RemoteActivityGroup` 与匹配工具卡片、高亮匹配片段与激活态区分，并在切换会话时自动关闭清空（`apps/web/src/lib/transcript-find.ts`, `apps/web/src/components/HighlightText.tsx`, `apps/web/src/components/remote/RemoteFindInChatBar.tsx`, `apps/web/src/components/remote/RemoteTimeline.tsx`, `apps/web/src/components/remote/RemoteActivityGroup.tsx`, `apps/web/src/components/remote/RemoteHeaderMenu.tsx`, `apps/web/src/components/remote/RemoteCommandPalette.tsx`, `apps/web/src/components/remote/useRemoteSidebarState.ts`, `apps/web/test/transcript-find.test.ts`）。
+
 - API 的内容、插件和 Runner 在线状态通知按所有者分组；旧的全局订阅仍可接收通知，缺少所有者的在线事件由 SSE 端核对 Runner 归属。
 - 优化 SQLite `sync_events` 批量写入与会话查询性能：在 `sync_events` 物化 `agent_type` 与 `agent_session_id` 列，移除与 `UNIQUE(device_id, sequence)` 重复的 `idx_sync_events_device_seq` 索引，并将 `idx_sync_events_session` 由 `json_extract` 表达式索引替换为列索引 `(device_id, agent_type, agent_session_id, sequence DESC)`；存量库首次升级时自动补列、按 `event_data` 一次性回填历史行并在重建列索引后清理旧索引，已完成迁移的库后续重启以已建列索引且无旧索引为完成标志，跳过 `UPDATE sync_events` 全表回填扫描以保持常数级启动开销（`services/api/src/store-schemas.ts`, `services/api/src/sqlite-store-helpers.ts`, `services/api/test/sqlite-stores.test.ts`, `services/api/test/sqlite-ingest-batch.test.ts`）。
 - Web 会话状态、重试警告和 Runner 洞察错误提示统一使用亮暗主题配色。开启减少动态效果时清除警告文字的渐变背景，避免同色文字被遮住。

@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { readableRemoteText } from "../../lib/remote-client";
 import type { ConversationActivityEntry } from "@xiaoran7/agenthub-remote-core/fold";
 import { summarizeWebActivitySentence } from "../../lib/remote-ux-helpers";
@@ -11,7 +11,20 @@ interface RemoteActivityGroupProps {
   activeThinkingId?: string | undefined;
   allowLiveRunning?: boolean | undefined;
   defaultOpen?: boolean | undefined;
+  forceOpen?: boolean | undefined;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
+  activeMatchedEntryIds?: readonly string[] | undefined;
   anchorKey?: string | undefined;
+}
+
+function sameStringList(
+  prev?: readonly string[],
+  next?: readonly string[],
+): boolean {
+  if (prev === next) return true;
+  if (!prev || !next || prev.length !== next.length) return false;
+  return prev.every((value, index) => value === next[index]);
 }
 
 function sameActivityGroup(
@@ -23,6 +36,10 @@ function sameActivityGroup(
     prev.activeThinkingId === next.activeThinkingId &&
     (prev.allowLiveRunning ?? true) === (next.allowLiveRunning ?? true) &&
     (prev.defaultOpen ?? false) === (next.defaultOpen ?? false) &&
+    (prev.forceOpen ?? false) === (next.forceOpen ?? false) &&
+    (prev.highlightQuery ?? "") === (next.highlightQuery ?? "") &&
+    (prev.isActiveMatch ?? false) === (next.isActiveMatch ?? false) &&
+    sameStringList(prev.activeMatchedEntryIds, next.activeMatchedEntryIds) &&
     prev.entries.length === next.entries.length &&
     prev.entries.every((entry, index) => {
       const other = next.entries[index];
@@ -44,10 +61,17 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
   activeThinkingId,
   allowLiveRunning = true,
   defaultOpen = false,
+  forceOpen = false,
+  highlightQuery,
+  isActiveMatch = false,
+  activeMatchedEntryIds,
   anchorKey,
 }: RemoteActivityGroupProps) {
   // Always default collapsed — even while running — so multi-tool turns stay calm and scannable.
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen || forceOpen);
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
   const tools = entries.flatMap((entry) =>
     entry.type === "tool" ? [entry.item] : [],
   );
@@ -72,7 +96,11 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
     isRunning && runningTool?.title ? runningTool.title : undefined;
 
   return (
-    <div className="remote-activity-cluster" data-anchor-key={anchorKey}>
+    <div
+      className={`remote-activity-cluster${isActiveMatch ? " is-find-active" : ""}`}
+      data-anchor-key={anchorKey}
+      data-find-match={isActiveMatch ? "active" : undefined}
+    >
       <details
         className={`remote-activity-group remote-activity-quiet state-${status}`}
         open={open}
@@ -124,6 +152,15 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
                   key={entry.item.id}
                   item={entry.item}
                   allowLiveRunning={allowLiveRunning}
+                  forceOpen={Boolean(
+                    isActiveMatch &&
+                    activeMatchedEntryIds?.includes(entry.item.id),
+                  )}
+                  highlightQuery={highlightQuery}
+                  isActiveMatch={Boolean(
+                    isActiveMatch &&
+                    activeMatchedEntryIds?.includes(entry.item.id),
+                  )}
                 />
               ) : (
                 <ThinkingAccordion
@@ -131,6 +168,10 @@ export const RemoteActivityGroup = memo(function RemoteActivityGroup({
                   thoughtText={readableRemoteText(entry.text)}
                   isThinking={allowLiveRunning && entry.id === activeThinkingId}
                   embedded
+                  highlightQuery={highlightQuery}
+                  isActiveMatch={Boolean(
+                    isActiveMatch && activeMatchedEntryIds?.includes(entry.id),
+                  )}
                 />
               ),
             )}

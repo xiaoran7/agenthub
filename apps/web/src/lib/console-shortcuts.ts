@@ -1,5 +1,5 @@
 export type GlobalShortcutId =
-  "commandPalette" | "sidebarSearch" | "toggleSidebar";
+  "commandPalette" | "sidebarSearch" | "findInSession" | "toggleSidebar";
 
 export interface GlobalShortcutSpec {
   readonly id: GlobalShortcutId;
@@ -25,6 +25,13 @@ export const GLOBAL_SHORTCUTS: Readonly<
     mod: true,
     shift: true,
     label: "Ctrl+Shift+F",
+  },
+  findInSession: {
+    id: "findInSession",
+    key: "f",
+    mod: true,
+    shift: false,
+    label: "Ctrl+F",
   },
   toggleSidebar: {
     id: "toggleSidebar",

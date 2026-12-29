@@ -46,6 +46,7 @@ export interface RemoteConsoleModalsProps {
     providerSessionId: string,
   ) => void;
   onToggleSidebar: () => void;
+  onOpenFindInSession?: (() => void) | undefined;
 
   launchState: ReturnType<typeof useRemoteLaunch>;
   runner: string;
@@ -95,6 +96,7 @@ export function RemoteConsoleModals({
   onSelectActiveSession,
   onResumeCandidate,
   onToggleSidebar,
+  onOpenFindInSession,
   launchState,
   runner,
   runners,
@@ -142,7 +144,9 @@ export function RemoteConsoleModals({
         onSelectActiveSession={onSelectActiveSession}
         onResumeCandidate={onResumeCandidate}
         onAction={(actionId) => {
-          if (actionId === "new_session") {
+          if (actionId === "find_in_session") {
+            onOpenFindInSession?.();
+          } else if (actionId === "new_session") {
             launchState.openLaunchModal(session?.binding.workspace_path);
           } else if (actionId === "open_insights") {
             setInsightsRunnerId(activeRunnerId || "all");

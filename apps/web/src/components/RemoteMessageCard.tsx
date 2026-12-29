@@ -79,6 +79,8 @@ export interface RemoteMessageCardProps {
   isStreamingThis: boolean;
   providerName?: string | undefined;
   anchorKey?: string | undefined;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
 }
 
 export const RemoteMessageCard = memo(function RemoteMessageCard({
@@ -87,6 +89,8 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
   isStreamingThis,
   providerName,
   anchorKey,
+  highlightQuery,
+  isActiveMatch = false,
 }: RemoteMessageCardProps) {
   const { copied, copy } = useClipboardCopy({
     resetMs: 1800,
@@ -119,10 +123,19 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
     void copy(cleanText);
   };
 
+  const trimmedHighlight = highlightQuery?.trim().toLowerCase() ?? "";
+  const forceOpenThinking = Boolean(
+    isActiveMatch &&
+    thinking &&
+    trimmedHighlight &&
+    thinking.toLowerCase().includes(trimmedHighlight),
+  );
+
   return (
     <article
-      className={`remote-message ${item.kind} ${isSending ? "sending optimistic" : ""}`}
+      className={`remote-message ${item.kind} ${isSending ? "sending optimistic" : ""}${isActiveMatch ? " is-find-active" : ""}`}
       data-anchor-key={anchorKey}
+      data-find-match={isActiveMatch ? "active" : undefined}
     >
       {item.kind !== "user" && (
         <div className="remote-turn-tag">
@@ -148,10 +161,18 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
           <ThinkingAccordion
             thoughtText={thinking}
             isThinking={isThinkingLive}
+            forceOpen={forceOpenThinking}
+            highlightQuery={highlightQuery}
+            isActiveMatch={isActiveMatch}
           />
         )}
         {(cleanText || (!thinking && !hasImages)) && (
-          <MarkdownView content={cleanText} streaming={isStreamingThis} />
+          <MarkdownView
+            content={cleanText}
+            streaming={isStreamingThis}
+            highlightQuery={highlightQuery}
+            isActiveMatch={isActiveMatch}
+          />
         )}
         {isSending && (
           <div className="remote-sending-indicator" aria-label="正在发送">

@@ -56,10 +56,11 @@ test("global shortcut registry assigns unique key combinations and labels", () =
 
   assert.equal(GLOBAL_SHORTCUTS.commandPalette.label, "Ctrl+K");
   assert.equal(GLOBAL_SHORTCUTS.sidebarSearch.label, "Ctrl+Shift+F");
+  assert.equal(GLOBAL_SHORTCUTS.findInSession.label, "Ctrl+F");
   assert.equal(GLOBAL_SHORTCUTS.toggleSidebar.label, "Ctrl+B");
 });
 
-test("matchGlobalShortcut matches Ctrl/Cmd+K, Ctrl/Cmd+Shift+F, and Ctrl/Cmd+B exclusively", () => {
+test("matchGlobalShortcut matches Ctrl/Cmd+K, Ctrl/Cmd+Shift+F, Ctrl/Cmd+F, and Ctrl/Cmd+B exclusively", () => {
   assert.equal(
     matchGlobalShortcut({
       key: "k",
@@ -110,7 +111,8 @@ test("matchGlobalShortcut matches Ctrl/Cmd+K, Ctrl/Cmd+Shift+F, and Ctrl/Cmd+B e
     }),
     "toggleSidebar",
   );
-  // Plain Ctrl+F must not hijack browser find; Ctrl+Shift+K and Alt combos must not match.
+  // Plain Ctrl/Cmd+F matches findInSession (guarded in useRemoteSidebarState to active session + no modal);
+  // Ctrl+Shift+K and Alt combos must not match.
   assert.equal(
     matchGlobalShortcut({
       key: "f",
@@ -119,7 +121,17 @@ test("matchGlobalShortcut matches Ctrl/Cmd+K, Ctrl/Cmd+Shift+F, and Ctrl/Cmd+B e
       shiftKey: false,
       altKey: false,
     }),
-    null,
+    "findInSession",
+  );
+  assert.equal(
+    matchGlobalShortcut({
+      key: "F",
+      ctrlKey: false,
+      metaKey: true,
+      shiftKey: false,
+      altKey: false,
+    }),
+    "findInSession",
   );
   assert.equal(
     matchGlobalShortcut({
@@ -284,11 +296,31 @@ test("RemoteHeader, RemoteSidebar, and command palette render distinct registry-
     (item) => item.actionId === "toggle_sidebar",
   );
   assert.equal(toggleAction?.subtitle, "快捷键 Ctrl+B");
+  assert.equal(
+    paletteItems.some((item) => item.actionId === "find_in_session"),
+    false,
+  );
+
+  const activeSessionPaletteItems = buildCommandPaletteItems({
+    allDeviceGroups: [],
+    attention: [],
+    selectedSessionKey: "runner-1/hub-1",
+    query: "",
+    isMobile: false,
+    sidebarCollapsed: false,
+    showDeviceLabel: false,
+  });
+  const findAction = activeSessionPaletteItems.find(
+    (item) => item.actionId === "find_in_session",
+  );
+  assert.equal(findAction?.title, "在当前会话中查找");
+  assert.equal(findAction?.subtitle, "快捷键 Ctrl+F");
 
   const hookSrc = readSrc("components/remote/useRemoteSidebarState.ts");
   assert.match(hookSrc, /matchGlobalShortcut\(e\)/);
   assert.match(hookSrc, /shortcut === "commandPalette"/);
   assert.match(hookSrc, /shortcut === "sidebarSearch"/);
+  assert.match(hookSrc, /shortcut === "findInSession"/);
   assert.match(hookSrc, /shortcut === "toggleSidebar"/);
   assert.match(hookSrc, /e\.key === "Escape"/);
 });

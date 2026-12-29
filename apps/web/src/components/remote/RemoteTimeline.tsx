@@ -39,11 +39,17 @@ import { ErrorBoundary } from "../ErrorBoundary";
 import { RemoteMessageCard } from "../RemoteMessageCard";
 import { RemoteToolCard } from "../RemoteToolCard";
 import { RemoteActivityGroup } from "./RemoteActivityGroup";
+import { RemoteFindInChatBar } from "./RemoteFindInChatBar";
 import {
   RemoteLiveProgress,
   isWebAwaitingPromptDelivery,
 } from "./RemoteLiveProgress";
 import { useChatViewportStage } from "./useChatViewportStage";
+import {
+  clampMatchIndex,
+  findMatchingTranscriptGroups,
+  stepMatchIndex,
+} from "../../lib/transcript-find";
 
 export interface RemoteTimelineProps {
   timelineRef: RefObject<HTMLDivElement | null>;
@@ -71,6 +77,10 @@ export interface RemoteTimelineProps {
   hasPendingInterventions: boolean;
   promptAnchorEpoch: number;
   onDismissFailure: (text: string) => void;
+  findOpen?: boolean | undefined;
+  findFocusEpoch?: number | undefined;
+  initialFindQuery?: string | undefined;
+  onCloseFind?: (() => void) | undefined;
 }
 
 export function RemoteTimeline({
@@ -99,11 +109,30 @@ export function RemoteTimeline({
   hasPendingInterventions,
   promptAnchorEpoch,
   onDismissFailure,
+  findOpen = false,
+  findFocusEpoch = 0,
+  initialFindQuery = "",
+  onCloseFind,
 }: RemoteTimelineProps) {
   const INITIAL_VISIBLE_GROUPS = 80;
   const sessionKey = session
     ? `${session.runner_id}/${session.binding.hub_session_id}`
     : "";
+  const [findQuery, setFindQuery] = useState(initialFindQuery);
+  const [rawMatchIndex, setRawMatchIndex] = useState(0);
+  const [findNavSeq, setFindNavSeq] = useState(0);
+  const findMatches = useMemo(
+    () => (findOpen ? findMatchingTranscriptGroups(itemGroups, findQuery) : []),
+    [findOpen, itemGroups, findQuery],
+  );
+  const activeMatchIndex = clampMatchIndex(rawMatchIndex, findMatches.length);
+  const activeMatch =
+    findOpen && findMatches.length > 0
+      ? (findMatches[activeMatchIndex] ?? null)
+      : null;
+  const activeHighlightQuery =
+    findOpen && findQuery.trim() ? findQuery.trim() : undefined;
+
   const initialSavedAnchor = sessionKey
     ? anchorCacheRef?.current.get(sessionKey)
     : undefined;
@@ -112,13 +141,17 @@ export function RemoteTimeline({
     : true;
   const [visibleCount, setVisibleCount] = useState(() => {
     const base = initialSavedAnchor?.visibleCount ?? INITIAL_VISIBLE_GROUPS;
-    return initialSavedAnchor && !initialSavedAnchor.isPinnedBottom
-      ? ensureAnchorVisibleCount(
-          itemGroups,
-          base,
-          initialSavedAnchor.anchorItemKey,
-        )
-      : base;
+    const withSaved =
+      initialSavedAnchor && !initialSavedAnchor.isPinnedBottom
+        ? ensureAnchorVisibleCount(
+            itemGroups,
+            base,
+            initialSavedAnchor.anchorItemKey,
+          )
+        : base;
+    return activeMatch
+      ? ensureAnchorVisibleCount(itemGroups, withSaved, activeMatch.anchorKey)
+      : withSaved;
   });
   const [prevGroupCount, setPrevGroupCount] = useState(itemGroups.length);
   const [prevSnapshotEpoch, setPrevSnapshotEpoch] = useState(snapshotEpoch);
@@ -204,6 +237,8 @@ export function RemoteTimeline({
   useEffect(() => {
     if (lastSessionKeyRef.current === sessionKey) return;
     lastSessionKeyRef.current = sessionKey;
+    setFindQuery("");
+    setRawMatchIndex(0);
     const saved = sessionKey
       ? anchorCacheRef?.current.get(sessionKey)
       : undefined;
@@ -219,6 +254,13 @@ export function RemoteTimeline({
         ? { anchorItemKey: saved.anchorItemKey, offsetTop: saved.offsetTop }
         : null;
   }, [sessionKey]);
+
+  useEffect(() => {
+    if (!findOpen) {
+      setFindQuery("");
+      setRawMatchIndex(0);
+    }
+  }, [findOpen]);
 
   const hiddenGroupCount = Math.max(0, itemGroups.length - visibleCount);
   const visibleGroups =
@@ -345,6 +387,24 @@ export function RemoteTimeline({
   );
 
   useLayoutEffect(() => {
+    if (!findOpen || !activeMatch) return;
+    const ensured = ensureAnchorVisibleCount(
+      itemGroups,
+      visibleCountRef.current,
+      activeMatch.anchorKey,
+    );
+    if (ensured !== visibleCountRef.current) {
+      setVisibleCount(ensured);
+    }
+    viewportStage.pauseFollow();
+    isPinnedBottomRef.current = false;
+    pendingAnchorRef.current = {
+      anchorItemKey: activeMatch.anchorKey,
+      offsetTop: 64,
+    };
+  }, [findOpen, activeMatch?.anchorKey, findNavSeq, itemGroups, viewportStage]);
+
+  useLayoutEffect(() => {
     const pending = pendingAnchorRef.current;
     const container = timelineRef.current;
     if (!pending || !container || turns.length === 0) return;
@@ -369,6 +429,8 @@ export function RemoteTimeline({
     itemGroups,
     turns.length,
     snapshotEpoch,
+    activeMatch?.anchorKey,
+    findNavSeq,
     timelineRef,
     viewportStage.syncScrollPosition,
     persistAnchor,
@@ -423,8 +485,36 @@ export function RemoteTimeline({
       isTurnExecuting),
   );
 
+  const handleFindQueryChange = useCallback((next: string) => {
+    setFindQuery(next);
+    setRawMatchIndex(0);
+    setFindNavSeq((n) => n + 1);
+  }, []);
+
+  const handleFindStep = useCallback(
+    (delta: 1 | -1) => {
+      if (findMatches.length === 0) return;
+      setRawMatchIndex((prev) =>
+        stepMatchIndex(
+          clampMatchIndex(prev, findMatches.length),
+          findMatches.length,
+          delta,
+        ),
+      );
+      setFindNavSeq((n) => n + 1);
+    },
+    [findMatches.length],
+  );
+
+  const handleCloseFind = useCallback(() => {
+    setFindQuery("");
+    setRawMatchIndex(0);
+    onCloseFind?.();
+  }, [onCloseFind]);
+
   const renderGroupNode = (group: ConversationGroup) => {
     const anchorKey = getGroupAnchorKey(group);
+    const isActiveMatch = activeMatch?.anchorKey === anchorKey;
     if (group.type === "activity_group") {
       const last = group.entries.at(-1);
       const activeThinkingId =
@@ -440,6 +530,12 @@ export function RemoteTimeline({
             entries={group.entries}
             activeThinkingId={activeThinkingId}
             allowLiveRunning={canShowLiveRunning}
+            forceOpen={isActiveMatch}
+            highlightQuery={activeHighlightQuery}
+            isActiveMatch={isActiveMatch}
+            activeMatchedEntryIds={
+              isActiveMatch ? activeMatch.matchedEntryIds : undefined
+            }
             anchorKey={anchorKey}
           />
         </ErrorBoundary>
@@ -452,6 +548,9 @@ export function RemoteTimeline({
           <RemoteToolCard
             item={item}
             allowLiveRunning={canShowLiveRunning}
+            forceOpen={isActiveMatch}
+            highlightQuery={activeHighlightQuery}
+            isActiveMatch={isActiveMatch}
             anchorKey={anchorKey}
           />
         </ErrorBoundary>
@@ -477,6 +576,8 @@ export function RemoteTimeline({
           answerText={group.answerText}
           isStreamingThis={isStreamingThis}
           providerName={providerName}
+          highlightQuery={activeHighlightQuery}
+          isActiveMatch={isActiveMatch}
           anchorKey={anchorKey}
         />
       </ErrorBoundary>
@@ -554,6 +655,19 @@ export function RemoteTimeline({
           <span className="remote-slim-status-dot" aria-hidden="true" />
           <span>{singleTopNotice.text}</span>
         </div>
+      )}
+
+      {findOpen && (
+        <RemoteFindInChatBar
+          query={findQuery}
+          onQueryChange={handleFindQueryChange}
+          matchCount={findMatches.length}
+          currentMatch={activeMatchIndex}
+          focusEpoch={findFocusEpoch}
+          onPrev={() => handleFindStep(-1)}
+          onNext={() => handleFindStep(1)}
+          onClose={handleCloseFind}
+        />
       )}
 
       <div

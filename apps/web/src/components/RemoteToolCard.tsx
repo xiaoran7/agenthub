@@ -1,10 +1,11 @@
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useClipboardCopy } from "../lib/useClipboardCopy";
 import {
   readableRemoteText,
   type ConversationItem,
 } from "@xiaoran7/agenthub-remote-core/fold";
 import { matchesSelectedOption } from "@xiaoran7/agenthub-remote-core/transport";
+import { HighlightText } from "./HighlightText";
 import { CheckIcon, CopyIcon } from "./RemoteMessageCard";
 import { ToolIcon, toolKind } from "./remote-console-constants";
 import { ScrollableCodeRegion } from "./remote/ScrollableCodeRegion";
@@ -164,11 +165,21 @@ export const RemoteToolCard = memo(function RemoteToolCard({
   item,
   allowLiveRunning = true,
   anchorKey,
+  forceOpen = false,
+  highlightQuery,
+  isActiveMatch = false,
 }: {
   item: ConversationItem;
   allowLiveRunning?: boolean | undefined;
   anchorKey?: string | undefined;
+  forceOpen?: boolean | undefined;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
 }) {
+  const [open, setOpen] = useState(forceOpen);
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
   const rawStatus = item.status ?? "completed";
   const status =
     !allowLiveRunning && rawStatus === "running" ? "unknown" : rawStatus;
@@ -195,9 +206,12 @@ export const RemoteToolCard = memo(function RemoteToolCard({
 
   return (
     <details
-      className={`remote-tool mcp-tool-decision-card state-${status}`}
+      className={`remote-tool mcp-tool-decision-card state-${status}${isActiveMatch ? " is-find-active" : ""}`}
       data-tool={kind}
       data-anchor-key={anchorKey}
+      data-find-match={isActiveMatch ? "active" : undefined}
+      open={open || undefined}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="remote-tool-summary">
         <span className="remote-disclosure" aria-hidden="true">
@@ -218,7 +232,13 @@ export const RemoteToolCard = memo(function RemoteToolCard({
           <span className="remote-tool-glyph">
             <ToolIcon kind={kind} />
           </span>
-          <span className="remote-tool-title">{item.title ?? "工具调用"}</span>
+          <span className="remote-tool-title">
+            <HighlightText
+              text={item.title ?? "工具调用"}
+              query={highlightQuery}
+              active={isActiveMatch}
+            />
+          </span>
           {hasDiff && (
             <span
               className="remote-diff-badge"
@@ -256,7 +276,11 @@ export const RemoteToolCard = memo(function RemoteToolCard({
         <div className="remote-tool-content">
           {item.description && (
             <p className="remote-tool-description">
-              {readableRemoteText(item.description)}
+              <HighlightText
+                text={readableRemoteText(item.description)}
+                query={highlightQuery}
+                active={isActiveMatch}
+              />
             </p>
           )}
           {questionItems ? (
@@ -342,7 +366,13 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                       )}
                     </button>
                   </div>
-                  <pre className="remote-diff-pre">{diffStats.oldText}</pre>
+                  <pre className="remote-diff-pre">
+                    <HighlightText
+                      text={diffStats.oldText}
+                      query={highlightQuery}
+                      active={isActiveMatch}
+                    />
+                  </pre>
                 </div>
               )}
               {diffStats.newText && (
@@ -374,7 +404,13 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                       )}
                     </button>
                   </div>
-                  <pre className="remote-diff-pre">{diffStats.newText}</pre>
+                  <pre className="remote-diff-pre">
+                    <HighlightText
+                      text={diffStats.newText}
+                      query={highlightQuery}
+                      active={isActiveMatch}
+                    />
+                  </pre>
                 </div>
               )}
             </div>
@@ -403,7 +439,11 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                 </button>
               </div>
               <pre className="remote-tool-cmd">
-                {readableRemoteText(item.command)}
+                <HighlightText
+                  text={readableRemoteText(item.command)}
+                  query={highlightQuery}
+                  active={isActiveMatch}
+                />
               </pre>
             </div>
           ) : null}
@@ -436,7 +476,11 @@ export const RemoteToolCard = memo(function RemoteToolCard({
                 className="remote-tool-output"
                 label="执行结果输出"
               >
-                {readableRemoteText(item.output)}
+                <HighlightText
+                  text={readableRemoteText(item.output)}
+                  query={highlightQuery}
+                  active={isActiveMatch}
+                />
               </ScrollableCodeRegion>
             </div>
           )}

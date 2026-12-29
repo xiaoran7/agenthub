@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentPlugin } from "@agent-pulse/contracts";
 import { useClipboardCopy } from "../../lib/useClipboardCopy";
 import { matchGlobalShortcut } from "../../lib/console-shortcuts";
+import {
+  hasOpenModalDialogInDom,
+  shouldInterceptFindInSession,
+} from "../../lib/transcript-find";
 import type {
   DiscoveryCandidate,
   RemoteRunner,
@@ -55,7 +59,9 @@ export interface UseRemoteSidebarStateParams {
   closeMobileDrawer: (restoreFocus?: boolean) => void;
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
+  hasBlockingModalOpen?: boolean | undefined;
   onOpenCommandPalette?: (() => void) | undefined;
+  onOpenFindInSession?: (() => void) | undefined;
 }
 
 export function useRemoteSidebarState({
@@ -70,7 +76,9 @@ export function useRemoteSidebarState({
   openMobileDrawer,
   settingsOpen,
   setSettingsOpen,
+  hasBlockingModalOpen = false,
   onOpenCommandPalette,
+  onOpenFindInSession,
 }: UseRemoteSidebarStateParams) {
   const { sidebarWidth, resizerProps, narrowSidebar, widenSidebar } =
     useSidebarResizer();
@@ -181,6 +189,23 @@ export function useRemoteSidebarState({
         requestAnimationFrame(() => searchInputRef.current?.focus());
         return;
       }
+      if (shortcut === "findInSession") {
+        if (
+          !onOpenFindInSession ||
+          !shouldInterceptFindInSession({
+            hasActiveSession: Boolean(selected),
+            hasBlockingModalOpen: settingsOpen || hasBlockingModalOpen,
+            hasOpenDomModal: hasOpenModalDialogInDom(),
+            activeElement:
+              typeof document !== "undefined" ? document.activeElement : null,
+          })
+        ) {
+          return;
+        }
+        e.preventDefault();
+        onOpenFindInSession();
+        return;
+      }
       if (shortcut === "toggleSidebar" && !isMobile) {
         e.preventDefault();
         toggleSidebar();
@@ -200,7 +225,9 @@ export function useRemoteSidebarState({
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [
+    selected,
     settingsOpen,
+    hasBlockingModalOpen,
     searchOpen,
     sessionSearchQuery,
     isMobile,
@@ -209,6 +236,7 @@ export function useRemoteSidebarState({
     openMobileDrawer,
     setSettingsOpen,
     onOpenCommandPalette,
+    onOpenFindInSession,
   ]);
 
   const handleCopySessionId = (id: string, e: React.MouseEvent) => {

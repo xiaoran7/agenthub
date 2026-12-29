@@ -16,6 +16,7 @@ export interface RemoteHeaderMenuProps {
   busy: boolean;
   copiedSessionId: string | null;
   onCopySessionId: (id: string, e: React.MouseEvent) => void;
+  onFindInSession?: (() => void) | undefined;
   onReconnect: (session: RemoteSession) => void;
   onReleaseControl: () => void;
   onDetachSession: () => void;
@@ -33,6 +34,7 @@ export function RemoteHeaderMenu({
   busy,
   copiedSessionId,
   onCopySessionId,
+  onFindInSession,
   onReconnect,
   onReleaseControl,
   onDetachSession,
@@ -113,6 +115,38 @@ export function RemoteHeaderMenu({
             aria-label="会话控制操作"
             onKeyDown={onMenuKeyDown}
           >
+            {onFindInSession && (
+              <button
+                type="button"
+                role="menuitem"
+                className="remote-header-overflow-item"
+                onClick={() => {
+                  setOpen(false);
+                  onFindInSession();
+                }}
+              >
+                <span
+                  className="remote-header-overflow-icon"
+                  aria-hidden="true"
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                </span>
+                <span>在会话中查找</span>
+              </button>
+            )}
+
             <button
               type="button"
               role="menuitem"

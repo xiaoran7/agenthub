@@ -7,6 +7,8 @@ import {
   cleanBannerText,
   groupConversationItems,
   latestPlanStepsForScope,
+  type MessageImage,
+  type RemoteAttachment,
   type RemotePermissionMode,
   type RemoteRequest,
 } from "@xiaoran7/agenthub-remote-core/fold";
@@ -28,6 +30,7 @@ import {
 } from "./remote/remote-model-options";
 import { RemoteComposer } from "./remote/RemoteComposer";
 import { RemoteConsoleModals } from "./remote/RemoteConsoleModals";
+import { useFindInSessionBar } from "./remote/RemoteFindInChatBar";
 import { RemoteHeader } from "./remote/RemoteHeader";
 import { useSubagentNav } from "./remote/RemoteSubagentSwitcher";
 import { RemoteInterventionDock } from "./remote/RemoteInterventionDock";
@@ -81,6 +84,7 @@ export function RemoteConsole({
   const [permissionModeTouched, setPermissionModeTouched] = useState(false);
   const [promptAnchorEpoch, setPromptAnchorEpoch] = useState(0);
   const [dismissedFailure, setDismissedFailure] = useState<string | null>(null);
+  const findBar = useFindInSessionBar(selected);
 
   const attempts = useRef(new Map<string, RemoteCommand>());
   const pendingLaunchPermissionRef = useRef<{
@@ -88,26 +92,20 @@ export function RemoteConsole({
     mode: RemotePermissionMode;
   } | null>(null);
   const seedSessionDraftRef = useRef<
-    (
-      sKey: string,
-      text: string,
-      attachments?: import("@xiaoran7/agenthub-remote-core/fold").RemoteAttachment[],
-    ) => void
+    (sKey: string, text: string, attachments?: RemoteAttachment[]) => void
   >(() => {});
   const seedOptimisticPromptRef = useRef<
     (
       sKey: string,
       clientCmdId: string,
       text: string,
-      images?: import("@xiaoran7/agenthub-remote-core/fold").MessageImage[],
+      images?: MessageImage[],
     ) => void
   >(() => {});
   const timelineRef = useRef<HTMLDivElement>(null);
   const timelineAnchorsRef = useRef(new Map<string, TimelineAnchorSnapshot>());
 
-  useEffect(() => {
-    setDismissedFailure(null);
-  }, [selected]);
+  useEffect(() => setDismissedFailure(null), [selected]);
 
   const requestWithIdentity = useMemo<RemoteRequest>(
     () =>
@@ -161,7 +159,9 @@ export function RemoteConsole({
     closeMobileDrawer: mobile.closeMobileDrawer,
     settingsOpen: settings.settingsOpen,
     setSettingsOpen: settings.setSettingsOpen,
+    hasBlockingModalOpen: paletteOpen || insightsOpen || folderBrowserOpen,
     onOpenCommandPalette: () => setPaletteOpen((prev) => !prev),
+    onOpenFindInSession: findBar.openFind,
   });
 
   const launchState = useRemoteLaunch({
@@ -360,11 +360,9 @@ export function RemoteConsole({
   });
 
   const handleDetachSession = () => {
-    const targetKey = selected;
-    const navigationEpochAtStart = navigationEpochRef.current;
     void completeDetachSession({
-      targetKey,
-      navigationEpochAtStart,
+      targetKey: selected,
+      navigationEpochAtStart: navigationEpochRef.current,
       submitDetach: () => dispatch.submit({ action: "detach_session" }),
       getCurrentSelected: () => selectedRef.current,
       getCurrentNavigationEpoch: () => navigationEpochRef.current,
@@ -581,6 +579,7 @@ export function RemoteConsole({
             jumpToSession(entry.sessionKey, entry.runnerId)
           }
           onOpenCommandPalette={() => setPaletteOpen(true)}
+          onFindInSession={findBar.openFind}
           onReconnect={dispatch.reconnectActiveSession}
           onReleaseControl={() =>
             void dispatch.submit({ action: "release_control" })
@@ -650,6 +649,9 @@ export function RemoteConsole({
               }
               promptAnchorEpoch={promptAnchorEpoch}
               onDismissFailure={setDismissedFailure}
+              findOpen={findBar.findOpen}
+              findFocusEpoch={findBar.findFocusEpoch}
+              onCloseFind={findBar.closeFind}
             />
             <RemoteInterventionDock
               approvals={approvals}
@@ -764,6 +766,7 @@ export function RemoteConsole({
         onSelectActiveSession={jumpToSession}
         onResumeCandidate={resumeCandidateAndClose}
         onToggleSidebar={sidebar.toggleSidebar}
+        onOpenFindInSession={findBar.openFind}
         launchState={launchState}
         runner={runner}
         runners={sync.runners}

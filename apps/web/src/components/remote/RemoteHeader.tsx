@@ -62,6 +62,7 @@ export interface RemoteHeaderProps {
   onNewSession: (workspacePath?: string) => void;
   onOpenAttentionSingle: (entry: AttentionEntry) => void;
   onOpenCommandPalette: () => void;
+  onFindInSession?: (() => void) | undefined;
   onReconnect: (session: RemoteSession) => void;
   onReleaseControl: () => void;
   onDetachSession: () => void;
@@ -102,6 +103,7 @@ export function RemoteHeader({
   onNewSession,
   onOpenAttentionSingle,
   onOpenCommandPalette,
+  onFindInSession,
   onReconnect,
   onReleaseControl,
   onDetachSession,
@@ -413,6 +415,7 @@ export function RemoteHeader({
             busy={busy}
             copiedSessionId={copiedSessionId}
             onCopySessionId={onCopySessionId}
+            onFindInSession={onFindInSession}
             onReconnect={onReconnect}
             onReleaseControl={onReleaseControl}
             onDetachSession={onDetachSession}
