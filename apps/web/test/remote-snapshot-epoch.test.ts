@@ -216,7 +216,7 @@ describe("useRemoteSync same-epoch history/snapshot snapshotEpoch", () => {
     };
     const requestWithIdentity: RemoteRequest = async <T>(path: string) => {
       if (path === "/sessions") return snapshot as unknown as T;
-      if (path === "/sessions/runner-1/hub-1") {
+      if (path.split("?")[0] === "/sessions/runner-1/hub-1") {
         return makeDetail(currentDetailCursor) as unknown as T;
       }
       if (path.startsWith("/events?")) {
@@ -349,7 +349,7 @@ describe("useRemoteSync same-epoch history/snapshot snapshotEpoch", () => {
     };
     const requestWithIdentity: RemoteRequest = async <T>(path: string) => {
       if (path === "/sessions") return snapshot as unknown as T;
-      if (path === "/sessions/runner-1/hub-1") {
+      if (path.split("?")[0] === "/sessions/runner-1/hub-1") {
         return makeDetail(10) as unknown as T;
       }
       if (path.startsWith("/events?")) {

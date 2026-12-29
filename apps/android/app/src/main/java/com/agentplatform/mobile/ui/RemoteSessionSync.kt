@@ -223,13 +223,13 @@ internal suspend fun runRemoteSessionStream(
                 val hadGapBeforeReconcile = gapDetected.get()
                 try {
                     if (!seededOnce) {
-                        val detail =
-                            withCancellableGatewayCall { gateway.fetchSession(runnerId, hubId, cancellation = it) }
+                        val (detail, usedLimit) =
+                            fetchSessionAdaptive(gateway, runnerId, hubId, initialLimit = 1000)
                         onMain { onCommandsUpdated(detail.commands) }
                         deliverBinding(detail.binding, forceTimestampRefresh = true)
                         if (!detail.provider.isNullOrBlank()) onMain { onDetailProviderUpdated(detail.provider) }
                         lastDetailCursor = detail.cursor; onDetailCursorUpdated(lastDetailCursor)
-                        seedResume(gateway, runnerId, hubId, detail, window) { progressive ->
+                        seedResume(gateway, runnerId, hubId, detail, window, initialLimit = usedLimit) { progressive ->
                             onEventsUpdated(progressive)
                         }
                         allowOverlapThrough = maxOf(allowOverlapThrough, window.cursor)
@@ -243,8 +243,15 @@ internal suspend fun runRemoteSessionStream(
                         }
                         activity = true
                     } else {
-                        val detail =
-                            withCancellableGatewayCall { gateway.fetchSession(runnerId, hubId, cancellation = it) }
+                        val (detail, usedLimit) =
+                            fetchSessionAdaptive(
+                                gateway = gateway,
+                                runnerId = runnerId,
+                                hubId = hubId,
+                                after = window.cursor.takeIf { it > 0L },
+                                replayEpoch = window.replayEpoch,
+                                initialLimit = 1000,
+                            )
                         if (detail.commands != currentCommands()) {
                             onMain { onCommandsUpdated(detail.commands) }
                             activity = true
@@ -255,46 +262,36 @@ internal suspend fun runRemoteSessionStream(
                         val resumeMark = detail.resumeAfter
                         if (detail.replayEpoch != window.replayEpoch ||
                             detail.cursor < lastDetailCursor ||
-                            (resumeMark != null && resumeMark > window.cursor)
+                            (resumeMark != null && resumeMark > window.cursor) ||
+                            detail.eventsTruncated
                         ) {
-                            seedResume(gateway, runnerId, hubId, detail, window) { progressive ->
+                            seedResume(gateway, runnerId, hubId, detail, window, initialLimit = usedLimit) { progressive ->
                                 onEventsUpdated(progressive)
                             }
                             allowOverlapThrough = window.cursor
                             lastDetailCursor = detail.cursor; onDetailCursorUpdated(lastDetailCursor)
                             activity = true
                         } else if (detail.cursor > lastDetailCursor || window.cursor == 0L || hadGapBeforeReconcile) {
-                            var truncated = false
-                            var pageLimit = 1000
-                            while (true) {
-                                val before = window.cursor
-                                val (page, usedLimit) =
-                                    fetchEventsPageAdaptive(
-                                        gateway = gateway,
-                                        runnerId = runnerId,
-                                        hubId = hubId,
-                                        after = before,
-                                        initialLimit = pageLimit,
-                                        replayEpoch = detail.replayEpoch,
-                                    )
-                                pageLimit = usedLimit
-                                if (page.truncated) {
-                                    truncated = true
-                                    break
+                            val truncated =
+                                reconcileIncrementalEvents(
+                                    gateway = gateway,
+                                    runnerId = runnerId,
+                                    hubId = hubId,
+                                    detail = detail,
+                                    window = window,
+                                    initialLimit = usedLimit,
+                                ) { snapshot ->
+                                    onEventsUpdated(snapshot)
+                                    activity = false
                                 }
-                                if (!window.append(page.events) || window.cursor <= before) break
-                                onEventsUpdated(window.snapshot())
-                                activity = false
-                                if (page.events.size < usedLimit && !page.mayHaveMore && window.cursor >= detail.cursor) break
-                            }
                             if (truncated) {
-                                val freshDetail =
-                                    withCancellableGatewayCall { gateway.fetchSession(runnerId, hubId, cancellation = it) }
+                                val (freshDetail, freshLimit) =
+                                    fetchSessionAdaptive(gateway, runnerId, hubId, initialLimit = usedLimit)
                                 if (freshDetail.commands != currentCommands()) {
                                     onMain { onCommandsUpdated(freshDetail.commands) }
                                 }
                                 deliverBinding(freshDetail.binding, forceTimestampRefresh = true)
-                                seedResume(gateway, runnerId, hubId, freshDetail, window) { progressive ->
+                                seedResume(gateway, runnerId, hubId, freshDetail, window, initialLimit = freshLimit) { progressive ->
                                     onEventsUpdated(progressive)
                                 }
                                 allowOverlapThrough = window.cursor
@@ -435,12 +432,30 @@ internal suspend fun seedResume(
     hubId: String,
     detail: SessionDetail,
     window: EventWindow,
-    onProgress: (List<RemoteEvent>) -> Unit = {},
+    initialLimit: Int = 1000,
+    onProgress: ((List<RemoteEvent>) -> Unit)? = null,
 ) = withContext(Dispatchers.IO) {
     val mark = detail.resumeAfter
     val start = (mark ?: 0L).let { if (it > 0) it - 1 else 0L }
     window.reset(initialCursor = start, batch = emptyList())
-    var pageLimit = 1000
+    var pageLimit = initialLimit.coerceIn(1, 1000)
+    val embedded = detail.embeddedEvents
+    val canUseEmbedded =
+        embedded != null && (detail.eventsStartCursor == null || detail.eventsStartCursor == start)
+    if (canUseEmbedded) {
+        val before = window.cursor
+        val appended = window.append(embedded!!)
+        if (appended && onProgress != null) {
+            val snapshot = window.snapshot()
+            withContext(Dispatchers.Main.immediate) {
+                onProgress(snapshot)
+            }
+        }
+        if (!detail.eventsHasMore || !appended || window.cursor <= before) {
+            window.replayEpoch = detail.replayEpoch
+            return@withContext
+        }
+    }
     while (true) {
         var before = window.cursor
         var fetched =
@@ -470,9 +485,11 @@ internal suspend fun seedResume(
             pageLimit = fetched.second
         }
         if (!window.append(page.events) || window.cursor <= before) break
-        val snapshot = window.snapshot()
-        withContext(Dispatchers.Main.immediate) {
-            onProgress(snapshot)
+        if (onProgress != null) {
+            val snapshot = window.snapshot()
+            withContext(Dispatchers.Main.immediate) {
+                onProgress(snapshot)
+            }
         }
         if (page.events.size < pageLimit && !page.mayHaveMore && window.cursor >= detail.cursor) break
     }

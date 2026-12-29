@@ -283,6 +283,10 @@ data class SessionDetail(
     val commands: List<RemoteCommandRecord>,
     val provider: String? = null,
     val replayEpoch: String? = null,
+    val embeddedEvents: List<RemoteEvent>? = null,
+    val eventsStartCursor: Long? = null,
+    val eventsHasMore: Boolean = false,
+    val eventsTruncated: Boolean = false,
 ) {
     /** Cursor a new reader should start after, or null to read everything. */
     val resumeAfter: Long?
@@ -296,6 +300,7 @@ data class SessionDetail(
         fun parse(json: JSONObject): SessionDetail {
             val binding = json.optJSONObject("binding")
             val resume = json.optJSONObject("resume")
+            val eventsArray = json.optJSONArray("events")
             return SessionDetail(
                 binding = binding?.let(RemoteBinding::parse),
                 cursor = json.optLong("cursor", 0),
@@ -304,6 +309,10 @@ data class SessionDetail(
                 commands = json.optJSONArray("commands").objects().map(RemoteCommandRecord::parse),
                 provider = json.optNullableString("provider"),
                 replayEpoch = json.optNullableString("replay_epoch"),
+                embeddedEvents = eventsArray?.objects()?.mapNotNull(RemoteEvent::parse),
+                eventsStartCursor = json.optLongOrNull("events_start_cursor"),
+                eventsHasMore = json.optBoolean("events_has_more", false),
+                eventsTruncated = json.optBoolean("events_truncated", false),
             )
         }
     }
