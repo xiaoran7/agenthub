@@ -1,5 +1,5 @@
-import { useRef, type ReactNode, type RefObject } from "react";
-import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
+import type { ReactNode, RefObject } from "react";
+import { MenuPopover } from "../MenuPopover";
 
 export interface RemoteAttachMenuProps {
   open: boolean;
@@ -28,18 +28,6 @@ export function RemoteAttachMenu({
   onInsertCodeSnippet,
   extraMenuItems,
 }: RemoteAttachMenuProps) {
-  const attachTriggerRef = useRef<HTMLButtonElement>(null);
-  const attachPopoverRef = useRef<HTMLDivElement>(null);
-  const {
-    onMenuKeyDown: onAttachMenuKeyDown,
-    closeAndRestoreFocus: closeAttachMenuAndRestoreFocus,
-  } = useMenuKeyboard({
-    open,
-    menuRef: attachPopoverRef,
-    triggerRef: attachTriggerRef,
-    onClose,
-  });
-
   return (
     <>
       <input
@@ -54,41 +42,43 @@ export function RemoteAttachMenu({
           }
         }}
       />
-      <div className="remote-attach-menu-wrap" ref={menuWrapRef}>
-        <button
-          ref={attachTriggerRef}
-          type="button"
-          className={`remote-attach-btn ${open ? "open" : ""}`}
-          title={triggerLabel}
-          aria-label={triggerLabel}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          disabled={disabled}
-          onClick={onToggle}
-        >
-          <svg
-            width="17"
-            height="17"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+      <MenuPopover
+        open={open}
+        onClose={onClose}
+        wrapperClassName="remote-attach-menu-wrap"
+        wrapperRef={menuWrapRef}
+        menuClassName="remote-attach-popover"
+        ariaLabel="添加附件或快捷内容"
+        renderTrigger={({ ref, ariaProps }) => (
+          <button
+            ref={ref}
+            type="button"
+            className={`remote-attach-btn ${open ? "open" : ""}`}
+            title={triggerLabel}
+            aria-label={triggerLabel}
+            {...ariaProps}
+            disabled={disabled}
+            onClick={onToggle}
           >
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
-        </button>
-        {open && (
-          <div
-            ref={attachPopoverRef}
-            className="remote-attach-popover"
-            role="menu"
-            aria-label="添加附件或快捷内容"
-            onKeyDown={onAttachMenuKeyDown}
-          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+        )}
+      >
+        {({ closeAndRestoreFocus: closeAttachMenuAndRestoreFocus }) => (
+          <>
             <button
               type="button"
               role="menuitem"
@@ -189,9 +179,9 @@ export function RemoteAttachMenu({
               <span className="remote-attach-menu-label">插入代码片段</span>
             </button>
             {extraMenuItems}
-          </div>
+          </>
         )}
-      </div>
+      </MenuPopover>
     </>
   );
 }
