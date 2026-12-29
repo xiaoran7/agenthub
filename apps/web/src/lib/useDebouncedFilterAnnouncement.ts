@@ -105,6 +105,49 @@ export function formatSessionFilterAnnouncement(params: {
   return `当前显示 ${params.matchCount} 个会话`;
 }
 
+export function formatCapabilitiesFilterAnnouncement(params: {
+  filter: "all" | "mcp" | "skills" | "hooks";
+  query: string;
+  mcpCount: number;
+  skillsCount: number;
+  hooksCount: number;
+}): string {
+  const cleanQuery = params.query.trim();
+  const { filter, mcpCount, skillsCount, hooksCount } = params;
+
+  if (filter === "mcp") {
+    if (mcpCount === 0) {
+      return cleanQuery
+        ? `未找到与 "${cleanQuery}" 匹配的 MCP 服务。`
+        : "未发现匹配的 MCP 服务。";
+    }
+    return `已筛选出 ${mcpCount} 个 MCP 服务。`;
+  }
+  if (filter === "skills") {
+    if (skillsCount === 0) {
+      return cleanQuery
+        ? `未找到与 "${cleanQuery}" 匹配的扩展技能。`
+        : "未发现匹配的扩展技能。";
+    }
+    return `已筛选出 ${skillsCount} 个扩展技能。`;
+  }
+  if (filter === "hooks") {
+    if (hooksCount === 0) {
+      return cleanQuery
+        ? `未找到与 "${cleanQuery}" 匹配的生命周期钩子。`
+        : "未发现匹配的生命周期钩子。";
+    }
+    return `已筛选出 ${hooksCount} 个生命周期钩子。`;
+  }
+
+  if (mcpCount === 0 && skillsCount === 0 && hooksCount === 0) {
+    return cleanQuery
+      ? `未找到与 "${cleanQuery}" 匹配的能力项。`
+      : "没有匹配当前筛选条件的能力项。";
+  }
+  return `已筛选出 ${mcpCount} 个 MCP 服务，${skillsCount} 个技能，${hooksCount} 个钩子。`;
+}
+
 export function useDebouncedFilterAnnouncement(
   filterKey: string,
   message: string,

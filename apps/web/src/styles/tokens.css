@@ -107,6 +107,26 @@
   --remote-tool-running-bg: var(--cds-clay-light);
   --remote-tool-running-fg: var(--cds-clay-ink);
   --remote-tool-running-border: var(--remote-line-strong);
+  --remote-heat-lv0-bg: #f7faf8;
+  --remote-heat-lv0-border: #dce7e2;
+  --remote-heat-lv0-fg: #16221c;
+  --remote-heat-lv0-date: #46574e;
+  --remote-heat-lv1-bg: #c1e5cd;
+  --remote-heat-lv1-border: #9bd1ae;
+  --remote-heat-lv1-fg: #16221c;
+  --remote-heat-lv1-date: #2d4337;
+  --remote-heat-lv2-bg: #8bd0a3;
+  --remote-heat-lv2-border: #62b782;
+  --remote-heat-lv2-fg: #16221c;
+  --remote-heat-lv2-date: #1f3328;
+  --remote-heat-lv3-bg: #166534;
+  --remote-heat-lv3-border: #1f8a48;
+  --remote-heat-lv3-fg: #ffffff;
+  --remote-heat-lv3-date: #e5f4ea;
+  --remote-heat-lv4-bg: #14532d;
+  --remote-heat-lv4-border: #0c361d;
+  --remote-heat-lv4-fg: #ffffff;
+  --remote-heat-lv4-date: #dcf2e3;
   --remote-modal-shadow: 0 20px 60px rgba(22, 34, 28, 0.14);
 }
 /* Dark Theme: Qoder Obsidian-Forest Dark */
@@ -179,5 +199,25 @@
   --remote-tool-running-bg: var(--cds-clay-light);
   --remote-tool-running-fg: var(--cds-clay-ink);
   --remote-tool-running-border: var(--remote-line-strong);
+  --remote-heat-lv0-bg: #0f1110;
+  --remote-heat-lv0-border: #272e2a;
+  --remote-heat-lv0-fg: #f4f5f3;
+  --remote-heat-lv0-date: #b4bcb7;
+  --remote-heat-lv1-bg: #11341e;
+  --remote-heat-lv1-border: #1b4d2e;
+  --remote-heat-lv1-fg: #f4f5f3;
+  --remote-heat-lv1-date: #cde0d4;
+  --remote-heat-lv2-bg: #12582c;
+  --remote-heat-lv2-border: #1e7a40;
+  --remote-heat-lv2-fg: #f4f5f3;
+  --remote-heat-lv2-date: #d4e8db;
+  --remote-heat-lv3-bg: #146532;
+  --remote-heat-lv3-border: #22994e;
+  --remote-heat-lv3-fg: #ffffff;
+  --remote-heat-lv3-date: #e3f5e9;
+  --remote-heat-lv4-bg: #14532d;
+  --remote-heat-lv4-border: #0c361d;
+  --remote-heat-lv4-fg: #ffffff;
+  --remote-heat-lv4-date: #dcf2e3;
   --remote-modal-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
 }

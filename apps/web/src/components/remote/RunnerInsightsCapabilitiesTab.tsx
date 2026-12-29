@@ -4,6 +4,10 @@ import {
   formatSyncTimestamp,
   staleReasonLabel,
 } from "@xiaoran7/agenthub-remote-core/cache";
+import {
+  formatCapabilitiesFilterAnnouncement,
+  useDebouncedFilterAnnouncement,
+} from "../../lib/useDebouncedFilterAnnouncement";
 import { useRovingTablist } from "../../lib/useRovingTablist";
 
 type CapFilter = "all" | "mcp" | "skills" | "hooks";
@@ -82,6 +86,18 @@ export function RunnerInsightsCapabilitiesTab({
   const showMcp = filter === "all" || filter === "mcp";
   const showSkills = filter === "all" || filter === "skills";
   const showHooks = filter === "all" || filter === "hooks";
+
+  useDebouncedFilterAnnouncement(
+    `${q}\0${filter}`,
+    formatCapabilitiesFilterAnnouncement({
+      filter,
+      query: q,
+      mcpCount: filteredMcp.length,
+      skillsCount: filteredSkills.length,
+      hooksCount: filteredHooks.length,
+    }),
+    { enabled: Boolean(capabilities) && !loading },
+  );
 
   const runnerScopeText = runnerLabel
     ? `${runnerLabel}${runnerOnline === undefined ? "" : runnerOnline ? " · 在线" : " · 离线"}`

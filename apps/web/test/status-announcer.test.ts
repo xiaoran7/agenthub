@@ -8,13 +8,20 @@ import {
   createStatusAnnouncerController,
 } from "../src/components/StatusAnnouncer";
 import { RemoteHeaderMenu } from "../src/components/remote/RemoteHeaderMenu";
+import { RunnerInsightsCapabilitiesTab } from "../src/components/remote/RunnerInsightsCapabilitiesTab";
+import {
+  AuditSettingsSection,
+  formatAuditScopeStatusAnnouncement,
+} from "../src/components/settings/AuditSettingsSection";
 import { performClipboardCopy } from "../src/lib/useClipboardCopy";
 import {
   DEFAULT_FILTER_ANNOUNCE_DELAY_MS,
   createDebouncedFilterAnnouncer,
+  formatCapabilitiesFilterAnnouncement,
   formatPluginFilterAnnouncement,
   formatSessionFilterAnnouncement,
 } from "../src/lib/useDebouncedFilterAnnouncement";
+import type { RemoteCapabilitiesSnapshot } from "@agent-pulse/contracts/insights";
 import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
 
 type AnyReactElement = ReactElement<Record<string, unknown>>;
@@ -405,4 +412,609 @@ test("formatSessionFilterAnnouncement formats non-empty and empty session filter
     }),
     "暂无 Codex 的会话",
   );
+});
+
+test("formatCapabilitiesFilterAnnouncement formats zero-result, all, and category-specific announcements", () => {
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "all",
+      query: "",
+      mcpCount: 2,
+      skillsCount: 3,
+      hooksCount: 1,
+    }),
+    "已筛选出 2 个 MCP 服务，3 个技能，1 个钩子。",
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "all",
+      query: "nonexistent",
+      mcpCount: 0,
+      skillsCount: 0,
+      hooksCount: 0,
+    }),
+    '未找到与 "nonexistent" 匹配的能力项。',
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "all",
+      query: "",
+      mcpCount: 0,
+      skillsCount: 0,
+      hooksCount: 0,
+    }),
+    "没有匹配当前筛选条件的能力项。",
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "mcp",
+      query: "git",
+      mcpCount: 1,
+      skillsCount: 0,
+      hooksCount: 0,
+    }),
+    "已筛选出 1 个 MCP 服务。",
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "mcp",
+      query: "missing",
+      mcpCount: 0,
+      skillsCount: 0,
+      hooksCount: 0,
+    }),
+    '未找到与 "missing" 匹配的 MCP 服务。',
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "skills",
+      query: "",
+      mcpCount: 0,
+      skillsCount: 2,
+      hooksCount: 0,
+    }),
+    "已筛选出 2 个扩展技能。",
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "skills",
+      query: "",
+      mcpCount: 0,
+      skillsCount: 0,
+      hooksCount: 0,
+    }),
+    "未发现匹配的扩展技能。",
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "hooks",
+      query: "",
+      mcpCount: 0,
+      skillsCount: 0,
+      hooksCount: 1,
+    }),
+    "已筛选出 1 个生命周期钩子。",
+  );
+  assert.equal(
+    formatCapabilitiesFilterAnnouncement({
+      filter: "hooks",
+      query: "pre",
+      mcpCount: 0,
+      skillsCount: 0,
+      hooksCount: 0,
+    }),
+    '未找到与 "pre" 匹配的生命周期钩子。',
+  );
+});
+
+function createHookHarness(options: { announce: (msg: string) => void }) {
+  const internals = (
+    React as unknown as {
+      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
+        H: unknown;
+      };
+    }
+  ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+
+  const stateSlots: unknown[] = [];
+  const refSlots: Array<{ current: unknown }> = [];
+  const memoSlots: Array<{
+    value: unknown;
+    deps: readonly unknown[] | undefined;
+  }> = [];
+  const effectSlots: Array<{
+    deps: readonly unknown[] | undefined;
+    cleanup: (() => void) | void;
+  }> = [];
+  let pendingEffects: Array<{
+    idx: number;
+    create: () => void | (() => void);
+    deps: readonly unknown[] | undefined;
+  }> = [];
+  const subscriptions = new Map<number, () => void>();
+  let initialized = false;
+  let stateCursor = 0;
+  let refCursor = 0;
+  let memoCursor = 0;
+  let effectCursor = 0;
+  let idCursor = 0;
+  let storeCursor = 0;
+
+  const depsChanged = (
+    prev: readonly unknown[] | undefined,
+    next: readonly unknown[] | undefined,
+  ) => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  };
+
+  const dispatcher = {
+    useState<S>(initial: S | (() => S)) {
+      const idx = stateCursor++;
+      if (!initialized) {
+        stateSlots[idx] =
+          typeof initial === "function" ? (initial as () => S)() : initial;
+      }
+      const setState = (next: S | ((prev: S) => S)) => {
+        stateSlots[idx] =
+          typeof next === "function"
+            ? (next as (prev: S) => S)(stateSlots[idx] as S)
+            : next;
+      };
+      return [stateSlots[idx] as S, setState] as const;
+    },
+    useRef<R>(initial: R) {
+      const idx = refCursor++;
+      if (!initialized) {
+        refSlots[idx] = { current: initial };
+      }
+      return refSlots[idx] as { current: R };
+    },
+    useMemo<T>(factory: () => T, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        const value = factory();
+        memoSlots[idx] = { value, deps };
+        return value;
+      }
+      return slot.value as T;
+    },
+    useCallback<F>(fn: F, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        memoSlots[idx] = { value: fn, deps };
+        return fn;
+      }
+      return slot.value as F;
+    },
+    useEffect(create: () => void | (() => void), deps?: readonly unknown[]) {
+      const idx = effectCursor++;
+      const prev = effectSlots[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        pendingEffects.push({ idx, create, deps });
+      }
+    },
+    useContext() {
+      return { announce: options.announce };
+    },
+    useId() {
+      return `:r${idCursor++}:`;
+    },
+    useSyncExternalStore<T>(
+      subscribe: (onStoreChange: () => void) => () => void,
+      getSnapshot: () => T,
+    ) {
+      const idx = storeCursor++;
+      if (!subscriptions.has(idx)) {
+        subscriptions.set(
+          idx,
+          subscribe(() => {}),
+        );
+      }
+      return getSnapshot();
+    },
+  };
+
+  return {
+    render<T>(fn: () => T): T {
+      stateCursor = 0;
+      refCursor = 0;
+      memoCursor = 0;
+      effectCursor = 0;
+      idCursor = 0;
+      storeCursor = 0;
+      pendingEffects = [];
+      const prev = internals.H;
+      internals.H = dispatcher;
+      let result: T;
+      try {
+        result = fn();
+      } finally {
+        internals.H = prev;
+      }
+      initialized = true;
+      for (const eff of pendingEffects) {
+        const prevSlot = effectSlots[eff.idx];
+        if (prevSlot?.cleanup) prevSlot.cleanup();
+        const cleanup = eff.create();
+        effectSlots[eff.idx] = { deps: eff.deps, cleanup };
+      }
+      return result;
+    },
+    unmount() {
+      for (const slot of effectSlots) {
+        if (slot?.cleanup) slot.cleanup();
+      }
+      for (const unsub of subscriptions.values()) {
+        unsub();
+      }
+      subscriptions.clear();
+    },
+  };
+}
+
+function makeSampleCapabilities(): RemoteCapabilitiesSnapshot {
+  return {
+    total_mcp_servers: 1,
+    total_skills: 1,
+    total_hooks: 1,
+    mcp_servers: [
+      {
+        id: "mcp-1",
+        name: "github-mcp",
+        transport: "stdio",
+        status: "active",
+        command: "npx",
+        args: ["@modelcontextprotocol/server-github"],
+        env_keys: [],
+        header_keys: [],
+        agents: ["claude"],
+        source: "claude",
+      },
+    ],
+    skills: [
+      {
+        id: "skill-1",
+        name: "a11y-audit",
+        description: "WCAG accessibility checker",
+        has_scripts: false,
+        enabled: true,
+        agents: ["codex"],
+        source: "codex",
+      },
+    ],
+    hooks: [
+      {
+        id: "hook-1",
+        name: "pre-commit-lint",
+        event: "PreToolUse",
+        event_display: "PreToolUse",
+        matcher: "Bash",
+        command_preview: "npm run lint",
+        timeout_sec: 10,
+        enabled: true,
+        agents: ["claude"],
+        source: "claude",
+      },
+    ],
+  };
+}
+
+test("RunnerInsightsCapabilitiesTab debounces filter announcements at 280ms and stays silent while loading or capabilities undefined", () => {
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  let nextTimerId = 1;
+  const timers = new Map<number, { cb: () => void; ms: number }>();
+
+  globalThis.setTimeout = ((cb: () => void, ms?: number) => {
+    const id = nextTimerId++;
+    timers.set(id, { cb, ms: ms ?? 0 });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) timers.delete(id as unknown as number);
+  }) as typeof clearTimeout;
+
+  const announcements: string[] = [];
+  const harness = createHookHarness({
+    announce: (msg) => announcements.push(msg),
+  });
+
+  try {
+    const caps = makeSampleCapabilities();
+    let currentProps = {
+      capabilities: caps as RemoteCapabilitiesSnapshot | undefined,
+      stale: false,
+      loading: false,
+      onRefresh: () => {},
+    };
+
+    const renderTab = () =>
+      harness.render(() => RunnerInsightsCapabilitiesTab(currentProps));
+
+    // Initial render produces no announcement
+    const initialTree = renderTab();
+    assert.equal(timers.size, 0);
+    assert.deepEqual(announcements, []);
+
+    // Typing in search input schedules a 280ms debounced announcement
+    const searchInput = findElement(
+      initialTree,
+      (el) => el.type === "input" && el.props["aria-label"] === "筛选能力项",
+    );
+    assert.ok(searchInput, "Expected capability search input");
+    (searchInput.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "github" },
+    });
+    renderTab();
+    assert.equal(timers.size, 1);
+    const [searchTimer] = [...timers.values()];
+    assert.equal(searchTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    assert.deepEqual(announcements, []);
+    searchTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, [
+      "已筛选出 1 个 MCP 服务，0 个技能，0 个钩子。",
+    ]);
+
+    // Switching category tab schedules a 280ms debounced announcement
+    const afterSearchTree = renderTab();
+    const skillsTab = findElement(
+      afterSearchTree,
+      (el) =>
+        el.type === "button" &&
+        el.props.role === "tab" &&
+        String(el.props.children).startsWith("技能"),
+    );
+    assert.ok(skillsTab, "Expected skills category tab");
+    (skillsTab.props.onClick as () => void)();
+    renderTab();
+    assert.equal(timers.size, 1);
+    const [tabTimer] = [...timers.values()];
+    assert.equal(tabTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    tabTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, [
+      "已筛选出 1 个 MCP 服务，0 个技能，0 个钩子。",
+      '未找到与 "github" 匹配的扩展技能。',
+    ]);
+
+    // While loading is true, filter changes stay silent
+    currentProps = { ...currentProps, loading: true };
+    const loadingTree = renderTab();
+    const loadingInput = findElement(
+      loadingTree,
+      (el) => el.type === "input" && el.props["aria-label"] === "筛选能力项",
+    );
+    (
+      loadingInput!.props.onChange as (e: { target: { value: string } }) => void
+    )({
+      target: { value: "a11y" },
+    });
+    renderTab();
+    assert.equal(timers.size, 0);
+    assert.equal(announcements.length, 2);
+
+    // While capabilities is undefined, filter changes stay silent
+    currentProps = { ...currentProps, loading: false, capabilities: undefined };
+    const emptyTree = renderTab();
+    const emptyInput = findElement(
+      emptyTree,
+      (el) => el.type === "input" && el.props["aria-label"] === "筛选能力项",
+    );
+    (emptyInput!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "hook" },
+    });
+    renderTab();
+    assert.equal(timers.size, 0);
+    assert.equal(announcements.length, 2);
+  } finally {
+    harness.unmount();
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+test("formatAuditScopeStatusAnnouncement maps loading, empty, loaded count, and error states cleanly", () => {
+  assert.equal(
+    formatAuditScopeStatusAnnouncement({
+      loading: true,
+      page: undefined,
+      error: undefined,
+    }),
+    "正在读取审计记录…",
+  );
+  assert.equal(
+    formatAuditScopeStatusAnnouncement({
+      loading: false,
+      page: { scope: "workspace", events: [] },
+      error: undefined,
+    }),
+    "当前范围还没有审计记录。",
+  );
+  assert.equal(
+    formatAuditScopeStatusAnnouncement({
+      loading: false,
+      page: {
+        scope: "account",
+        events: [
+          {
+            event_id: "evt_1",
+            scope: "account",
+            action: "auth.session_revoked",
+            metadata: {},
+            created_at: "2026-12-28T00:00:00Z",
+          },
+          {
+            event_id: "evt_2",
+            scope: "account",
+            action: "auth.session_revoked",
+            metadata: {},
+            created_at: "2026-12-28T00:01:00Z",
+          },
+        ],
+      },
+      error: undefined,
+    }),
+    "已加载 2 条审计记录。",
+  );
+  assert.equal(
+    formatAuditScopeStatusAnnouncement({
+      loading: false,
+      page: undefined,
+      error: { kind: "initial", message: "服务不可用" },
+    }),
+    null,
+  );
+});
+
+test("AuditSettingsSection announces user-triggered scope transitions without moving focus or duplicating alerts", async () => {
+  const origFetch = globalThis.fetch;
+  const resolvers: Array<{
+    url: string;
+    resolve: (res: Response) => void;
+  }> = [];
+
+  globalThis.fetch = ((input: string | URL | Request) =>
+    new Promise<Response>((resolve) => {
+      resolvers.push({ url: String(input), resolve });
+    })) as typeof fetch;
+
+  const announcements: string[] = [];
+  const harness = createHookHarness({
+    announce: (msg) => announcements.push(msg),
+  });
+
+  const renderSection = () =>
+    harness.render(() => AuditSettingsSection({ revision: 0 }));
+
+  try {
+    // 1. Initial mount starts loading account scope silently (no spurious speech)
+    let tree = renderSection();
+    assert.equal(resolvers.length, 1);
+    assert.match(resolvers[0]!.url, /scope=account/);
+    assert.deepEqual(announcements, []);
+
+    resolvers.shift()!.resolve(
+      new Response(JSON.stringify({ scope: "account", events: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    tree = renderSection();
+    assert.deepEqual(announcements, []);
+
+    // 2. Click "当前工作区" button -> announces loading, keeps button mounted/enabled
+    const workspaceBtn = findElement(
+      tree,
+      (el) => el.type === "button" && el.props.children === "当前工作区",
+    );
+    assert.ok(workspaceBtn, "Expected workspace scope button");
+    assert.equal(workspaceBtn.props["aria-pressed"], false);
+    (workspaceBtn.props.onClick as () => void)();
+
+    tree = renderSection();
+    const activeWorkspaceBtn = findElement(
+      tree,
+      (el) => el.type === "button" && el.props.children === "当前工作区",
+    );
+    assert.ok(activeWorkspaceBtn, "Workspace button must stay mounted");
+    assert.equal(activeWorkspaceBtn.props["aria-pressed"], true);
+    assert.equal(activeWorkspaceBtn.props.disabled, undefined);
+    assert.deepEqual(announcements, ["正在读取审计记录…"]);
+    assert.equal(resolvers.length, 1);
+    assert.match(resolvers[0]!.url, /scope=workspace/);
+
+    // 3. Workspace resolves empty -> announces empty state once
+    resolvers.shift()!.resolve(
+      new Response(JSON.stringify({ scope: "workspace", events: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    tree = renderSection();
+    assert.deepEqual(announcements, [
+      "正在读取审计记录…",
+      "当前范围还没有审计记录。",
+    ]);
+
+    // 4. Switch back to "账户" with 2 events -> announces loading then loaded count
+    const accountBtn = findElement(
+      tree,
+      (el) => el.type === "button" && el.props.children === "账户",
+    );
+    assert.ok(accountBtn, "Expected account scope button");
+    (accountBtn.props.onClick as () => void)();
+    tree = renderSection();
+    assert.deepEqual(announcements, [
+      "正在读取审计记录…",
+      "当前范围还没有审计记录。",
+      "正在读取审计记录…",
+    ]);
+
+    resolvers.shift()!.resolve(
+      new Response(
+        JSON.stringify({
+          scope: "account",
+          events: [
+            {
+              event_id: "evt_1",
+              scope: "account",
+              action: "auth.session_revoked",
+              metadata: {},
+              created_at: "2026-12-28T00:00:00Z",
+            },
+            {
+              event_id: "evt_2",
+              scope: "account",
+              action: "auth.session_revoked",
+              metadata: {},
+              created_at: "2026-12-28T00:01:00Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    tree = renderSection();
+    assert.deepEqual(announcements, [
+      "正在读取审计记录…",
+      "当前范围还没有审计记录。",
+      "正在读取审计记录…",
+      "已加载 2 条审计记录。",
+    ]);
+
+    // 5. Switch to workspace and fail with 503 -> loading announces, error delegates to SectionErrorBanner role="alert"
+    const wsBtn2 = findElement(
+      tree,
+      (el) => el.type === "button" && el.props.children === "当前工作区",
+    );
+    (wsBtn2!.props.onClick as () => void)();
+    tree = renderSection();
+    assert.equal(announcements.length, 5);
+    assert.equal(announcements[4], "正在读取审计记录…");
+
+    resolvers.shift()!.resolve(
+      new Response(JSON.stringify({ error: "service_unavailable" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    tree = renderSection();
+    assert.equal(announcements.length, 5);
+    const errorMarkup = renderToStaticMarkup(tree);
+    assert.match(errorMarkup, /role="alert"/);
+  } finally {
+    harness.unmount();
+    globalThis.fetch = origFetch;
+  }
 });
