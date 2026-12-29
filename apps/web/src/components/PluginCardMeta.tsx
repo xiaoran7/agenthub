@@ -24,7 +24,11 @@ export function PluginProvenanceRow({
   const items = buildPluginProvenanceItems(plugin);
   if (items.length === 0) return null;
   return (
-    <div className="settings-plugin-meta" aria-label="插件来源与元信息">
+    <div
+      className="settings-plugin-meta"
+      role="group"
+      aria-label="插件来源与元信息"
+    >
       {items.map((item) => (
         <span className="settings-plugin-meta-item" key={item.key}>
           <span className="settings-plugin-meta-label">{item.label}：</span>
