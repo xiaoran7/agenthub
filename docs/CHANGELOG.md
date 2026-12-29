@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 会话内查找仅在输入关键词、切换命中或命中锚点变化时重新定位。同一命中下的流式追加不再把已滚开的阅读位置拉回高亮处。
 - Web 控制台新增客户端会话内查找栏 `RemoteFindInChatBar`（对齐 Android `FindInChatBar` 语义）：支持在已加载会话中通过 `Cmd/Ctrl+F`（仅在有活跃会话且无模态弹窗持有焦点时拦截，保留 `Cmd/Ctrl+Shift+F` 用于侧边栏会话搜索）、`RemoteHeaderMenu`（"在会话中查找"）与 `RemoteCommandPalette`（"在当前会话中查找"）打开；纯函数记忆化匹配器按大小写不敏感检索已加载 `itemGroups` 的消息文本、`answerText` 及工具/思考条目，支持 `Enter`/`Shift+Enter`/`Escape`（尊重 IME 组合态）、`current/total`（空时 `0/0`）循环跳转、命中折叠历史时自动经 `ensureAnchorVisibleCount` 展开并暂停自动跟随以 `alignContainerToAnchor` 对齐、仅自动展开包含当前激活命中的 `RemoteActivityGroup` 与匹配工具卡片、高亮匹配片段与激活态区分，并在切换会话时自动关闭清空（`apps/web/src/lib/transcript-find.ts`, `apps/web/src/components/HighlightText.tsx`, `apps/web/src/components/remote/RemoteFindInChatBar.tsx`, `apps/web/src/components/remote/RemoteTimeline.tsx`, `apps/web/src/components/remote/RemoteActivityGroup.tsx`, `apps/web/src/components/remote/RemoteHeaderMenu.tsx`, `apps/web/src/components/remote/RemoteCommandPalette.tsx`, `apps/web/src/components/remote/useRemoteSidebarState.ts`, `apps/web/test/transcript-find.test.ts`）。
 
 - API 的内容、插件和 Runner 在线状态通知按所有者分组；旧的全局订阅仍可接收通知，缺少所有者的在线事件由 SSE 端核对 Runner 归属。

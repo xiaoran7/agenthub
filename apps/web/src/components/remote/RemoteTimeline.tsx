@@ -404,7 +404,7 @@ export function RemoteTimeline({
       offsetTop: 64,
       alignToActiveMark: true,
     };
-  }, [findOpen, activeMatch?.anchorKey, findNavSeq, itemGroups, viewportStage]);
+  }, [findOpen, activeMatch?.anchorKey, findNavSeq, viewportStage.pauseFollow]);
 
   useLayoutEffect(() => {
     const pending = pendingAnchorRef.current;
