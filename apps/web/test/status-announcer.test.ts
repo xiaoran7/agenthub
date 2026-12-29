@@ -371,6 +371,65 @@ test("createDebouncedFilterAnnouncer suppresses initial mount, debounces changes
   assert.equal(announced.length, 2);
 });
 
+test("createDebouncedFilterAnnouncer with deferWhileDisabled defers changes made while disabled and resumes interrupted announcements without announcing initial mount", () => {
+  const announced: string[] = [];
+  let nextTimerId = 1;
+  const timers = new Map<number, { cb: () => void; ms: number }>();
+
+  const announcer = createDebouncedFilterAnnouncer({
+    initialFilterKey: "\0all",
+    announce: (msg) => announced.push(msg),
+    delayMs: DEFAULT_FILTER_ANNOUNCE_DELAY_MS,
+    deferWhileDisabled: true,
+    setTimer: (cb, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { cb, ms });
+      return id;
+    },
+    clearTimer: (id) => {
+      timers.delete(id as number);
+    },
+  });
+
+  // Initial mount while loading -> ready with unchanged key stays silent
+  announcer.update("\0all", "loading", false);
+  assert.equal(timers.size, 0);
+  announcer.update("\0all", "initial ready", true);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(announced, []);
+
+  // Filter changed during loading -> announces latest result when ready
+  announcer.update("a\0all", "stale while loading", false);
+  assert.equal(timers.size, 0);
+  announcer.update("a\0all", "fresh result for a", true);
+  assert.equal(timers.size, 1);
+  const [deferredEntry] = [...timers.values()];
+  deferredEntry!.cb();
+  timers.clear();
+  assert.deepEqual(announced, ["fresh result for a"]);
+
+  // Refreshing without changing the already-announced key stays silent
+  announcer.update("a\0all", "refreshing", false);
+  assert.equal(timers.size, 0);
+  announcer.update("a\0all", "refreshed same key", true);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(announced, ["fresh result for a"]);
+
+  // Queued announcement interrupted by loading -> re-schedules and announces latest when ready
+  announcer.update("b\0all", "initial result for b", true);
+  assert.equal(timers.size, 1);
+  announcer.update("b\0all", "interrupted by loading", false);
+  assert.equal(timers.size, 0);
+  announcer.update("b\0all", "updated result for b", true);
+  assert.equal(timers.size, 1);
+  const [resumedEntry] = [...timers.values()];
+  resumedEntry!.cb();
+  timers.clear();
+  assert.deepEqual(announced, ["fresh result for a", "updated result for b"]);
+
+  announcer.dispose();
+});
+
 test("formatSessionFilterAnnouncement formats non-empty and empty session filter results accurately", () => {
   assert.equal(
     formatSessionFilterAnnouncement({
@@ -815,6 +874,165 @@ test("RunnerInsightsCapabilitiesTab debounces filter announcements at 280ms and 
     assert.equal(announcements.length, 2);
   } finally {
     harness.unmount();
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+test("RunnerInsightsCapabilitiesTab announces filters typed during loading and queued announcements interrupted by loading once ready while keeping initial loading->ready silent", () => {
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  let nextTimerId = 1;
+  const timers = new Map<number, { cb: () => void; ms: number }>();
+
+  globalThis.setTimeout = ((cb: () => void, ms?: number) => {
+    const id = nextTimerId++;
+    timers.set(id, { cb, ms: ms ?? 0 });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) timers.delete(id as unknown as number);
+  }) as typeof clearTimeout;
+
+  try {
+    const caps = makeSampleCapabilities();
+
+    // Path 0: Initial mount while loading -> ready with no user interaction stays silent
+    {
+      const announcements: string[] = [];
+      const harness = createHookHarness({
+        announce: (msg) => announcements.push(msg),
+      });
+      try {
+        let props = {
+          capabilities: undefined as RemoteCapabilitiesSnapshot | undefined,
+          stale: false,
+          loading: true,
+          onRefresh: () => {},
+        };
+        const renderTab = () =>
+          harness.render(() => RunnerInsightsCapabilitiesTab(props));
+
+        renderTab();
+        assert.equal(timers.size, 0);
+        assert.deepEqual(announcements, []);
+
+        props = { ...props, loading: false, capabilities: caps };
+        renderTab();
+        assert.equal(timers.size, 0);
+        assert.deepEqual(announcements, []);
+      } finally {
+        harness.unmount();
+      }
+    }
+
+    // Path 1: Empty initial key -> user types "github" while loading -> loading completes with "github" still selected
+    {
+      const announcements: string[] = [];
+      const harness = createHookHarness({
+        announce: (msg) => announcements.push(msg),
+      });
+      try {
+        let props = {
+          capabilities: undefined as RemoteCapabilitiesSnapshot | undefined,
+          stale: false,
+          loading: true,
+          onRefresh: () => {},
+        };
+        const renderTab = () =>
+          harness.render(() => RunnerInsightsCapabilitiesTab(props));
+
+        const initialLoadingTree = renderTab();
+        const searchInput = findElement(
+          initialLoadingTree,
+          (el) =>
+            el.type === "input" && el.props["aria-label"] === "筛选能力项",
+        );
+        assert.ok(
+          searchInput,
+          "Expected capability search input during loading",
+        );
+        (
+          searchInput.props.onChange as (e: {
+            target: { value: string };
+          }) => void
+        )({
+          target: { value: "github" },
+        });
+        renderTab();
+        assert.equal(timers.size, 0);
+        assert.deepEqual(announcements, []);
+
+        props = { ...props, loading: false, capabilities: caps };
+        renderTab();
+        assert.equal(timers.size, 1);
+        const [timer] = [...timers.values()];
+        assert.equal(timer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+        timer!.cb();
+        timers.clear();
+        assert.deepEqual(announcements, [
+          "已筛选出 1 个 MCP 服务，0 个技能，0 个钩子。",
+        ]);
+      } finally {
+        harness.unmount();
+      }
+    }
+
+    // Path 2: Queued filter announcement interrupted by loading -> loading completes -> announces latest result
+    {
+      const announcements: string[] = [];
+      const harness = createHookHarness({
+        announce: (msg) => announcements.push(msg),
+      });
+      try {
+        let props = {
+          capabilities: caps as RemoteCapabilitiesSnapshot | undefined,
+          stale: false,
+          loading: false,
+          onRefresh: () => {},
+        };
+        const renderTab = () =>
+          harness.render(() => RunnerInsightsCapabilitiesTab(props));
+
+        const readyTree = renderTab();
+        const skillsTab = findElement(
+          readyTree,
+          (el) =>
+            el.type === "button" &&
+            el.props.role === "tab" &&
+            String(el.props.children).startsWith("技能"),
+        );
+        assert.ok(skillsTab, "Expected skills category tab");
+        (skillsTab.props.onClick as () => void)();
+        renderTab();
+        assert.equal(timers.size, 1);
+        assert.deepEqual(announcements, []);
+
+        // Interrupted by loading before debounce fires
+        props = { ...props, loading: true };
+        renderTab();
+        assert.equal(timers.size, 0);
+        assert.deepEqual(announcements, []);
+
+        // Loading finishes with updated capabilities containing 0 skills
+        const updatedCaps: RemoteCapabilitiesSnapshot = {
+          ...caps,
+          total_skills: 0,
+          skills: [],
+        };
+        props = { ...props, loading: false, capabilities: updatedCaps };
+        renderTab();
+        assert.equal(timers.size, 1);
+        const [resumedTimer] = [...timers.values()];
+        assert.equal(resumedTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+        resumedTimer!.cb();
+        timers.clear();
+        assert.deepEqual(announcements, ["未发现匹配的扩展技能。"]);
+      } finally {
+        harness.unmount();
+      }
+    }
+  } finally {
     globalThis.setTimeout = origSetTimeout;
     globalThis.clearTimeout = origClearTimeout;
   }

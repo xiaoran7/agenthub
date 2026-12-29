@@ -96,7 +96,7 @@ export function RunnerInsightsCapabilitiesTab({
       skillsCount: filteredSkills.length,
       hooksCount: filteredHooks.length,
     }),
-    { enabled: Boolean(capabilities) && !loading },
+    { enabled: Boolean(capabilities) && !loading, deferWhileDisabled: true },
   );
 
   const runnerScopeText = runnerLabel
