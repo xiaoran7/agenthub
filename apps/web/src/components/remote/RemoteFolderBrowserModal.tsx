@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   getCurrentItemAriaProps,
@@ -20,7 +13,24 @@ import { validateNewFolderName } from "../../lib/remote-command-helpers";
 import { useListboxNavigation } from "../../lib/useListboxNavigation";
 import { FormFieldError, useFormFieldError } from "../FormFieldError";
 
-export type FolderBrowserErrorTarget = "path" | "mkdir" | "general" | null;
+export type FolderBrowserErrorTarget =
+  "path" | "filter" | "mkdir" | "general" | null;
+
+export const FOLDER_BROWSER_FILTER_DEBOUNCE_MS = 220;
+
+const MAX_FS_PREFIX_LENGTH = 128;
+const ASCII_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+export function isValidFolderFilterPrefix(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  return (
+    trimmed.length <= MAX_FS_PREFIX_LENGTH &&
+    !ASCII_CONTROL_RE.test(trimmed) &&
+    !trimmed.includes("/") &&
+    !trimmed.includes("\\")
+  );
+}
 
 export interface RemoteFsEntry {
   name: string;
@@ -78,15 +88,29 @@ function isFilesystemRootPath(rawPath: string): boolean {
   return norm === "/" || /^[A-Za-z]:\/?$/.test(norm);
 }
 
+export interface FolderBrowserStatusOptions {
+  searching?: boolean;
+  activePrefix?: string;
+}
+
 export function getFolderBrowserStatusMessage(
   loading: boolean,
   entryCount: number,
   filteredCount: number,
+  options?: FolderBrowserStatusOptions,
 ): string {
+  const searching = Boolean(options?.searching);
+  const activePrefix = options?.activePrefix?.trim() ?? "";
+  if (searching && entryCount === 0) {
+    return "正在搜索匹配的子文件夹…";
+  }
   if (loading && entryCount === 0) {
     return "正在读取主机目录…";
   }
   if (filteredCount === 0) {
+    if (activePrefix) {
+      return `当前目录下没有匹配 "${activePrefix}" 的子文件夹。`;
+    }
     return entryCount === 0
       ? "当前目录下没有子文件夹，可直接授权当前目录或新建文件夹。"
       : "没有匹配筛选条件的子文件夹。";
@@ -108,11 +132,13 @@ export function RemoteFolderBrowserModal({
   useDialogFocus(open, dialogRef);
 
   const [loading, setLoading] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [creatingDir, setCreatingDir] = useState(false);
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [newDirName, setNewDirName] = useState("");
   const [filterText, setFilterText] = useState("");
+  const [appliedPrefix, setAppliedPrefix] = useState("");
   const [pathInput, setPathInput] = useState("");
   const [currentPath, setCurrentPath] = useState("");
   const [displayPath, setDisplayPath] = useState("");
@@ -127,6 +153,8 @@ export function RemoteFolderBrowserModal({
   const fieldError = useFormFieldError(error || undefined);
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchingRef = useRef(false);
 
   const clearError = useCallback(() => {
     setError("");
@@ -141,24 +169,68 @@ export function RemoteFolderBrowserModal({
     [],
   );
 
+  const cancelPendingFilterSearch = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
   const busy = selecting || creatingDir;
   const isRootDir = isFilesystemRootPath(currentPath);
 
   const loadDirectory = useCallback(
     async (
       targetPath?: string,
-      errorSource: "path" | "general" = "general",
+      options?: {
+        errorSource?: "path" | "filter" | "general";
+        prefix?: string;
+        preserveFilter?: boolean;
+        searching?: boolean;
+      },
     ) => {
       if (!runnerId) return;
+      cancelPendingFilterSearch();
+      const errorSource = options?.errorSource ?? "general";
+      const preserveFilter = Boolean(options?.preserveFilter);
+      const isPrefixSearch = Boolean(options?.searching);
+      const trimmedPath = targetPath?.trim() ?? "";
+      const trimmedPrefix = options?.prefix?.trim() ?? "";
+
+      if (trimmedPrefix !== "" && !isValidFolderFilterPrefix(trimmedPrefix)) {
+        abortRef.current?.abort();
+        loadSeqRef.current += 1;
+        searchingRef.current = false;
+        setSearching(false);
+        setLoading(false);
+        setScopedError(
+          describeFsCode("invalid_fs_prefix", "目录筛选前缀无效。"),
+          "filter",
+        );
+        return;
+      }
+
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
       const seq = (loadSeqRef.current += 1);
-      setLoading(true);
+      if (isPrefixSearch) {
+        searchingRef.current = true;
+        setSearching(true);
+        setLoading(false);
+      } else {
+        searchingRef.current = false;
+        setSearching(false);
+        setLoading(true);
+      }
       clearError();
-      const trimmed = targetPath?.trim() ?? "";
-      const query =
-        trimmed !== "" ? `?path=${encodeURIComponent(trimmed)}` : "";
+
+      const params = new URLSearchParams();
+      if (trimmedPath !== "") params.set("path", trimmedPath);
+      if (trimmedPrefix !== "") params.set("prefix", trimmedPrefix);
+      const qs = params.toString();
+      const query = qs ? `?${qs}` : "";
+
       try {
         const res = await requestWithIdentity<RemoteFsDirsResponse>(
           `/runners/${encodeURIComponent(runnerId)}/fs/dirs${query}`,
@@ -169,13 +241,19 @@ export function RemoteFolderBrowserModal({
         );
         if (seq !== loadSeqRef.current) return;
         if (!res.ok) {
+          const resolvedTarget: FolderBrowserErrorTarget =
+            res.error === "invalid_fs_prefix"
+              ? "filter"
+              : errorSource === "filter"
+                ? "general"
+                : errorSource;
           setScopedError(
             describeFsCode(res.error, "无法读取该目录"),
-            errorSource,
+            resolvedTarget,
           );
           return;
         }
-        const resolvedCurrent = res.current_path ?? trimmed;
+        const resolvedCurrent = res.current_path ?? trimmedPath;
         const resolvedDisplay = res.display_path || resolvedCurrent;
         setCurrentPath(resolvedCurrent);
         setDisplayPath(resolvedDisplay);
@@ -185,34 +263,66 @@ export function RemoteFolderBrowserModal({
         if (Array.isArray(res.roots)) setRoots(res.roots);
         setEntries(Array.isArray(res.entries) ? res.entries : []);
         setHasMore(Boolean(res.has_more));
-        setFilterText("");
+        if (preserveFilter) {
+          setAppliedPrefix(trimmedPrefix);
+        } else {
+          setFilterText("");
+          setAppliedPrefix("");
+        }
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
-        if (err instanceof Error && err.message === "request_aborted") return;
-        setScopedError(remoteError(err), errorSource);
+        if (
+          ac.signal.aborted ||
+          (err instanceof Error &&
+            (err.name === "AbortError" || err.message === "request_aborted"))
+        ) {
+          return;
+        }
+        const errCode = err instanceof Error ? err.message : "";
+        const resolvedTarget: FolderBrowserErrorTarget =
+          errCode === "invalid_fs_prefix"
+            ? "filter"
+            : errorSource === "filter"
+              ? "general"
+              : errorSource;
+        setScopedError(remoteError(err), resolvedTarget);
       } finally {
         if (seq === loadSeqRef.current) {
+          searchingRef.current = false;
+          setSearching(false);
           setLoading(false);
         }
       }
     },
-    [runnerId, requestWithIdentity, clearError, setScopedError],
+    [
+      runnerId,
+      requestWithIdentity,
+      cancelPendingFilterSearch,
+      clearError,
+      setScopedError,
+    ],
   );
 
   useEffect(() => {
     if (!open || !runnerId) {
+      cancelPendingFilterSearch();
       abortRef.current?.abort();
+      searchingRef.current = false;
+      setSearching(false);
+      setLoading(false);
       setMkdirOpen(false);
       setNewDirName("");
       setFilterText("");
+      setAppliedPrefix("");
       clearError();
       return;
     }
     void loadDirectory();
     return () => {
+      cancelPendingFilterSearch();
       abortRef.current?.abort();
     };
-  }, [open, runnerId, loadDirectory, clearError]);
+  }, [open, runnerId, loadDirectory, cancelPendingFilterSearch, clearError]);
 
   useEffect(() => {
     if (!open) return;
@@ -227,16 +337,35 @@ export function RemoteFolderBrowserModal({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, busy, onClose]);
 
-  const filteredEntries = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((entry) => entry.name.toLowerCase().includes(q));
-  }, [entries, filterText]);
+  const handleFilterChange = (nextValue: string) => {
+    setFilterText(nextValue);
+    if (errorTarget === "filter") clearError();
+    cancelPendingFilterSearch();
+    const wasSearching = searchingRef.current;
+    if (wasSearching) {
+      abortRef.current?.abort();
+      loadSeqRef.current += 1;
+      searchingRef.current = false;
+      setSearching(false);
+    }
+    if (!open || !runnerId || !currentPath) return;
+    const nextTrimmed = nextValue.trim();
+    if (nextTrimmed === appliedPrefix && !wasSearching) return;
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      void loadDirectory(currentPath, {
+        prefix: nextValue,
+        errorSource: "filter",
+        preserveFilter: true,
+        searching: true,
+      });
+    }, FOLDER_BROWSER_FILTER_DEBOUNCE_MS);
+  };
 
   const { getOptionProps } = useListboxNavigation({
-    count: filteredEntries.length,
+    count: entries.length,
     disabled: busy,
-    resetKey: filteredEntries,
+    resetKey: entries,
     selectedIndex: null,
   });
 
@@ -303,11 +432,20 @@ export function RemoteFolderBrowserModal({
   const directoryStatusMessage = getFolderBrowserStatusMessage(
     loading,
     entries.length,
-    filteredEntries.length,
+    entries.length,
+    {
+      searching,
+      activePrefix: appliedPrefix,
+    },
   );
-  const listStatusAnnouncement =
-    directoryStatusMessage ||
-    (hasMore ? "仅展示前部分目录项，可输入完整路径直接进入深层目录。" : "");
+  const hasMoreNote = hasMore
+    ? entries.length > 0
+      ? `目录项过多，仅展示前 ${entries.length} 项，可输入关键字筛选。`
+      : "仅展示前部分目录项，可输入关键字筛选。"
+    : "";
+  const listStatusAnnouncement = searching
+    ? "正在搜索匹配的子文件夹…"
+    : directoryStatusMessage || hasMoreNote;
 
   const modal = (
     <div
@@ -351,7 +489,9 @@ export function RemoteFolderBrowserModal({
           className="remote-fs-pathbar"
           onSubmit={(event) => {
             event.preventDefault();
-            if (pathInput.trim()) void loadDirectory(pathInput.trim(), "path");
+            if (pathInput.trim()) {
+              void loadDirectory(pathInput.trim(), { errorSource: "path" });
+            }
           }}
         >
           <input
@@ -377,7 +517,13 @@ export function RemoteFolderBrowserModal({
             type="button"
             className="remote-fs-btn"
             disabled={loading || busy}
-            onClick={() => void loadDirectory(currentPath || undefined)}
+            onClick={() =>
+              void loadDirectory(currentPath || undefined, {
+                prefix: filterText,
+                preserveFilter: true,
+                errorSource: filterText.trim() ? "filter" : "general",
+              })
+            }
           >
             刷新
           </button>
@@ -471,18 +617,23 @@ export function RemoteFolderBrowserModal({
           </form>
         )}
 
-        {entries.length > 6 && (
-          <div className="remote-fs-filter">
-            <input
-              type="search"
-              className="remote-fs-input"
-              value={filterText}
-              onChange={(event) => setFilterText(event.target.value)}
-              placeholder="筛选当前目录下的子文件夹…"
-              aria-label="筛选子文件夹"
-            />
-          </div>
-        )}
+        <div className="remote-fs-filter">
+          <input
+            type="search"
+            className="remote-fs-input"
+            value={filterText}
+            disabled={busy}
+            onChange={(event) => handleFilterChange(event.target.value)}
+            placeholder="按关键字筛选子文件夹（输入 . 查找隐藏目录）…"
+            aria-label="筛选子文件夹"
+            {...fieldError.inputProps(errorTarget === "filter")}
+          />
+          {searching && (
+            <span className="remote-fs-filter-status" aria-hidden="true">
+              搜索中…
+            </span>
+          )}
+        </div>
 
         <FormFieldError
           id={fieldError.id}
@@ -508,8 +659,9 @@ export function RemoteFolderBrowserModal({
             className="remote-fs-list"
             role="listbox"
             aria-label="子目录列表"
+            aria-busy={searching || undefined}
           >
-            {filteredEntries.map((entry, idx) => (
+            {entries.map((entry, idx) => (
               <button
                 key={entry.path}
                 type="button"
@@ -551,11 +703,7 @@ export function RemoteFolderBrowserModal({
             ))}
           </div>
         )}
-        {hasMore && (
-          <div className="remote-fs-more-note">
-            仅展示前部分目录项，可输入完整路径直接进入深层目录。
-          </div>
-        )}
+        {hasMore && <div className="remote-fs-more-note">{hasMoreNote}</div>}
 
         <footer className="remote-fs-footer">
           <div className="remote-fs-current" title={displayPath || currentPath}>
