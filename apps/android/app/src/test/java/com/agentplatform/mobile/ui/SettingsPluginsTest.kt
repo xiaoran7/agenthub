@@ -301,4 +301,123 @@ class SettingsPluginsTest {
         assertTrue(dispatcher.actions.isEmpty())
         assertNotNull(actions.error)
     }
+
+    @Test
+    fun `partitionPlugins separates installed and available catalog plugins`() {
+        val installedA = samplePlugin("installed-a", installed = true, enabled = true)
+        val installedDisabled = samplePlugin("installed-b", installed = true, enabled = false)
+        val catalogC = samplePlugin("catalog-c", installed = false, enabled = false)
+
+        val sections = partitionPlugins(listOf(installedA, catalogC, installedDisabled))
+        assertEquals(listOf("installed-a", "installed-b"), sections.installed.map { it.id })
+        assertEquals(listOf("catalog-c"), sections.available.map { it.id })
+    }
+
+    @Test
+    fun `countPluginsByCategory and filterPlugins match category, label, description, id, and aliases`() {
+        val agentPlugin =
+            samplePlugin("gemini-cli", installed = true).copy(
+                displayName = "Gemini CLI",
+                description = "Google coding assistant",
+                category = "acp",
+                aliases = listOf("gem"),
+            )
+        val gatewayPlugin =
+            samplePlugin("magpie-gw", installed = true).copy(
+                displayName = "Magpie 网关",
+                description = "Model router proxy",
+                category = "gateway",
+            )
+        val toolPlugin =
+            samplePlugin("mcp-search", installed = false).copy(
+                displayName = "Web Search",
+                description = "Fetch web docs",
+                category = "tool",
+            )
+        val all = listOf(agentPlugin, gatewayPlugin, toolPlugin)
+
+        val counts = countPluginsByCategory(all)
+        assertEquals(3, counts[PluginCategoryFilter.ALL])
+        assertEquals(1, counts[PluginCategoryFilter.AGENT])
+        assertEquals(1, counts[PluginCategoryFilter.GATEWAY])
+        assertEquals(1, counts[PluginCategoryFilter.TOOL])
+
+        assertEquals(listOf("magpie-gw"), filterPlugins(all, "", PluginCategoryFilter.GATEWAY).map { it.id })
+        assertEquals(listOf("mcp-search"), filterPlugins(all, "docs", PluginCategoryFilter.ALL).map { it.id })
+        assertEquals(listOf("gemini-cli"), filterPlugins(all, "gem", PluginCategoryFilter.AGENT).map { it.id })
+        assertEquals(listOf("magpie-gw"), filterPlugins(all, "网关", PluginCategoryFilter.ALL).map { it.id })
+        assertTrue(filterPlugins(all, "docs", PluginCategoryFilter.GATEWAY).isEmpty())
+    }
+
+    @Test
+    fun `run forwards trimmed registryUrl and records receipts for set_registry and plugin actions`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin = samplePlugin("demo-plugin", installed = false, enabled = false)
+
+        actions.syncRunner("host-a", online = true)
+        actions.run(
+            action = "set_registry",
+            runnerId = "host-a",
+            runnerOnline = true,
+            registryUrl = "  https://plugins.example.com/registry.json  ",
+        )
+        assertEquals("set_registry", actions.pendingAction)
+        assertEquals("https://plugins.example.com/registry.json", dispatcher.actions[0].registryUrl)
+        dispatcher.actions[0].onResult(Result.success(listOf(plugin)))
+        assertNull(actions.pendingAction)
+        assertEquals("set_registry", actions.receipt?.action)
+        assertNull(actions.receipt?.pluginId)
+        assertTrue(actions.receipt?.message?.contains("自定义插件仓库") == true)
+
+        // Resetting registry forwards null and records official default receipt.
+        actions.run(action = "set_registry", runnerId = "host-a", runnerOnline = true, registryUrl = "   ")
+        assertNull(dispatcher.actions[1].registryUrl)
+        dispatcher.actions[1].onResult(Result.success(listOf(plugin)))
+        assertEquals("set_registry", actions.receipt?.action)
+        assertTrue(actions.receipt?.message?.contains("默认官方插件仓库") == true)
+
+        // Installing a plugin records a plugin-scoped success receipt.
+        actions.run(action = "install", runnerId = "host-a", plugin = plugin, runnerOnline = true)
+        dispatcher.actions[2].onResult(Result.success(listOf(plugin.copy(installed = true))))
+        assertEquals("demo-plugin", actions.receipt?.pluginId)
+        assertEquals("install", actions.receipt?.action)
+        assertTrue(actions.receipt?.message?.contains("Gemini CLI") == true)
+    }
+
+    @Test
+    fun `per-plugin errors are tracked per plugin, cleared on retry or switch, and isolated from stale callbacks`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val pluginA = samplePlugin("plugin-a", installed = false)
+        val pluginB = samplePlugin("plugin-b", installed = true)
+
+        actions.syncRunner("host-a", online = true)
+        actions.run("install", "host-a", pluginA)
+        dispatcher.actions[0].onResult(Result.failure(GatewayException(403, "plugin_permission_denied")))
+
+        assertEquals("当前账号没有执行该操作的权限。", actions.pluginErrors["plugin-a"])
+        assertEquals("plugin-a", actions.lastErrorPluginId)
+        assertEquals("install", actions.lastErrorAction)
+        assertNull(actions.receipt)
+
+        // Running another plugin keeps plugin-a's error until plugin-a is retried or dismissed.
+        actions.run("toggle", "host-a", pluginB, enabled = false)
+        dispatcher.actions[1].onResult(Result.success(listOf(pluginB.copy(enabled = false))))
+        assertEquals("当前账号没有执行该操作的权限。", actions.pluginErrors["plugin-a"])
+        assertEquals("plugin-b", actions.receipt?.pluginId)
+
+        // Clearing plugin-a error removes it from pluginErrors.
+        actions.clearPluginError("plugin-a")
+        assertFalse("plugin-a" in actions.pluginErrors)
+
+        // Switching workstation clears both pluginErrors and receipt.
+        actions.run("install", "host-a", pluginA)
+        dispatcher.actions[2].onResult(Result.failure(GatewayException(502, "runner_offline")))
+        assertTrue("plugin-a" in actions.pluginErrors)
+        actions.syncRunner("host-b", online = true)
+        assertTrue(actions.pluginErrors.isEmpty())
+        assertNull(actions.receipt)
+        assertNull(actions.lastErrorPluginId)
+    }
 }
