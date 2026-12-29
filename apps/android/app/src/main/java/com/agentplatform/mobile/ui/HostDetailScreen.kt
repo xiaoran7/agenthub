@@ -369,18 +369,12 @@ fun HostDetailScreen(
                 }
 
                 item(key = "plugin_refresh") {
-                    val refreshColor =
-                        if (pluginHostGate.canRefreshCatalog) OrcaColors.accentBlue
-                        else MaterialTheme.colorScheme.onSurfaceVariant
                     OrcaListGroup {
-                        OrcaRow(
-                            title =
-                                if (pluginActions.pendingAction == "refresh_catalog") "正在刷新插件目录…"
-                                else "刷新本机 ACP 插件目录",
-                            titleColor = refreshColor,
-                            leading = { OrcaRefreshIcon(refreshColor, 18.dp) },
-                            enabled = pluginActions.pendingAction == null && pluginHostGate.canRefreshCatalog,
-                            onClick = { pluginActions.run("refresh_catalog", host.runnerId, runnerOnline = host.online) },
+                        PluginCatalogRefreshRow(
+                            idleLabel = "刷新本机 ACP 插件目录",
+                            runnerId = host.runnerId,
+                            gate = pluginHostGate,
+                            actions = pluginActions,
                         )
                     }
                 }
@@ -413,51 +407,12 @@ fun HostDetailScreen(
                         } else {
                             runnerPlugins.forEachIndexed { idx, plugin ->
                                 if (idx > 0) OrcaRowDivider()
-                                val updating = pluginActions.pendingAction == plugin.id
-                                val rowGate = evaluatePluginRowGate(pluginHostGate, plugin)
-                                OrcaRow(
-                                    title = plugin.label,
-                                    subtitle = plugin.description,
-                                    meta = plugin.error?.takeIf { it.isNotBlank() } ?: "v${plugin.installedVersion ?: plugin.version}",
-                                    statusColor =
-                                        when {
-                                            !plugin.installed || !plugin.enabled -> OrcaColors.textMuted
-                                            plugin.runtimeStatus == "downloading" -> OrcaColors.accentBlue
-                                            plugin.runtimeStatus == "error" || !plugin.available || !plugin.error.isNullOrBlank() ->
-                                                OrcaColors.accentAmber
-                                            else -> OrcaColors.accentGreen
-                                        },
-                                    statusText =
-                                        when {
-                                            !plugin.installed -> "未安装"
-                                            !plugin.enabled -> "已停用"
-                                            plugin.runtimeStatus == "downloading" -> "正在下载"
-                                            plugin.runtimeStatus == "error" || !plugin.error.isNullOrBlank() -> "异常"
-                                            !plugin.available -> "缺少底层 CLI"
-                                            else -> "已启用"
-                                        },
+                                PluginManagementRow(
+                                    plugin = plugin,
+                                    runnerId = host.runnerId,
+                                    gate = pluginHostGate,
+                                    actions = pluginActions,
                                 )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = OrcaSpace.rowH, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xs, Alignment.End),
-                                ) {
-                                    if (!plugin.installed) {
-                                        OrcaTextAction(
-                                            label = if (updating) "处理中…" else "安装",
-                                            enabled = pluginActions.pendingAction == null && rowGate.canInstall,
-                                        ) { pluginActions.run("install", host.runnerId, plugin, runnerOnline = host.online) }
-                                    } else {
-                                        OrcaTextAction(
-                                            label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
-                                            enabled = pluginActions.pendingAction == null && rowGate.canToggle,
-                                        ) { pluginActions.run("toggle", host.runnerId, plugin, !plugin.enabled, runnerOnline = host.online) }
-                                        OrcaTextAction(
-                                            label = "卸载",
-                                            enabled = pluginActions.pendingAction == null && rowGate.canUninstall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        ) { pluginActions.requestUninstall(plugin, host.runnerId, runnerOnline = pluginHostGate.canMutatePlugins) }
-                                    }
-                                }
                             }
                         }
                     }
@@ -489,11 +444,9 @@ fun HostDetailScreen(
         }
     }
 
-    pluginActions.pendingUninstall?.let { target ->
-        UninstallPluginConfirmSheet(
-            pluginLabel = target.plugin.label,
-            onConfirm = { pluginActions.confirmUninstall(runnerOnline = pluginHostGate.canMutatePlugins) },
-            onDismiss = { pluginActions.dismissUninstall() },
-        )
-    }
+    PluginUninstallConfirmHost(
+        actions = pluginActions,
+        gate = pluginHostGate,
+        activeRunnerId = host.runnerId,
+    )
 }
