@@ -49,6 +49,7 @@ import {
   MenuPopoverEmpty,
   MenuPopoverGroup,
   MenuPopoverHeader,
+  MenuPopoverItem,
   MenuPopoverSeparator,
   getMenuTriggerAriaProps,
 } from "../src/components/MenuPopover";
@@ -1748,6 +1749,20 @@ function assertValidAriaMenus(markup: string, expectedMenuCount = 1): void {
       menuDirectChildren.set(token, []);
     }
 
+    const insideMenu = stack.some((entry) => entry.tag.attrs.role === "menu");
+    if (
+      insideMenu &&
+      (token.attrs.role === "menuitem" ||
+        token.attrs.role === "menuitemradio" ||
+        token.attrs.role === "menuitemcheckbox")
+    ) {
+      assert.equal(
+        token.attrs.tabindex,
+        "-1",
+        `Menu item <${token.tag} class="${token.attrs.class ?? ""}"> with role="${token.attrs.role}" must have tabindex="-1"`,
+      );
+    }
+
     if (!token.selfClosing) {
       stack.push({ tag: token, textStart: token.endIndex });
     } else if (token.attrs.id) {
@@ -1861,11 +1876,7 @@ test("MenuPopover and sub-primitives enforce ARIA naming, valid child roles, and
           key: "s",
           className: "demo-sep",
         }),
-        createElement(
-          "button",
-          { key: "b", type: "button", role: "menuitem" },
-          "刷新",
-        ),
+        createElement(MenuPopoverItem, { key: "b" }, "刷新"),
       ],
     }),
   );
@@ -2079,7 +2090,7 @@ test("RemoteAttachMenu and RemoteComposer wire aria-controls and valid ARIA menu
   );
   assert.match(
     collapsedQuickMarkup,
-    /<button type="button" role="menuitem" aria-expanded="false" class="remote-attach-menu-item ">/,
+    /<button[^>]*aria-expanded="false"[^>]*class="remote-attach-menu-item "[^>]*type="button"[^>]*role="menuitem"[^>]*tabindex="-1">/,
   );
 
   // Attach menu open, quick prompts expanded
@@ -2091,7 +2102,7 @@ test("RemoteAttachMenu and RemoteComposer wire aria-controls and valid ARIA menu
   );
   assertValidAriaMenus(expandedQuickMarkup, 1);
   const quickToggle = expandedQuickMarkup.match(
-    /<button type="button" role="menuitem" aria-expanded="true" aria-controls="([^"]+)" class="remote-attach-menu-item active">/,
+    /<button[^>]*aria-expanded="true"[^>]*aria-controls="([^"]+)"[^>]*class="remote-attach-menu-item active"[^>]*type="button"[^>]*role="menuitem"[^>]*tabindex="-1">/,
   );
   assert.ok(
     quickToggle?.[1],
@@ -2245,6 +2256,355 @@ test("RemoteHeaderMenu and RemoteHeaderSubagentSwitcher expose aria-controls, ac
   } finally {
     headerHarness.unmount();
     subagentHarness.unmount();
+    if (originalDocument === undefined) {
+      Reflect.deleteProperty(globalThis, "document");
+    } else {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: originalDocument,
+      });
+    }
+  }
+});
+
+test("MenuPopoverItem enforces restore, transfer, and none close behaviors via MenuPopover context and handles disconnected triggers", () => {
+  const internals = (
+    React as unknown as {
+      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
+        H: unknown;
+      };
+    }
+  ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+
+  function collectElements(
+    node: unknown,
+    predicate: (el: AnyReactElement) => boolean,
+    out: AnyReactElement[] = [],
+  ): AnyReactElement[] {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) {
+      for (const item of node) collectElements(item, predicate, out);
+      return out;
+    }
+    const el = node as AnyReactElement;
+    if (el.props && predicate(el)) out.push(el);
+    if (el.props && "children" in el.props) {
+      collectElements(el.props.children, predicate, out);
+    }
+    return out;
+  }
+
+  function runWithContext<T>(contextValue: unknown, fn: () => T): T {
+    const prev = internals.H;
+    let idSeq = 0;
+    internals.H = {
+      useId: () => `id-${++idSeq}`,
+      useRef: <R>(v: R) => ({ current: v }),
+      useMemo: <V>(factory: () => V) => factory(),
+      useCallback: <F>(cb: F) => cb,
+      useEffect: () => {},
+      useContext: () => contextValue,
+    };
+    try {
+      return fn();
+    } finally {
+      internals.H = prev;
+    }
+  }
+
+  let closeCalls = 0;
+  let triggerFocusCalls = 0;
+  const triggerEl = {
+    isConnected: true,
+    focus(opts?: { preventScroll?: boolean }) {
+      assert.equal(opts?.preventScroll, true);
+      triggerFocusCalls += 1;
+    },
+  };
+  const triggerRef = {
+    current: triggerEl as unknown as HTMLButtonElement | null,
+  };
+
+  const popoverTree = runWithContext(null, () =>
+    MenuPopover({
+      open: true,
+      onClose: () => {
+        closeCalls += 1;
+      },
+      triggerRef,
+      ariaLabel: "测试菜单",
+      renderTrigger: ({ ref, ariaProps }) =>
+        createElement("button", { ref, type: "button", ...ariaProps }, "触发"),
+      children: [
+        createElement(MenuPopoverItem, { key: "r" }, "恢复焦点"),
+        createElement(
+          MenuPopoverItem,
+          { key: "t", closeBehavior: "transfer" },
+          "转移焦点",
+        ),
+        createElement(
+          MenuPopoverItem,
+          { key: "n", closeBehavior: "none" },
+          "保持展开",
+        ),
+      ],
+    }),
+  );
+
+  // Extract the MenuPopoverContext.Provider value produced by MenuPopover
+  const providerEl = findElement(popoverTree, (el) =>
+    Boolean(el.props && "value" in el.props && el.props.value),
+  );
+  assert.ok(providerEl, "MenuPopover should render a context provider");
+  const contextValue = providerEl.props.value as {
+    menuId: string;
+    closeMenu: () => void;
+    closeAndRestoreFocus: () => void;
+  };
+  assert.equal(typeof contextValue.closeMenu, "function");
+  assert.equal(typeof contextValue.closeAndRestoreFocus, "function");
+
+  // 1. Default "restore" behavior closes menu and restores focus to connected trigger
+  let restoreClicked = 0;
+  const restoreBtn = runWithContext(contextValue, () =>
+    MenuPopoverItem({
+      onClick: () => {
+        restoreClicked += 1;
+      },
+      children: "恢复",
+    }),
+  );
+  assert.equal(restoreBtn.props.type, "button");
+  assert.equal(restoreBtn.props.role, "menuitem");
+  assert.equal(restoreBtn.props.tabIndex, -1);
+  (restoreBtn.props.onClick as (e: unknown) => void)({});
+  assert.equal(closeCalls, 1);
+  assert.equal(triggerFocusCalls, 1);
+  assert.equal(restoreClicked, 1);
+
+  // 2. "restore" behavior skips focus when trigger is disconnected (e.g. single-host layout switch)
+  triggerEl.isConnected = false;
+  (restoreBtn.props.onClick as (e: unknown) => void)({});
+  assert.equal(closeCalls, 2);
+  assert.equal(triggerFocusCalls, 1);
+  assert.equal(restoreClicked, 2);
+  triggerEl.isConnected = true;
+
+  // 3. "transfer" behavior closes menu without restoring trigger focus
+  let transferClicked = 0;
+  const transferBtn = runWithContext(contextValue, () =>
+    MenuPopoverItem({
+      closeBehavior: "transfer",
+      role: "menuitemcheckbox",
+      onClick: () => {
+        transferClicked += 1;
+      },
+      children: "转移",
+    }),
+  );
+  assert.equal(transferBtn.props.role, "menuitemcheckbox");
+  assert.equal(transferBtn.props.tabIndex, -1);
+  (transferBtn.props.onClick as (e: unknown) => void)({});
+  assert.equal(closeCalls, 3);
+  assert.equal(triggerFocusCalls, 1);
+  assert.equal(transferClicked, 1);
+
+  // 4. "none" behavior keeps menu open and invokes onClick
+  let noneClicked = 0;
+  const noneBtn = runWithContext(contextValue, () =>
+    MenuPopoverItem({
+      closeBehavior: "none",
+      role: "menuitemradio",
+      onClick: () => {
+        noneClicked += 1;
+      },
+      children: "保持",
+    }),
+  );
+  assert.equal(noneBtn.props.role, "menuitemradio");
+  assert.equal(noneBtn.props.tabIndex, -1);
+  (noneBtn.props.onClick as (e: unknown) => void)({});
+  assert.equal(closeCalls, 3);
+  assert.equal(triggerFocusCalls, 1);
+  assert.equal(noneClicked, 1);
+
+  // 5. Disabled item neither closes menu nor invokes onClick
+  let disabledClicked = 0;
+  const disabledBtn = runWithContext(contextValue, () =>
+    MenuPopoverItem({
+      disabled: true,
+      onClick: () => {
+        disabledClicked += 1;
+      },
+      children: "禁用",
+    }),
+  );
+  (disabledBtn.props.onClick as (e: unknown) => void)({});
+  assert.equal(closeCalls, 3);
+  assert.equal(triggerFocusCalls, 1);
+  assert.equal(disabledClicked, 0);
+
+  // 6. Verify closeBehavior wiring across RemoteHeaderMenu, RemoteSubagentSwitcher, RemoteSidebarSelectors, RemoteAttachMenu, and RemoteComposer
+  const originalDocument = globalThis.document;
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+  try {
+    const session = makeTestSession("runner-1", "hub-1");
+    const headerHarness = createComponentTestHarness(
+      () =>
+        RemoteHeaderMenu({
+          selectedSessionKey: "runner-1/hub-1",
+          session,
+          connected: false,
+          codexSession: true,
+          canTakeControl: true,
+          canReleaseControl: true,
+          canDetachSession: true,
+          releasingControl: false,
+          busy: false,
+          copiedSessionId: null,
+          onCopySessionId: () => {},
+          onFindInSession: () => {},
+          onReconnect: () => {},
+          onReleaseControl: () => {},
+          onDetachSession: () => {},
+        }) as ReactElement,
+    );
+    try {
+      const closed = headerHarness.render();
+      const popover = findElement(closed.tree, (el) => el.type === MenuPopover);
+      assert.ok(popover);
+      const trigger = (
+        popover.props.renderTrigger as (args: {
+          ref: { current: null };
+          ariaProps: Record<string, unknown>;
+          menuId: string;
+        }) => AnyReactElement
+      )({ ref: { current: null }, ariaProps: {}, menuId: "m" });
+      (trigger.props.onClick as () => void)();
+      const opened = headerHarness.render();
+      const headerItems = collectElements(
+        opened.tree,
+        (el) => el.type === MenuPopoverItem,
+      );
+      // copy (restore), find (transfer), takeover (restore), detach (transfer)
+      assert.equal(headerItems.length, 4);
+      assert.deepEqual(
+        headerItems.map((el) => el.props.closeBehavior ?? "restore"),
+        ["restore", "transfer", "restore", "transfer"],
+      );
+    } finally {
+      headerHarness.unmount();
+    }
+
+    const sidebarTree = runWithContext(null, () =>
+      RemoteSidebarSelectors({
+        deviceMenuRef: { current: null },
+        deviceMenuButtonRef: { current: null },
+        agentMenuRef: { current: null },
+        agentMenuButtonRef: { current: null },
+        deviceList: [],
+        activeRunnerId: "dev-1",
+        activeDevice: undefined,
+        deviceMenuOpen: true,
+        setDeviceMenuOpen: () => {},
+        agentMenuOpen: true,
+        setAgentMenuOpen: () => {},
+        isActiveRunnerHelloPending: false,
+        availableAgentsForCurrentDevice: [
+          { type: "claude", name: "Claude", count: 1 },
+        ],
+        totalSessionsForCurrentDevice: 1,
+        currentAgentInfo: { type: "all", name: "全部 Agent", count: 1 },
+        providerFilter: "all",
+        hasPairedDevices: false,
+        onOpenDevicePairing: () => {},
+        onSelectDevice: () => {},
+        onSelectAgent: () => {},
+      }),
+    );
+    const sidebarItems = collectElements(
+      sidebarTree,
+      (el) => el.type === MenuPopoverItem,
+    );
+    // pairing (transfer), All Agents (restore), Claude (restore)
+    assert.deepEqual(
+      sidebarItems.map((el) => ({
+        role: el.props.role ?? "menuitem",
+        closeBehavior: el.props.closeBehavior ?? "restore",
+      })),
+      [
+        { role: "menuitem", closeBehavior: "transfer" },
+        { role: "menuitemradio", closeBehavior: "restore" },
+        { role: "menuitemradio", closeBehavior: "restore" },
+      ],
+    );
+
+    const composerTree = runWithContext(null, () =>
+      RemoteComposer({
+        session,
+        events: [],
+        itemsCount: 0,
+        isMobile: false,
+        connected: true,
+        canTakeControl: false,
+        isReadOnlyExternal: false,
+        canSend: true,
+        busy: false,
+        isTurnExecuting: false,
+        submittingInterrupt: false,
+        showContinueChip: false,
+        onContinueInterrupted: () => {},
+        text: "",
+        setText: () => {},
+        attachments: [],
+        onRemoveAttachment: () => {},
+        onSendQueuedNow: () => {},
+        onEditQueued: () => {},
+        onCancelQueued: () => {},
+        textareaRef: { current: null },
+        fileInputRef: { current: null },
+        attachMenuRef: { current: null },
+        attachMenuOpen: true,
+        setAttachMenuOpen: () => {},
+        attachQuickPromptsOpen: true,
+        setAttachQuickPromptsOpen: () => {},
+        permissionMode: "default",
+        onPermissionModeChange: () => {},
+        sessionModel: "default",
+        sessionModelOptions: [{ value: "default", label: "默认" }],
+        onSessionModelChange: () => {},
+        effort: "medium",
+        onEffortChange: () => {},
+        adjustTextareaHeight: () => {},
+        onFilesSelected: () => {},
+        onPasteFromClipboard: () => {},
+        onInsertCodeSnippet: () => {},
+        onSendCurrentPrompt: () => {},
+        onEnqueueCurrentPrompt: () => {},
+        onInterrupt: () => {},
+      }),
+    );
+    const attachMenuEl = findElement(
+      composerTree,
+      (el) => el.type === RemoteAttachMenu,
+    );
+    assert.ok(attachMenuEl);
+    const extraItems = collectElements(
+      attachMenuEl.props.extraMenuItems,
+      (el) => el.type === MenuPopoverItem,
+    );
+    assert.ok(extraItems.length >= 2);
+    assert.equal(extraItems[0]!.props.closeBehavior, "none");
+    for (const snippetItem of extraItems.slice(1)) {
+      assert.equal(snippetItem.props.closeBehavior, "transfer");
+    }
+  } finally {
     if (originalDocument === undefined) {
       Reflect.deleteProperty(globalThis, "document");
     } else {

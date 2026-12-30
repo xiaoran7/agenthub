@@ -5,6 +5,7 @@ import {
   MenuPopoverEmpty,
   MenuPopoverGroup,
   MenuPopoverHeader,
+  MenuPopoverItem,
 } from "../MenuPopover";
 import { ChevronDownIcon } from "../remote-console-constants";
 import { AgentBrandIcon } from "./AgentBrandIcon";
@@ -194,14 +195,10 @@ export function RemoteSidebarSelectors({
                   {hasPairedDevices ? "暂无可用电脑" : "尚未配对电脑"}
                 </MenuPopoverEmpty>
                 {onOpenDevicePairing && (
-                  <button
-                    type="button"
-                    role="menuitem"
+                  <MenuPopoverItem
+                    closeBehavior="transfer"
                     className="remote-popover-item remote-popover-action-item"
-                    onClick={() => {
-                      setDeviceMenuOpen(false);
-                      onOpenDevicePairing();
-                    }}
+                    onClick={onOpenDevicePairing}
                   >
                     <svg
                       width="14"
@@ -218,13 +215,12 @@ export function RemoteSidebarSelectors({
                       <line x1="5" y1="12" x2="19" y2="12" />
                     </svg>
                     <span className="remote-popover-item-name">配对电脑</span>
-                  </button>
+                  </MenuPopoverItem>
                 )}
               </>
             ) : (
               deviceList.map((dev) => (
-                <button
-                  type="button"
+                <MenuPopoverItem
                   role="menuitemradio"
                   aria-checked={dev.runnerId === activeRunnerId}
                   className={`remote-popover-item ${
@@ -259,7 +255,7 @@ export function RemoteSidebarSelectors({
                       <polyline points="20 6 9 17 4 12" />
                     </svg>
                   )}
-                </button>
+                </MenuPopoverItem>
               ))
             )}
           </MenuPopoverGroup>
@@ -350,8 +346,7 @@ export function RemoteSidebarSelectors({
             </MenuPopoverEmpty>
           ) : (
             <>
-              <button
-                type="button"
+              <MenuPopoverItem
                 role="menuitemradio"
                 aria-checked={providerFilter === "all"}
                 className={`remote-popover-item ${
@@ -385,10 +380,9 @@ export function RemoteSidebarSelectors({
                     <polyline points="20 6 9 17 4 12" />
                   </svg>
                 )}
-              </button>
+              </MenuPopoverItem>
               {availableAgentsForCurrentDevice.map((agent) => (
-                <button
-                  type="button"
+                <MenuPopoverItem
                   role="menuitemradio"
                   aria-checked={providerFilter === agent.type}
                   className={`remote-popover-item ${
@@ -422,7 +416,7 @@ export function RemoteSidebarSelectors({
                       <polyline points="20 6 9 17 4 12" />
                     </svg>
                   )}
-                </button>
+                </MenuPopoverItem>
               ))}
             </>
           )}

@@ -29,7 +29,9 @@ import {
   attachMenuListeners,
   isImeComposingEvent,
   nextMenuFocusIndex,
+  normalizeMenuItemsTabIndex,
   shouldCloseMenuOnFocusOut,
+  useMenuKeyboard,
 } from "../src/lib/useMenuKeyboard";
 import {
   nextRadioIndex,
@@ -320,12 +322,11 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
 
   const attachMenuSrc = readSrc("components/remote/RemoteAttachMenu.tsx");
   assert.match(attachMenuSrc, /<MenuPopover\b/);
-  const sharedMenuItems =
-    attachMenuSrc.match(/role="menuitem"\s+tabIndex=\{-1\}/g) ?? [];
+  const sharedMenuItems = attachMenuSrc.match(/<MenuPopoverItem\b/g) ?? [];
   assert.equal(
     sharedMenuItems.length,
     3,
-    "RemoteAttachMenu should expose three non-tabbable primary menuitem buttons",
+    "RemoteAttachMenu should render its three primary actions via MenuPopoverItem",
   );
   assert.doesNotMatch(
     attachMenuSrc,
@@ -335,8 +336,8 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
   const attachMenuCloseRestoreRefs =
     attachMenuSrc.match(/closeAttachMenuAndRestoreFocus\b/g) ?? [];
   assert.ok(
-    attachMenuCloseRestoreRefs.length >= 4,
-    "RemoteAttachMenu should wire closeAttachMenuAndRestoreFocus across all three primary attach menu actions",
+    attachMenuCloseRestoreRefs.length >= 3,
+    "RemoteAttachMenu should pass closeAttachMenuAndRestoreFocus to clipboard and code snippet handlers",
   );
 
   const composerSrc = readSrc("components/remote/RemoteComposer.tsx");
@@ -1082,4 +1083,171 @@ test("useMenuKeyboard closes on Tab/focusout without restoring trigger focus and
   assert.equal(open, false);
   assert.equal(closeCalls, 1);
   assert.equal(restoreFocusCalls, 0);
+});
+
+test("normalizeMenuItemsTabIndex and useMenuKeyboard harden Tab exit and trigger focus restoration", async () => {
+  const React = await import("react");
+  const internals = (
+    React.default as unknown as {
+      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
+        H: unknown;
+      };
+    }
+  ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+
+  interface FakeItem {
+    attrs: Map<string, string>;
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, value: string) => void;
+  }
+  const makeItem = (initialTabIndex?: string): FakeItem => {
+    const attrs = new Map<string, string>();
+    if (initialTabIndex !== undefined) attrs.set("tabindex", initialTabIndex);
+    return {
+      attrs,
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => {
+        attrs.set(name, value);
+      },
+    };
+  };
+
+  const itemMissingTabIndex = makeItem();
+  const itemZeroTabIndex = makeItem("0");
+  const itemAlreadyMinusOne = makeItem("-1");
+  const items: FakeItem[] = [
+    itemMissingTabIndex,
+    itemZeroTabIndex,
+    itemAlreadyMinusOne,
+  ];
+  const fakeMenu = {
+    querySelectorAll: () => items,
+    addEventListener() {},
+    removeEventListener() {},
+    contains: () => false,
+  };
+
+  // Pure helper normalizes only items missing tabindex="-1"
+  assert.equal(normalizeMenuItemsTabIndex(null), 0);
+  assert.equal(
+    normalizeMenuItemsTabIndex(fakeMenu as unknown as HTMLElement),
+    2,
+  );
+  assert.equal(itemMissingTabIndex.getAttribute("tabindex"), "-1");
+  assert.equal(itemZeroTabIndex.getAttribute("tabindex"), "-1");
+  assert.equal(itemAlreadyMinusOne.getAttribute("tabindex"), "-1");
+  assert.equal(
+    normalizeMenuItemsTabIndex(fakeMenu as unknown as HTMLElement),
+    0,
+  );
+
+  // Hook normalizes dynamically injected items on Tab keydown and restores focus only when trigger is connected
+  const dynamicItem = makeItem();
+  items.push(dynamicItem);
+
+  const originalDocument = globalThis.document;
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      activeElement: null,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+
+  let closeCalls = 0;
+  let focusCalls = 0;
+  const trigger = {
+    isConnected: true,
+    focus(opts?: { preventScroll?: boolean }) {
+      assert.equal(opts?.preventScroll, true);
+      focusCalls += 1;
+    },
+  };
+
+  const refs: Array<{ current: unknown }> = [];
+  let refCursor = 0;
+  const effects: Array<() => void | (() => void)> = [];
+  const prev = internals.H;
+  internals.H = {
+    useRef<R>(initial: R) {
+      const idx = refCursor++;
+      if (!refs[idx]) refs[idx] = { current: initial };
+      return refs[idx];
+    },
+    useCallback<F>(fn: F) {
+      return fn;
+    },
+    useEffect(fn: () => void | (() => void)) {
+      effects.push(fn);
+    },
+  };
+
+  let hookResult: ReturnType<typeof useMenuKeyboard>;
+  try {
+    hookResult = useMenuKeyboard({
+      open: true,
+      menuRef: { current: fakeMenu as unknown as HTMLElement },
+      triggerRef: { current: trigger as unknown as HTMLElement },
+      onClose: () => {
+        closeCalls += 1;
+      },
+      autoFocusFirst: false,
+    });
+  } finally {
+    internals.H = prev;
+  }
+
+  const cleanups: Array<() => void> = [];
+  try {
+    for (const eff of effects) {
+      const cleanup = eff();
+      if (typeof cleanup === "function") cleanups.push(cleanup);
+    }
+    assert.equal(
+      dynamicItem.getAttribute("tabindex"),
+      "-1",
+      "Opening menu should normalize custom menuitem without tabindex",
+    );
+
+    // Inject another custom item after open, then press Tab
+    const lateItem = makeItem("0");
+    items.push(lateItem);
+    hookResult.onMenuKeyDown({
+      key: "Tab",
+      currentTarget: fakeMenu as unknown as HTMLElement,
+      preventDefault() {},
+      stopPropagation() {},
+    } as unknown as React.KeyboardEvent<HTMLElement>);
+    assert.equal(
+      lateItem.getAttribute("tabindex"),
+      "-1",
+      "Tab keydown should normalize late-mounted custom menuitem before browser focus traversal",
+    );
+
+    // Wait for Tab fallback timer to close menu without restoring trigger focus
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(closeCalls, 1);
+    assert.equal(focusCalls, 0);
+
+    // closeAndRestoreFocus focuses connected trigger and safely skips disconnected trigger
+    hookResult.closeAndRestoreFocus();
+    assert.equal(closeCalls, 2);
+    assert.equal(focusCalls, 1);
+
+    trigger.isConnected = false;
+    hookResult.closeAndRestoreFocus();
+    assert.equal(closeCalls, 3);
+    assert.equal(focusCalls, 1);
+  } finally {
+    for (const cleanup of cleanups) cleanup();
+    if (originalDocument === undefined) {
+      Reflect.deleteProperty(globalThis, "document");
+    } else {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: originalDocument,
+      });
+    }
+  }
 });

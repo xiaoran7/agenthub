@@ -485,7 +485,6 @@ export function RemoteConsole({
             sidebar.userSelectedProviderRef.current = false;
           }
           sidebar.setSelectedRunnerId(runnerId);
-          sidebar.setDeviceMenuOpen(false);
         }}
         onSelectAgent={(nextAgentType) => {
           if (
@@ -496,7 +495,6 @@ export function RemoteConsole({
           }
           sidebar.userSelectedProviderRef.current = true;
           sidebar.setProviderFilter(nextAgentType);
-          sidebar.setAgentMenuOpen(false);
         }}
         flatSessionsForDevice={sidebar.flatSessionsForDevice}
         visibleSessionCount={sidebar.visibleSessionCount}

@@ -26,6 +26,7 @@ import {
   MenuPopover,
   MenuPopoverGroup,
   MenuPopoverHeader,
+  MenuPopoverItem,
 } from "../MenuPopover";
 import { sessionKey } from "./remote-model-options";
 
@@ -210,14 +211,12 @@ export function RemoteHeaderSubagentSwitcher({
           </span>
         )}
       </MenuPopoverHeader>
-      <button
-        type="button"
+      <MenuPopoverItem
         role="menuitemradio"
         aria-checked={!family.isViewingSubagent}
         className={`remote-subagent-item is-parent${!family.isViewingSubagent ? " is-active" : ""}`}
         disabled={busy}
         onClick={() => {
-          setOpen(false);
           if (family.isViewingSubagent) onOpenParent();
         }}
       >
@@ -229,7 +228,7 @@ export function RemoteHeaderSubagentSwitcher({
         {!family.isViewingSubagent && (
           <span className="remote-subagent-item-current">当前</span>
         )}
-      </button>
+      </MenuPopoverItem>
 
       <MenuPopoverGroup className="remote-subagent-list" ariaLabel="子代理列表">
         {family.subagents.map((link) => {
@@ -246,8 +245,7 @@ export function RemoteHeaderSubagentSwitcher({
             .filter(Boolean)
             .join(" · ");
           return (
-            <button
-              type="button"
+            <MenuPopoverItem
               role="menuitemradio"
               aria-checked={isCurrent}
               key={link.previewSessionId}
@@ -257,7 +255,6 @@ export function RemoteHeaderSubagentSwitcher({
               }}
               disabled={busy}
               onClick={() => {
-                setOpen(false);
                 if (!isCurrent) onOpenSubagent(link);
               }}
             >
@@ -272,7 +269,7 @@ export function RemoteHeaderSubagentSwitcher({
               {isCurrent && (
                 <span className="remote-subagent-item-current">当前</span>
               )}
-            </button>
+            </MenuPopoverItem>
           );
         })}
       </MenuPopoverGroup>

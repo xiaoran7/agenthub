@@ -7,6 +7,7 @@ import {
   StatusAnnouncerProvider,
   createStatusAnnouncerController,
 } from "../src/components/StatusAnnouncer";
+import { MenuPopover, MenuPopoverItem } from "../src/components/MenuPopover";
 import { RemoteHeaderMenu } from "../src/components/remote/RemoteHeaderMenu";
 import { RunnerInsightsCapabilitiesTab } from "../src/components/remote/RunnerInsightsCapabilitiesTab";
 import { SegmentedToggleGroup } from "../src/components/remote/SegmentedToggleGroup";
@@ -269,16 +270,41 @@ test("RemoteHeaderMenu closes and unmounts its menu after copying session ID whi
 
     const opened = renderMenu();
     assert.match(opened.markup, /role="menu"/);
+    const menuPopoverEl = findElement(
+      opened.tree,
+      (el) => el.type === MenuPopover,
+    );
+    assert.ok(menuPopoverEl, "Expected MenuPopover in RemoteHeaderMenu");
     const copyMenuItem = findElement(
       opened.tree,
-      (el) => el.type === "button" && el.props.role === "menuitem",
+      (el) => el.type === MenuPopoverItem,
     );
     assert.ok(copyMenuItem, "Expected copy session ID menu item");
 
-    // Click copy item: menu closes immediately, async copy finishes after close
+    // Click copy item via MenuPopoverItem with MenuPopover close context: menu closes immediately, async copy finishes after close
+    const closeMenu = menuPopoverEl.props.onClose as () => void;
+    const prev = internals.H;
+    internals.H = {
+      ...dispatcher,
+      useContext: () => ({
+        menuId: "menu-copy",
+        closeMenu,
+        closeAndRestoreFocus: closeMenu,
+      }),
+    };
+    let copyButtonEl: ReactElement;
+    try {
+      copyButtonEl = MenuPopoverItem(
+        copyMenuItem.props as Parameters<typeof MenuPopoverItem>[0],
+      );
+    } finally {
+      internals.H = prev;
+    }
     (
-      copyMenuItem.props.onClick as (e: { stopPropagation: () => void }) => void
-    )({
+      copyButtonEl.props as {
+        onClick: (e: { stopPropagation: () => void }) => void;
+      }
+    ).onClick({
       stopPropagation: () => {},
     });
     const afterClick = renderMenu();

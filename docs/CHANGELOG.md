@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Web 远端控制台五个菜单的键盘 Tab 退出与内联操作后焦点丢失问题：在 `MenuPopover` 新增上下文（暴露 `closeMenu` 与 `closeAndRestoreFocus`）与共享按钮原语 `MenuPopoverItem`（强制 `type="button"` 与 `tabIndex={-1}`，支持 `restore`/`transfer`/`none` 三种关闭焦点策略并保留 render-prop 兼容），在 `useMenuKeyboard` 新增 `normalizeMenuItemsTabIndex` 防御性归一化，迁移 `RemoteHeaderMenu`、`RemoteSubagentSwitcher`、`RemoteSidebarSelectors`、`RemoteAttachMenu`、`RemoteComposer` 及 `RemoteConsole` 的设备/Agent 选择回调，并补齐无障碍与焦点恢复回归测试。
+
 - Web 代理模板检查发现运行时变量被替换或占位符未展开时立即失败，避免后一项检查通过掩盖前一项失败。
 - 修复 Web 容器 Nginx 模板环境变量过滤失效问题：将 `deploy/web.Dockerfile`、`.github/workflows/ci.yml`（Validate Web Proxy Config）、`scripts/test-web-proxy.sh` 与 `docs/PITFALLS.md` 中的 `ENVSUBST_FILTER` 更正为官方 `nginx:1.29-alpine` 入口脚本识别的 `NGINX_ENVSUBST_FILTER=^(GATEWAY_|WEB_)`；在 CI 与 `scripts/test-web-proxy.sh` 注入金丝雀环境变量 `scheme=canary_overwrite` 校验 `/etc/nginx/conf.d/default.conf` 保留字面量 `$scheme` 且无残留 `${...}` 占位符，并新增 `apps/web/test/web-dockerfile-contract.test.ts` 锁定 Dockerfile 过滤正则与模板占位符契约。
 - 修复 Web 端 Runner 洞察热力图对比度与无障碍状态播报：在 `apps/web/src/styles/tokens.css` 为亮/暗双主题新增 5 级不透明语义热力图令牌（`--remote-heat-lv0-*` 至 `--remote-heat-lv4-*`），更新 `apps/web/src/components/remote/styles/14-runner-insights.css` 移除 `color-mix()` 与 `.ri-heat-tile-date` 的 `opacity: 0.78`，确保 5 级热力图数值与日期文本在双主题下均满足 WCAG 2.2 SC 1.4.3（>= 4.5:1）并保持 `lv-3`/`lv-4` 填充与边框区分；在 `useDebouncedFilterAnnouncement.ts` 新增 `formatCapabilitiesFilterAnnouncement` 并接入 `RunnerInsightsCapabilitiesTab.tsx` 实现 280ms 防抖能力筛选播报；在 `AuditSettingsSection.tsx` 接入 `useStatusAnnouncer` 播报用户切换审计范围时的加载、空态与已加载条数状态（不移动焦点、不重复播报错误），并补齐对比度与状态播报回归测试。
