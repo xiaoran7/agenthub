@@ -97,7 +97,8 @@ jobs:
           WEB_ROOT: /usr/share/nginx/html
           GATEWAY_ORIGIN: http://127.0.0.1:3101
           GATEWAY_ACCESS_TOKEN: ""
-          ENVSUBST_FILTER: "^(GATEWAY_|WEB_)"
+          NGINX_ENVSUBST_FILTER: "^(GATEWAY_|WEB_)"
+          scheme: canary_overwrite
         run: |
           set -euo pipefail
           CID="agenthub-nginx-validate-$$"
@@ -115,7 +116,8 @@ jobs:
             -e WEB_ROOT \
             -e GATEWAY_ORIGIN \
             -e GATEWAY_ACCESS_TOKEN \
-            -e ENVSUBST_FILTER \
+            -e NGINX_ENVSUBST_FILTER \
+            -e scheme \
             nginx:1.29-alpine nginx -t >/dev/null
           docker cp "$TMP_DIR/templates" "$CID:/etc/nginx/"
           docker start -a "$CID"
@@ -125,7 +127,11 @@ jobs:
           grep -qF 'proxy_set_header X-User-Id "";' "$TMP_DIR/default.conf"
           grep -qF 'proxy_set_header Forwarded "";' "$TMP_DIR/default.conf"
           grep -qF "location = /health" "$TMP_DIR/default.conf"
-          ! grep -qE '\$\{(WEB_|GATEWAY_)' "$TMP_DIR/default.conf"
+          grep -qF '$scheme' "$TMP_DIR/default.conf"
+          if grep -qE 'canary_overwrite|\$\{[^}]+\}' "$TMP_DIR/default.conf"; then
+            echo "::error::Nginx template replaced a runtime variable or left a placeholder unresolved"
+            exit 1
+          fi
 
       - name: Run Tests
         run: npm test

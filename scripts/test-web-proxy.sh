@@ -71,7 +71,8 @@ start_web_container() {
     -e WEB_ROOT=/usr/share/nginx/html \
     -e GATEWAY_ORIGIN="$origin" \
     -e GATEWAY_ACCESS_TOKEN="$token" \
-    -e 'ENVSUBST_FILTER=^(GATEWAY_|WEB_)' \
+    -e 'NGINX_ENVSUBST_FILTER=^(GATEWAY_|WEB_)' \
+    -e 'scheme=canary_overwrite' \
     "$IMAGE" >/dev/null
 
   docker cp "$TMP_DIR/templates" "$name:/etc/nginx/"
@@ -124,6 +125,15 @@ done
 start_web_container "$NET-web" "http://$UPSTREAM_IP:3999" "$TOKEN"
 WEB_IP="$(wait_for_web_container "$NET-web")"
 WEB="http://$WEB_IP:8080"
+
+echo "== 契约 0：NGINX_ENVSUBST_FILTER 仅替换 GATEWAY_*/WEB_*，保护 Nginx 运行时变量 =="
+docker cp "$NET-web:/etc/nginx/conf.d/default.conf" "$TMP_DIR/default.conf"
+grep -qF '$scheme' "$TMP_DIR/default.conf" || fail "渲染后的 default.conf 丢失了字面量 \$scheme"
+echo "  ok  渲染后的 default.conf 保留字面量 \$scheme"
+! grep -qF "canary_overwrite" "$TMP_DIR/default.conf" || fail "渲染后的 default.conf 被金丝雀环境变量 canary_overwrite 污染"
+echo "  ok  渲染后的 default.conf 未被 canary_overwrite 污染"
+! grep -qE '\$\{[^}]+\}' "$TMP_DIR/default.conf" || fail "渲染后的 default.conf 存在未替换的 \${...} 占位符"
+echo "  ok  渲染后的 default.conf 无残留 \${...} 占位符"
 
 echo "== 契约 1-2：令牌注入 + 43 位会话 Cookie 白名单 + 剥离伪造头 =="
 JSON="$(upstream_headers \
