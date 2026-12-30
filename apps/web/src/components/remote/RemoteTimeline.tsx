@@ -565,6 +565,7 @@ export function RemoteTimeline({
         className="remote-timeline cds-scroll-fade-mask"
         ref={timelineRef}
         onScroll={handleTimelineScroll}
+        role="region"
         aria-label="会话内容"
       >
         {hiddenGroupCount > 0 && (
