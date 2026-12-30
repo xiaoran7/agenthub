@@ -212,7 +212,7 @@ function createMockRequest(delayMs: number) {
     if (path === "/sessions") {
       return snapshot as unknown as T;
     }
-    if (path === "/sessions/runner-1/hub-1") {
+    if (path.split("?")[0] === "/sessions/runner-1/hub-1") {
       return detail as unknown as T;
     }
     if (path.startsWith("/events?")) {
@@ -321,7 +321,8 @@ test("tab focus issues one /sessions request and skips session detail when SSE s
       "one tab focus should issue /sessions once instead of twice",
     );
     assert.equal(
-      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      paths.filter((p) => p.split("?")[0] === "/sessions/runner-1/hub-1")
+        .length,
       0,
       "healthy SSE streams should skip /sessions/:runner/:hub on tab focus",
     );
@@ -381,7 +382,8 @@ test("tab focus issues one /sessions and one /sessions/:runner/:hub when reviveC
       "one tab focus should issue /sessions once",
     );
     assert.equal(
-      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      paths.filter((p) => p.split("?")[0] === "/sessions/runner-1/hub-1")
+        .length,
       1,
       "revived SSE stream should issue /sessions/:runner/:hub once",
     );
@@ -452,7 +454,8 @@ test("stale existing SSE stream (hasConnectedOnce) -> 21s silence -> tab focus i
       "stale SSE reconnect should issue /sessions once instead of twice",
     );
     assert.equal(
-      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      paths.filter((p) => p.split("?")[0] === "/sessions/runner-1/hub-1")
+        .length,
       1,
       "stale SSE reconnect should issue /sessions/:runner/:hub once instead of twice",
     );
@@ -520,7 +523,8 @@ test("stale existing SSE stream deduplicates compensating onChange([]) when wake
       "delayed SSE reconnect should not trigger a second /sessions poll",
     );
     assert.equal(
-      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      paths.filter((p) => p.split("?")[0] === "/sessions/runner-1/hub-1")
+        .length,
       1,
       "delayed SSE reconnect should not trigger a second /sessions/:runner/:hub poll",
     );
@@ -608,7 +612,8 @@ test("stale tab focus preserves immediate HTTP fallback when SSE reconnect fails
       "immediate HTTP fallback should still fetch /sessions when SSE reconnect fails",
     );
     assert.equal(
-      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      paths.filter((p) => p.split("?")[0] === "/sessions/runner-1/hub-1")
+        .length,
       1,
       "immediate HTTP fallback should still fetch /sessions/:runner/:hub when SSE reconnect fails",
     );
@@ -634,7 +639,8 @@ test("stale tab focus preserves immediate HTTP fallback when SSE reconnect fails
       "failed wake /sessions poll should retry once SSE reconnect succeeds",
     );
     assert.equal(
-      paths.filter((p) => p === "/sessions/runner-1/hub-1").length,
+      paths.filter((p) => p.split("?")[0] === "/sessions/runner-1/hub-1")
+        .length,
       1,
       "succeeded wake detail poll should still deduplicate reconnect onChange([])",
     );

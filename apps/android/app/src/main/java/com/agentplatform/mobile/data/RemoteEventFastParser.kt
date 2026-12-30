@@ -214,7 +214,7 @@ internal object RemoteEventFastParser {
         return out
     }
 
-    private fun parseEventsArray(
+    internal fun parseEventsArray(
         r: FastJsonReader,
         compactReadyFastSkip: Boolean = false,
         mayContainPendingQuestions: Boolean = true,

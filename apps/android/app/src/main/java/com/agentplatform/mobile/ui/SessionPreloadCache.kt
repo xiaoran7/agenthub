@@ -380,7 +380,15 @@ internal suspend fun preloadSingleSession(
     val hubId = session.binding.hubSessionId
     val sessionKey = session.key
     val existing = store.get(sessionKey)
-    val detail = withCancellableGatewayCall { gateway.fetchSession(runnerId, hubId, cancellation = it) }
+    val (detail, usedLimit) =
+        fetchSessionAdaptive(
+            gateway = gateway,
+            runnerId = runnerId,
+            hubId = hubId,
+            after = existing?.windowCursor?.takeIf { it > 0L },
+            replayEpoch = existing?.replayEpoch,
+            initialLimit = 1000,
+        )
     val resolvedBinding = detail.binding ?: session.binding
     val fingerprint = buildSessionPreloadFingerprint(session.copy(binding = resolvedBinding), candidate)
 
@@ -388,7 +396,8 @@ internal suspend fun preloadSingleSession(
     if (existing != null &&
         existing.replayEpoch == detail.replayEpoch &&
         existing.lastDetailCursor == detail.cursor &&
-        existing.windowCursor > 0L
+        existing.windowCursor > 0L &&
+        !detail.eventsTruncated
     ) {
         window.restore(existing.windowCursor, existing.replayEpoch, existing.events)
         val needRecompute =
@@ -430,35 +439,24 @@ internal suspend fun preloadSingleSession(
         existing.replayEpoch == detail.replayEpoch &&
         detail.cursor > existing.lastDetailCursor &&
         existing.windowCursor > 0L &&
+        !detail.eventsTruncated &&
         (resumeMark == null || resumeMark <= existing.windowCursor)
     ) {
         window.restore(existing.windowCursor, existing.replayEpoch, existing.events)
-        var truncated = false
-        var pageLimit = 1000
-        while (true) {
-            val before = window.cursor
-            val (page, usedLimit) =
-                fetchEventsPageAdaptive(
-                    gateway = gateway,
-                    runnerId = runnerId,
-                    hubId = hubId,
-                    after = before,
-                    initialLimit = pageLimit,
-                    replayEpoch = detail.replayEpoch,
-                )
-            pageLimit = usedLimit
-            if (page.truncated) {
-                truncated = true
-                break
-            }
-            if (!window.append(page.events) || window.cursor <= before) break
-            if (page.events.size < usedLimit && !page.mayHaveMore && window.cursor >= detail.cursor) break
-        }
+        val truncated =
+            reconcileIncrementalEvents(
+                gateway = gateway,
+                runnerId = runnerId,
+                hubId = hubId,
+                detail = detail,
+                window = window,
+                initialLimit = usedLimit,
+            )
         if (truncated) {
-            seedResume(gateway, runnerId, hubId, detail, window)
+            seedResume(gateway, runnerId, hubId, detail, window, initialLimit = usedLimit)
         }
     } else {
-        seedResume(gateway, runnerId, hubId, detail, window)
+        seedResume(gateway, runnerId, hubId, detail, window, initialLimit = usedLimit)
     }
 
     val eventsSnapshot = window.snapshot()
