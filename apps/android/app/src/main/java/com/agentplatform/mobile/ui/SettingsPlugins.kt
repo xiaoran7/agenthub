@@ -152,6 +152,10 @@ internal fun buildPluginActionSuccessMessage(
     }
 }
 
+internal data class PendingPluginInstall(
+    val plugin: AgentPlugin,
+    val runnerId: String,
+)
 internal data class PendingPluginUninstall(
     val plugin: AgentPlugin,
     val runnerId: String,
@@ -266,6 +270,8 @@ internal class SettingsPluginActions(
         private set
     var receipt by mutableStateOf<PluginActionReceipt?>(null)
         private set
+    var pendingInstall by mutableStateOf<PendingPluginInstall?>(null)
+        private set
     var pendingUninstall by mutableStateOf<PendingPluginUninstall?>(null)
         private set
 
@@ -277,6 +283,7 @@ internal class SettingsPluginActions(
     fun invalidate() {
         requestGeneration += 1L
         pendingAction = null
+        pendingInstall = null
         pendingUninstall = null
         error = null
         lastErrorPluginId = null
@@ -304,6 +311,38 @@ internal class SettingsPluginActions(
             receipt = null
             dispatcher.loadPlugins(force = true)
         }
+    }
+
+    fun requestInstall(
+        plugin: AgentPlugin,
+        runnerId: String?,
+        runnerOnline: Boolean = true,
+    ) {
+        if (runnerId.isNullOrBlank() || !isRunnerOnline(runnerId, runnerOnline)) {
+            pendingInstall = null
+            error = OFFLINE_PLUGIN_ACTION_ERROR
+            lastErrorPluginId = plugin.id
+            lastErrorAction = "install"
+            pluginErrors = pluginErrors + (plugin.id to OFFLINE_PLUGIN_ACTION_ERROR)
+            receipt = null
+            return
+        }
+        pendingInstall = PendingPluginInstall(plugin = plugin, runnerId = runnerId)
+    }
+
+    fun dismissInstall() {
+        pendingInstall = null
+    }
+
+    fun confirmInstall(runnerOnline: Boolean = true) {
+        val target = pendingInstall ?: return
+        pendingInstall = null
+        run(
+            action = "install",
+            runnerId = target.runnerId,
+            plugin = target.plugin,
+            runnerOnline = runnerOnline,
+        )
     }
 
     fun requestUninstall(

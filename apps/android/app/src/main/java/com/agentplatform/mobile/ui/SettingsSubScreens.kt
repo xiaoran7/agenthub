@@ -225,6 +225,7 @@ internal fun SettingsPluginsSubScreen(
     LaunchedEffect(activeRunnerId, isSelectedHostOnline, gate.canMutatePlugins) {
         actions.syncRunner(activeRunnerId, isSelectedHostOnline)
         if (!gate.canMutatePlugins) {
+            actions.dismissInstall()
             actions.dismissUninstall()
         }
     }
@@ -269,6 +270,14 @@ internal fun SettingsPluginsSubScreen(
                 isLoadingPlugins = isLoadingPlugins,
             )
         }
+    }
+
+    actions.pendingInstall?.let { target ->
+        InstallPluginConfirmSheet(
+            pluginLabel = target.plugin.label,
+            onConfirm = { actions.confirmInstall(runnerOnline = gate.canMutatePlugins && target.runnerId == activeRunnerId) },
+            onDismiss = { actions.dismissInstall() },
+        )
     }
 
     actions.pendingUninstall?.let { target ->

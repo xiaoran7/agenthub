@@ -33,6 +33,21 @@ function findElement(
   }
   const el = node as AnyReactElement;
   if (predicate(el)) return el;
+  if (typeof el.props?.renderTrigger === "function") {
+    const triggerTree = (
+      el.props.renderTrigger as (props: {
+        ref: { current: null };
+        ariaProps: Record<string, unknown>;
+        menuId: string;
+      }) => ReactNode
+    )({
+      ref: { current: null },
+      ariaProps: { "aria-haspopup": "menu", "aria-expanded": false },
+      menuId: "",
+    });
+    const inTrigger = findElement(triggerTree, predicate);
+    if (inTrigger) return inTrigger;
+  }
   return findElement(el.props?.children as ReactNode, predicate);
 }
 

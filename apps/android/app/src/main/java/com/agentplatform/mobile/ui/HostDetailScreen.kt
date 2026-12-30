@@ -94,6 +94,7 @@ fun HostDetailScreen(
     LaunchedEffect(host.runnerId, host.online, pluginHostGate.canMutatePlugins) {
         pluginActions.syncRunner(host.runnerId, host.online)
         if (!pluginHostGate.canMutatePlugins) {
+            pluginActions.dismissInstall()
             pluginActions.dismissUninstall()
         }
     }
@@ -403,6 +404,14 @@ fun HostDetailScreen(
                 }
             }
         }
+    }
+
+    pluginActions.pendingInstall?.let { target ->
+        InstallPluginConfirmSheet(
+            pluginLabel = target.plugin.label,
+            onConfirm = { pluginActions.confirmInstall(runnerOnline = pluginHostGate.canMutatePlugins) },
+            onDismiss = { pluginActions.dismissInstall() },
+        )
     }
 
     pluginActions.pendingUninstall?.let { target ->

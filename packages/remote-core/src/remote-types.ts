@@ -173,6 +173,10 @@ export interface RemoteSessionDetail {
   replay_epoch?: string;
   resume?: { transcript: number | null; approvals: number | null } | null;
   commands: RemoteCommandRecord[];
+  events?: RemoteEvent[] | undefined;
+  events_start_cursor?: number | undefined;
+  events_has_more?: boolean | undefined;
+  events_truncated?: boolean | undefined;
 }
 
 export interface MessageImage {

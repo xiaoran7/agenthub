@@ -161,7 +161,7 @@ describe("runRecentSessionPreloadBatch", () => {
       await new Promise((r) => setTimeout(r, 10));
       activeRequests -= 1;
       if (path.startsWith("/sessions/")) {
-        const hub = path.split("/").pop()!;
+        const hub = path.split("?")[0]!.split("/").pop()!;
         const detail: RemoteSessionDetail = {
           binding:
             sessions.find((s) => s.binding.hub_session_id === hub)?.binding ??
@@ -326,6 +326,146 @@ describe("runRecentSessionPreloadBatch", () => {
     });
     assert.equal(count, 0);
     assert.equal(calls, 1);
+  });
+
+  it("completes preload in 1 HTTP request when detail embeds events with events_has_more=false", async () => {
+    const s1 = makeSession("r1", "hub-1", "prov-1");
+    const discovered = new Map<string, DiscoveryCandidate>([
+      [
+        "r1/prov-1",
+        {
+          provider_session_id: "prov-1",
+          workspace_path: "/work/demo",
+          title: "Title 1",
+          last_activity_at_ms: 20_000,
+        },
+      ],
+    ]);
+    const requestedPaths: string[] = [];
+    const requestWithIdentity: RemoteRequest = async <T>(
+      path: string,
+    ): Promise<T> => {
+      requestedPaths.push(path);
+      if (path.startsWith("/sessions/")) {
+        const detail: RemoteSessionDetail = {
+          binding: s1.binding,
+          cursor: 12,
+          replay_epoch: "ep-1",
+          resume: { transcript: null, approvals: null },
+          commands: [],
+          events: [makeEvent(10, "first"), makeEvent(12, "second")],
+          events_start_cursor: 0,
+          events_has_more: false,
+          events_truncated: false,
+        };
+        return detail as T;
+      }
+      throw new Error(`Unexpected fallback request: ${path}`);
+    };
+
+    const loaded: PreloadedWebSessionResult[] = [];
+    const count = await runRecentSessionPreloadBatch({
+      sessions: [s1],
+      discovered,
+      requestWithIdentity,
+      getSelectedKey: () => "",
+      getExistingEvents: () => undefined,
+      getExistingCursorMeta: () => undefined,
+      freshness: new Map(),
+      inFlight: new Set(),
+      onLoaded: (res) => loaded.push(res),
+      signal: new AbortController().signal,
+      now: () => 20_000,
+    });
+
+    assert.equal(count, 1);
+    assert.deepEqual(requestedPaths, ["/sessions/r1/hub-1?include_events=1"]);
+    assert.equal(loaded[0]?.events.length, 2);
+    assert.equal(loaded[0]?.cursorMeta.cursor, 12);
+  });
+
+  it("continues via /events when embedded events_has_more=true and falls back on payload_too_large", async () => {
+    const s1 = makeSession("r1", "hub-1", "prov-1");
+    const discovered = new Map<string, DiscoveryCandidate>();
+    const requestedPaths: string[] = [];
+
+    // 1. events_has_more=true fetches page 2 after embedded max cursor
+    const requestWithMore: RemoteRequest = async <T>(
+      path: string,
+    ): Promise<T> => {
+      requestedPaths.push(path);
+      if (path.startsWith("/sessions/")) {
+        return {
+          binding: s1.binding,
+          cursor: 20,
+          replay_epoch: "ep-1",
+          resume: { transcript: null, approvals: null },
+          commands: [],
+          events: [makeEvent(10, "p1")],
+          events_start_cursor: 0,
+          events_has_more: true,
+          events_truncated: false,
+        } as T;
+      }
+      return { events: [makeEvent(20, "p2")], has_more: false } as T;
+    };
+    const loadedMore: PreloadedWebSessionResult[] = [];
+    await runRecentSessionPreloadBatch({
+      sessions: [s1],
+      discovered,
+      requestWithIdentity: requestWithMore,
+      getSelectedKey: () => "",
+      getExistingEvents: () => undefined,
+      getExistingCursorMeta: () => undefined,
+      freshness: new Map(),
+      inFlight: new Set(),
+      onLoaded: (res) => loadedMore.push(res),
+      signal: new AbortController().signal,
+    });
+    assert.equal(requestedPaths.length, 2);
+    assert.ok(requestedPaths[1]?.includes("after=10"));
+    assert.equal(loadedMore[0]?.events.length, 2);
+    assert.equal(loadedMore[0]?.cursorMeta.cursor, 20);
+
+    // 2. 413 payload_too_large falls back to metadata-only detail + /events
+    const fallbackPaths: string[] = [];
+    const requestTooLarge: RemoteRequest = async <T>(
+      path: string,
+    ): Promise<T> => {
+      fallbackPaths.push(path);
+      if (path.includes("include_events=1")) {
+        throw new Error("payload_too_large");
+      }
+      if (path === "/sessions/r1/hub-1") {
+        return {
+          binding: s1.binding,
+          cursor: 15,
+          replay_epoch: "ep-1",
+          resume: { transcript: null, approvals: null },
+          commands: [],
+        } as T;
+      }
+      return { events: [makeEvent(15, "fallback")], has_more: false } as T;
+    };
+    const loadedFallback: PreloadedWebSessionResult[] = [];
+    await runRecentSessionPreloadBatch({
+      sessions: [s1],
+      discovered,
+      requestWithIdentity: requestTooLarge,
+      getSelectedKey: () => "",
+      getExistingEvents: () => undefined,
+      getExistingCursorMeta: () => undefined,
+      freshness: new Map(),
+      inFlight: new Set(),
+      onLoaded: (res) => loadedFallback.push(res),
+      signal: new AbortController().signal,
+    });
+    assert.deepEqual(fallbackPaths, [
+      "/sessions/r1/hub-1?include_events=1",
+      "/sessions/r1/hub-1",
+      "/events?runner=r1&hub=hub-1&after=0&epoch=ep-1",
+    ]);
+    assert.equal(loadedFallback[0]?.events.length, 1);
   });
 });
 

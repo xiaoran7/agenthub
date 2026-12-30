@@ -457,32 +457,61 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
     };
   });
 
-  app.get<{ Params: { runner: string; hub: string } }>(
-    "/v3/remote/sessions/:runner/:hub",
-    async (request) => {
-      const owner = await resolveOwner(request);
-      const { runner, hub } = request.params;
-      const device = await requireDevice(owner, runner);
-      const binding = content.session(owner, runner, hub);
-      const cursor = content.sessionCursor(owner, runner, hub);
-      const checkpoints = content.resumePoint(owner, runner, hub);
-      const resume =
-        checkpoints.transcript !== null && checkpoints.approvals !== null
-          ? checkpoints
-          : { transcript: null, approvals: null };
-      const replay_epoch = content.replayEpoch;
-      if (!binding) {
-        const commands = content.commandHistory(owner, runner, hub);
-        if (!commands.length) throw new RemoteStoreError("session_not_found");
-        return { binding: null, cursor, replay_epoch, resume, commands };
-      }
+  const parseEventsCursorAndLimit = (
+    after: string | undefined,
+    limit: string | undefined,
+  ): { cursor: number; parsedLimit: number | undefined } => {
+    const cursor = Number(after ?? 0);
+    if (!Number.isSafeInteger(cursor) || cursor < 0)
+      throw new RemoteStoreError("invalid_cursor");
+    const parsedLimit = limit ? Number(limit) : undefined;
+    if (
+      parsedLimit !== undefined &&
+      (!Number.isSafeInteger(parsedLimit) || parsedLimit <= 0)
+    )
+      throw new RemoteStoreError("invalid_cursor");
+    return { cursor, parsedLimit };
+  };
+
+  app.get<{
+    Params: { runner: string; hub: string };
+    Querystring: {
+      include_events?: string;
+      after?: string;
+      epoch?: string;
+      limit?: string;
+    };
+  }>("/v3/remote/sessions/:runner/:hub", async (request, reply) => {
+    const owner = await resolveOwner(request);
+    const { runner, hub } = request.params;
+    const { include_events, after, epoch, limit } = request.query;
+    const includeEvents = include_events === "1";
+    const { cursor: requestedAfter, parsedLimit } =
+      includeEvents || after !== undefined || limit !== undefined
+        ? parseEventsCursorAndLimit(after, limit)
+        : { cursor: 0, parsedLimit: undefined };
+    const device = await requireDevice(owner, runner);
+    const binding = content.session(owner, runner, hub);
+    const cursor = content.sessionCursor(owner, runner, hub);
+    const checkpoints = content.resumePoint(owner, runner, hub);
+    const resume =
+      checkpoints.transcript !== null && checkpoints.approvals !== null
+        ? checkpoints
+        : { transcript: null, approvals: null };
+    const replay_epoch = content.replayEpoch;
+    let basePayload: Record<string, unknown>;
+    if (!binding) {
+      const commands = content.commandHistory(owner, runner, hub);
+      if (!commands.length) throw new RemoteStoreError("session_not_found");
+      basePayload = { binding: null, cursor, replay_epoch, resume, commands };
+    } else {
       const conn = connections.get(runner);
       const ownedConn = conn?.owner === owner ? conn : undefined;
       const online = isOnline(runner);
       const provider = content
         .runnerDiscoveryProviders(owner, runner)
         .get(binding.provider_session_id);
-      return {
+      basePayload = {
         ...(provider ? { provider } : {}),
         binding: projectRemoteSessionBinding(binding, {
           online,
@@ -494,8 +523,55 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
         resume,
         commands: content.commandHistory(owner, runner, hub),
       };
-    },
-  );
+    }
+    if (!includeEvents) return basePayload;
+
+    const resumeStart =
+      resume.transcript !== null &&
+      resume.approvals !== null &&
+      resume.transcript > 0 &&
+      resume.approvals > 0
+        ? Math.min(resume.transcript, resume.approvals) - 1
+        : 0;
+    const epochMismatch = epoch !== undefined && epoch !== replay_epoch;
+    let requestedTruncated = false;
+    if (requestedAfter > 0 && !epochMismatch) {
+      const minCursor = content.minCursor(owner, runner);
+      requestedTruncated =
+        requestedAfter > content.cursor(owner) ||
+        (minCursor !== null && requestedAfter < minCursor - 1);
+    }
+    const useResumeStart =
+      requestedAfter <= 0 ||
+      epochMismatch ||
+      requestedAfter < resumeStart ||
+      requestedTruncated;
+    const effectiveStart = useResumeStart ? resumeStart : requestedAfter;
+    const eventsTruncated =
+      requestedAfter > 0 && !epochMismatch && requestedTruncated;
+    const page = content.eventsRawJsonPage(
+      owner,
+      effectiveStart,
+      runner,
+      hub,
+      parsedLimit,
+    );
+    const reachedSessionCursor =
+      cursor <= effectiveStart ||
+      (page.rawJson.length > 0 &&
+        page.rawJson.includes(
+          `{"cursor":${cursor},"runner_id":${JSON.stringify(runner)},"payload":`,
+        ));
+    const eventsHasMore = page.hasMore || !reachedSessionCursor;
+    const baseJson = JSON.stringify(basePayload);
+    const body =
+      `${baseJson.slice(0, -1)}` +
+      `,"events":[${page.rawJson}]` +
+      `,"events_start_cursor":${effectiveStart}` +
+      `,"events_has_more":${eventsHasMore ? "true" : "false"}` +
+      `,"events_truncated":${eventsTruncated ? "true" : "false"}}`;
+    return reply.type("application/json; charset=utf-8").send(body);
+  });
 
   app.get<{ Params: { runner: string } }>(
     "/v3/remote/runners/:runner/hello",
@@ -530,16 +606,8 @@ export function registerRemoteQueryRoutes<C extends QueryRouteConn>(
     const { after, epoch, runner, hub, limit } = request.query;
     if (epoch !== undefined && epoch !== content.replayEpoch)
       throw new RemoteStoreError("cursor_epoch_changed");
-    const cursor = Number(after ?? 0);
-    if (!Number.isSafeInteger(cursor) || cursor < 0)
-      throw new RemoteStoreError("invalid_cursor");
     if (hub && !runner) throw new RemoteStoreError("runner_required");
-    const parsedLimit = limit ? Number(limit) : undefined;
-    if (
-      parsedLimit !== undefined &&
-      (!Number.isSafeInteger(parsedLimit) || parsedLimit <= 0)
-    )
-      throw new RemoteStoreError("invalid_cursor");
+    const { cursor, parsedLimit } = parseEventsCursorAndLimit(after, limit);
     const page = content.eventsRawJsonPage(
       owner,
       cursor,

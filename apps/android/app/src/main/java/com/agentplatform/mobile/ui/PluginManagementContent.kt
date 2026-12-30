@@ -467,12 +467,7 @@ private fun PluginRowCard(
                 label = if (updating) "处理中…" else "安装",
                 enabled = pendingAction == null && rowGate.canInstall,
             ) {
-                actions.run(
-                    action = "install",
-                    runnerId = activeRunnerId,
-                    plugin = plugin,
-                    runnerOnline = gate.canMutatePlugins,
-                )
+                actions.requestInstall(plugin, activeRunnerId, runnerOnline = gate.canMutatePlugins)
             }
         } else {
             OrcaTextAction(
