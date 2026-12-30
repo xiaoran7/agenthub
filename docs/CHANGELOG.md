@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Web 代理模板检查发现运行时变量被替换或占位符未展开时立即失败，避免后一项检查通过掩盖前一项失败。
 - 修复 Web 容器 Nginx 模板环境变量过滤失效问题：将 `deploy/web.Dockerfile`、`.github/workflows/ci.yml`（Validate Web Proxy Config）、`scripts/test-web-proxy.sh` 与 `docs/PITFALLS.md` 中的 `ENVSUBST_FILTER` 更正为官方 `nginx:1.29-alpine` 入口脚本识别的 `NGINX_ENVSUBST_FILTER=^(GATEWAY_|WEB_)`；在 CI 与 `scripts/test-web-proxy.sh` 注入金丝雀环境变量 `scheme=canary_overwrite` 校验 `/etc/nginx/conf.d/default.conf` 保留字面量 `$scheme` 且无残留 `${...}` 占位符，并新增 `apps/web/test/web-dockerfile-contract.test.ts` 锁定 Dockerfile 过滤正则与模板占位符契约。
 - 修复 Web 远程启动选择器泄漏工具插件（`tool`）的问题：`apps/web/src/components/remote/useRemoteLaunch.ts` 的 `isLaunchablePlugin` 改为复用 `normalizePluginCategory(plugin.category) === "agent"`（移除仅排除网关的 `isGatewayPlugin`），在探测（含 `plugin:<id>` 条目）与回退两条路径统一过滤 `tool` 与 `gateway` 插件，同时保留旧版 `"acp"`/省略分类归入 `"agent"` 及 `capabilities?.launch !== false` 行为，并在 `apps/web/test/remote-launch-plugins.test.ts` 补齐回归单测。
 - 收敛 `apps/web/src/components/remote/RemoteSessionTree.tsx` 中重复的空状态加号图标与会话行 JSX：抽取模块私有 `EmptyActionPlusIcon` 与 `SessionTreeRow` 辅助组件，统一活跃与候选会话的行壳层、元数据标签、复制会话 ID 按钮及 `SidebarSubagentBranch` 渲染，保持既有 DOM 结构、无障碍属性、`className` 与 `sessionsByKey` O(1) 查找不变，并在 `apps/web/test/remote-session-tree-index.test.ts` 补齐活跃行、候选行、复制态、元数据标签、子代理分支与空状态按钮静态标记回归测试。
