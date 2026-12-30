@@ -9,6 +9,7 @@ import {
 } from "../src/components/StatusAnnouncer";
 import { RemoteHeaderMenu } from "../src/components/remote/RemoteHeaderMenu";
 import { RunnerInsightsCapabilitiesTab } from "../src/components/remote/RunnerInsightsCapabilitiesTab";
+import { SegmentedToggleGroup } from "../src/components/remote/SegmentedToggleGroup";
 import {
   AuditSettingsSection,
   formatAuditScopeStatusAnnouncement,
@@ -40,6 +41,21 @@ function findElement(
   }
   const el = node as AnyReactElement;
   if (predicate(el)) return el;
+  if (typeof el.props?.renderTrigger === "function") {
+    const triggerTree = (
+      el.props.renderTrigger as (props: {
+        ref: { current: null };
+        ariaProps: Record<string, unknown>;
+        menuId: string;
+      }) => ReactNode
+    )({
+      ref: { current: null },
+      ariaProps: { "aria-haspopup": "menu", "aria-expanded": false },
+      menuId: "",
+    });
+    const inTrigger = findElement(triggerTree, predicate);
+    if (inTrigger) return inTrigger;
+  }
   return findElement(el.props?.children as ReactNode, predicate);
 }
 
@@ -821,16 +837,26 @@ test("RunnerInsightsCapabilitiesTab debounces filter announcements at 280ms and 
       "已筛选出 1 个 MCP 服务，0 个技能，0 个钩子。",
     ]);
 
-    // Switching category tab schedules a 280ms debounced announcement
+    // Switching category filter schedules a 280ms debounced announcement
     const afterSearchTree = renderTab();
-    const skillsTab = findElement(
+    const categoryGroup = findElement(
       afterSearchTree,
+      (el) => el.type === SegmentedToggleGroup && el.props.label === "能力分类",
+    );
+    assert.ok(categoryGroup, "Expected capability category toggle group");
+    const categoryGroupTree = SegmentedToggleGroup(
+      categoryGroup.props as unknown as Parameters<
+        typeof SegmentedToggleGroup
+      >[0],
+    );
+    const skillsTab = findElement(
+      categoryGroupTree,
       (el) =>
         el.type === "button" &&
-        el.props.role === "tab" &&
+        typeof el.props["aria-pressed"] === "boolean" &&
         String(el.props.children).startsWith("技能"),
     );
-    assert.ok(skillsTab, "Expected skills category tab");
+    assert.ok(skillsTab, "Expected skills category toggle button");
     (skillsTab.props.onClick as () => void)();
     renderTab();
     assert.equal(timers.size, 1);
@@ -995,14 +1021,25 @@ test("RunnerInsightsCapabilitiesTab announces filters typed during loading and q
           harness.render(() => RunnerInsightsCapabilitiesTab(props));
 
         const readyTree = renderTab();
-        const skillsTab = findElement(
+        const categoryGroup = findElement(
           readyTree,
           (el) =>
+            el.type === SegmentedToggleGroup && el.props.label === "能力分类",
+        );
+        assert.ok(categoryGroup, "Expected capability category toggle group");
+        const categoryGroupTree = SegmentedToggleGroup(
+          categoryGroup.props as unknown as Parameters<
+            typeof SegmentedToggleGroup
+          >[0],
+        );
+        const skillsTab = findElement(
+          categoryGroupTree,
+          (el) =>
             el.type === "button" &&
-            el.props.role === "tab" &&
+            typeof el.props["aria-pressed"] === "boolean" &&
             String(el.props.children).startsWith("技能"),
         );
-        assert.ok(skillsTab, "Expected skills category tab");
+        assert.ok(skillsTab, "Expected skills category toggle button");
         (skillsTab.props.onClick as () => void)();
         renderTab();
         assert.equal(timers.size, 1);

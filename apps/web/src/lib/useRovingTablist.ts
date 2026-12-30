@@ -40,7 +40,6 @@ export interface UseRovingTablistOptions<T extends string> {
   activeTab: T;
   onSelectTab: (tab: T) => void;
   idPrefix?: string;
-  hasPanel?: boolean;
 }
 
 export interface RovingTabProps {
@@ -48,7 +47,7 @@ export interface RovingTabProps {
   role: "tab";
   tabIndex: 0 | -1;
   "aria-selected": boolean;
-  "aria-controls"?: string;
+  "aria-controls": string;
   ref: (el: HTMLButtonElement | null) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }
@@ -64,7 +63,6 @@ export function useRovingTablist<T extends string>({
   activeTab,
   onSelectTab,
   idPrefix,
-  hasPanel = true,
 }: UseRovingTablistOptions<T>) {
   const reactId = useId();
   const prefix = idPrefix ?? reactId;
@@ -106,7 +104,7 @@ export function useRovingTablist<T extends string>({
         role: "tab",
         tabIndex: selected ? 0 : -1,
         "aria-selected": selected,
-        ...(hasPanel ? { "aria-controls": panelId } : {}),
+        "aria-controls": panelId,
         ref: (el: HTMLButtonElement | null) => {
           tabRefs.current[key] = el;
         },
@@ -114,7 +112,7 @@ export function useRovingTablist<T extends string>({
           handleKeyDown(key, event),
       };
     },
-    [prefix, activeTab, hasPanel, handleKeyDown],
+    [prefix, activeTab, handleKeyDown],
   );
 
   const getPanelProps = useCallback(

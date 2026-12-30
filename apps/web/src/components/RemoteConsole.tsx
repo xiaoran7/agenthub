@@ -253,6 +253,7 @@ export function RemoteConsole({
     session,
     runners: sync.runners,
     commands: sync.commands,
+    items,
     settledItems,
     sessionSeeded: sync.sessionSeeded,
     connected,
@@ -280,7 +281,7 @@ export function RemoteConsole({
         ...(images && images.length > 0 ? { images } : {}),
         createdAt: Date.now(),
         neededUserRows: 1,
-        createdUnseeded: true,
+        createdUnseeded: false,
       },
     ]);
   };
@@ -299,6 +300,8 @@ export function RemoteConsole({
         sync.commands,
         composer.optimisticPrompts,
         sync.sessionSeeded,
+        undefined,
+        !baseTurnExecuting,
       ),
     [
       items,
@@ -306,6 +309,7 @@ export function RemoteConsole({
       sync.commands,
       composer.optimisticPrompts,
       sync.sessionSeeded,
+      baseTurnExecuting,
     ],
   );
   const itemGroups = useMemo(

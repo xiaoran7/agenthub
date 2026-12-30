@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { MutableRefObject } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import { safeRandomUUID } from "../../lib/uuid";
 import {
@@ -68,6 +69,7 @@ export interface UseRemoteComposerParams {
   session: RemoteSession | undefined;
   runners: RemoteRunner[];
   commands: RemoteCommandRecord[];
+  items: ConversationItem[];
   settledItems: ConversationItem[];
   sessionSeeded: boolean;
   connected: boolean;
@@ -94,6 +96,7 @@ export function useRemoteComposer({
   session,
   runners: _runners,
   commands,
+  items,
   settledItems,
   sessionSeeded,
   connected,
@@ -153,6 +156,19 @@ export function useRemoteComposer({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
+  const renderedItemIds = useMemo(
+    () => new Set(items.map((item) => item.id)),
+    [items],
+  );
+  const settleOpts = useMemo(
+    () => ({
+      seeded: sessionSeeded,
+      commands,
+      renderedItemIds,
+      sessionIdle: !baseTurnExecuting,
+    }),
+    [sessionSeeded, commands, renderedItemIds, baseTurnExecuting],
+  );
   const optimisticPrompts = selected
     ? (optimisticBySession[selected] ?? EMPTY_OPTIMISTIC)
     : EMPTY_OPTIMISTIC;
@@ -307,34 +323,32 @@ export function useRemoteComposer({
     if (!optimisticPrompts.some((opt) => opt.createdUnseeded)) return;
     const seededRows = settledItems.filter((i) => i.kind === "user").length;
     updateOptimisticForSession(selected, (prev) =>
-      rebaseOptimisticPromptsAfterSeed(prev, seededRows),
+      rebaseOptimisticPromptsAfterSeed(prev, seededRows, {
+        ...settleOpts,
+        userItems: settledItems,
+      }),
     );
-  }, [sessionSeeded, selected, settledItems, optimisticPrompts]);
+  }, [sessionSeeded, selected, settledItems, optimisticPrompts, settleOpts]);
 
   useEffect(() => {
-    if (optimisticPrompts.length === 0) return;
-    const rejectedIds = new Set(
-      commands
-        .filter((c) => c.receipt && c.receipt.status !== "accepted")
-        .map((c) => c.command.client_cmd_id),
-    );
+    if (optimisticPrompts.length === 0 || !selected) return;
     const pruneKey = selected;
-    if (!pruneKey) return;
     const tick = () => {
       const now = Date.now();
       updateOptimisticForSession(pruneKey, (prev) => {
-        const { kept } = pruneOptimisticPrompts(prev, settledItems, now, {
-          seeded: sessionSeeded,
-          commands,
-        });
-        const filtered = kept.filter((opt) => !rejectedIds.has(opt.id));
-        return filtered.length === prev.length ? prev : filtered;
+        const { kept } = pruneOptimisticPrompts(
+          prev,
+          settledItems,
+          now,
+          settleOpts,
+        );
+        return kept.length === prev.length ? prev : kept;
       });
     };
     tick();
     const timer = setInterval(tick, 1_000);
     return () => clearInterval(timer);
-  }, [selected, settledItems, commands, optimisticPrompts, sessionSeeded]);
+  }, [selected, settledItems, optimisticPrompts, settleOpts]);
 
   const restoreDeclineFeedbackToQueue = (
     feedback: PendingFeedback<RemoteAttachment>,
@@ -486,10 +500,9 @@ export function useRemoteComposer({
       (item) => item.kind === "user",
     ).length;
     const neededUserRows = nextOptimisticPromptNeeded(
-      pendingOptimisticPrompts(optimisticPrompts, settledItems, {
-        seeded: sessionSeeded,
-        commands,
-      }).map((opt) => opt.neededUserRows),
+      pendingOptimisticPrompts(optimisticPrompts, settledItems, settleOpts).map(
+        (opt) => opt.neededUserRows,
+      ),
       userRowCount,
     );
     const { images: optImages, nonImageLabels } =

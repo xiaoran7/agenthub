@@ -137,7 +137,7 @@ test("RunnerInsightsPanel shows 全部电脑汇总 on usage tab and omits it on 
   );
   assert.match(
     capMarkup,
-    /<span class="ri-pill ri-pill-accent" aria-label="当前电脑">MacBook Pro · 在线<\/span>/,
+    /<span class="ri-pill ri-pill-accent"><span class="sr-only">当前电脑：<\/span>MacBook Pro · 在线<\/span>/,
   );
 
   const pluginsMarkup = renderToStaticMarkup(
@@ -214,7 +214,7 @@ test("RunnerInsightsPanel and RunnerInsightsCapabilitiesTab render clear empty-c
   );
   assert.match(
     panelMarkup,
-    /<span class="ri-pill ri-pill-muted" aria-label="当前电脑">未选择电脑<\/span>/,
+    /<span class="ri-pill ri-pill-muted"><span class="sr-only">当前电脑：<\/span>未选择电脑<\/span>/,
   );
 
   const offlineTabMarkup = renderToStaticMarkup(
@@ -229,7 +229,7 @@ test("RunnerInsightsPanel and RunnerInsightsCapabilitiesTab render clear empty-c
   );
   assert.match(
     offlineTabMarkup,
-    /<span class="ri-pill ri-pill-muted" aria-label="当前电脑">Studio Windows · 离线<\/span>/,
+    /<span class="ri-pill ri-pill-muted"><span class="sr-only">当前电脑：<\/span>Studio Windows · 离线<\/span>/,
   );
 });
 
@@ -397,7 +397,7 @@ test("RunnerInsightsPanel keeps header selector consistent across tabs after sel
   );
   assert.match(
     capAfterRemoval,
-    /<span class="ri-pill ri-pill-muted" aria-label="当前电脑">Studio Windows · 离线<\/span>/,
+    /<span class="ri-pill ri-pill-muted"><span class="sr-only">当前电脑：<\/span>Studio Windows · 离线<\/span>/,
   );
 
   // When all runners disappear after an explicit selection, usage tab falls back to "all".

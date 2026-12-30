@@ -74,18 +74,35 @@ class AgentGateway(
     fun fetchSession(
         runnerId: String,
         hubId: String,
+        includeEvents: Boolean = false,
+        after: Long? = null,
+        replayEpoch: String? = null,
+        limit: Int? = null,
         cancellation: RequestCancellation? = null,
-    ): SessionDetail =
-        getFast(
-            path = "/v3/remote/sessions/${encode(runnerId)}/${encode(hubId)}",
+    ): SessionDetail {
+        val base = "/v3/remote/sessions/${encode(runnerId)}/${encode(hubId)}"
+        val path =
+            if (!includeEvents) base
+            else {
+                val params = buildList {
+                    add("include_events=1")
+                    if (after != null && after > 0L) add("after=$after")
+                    if (!replayEpoch.isNullOrBlank()) add("epoch=${encode(replayEpoch)}")
+                    if (limit != null) add("limit=${limit.coerceIn(1, 1000)}")
+                }
+                "$base?${params.joinToString("&")}"
+            }
+        return getFast(
+            path = path,
             connectTimeoutMs = 10_000,
-            readTimeoutMs = 15_000,
-            firstAttemptReadTimeoutMs = 10_000,
+            readTimeoutMs = if (includeEvents) 25_000 else 15_000,
+            firstAttemptReadTimeoutMs = if (includeEvents) 15_000 else 10_000,
             cancellation = cancellation,
         ) { buf, len ->
             if (len == 0) SessionDetail(null, 0L, null, null, emptyList())
             else SessionDetailFastParser.parseSessionDetailBytes(buf, len)
         }
+    }
 
     fun fetchRunnerHello(
         runnerId: String,

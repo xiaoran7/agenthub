@@ -359,50 +359,11 @@ internal fun LaunchOptionSheet(
                 }
             }
             if (showSearch) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(OrcaRadius.pill),
-                    color = OrcaColors.bgRaised,
-                    border = BorderStroke(1.dp, OrcaColors.borderSubtle),
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "搜索目录名、路径或电脑…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                textStyle =
-                                    MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                cursorBrush = SolidColor(OrcaColors.accentBlue),
-                            )
-                        }
-                        if (query.isNotEmpty()) {
-                            Text(
-                                text = "清除",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = OrcaColors.accentBlue,
-                                modifier = Modifier.clickable { query = "" },
-                            )
-                        }
-                    }
-                }
+                CompactSearchBar(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "搜索目录名、路径或电脑…",
+                )
             }
             if (filtered.isEmpty()) {
                 Text(
@@ -419,89 +380,153 @@ internal fun LaunchOptionSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 400.dp),
                 ) {
                     items(filtered, key = { it.id }) { choice ->
-                        val active = choice.id == selectedId
-                        Surface(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(OrcaRadius.tile))
-                                    .clickable(enabled = choice.enabled) {
-                                        onSelect(choice.id)
-                                        dismissAnimated()
-                                    },
-                            shape = RoundedCornerShape(OrcaRadius.tile),
-                            color =
-                                if (active) OrcaColors.accentBlue.copy(alpha = 0.12f)
-                                else OrcaColors.bgRaised.copy(alpha = 0.55f),
-                            border =
-                                BorderStroke(
-                                    1.dp,
-                                    if (active) OrcaColors.accentBlue.copy(alpha = 0.55f)
-                                    else OrcaColors.borderSubtle,
-                                ),
-                        ) {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = choice.title,
-                                        style =
-                                            MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight =
-                                                    if (active) FontWeight.SemiBold
-                                                    else FontWeight.Medium,
-                                            ),
-                                        color =
-                                            if (choice.enabled) MaterialTheme.colorScheme.onSurface
-                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (!choice.subtitle.isNullOrBlank()) {
-                                        Text(
-                                            text = choice.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (!choice.badge.isNullOrBlank()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(OrcaRadius.pill),
-                                        color =
-                                            if (active) OrcaColors.accentBlue.copy(alpha = 0.14f)
-                                            else OrcaColors.bgPanel,
-                                    ) {
-                                        Text(
-                                            text = choice.badge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color =
-                                                if (active) OrcaColors.accentBlue
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
-                                if (active) {
-                                    OrcaCheckIcon(tint = OrcaColors.accentBlue, size = 16.dp)
-                                }
-                            }
-                        }
+                        LaunchSheetChoiceCard(
+                            choice = choice,
+                            active = choice.id == selectedId,
+                            onClick = {
+                                onSelect(choice.id)
+                                dismissAnimated()
+                            },
+                        )
                     }
                 }
             }
             Spacer(Modifier.height(OrcaSpace.xs))
+        }
+    }
+}
+
+@Composable
+internal fun CompactSearchBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(OrcaRadius.pill),
+        color = OrcaColors.bgRaised,
+        border = BorderStroke(1.dp, OrcaColors.borderSubtle),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle =
+                        MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    cursorBrush = SolidColor(OrcaColors.accentBlue),
+                )
+            }
+            if (value.isNotEmpty()) {
+                Text(
+                    text = "清除",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OrcaColors.accentBlue,
+                    modifier = Modifier.clickable { onValueChange("") },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LaunchSheetChoiceCard(
+    choice: LaunchSheetChoice,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(OrcaRadius.tile))
+                .clickable(enabled = choice.enabled, onClick = onClick),
+        shape = RoundedCornerShape(OrcaRadius.tile),
+        color =
+            if (active) OrcaColors.accentBlue.copy(alpha = 0.12f)
+            else OrcaColors.bgRaised.copy(alpha = 0.55f),
+        border =
+            BorderStroke(
+                1.dp,
+                if (active) OrcaColors.accentBlue.copy(alpha = 0.55f)
+                else OrcaColors.borderSubtle,
+            ),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = choice.title,
+                    style =
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight =
+                                if (active) FontWeight.SemiBold
+                                else FontWeight.Medium,
+                        ),
+                    color =
+                        if (choice.enabled) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!choice.subtitle.isNullOrBlank()) {
+                    Text(
+                        text = choice.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (!choice.badge.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(OrcaRadius.pill),
+                    color =
+                        if (active) OrcaColors.accentBlue.copy(alpha = 0.14f)
+                        else OrcaColors.bgPanel,
+                ) {
+                    Text(
+                        text = choice.badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color =
+                            if (active) OrcaColors.accentBlue
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            if (active) {
+                OrcaCheckIcon(tint = OrcaColors.accentBlue, size = 16.dp)
+            }
         }
     }
 }

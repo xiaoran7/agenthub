@@ -8,10 +8,12 @@ import {
   formatCapabilitiesFilterAnnouncement,
   useDebouncedFilterAnnouncement,
 } from "../../lib/useDebouncedFilterAnnouncement";
-import { useRovingTablist } from "../../lib/useRovingTablist";
+import {
+  SegmentedToggleGroup,
+  type SegmentedToggleOption,
+} from "./SegmentedToggleGroup";
 
 type CapFilter = "all" | "mcp" | "skills" | "hooks";
-const CAP_FILTER_TABS: readonly CapFilter[] = ["all", "mcp", "skills", "hooks"];
 
 export interface RunnerInsightsCapabilitiesTabProps {
   runnerLabel?: string | undefined;
@@ -37,12 +39,6 @@ export function RunnerInsightsCapabilitiesTab({
   onRefresh,
 }: RunnerInsightsCapabilitiesTabProps) {
   const [filter, setFilter] = useState<CapFilter>("all");
-  const { getTabProps } = useRovingTablist<CapFilter>({
-    tabs: CAP_FILTER_TABS,
-    activeTab: filter,
-    onSelectTab: setFilter,
-    hasPanel: false,
-  });
   const [query, setQuery] = useState("");
 
   const q = query.trim().toLowerCase();
@@ -99,6 +95,22 @@ export function RunnerInsightsCapabilitiesTab({
     { enabled: Boolean(capabilities) && !loading, deferWhileDisabled: true },
   );
 
+  const capFilterOptions = useMemo<
+    ReadonlyArray<SegmentedToggleOption<CapFilter>>
+  >(
+    () => [
+      { value: "all", label: "全部" },
+      { value: "mcp", label: `MCP (${capabilities?.total_mcp_servers ?? 0})` },
+      { value: "skills", label: `技能 (${capabilities?.total_skills ?? 0})` },
+      { value: "hooks", label: `钩子 (${capabilities?.total_hooks ?? 0})` },
+    ],
+    [
+      capabilities?.total_mcp_servers,
+      capabilities?.total_skills,
+      capabilities?.total_hooks,
+    ],
+  );
+
   const runnerScopeText = runnerLabel
     ? `${runnerLabel}${runnerOnline === undefined ? "" : runnerOnline ? " · 在线" : " · 离线"}`
     : "未选择电脑";
@@ -106,30 +118,16 @@ export function RunnerInsightsCapabilitiesTab({
   return (
     <div className="ri-stack">
       <div className="ri-toolbar">
-        <div className="ri-segmented" role="tablist" aria-label="能力分类">
-          {(
-            [
-              ["all", "全部"],
-              ["mcp", `MCP (${capabilities?.total_mcp_servers ?? 0})`],
-              ["skills", `技能 (${capabilities?.total_skills ?? 0})`],
-              ["hooks", `钩子 (${capabilities?.total_hooks ?? 0})`],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              {...getTabProps(key)}
-              className={`ri-seg-btn${filter === key ? " active" : ""}`}
-              onClick={() => setFilter(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedToggleGroup
+          label="能力分类"
+          options={capFilterOptions}
+          value={filter}
+          onChange={setFilter}
+        />
         <span
           className={`ri-pill ${runnerLabel && runnerOnline ? "ri-pill-accent" : "ri-pill-muted"}`}
-          aria-label="当前电脑"
         >
+          <span className="sr-only">当前电脑：</span>
           {runnerScopeText}
         </span>
         <div className="ri-toolbar-right">

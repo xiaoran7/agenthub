@@ -5,7 +5,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { RemoteUsageDigest } from "@agent-pulse/contracts/insights";
+import type {
+  RemoteCapabilitiesSnapshot,
+  RemoteUsageDigest,
+} from "@agent-pulse/contracts/insights";
 
 import { SegmentedToggleGroup } from "../src/components/remote/SegmentedToggleGroup";
 import {
@@ -13,6 +16,7 @@ import {
   formatHeatmapSummary,
   formatTrendChartSummary,
 } from "../src/components/remote/RunnerInsightsChartTable";
+import { RunnerInsightsCapabilitiesTab } from "../src/components/remote/RunnerInsightsCapabilitiesTab";
 import { RunnerInsightsUsageTab } from "../src/components/remote/RunnerInsightsUsageTab";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -231,11 +235,12 @@ test("RunnerInsightsUsageTab wires accessible toggle groups, summaries, region r
     }),
   );
 
-  // Period selector retains existing tablist pattern.
+  // Period selector uses SegmentedToggleGroup (role="group" + aria-pressed), not an orphan tablist.
   assert.match(
     markup,
-    /<div class="ri-segmented" role="tablist" aria-label="统计周期">/,
+    /<div class="ri-segmented" role="group" aria-label="统计周期">/,
   );
+  assert.doesNotMatch(markup, /role="tablist"/);
 
   // Both chart toggle groups use role="group" with aria-label and aria-pressed.
   assert.match(
@@ -246,8 +251,8 @@ test("RunnerInsightsUsageTab wires accessible toggle groups, summaries, region r
     markup,
     /<div class="ri-segmented ri-segmented-sm" role="group" aria-label="活跃热力图时间范围">/,
   );
-  assert.equal((markup.match(/aria-pressed="true"/g) ?? []).length, 2);
-  assert.equal((markup.match(/aria-pressed="false"/g) ?? []).length, 3);
+  assert.equal((markup.match(/aria-pressed="true"/g) ?? []).length, 3);
+  assert.equal((markup.match(/aria-pressed="false"/g) ?? []).length, 6);
 
   // Neither heatmap uses role="img".
   assert.doesNotMatch(markup, /role="img"/);
@@ -289,6 +294,57 @@ test("RunnerInsightsUsageTab wires accessible toggle groups, summaries, region r
     markup,
     /<table class="ri-data-table">/,
     "Data tables should remain collapsed by default",
+  );
+});
+
+test("RunnerInsightsCapabilitiesTab uses SegmentedToggleGroup and exposes full runner status via sr-only", () => {
+  const capabilities: RemoteCapabilitiesSnapshot = {
+    skills: [],
+    mcp_servers: [],
+    hooks: [],
+    total_skills: 2,
+    total_mcp_servers: 3,
+    total_hooks: 1,
+  };
+  const markup = renderToStaticMarkup(
+    createElement(RunnerInsightsCapabilitiesTab, {
+      runnerLabel: "Workstation-A",
+      runnerOnline: true,
+      capabilities,
+      stale: false,
+      loading: false,
+      onRefresh: () => {},
+    }),
+  );
+
+  assert.match(
+    markup,
+    /<div class="ri-segmented" role="group" aria-label="能力分类">/,
+  );
+  assert.doesNotMatch(markup, /role="tablist"/);
+  assert.match(
+    markup,
+    /<button type="button" class="ri-seg-btn active" aria-pressed="true">全部<\/button>/,
+  );
+  assert.match(
+    markup,
+    /<button type="button" class="ri-seg-btn" aria-pressed="false">MCP \(3\)<\/button>/,
+  );
+  assert.match(
+    markup,
+    /<button type="button" class="ri-seg-btn" aria-pressed="false">技能 \(2\)<\/button>/,
+  );
+  assert.match(
+    markup,
+    /<button type="button" class="ri-seg-btn" aria-pressed="false">钩子 \(1\)<\/button>/,
+  );
+  assert.equal((markup.match(/aria-pressed="true"/g) ?? []).length, 1);
+  assert.equal((markup.match(/aria-pressed="false"/g) ?? []).length, 3);
+
+  assert.doesNotMatch(markup, /aria-label="当前电脑"/);
+  assert.match(
+    markup,
+    /<span class="ri-pill ri-pill-accent"><span class="sr-only">当前电脑：<\/span>Workstation-A · 在线<\/span>/,
   );
 });
 

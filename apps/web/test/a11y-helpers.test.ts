@@ -44,7 +44,22 @@ import {
 import { RemoteApprovalCard } from "../src/components/remote/RemoteApprovalCard";
 import { PluginSettingsSection } from "../src/components/PluginSettingsSection";
 import { RemoteSessionTree } from "../src/components/remote/RemoteSessionTree";
-import { SidebarSubagentBranch } from "../src/components/remote/RemoteSubagentSwitcher";
+import {
+  MenuPopover,
+  MenuPopoverEmpty,
+  MenuPopoverGroup,
+  MenuPopoverHeader,
+  MenuPopoverSeparator,
+  getMenuTriggerAriaProps,
+} from "../src/components/MenuPopover";
+import { RemoteAttachMenu } from "../src/components/remote/RemoteAttachMenu";
+import { RemoteComposer } from "../src/components/remote/RemoteComposer";
+import { RemoteHeaderMenu } from "../src/components/remote/RemoteHeaderMenu";
+import { RemoteSidebarSelectors } from "../src/components/remote/RemoteSidebarSelectors";
+import {
+  RemoteHeaderSubagentSwitcher,
+  SidebarSubagentBranch,
+} from "../src/components/remote/RemoteSubagentSwitcher";
 import { resolveSidebarToggleFocusTarget } from "../src/components/remote/useRemoteSidebarState";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1627,6 +1642,615 @@ test("RemoteFolderBrowserModal scopes aria-invalid and aria-describedby strictly
       Object.defineProperty(globalThis, "window", {
         configurable: true,
         value: originalWindow,
+      });
+    }
+  }
+});
+
+const VALID_ARIA_MENU_CHILD_ROLES = new Set([
+  "menuitem",
+  "menuitemradio",
+  "menuitemcheckbox",
+  "group",
+  "separator",
+  "presentation",
+]);
+
+interface ParsedTag {
+  tag: string;
+  attrs: Record<string, string>;
+  selfClosing: boolean;
+  isClosing: boolean;
+  index: number;
+  endIndex: number;
+}
+
+const VOID_HTML_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+function parseHtmlTags(html: string): ParsedTag[] {
+  const tags: ParsedTag[] = [];
+  const tagRegex = /<(\/?)([a-zA-Z][\w:-]*)([^>]*?)(\/?)>/g;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(html)) !== null) {
+    const isClosing = match[1] === "/";
+    const tag = match[2]!.toLowerCase();
+    const rawAttrs = match[3] ?? "";
+    const selfClosing = match[4] === "/" || VOID_HTML_TAGS.has(tag);
+    const attrs: Record<string, string> = {};
+    if (!isClosing) {
+      const attrRegex = /([\w:-]+)(?:="([^"]*)")?/g;
+      let attrMatch: RegExpExecArray | null;
+      while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
+        attrs[attrMatch[1]!] = attrMatch[2] ?? "";
+      }
+    }
+    tags.push({
+      tag,
+      attrs,
+      selfClosing,
+      isClosing,
+      index: match.index,
+      endIndex: tagRegex.lastIndex,
+    });
+  }
+  return tags;
+}
+
+function assertValidAriaMenus(markup: string, expectedMenuCount = 1): void {
+  const tags = parseHtmlTags(markup);
+  const idTextMap = new Map<string, string>();
+  const stack: Array<{ tag: ParsedTag; textStart: number }> = [];
+  const menuDirectChildren = new Map<ParsedTag, ParsedTag[]>();
+  const menus: ParsedTag[] = [];
+
+  for (const token of tags) {
+    if (token.isClosing) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i]!.tag.tag === token.tag) {
+          const popped = stack.splice(i, 1)[0]!;
+          const id = popped.tag.attrs.id;
+          if (id) {
+            const innerText = markup
+              .slice(popped.textStart, token.index)
+              .replace(/<[^>]+>/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+            idTextMap.set(id, innerText);
+          }
+          break;
+        }
+      }
+      continue;
+    }
+
+    const parent = stack[stack.length - 1]?.tag;
+    if (parent && menuDirectChildren.has(parent)) {
+      menuDirectChildren.get(parent)!.push(token);
+    }
+
+    if (token.attrs.role === "menu") {
+      menus.push(token);
+      menuDirectChildren.set(token, []);
+    }
+
+    if (!token.selfClosing) {
+      stack.push({ tag: token, textStart: token.endIndex });
+    } else if (token.attrs.id) {
+      idTextMap.set(token.attrs.id, "");
+    }
+  }
+
+  assert.equal(
+    menus.length,
+    expectedMenuCount,
+    `Expected ${expectedMenuCount} role="menu" container(s), found ${menus.length}`,
+  );
+
+  for (const menu of menus) {
+    const ariaLabel = menu.attrs["aria-label"]?.trim();
+    const ariaLabelledBy = menu.attrs["aria-labelledby"]?.trim();
+    assert.ok(
+      Boolean(ariaLabel) || Boolean(ariaLabelledBy),
+      `role="menu" must expose aria-label or aria-labelledby`,
+    );
+    if (ariaLabelledBy) {
+      const resolvedText = idTextMap.get(ariaLabelledBy);
+      assert.ok(
+        resolvedText && resolvedText.length > 0,
+        `aria-labelledby="${ariaLabelledBy}" must resolve to non-empty text`,
+      );
+    }
+
+    const directChildren = menuDirectChildren.get(menu) ?? [];
+    assert.ok(
+      directChildren.length > 0,
+      `role="menu" must contain direct children`,
+    );
+    for (const child of directChildren) {
+      assert.ok(
+        VALID_ARIA_MENU_CHILD_ROLES.has(child.attrs.role ?? ""),
+        `Invalid direct child <${child.tag} class="${child.attrs.class ?? ""}"> inside role="menu": role="${child.attrs.role ?? ""}"`,
+      );
+    }
+  }
+}
+
+test("MenuPopover and sub-primitives enforce ARIA naming, valid child roles, and conditional aria-controls", () => {
+  assert.deepEqual(getMenuTriggerAriaProps(false, "menu-1"), {
+    "aria-haspopup": "menu",
+    "aria-expanded": false,
+  });
+  assert.deepEqual(getMenuTriggerAriaProps(true, "menu-1"), {
+    "aria-haspopup": "menu",
+    "aria-expanded": true,
+    "aria-controls": "menu-1",
+  });
+
+  const closedMarkup = renderToStaticMarkup(
+    createElement(MenuPopover, {
+      open: false,
+      onClose: () => {},
+      wrapperClassName: "demo-wrap",
+      menuClassName: "demo-menu",
+      ariaLabel: "演示菜单",
+      renderTrigger: ({ ref, ariaProps }) =>
+        createElement(
+          "button",
+          { ref, type: "button", className: "demo-trigger", ...ariaProps },
+          "打开",
+        ),
+      children: createElement(
+        "button",
+        { type: "button", role: "menuitem" },
+        "操作一",
+      ),
+    }),
+  );
+  assert.match(
+    closedMarkup,
+    /<button type="button" class="demo-trigger" aria-haspopup="menu" aria-expanded="false">打开<\/button>/,
+  );
+  assert.doesNotMatch(closedMarkup, /aria-controls=/);
+  assert.doesNotMatch(closedMarkup, /role="menu"/);
+
+  const openMarkup = renderToStaticMarkup(
+    createElement(MenuPopover, {
+      open: true,
+      onClose: () => {},
+      wrapperClassName: "demo-wrap",
+      menuClassName: "demo-menu",
+      ariaLabelledBy: "demo-header",
+      renderTrigger: ({ ref, ariaProps }) =>
+        createElement(
+          "button",
+          { ref, type: "button", className: "demo-trigger", ...ariaProps },
+          "打开",
+        ),
+      children: [
+        createElement(MenuPopoverHeader, {
+          key: "h",
+          id: "demo-header",
+          className: "demo-header",
+          children: "菜单标题",
+        }),
+        createElement(MenuPopoverGroup, {
+          key: "g",
+          className: "demo-group",
+          ariaLabel: "分组一",
+          children: createElement(MenuPopoverEmpty, {
+            className: "demo-empty",
+            children: "暂无项目",
+          }),
+        }),
+        createElement(MenuPopoverSeparator, {
+          key: "s",
+          className: "demo-sep",
+        }),
+        createElement(
+          "button",
+          { key: "b", type: "button", role: "menuitem" },
+          "刷新",
+        ),
+      ],
+    }),
+  );
+  const triggerControls = openMarkup.match(
+    /<button type="button" class="demo-trigger" aria-haspopup="menu" aria-expanded="true" aria-controls="([^"]+)">/,
+  );
+  assert.ok(
+    triggerControls?.[1],
+    "Open MenuPopover trigger should expose aria-controls",
+  );
+  assert.match(
+    openMarkup,
+    new RegExp(
+      `<div id="${triggerControls[1]}" class="demo-menu" role="menu" aria-labelledby="demo-header">`,
+    ),
+  );
+  assertValidAriaMenus(openMarkup, 1);
+});
+
+test("RemoteSidebarSelectors exposes accessible menu names, valid ARIA ownership, aria-controls, and aria-hidden decorative icons", () => {
+  const nullDivRef = { current: null };
+  const nullBtnRef = { current: null };
+  const devices = [
+    { runnerId: "dev-1", label: "MacBook", online: true, workspaces: [] },
+    { runnerId: "dev-2", label: "Linux Box", online: false, workspaces: [] },
+  ];
+  const agents = [
+    { type: "claude" as const, name: "Claude", count: 2 },
+    { type: "codex" as const, name: "Codex", count: 1 },
+  ];
+  const baseProps = {
+    deviceMenuRef: nullDivRef,
+    deviceMenuButtonRef: nullBtnRef,
+    agentMenuRef: nullDivRef,
+    agentMenuButtonRef: nullBtnRef,
+    deviceList: devices,
+    activeRunnerId: "dev-1",
+    activeDevice: devices[0],
+    deviceMenuOpen: false,
+    setDeviceMenuOpen: () => {},
+    agentMenuOpen: false,
+    setAgentMenuOpen: () => {},
+    isActiveRunnerHelloPending: false,
+    availableAgentsForCurrentDevice: agents,
+    totalSessionsForCurrentDevice: 3,
+    currentAgentInfo: { type: "all" as const, name: "全部 Agent", count: 3 },
+    providerFilter: "all" as const,
+    onSelectDevice: () => {},
+    onSelectAgent: () => {},
+  };
+
+  const closedMarkup = renderToStaticMarkup(
+    createElement(RemoteSidebarSelectors, baseProps),
+  );
+  assert.doesNotMatch(closedMarkup, /aria-controls=/);
+  assert.doesNotMatch(closedMarkup, /role="menu"/);
+
+  // Open device menu
+  const deviceOpenMarkup = renderToStaticMarkup(
+    createElement(RemoteSidebarSelectors, {
+      ...baseProps,
+      deviceMenuOpen: true,
+    }),
+  );
+  assertValidAriaMenus(deviceOpenMarkup, 1);
+  const deviceTriggerControls = deviceOpenMarkup.match(
+    /aria-haspopup="menu" aria-expanded="true" aria-controls="([^"]+)"/,
+  );
+  assert.ok(deviceTriggerControls?.[1]);
+  assert.match(
+    deviceOpenMarkup,
+    new RegExp(
+      `<div id="${deviceTriggerControls[1]}" class="remote-selector-popover remote-device-popover" role="menu" aria-labelledby="([^"]+)">`,
+    ),
+  );
+  // Every decorative status dot and checkmark SVG must be aria-hidden="true"
+  for (const dotMatch of deviceOpenMarkup.matchAll(
+    /<span[^>]*class="remote-status-dot[^"]*"[^>]*>/g,
+  )) {
+    assert.match(dotMatch[0], /aria-hidden="true"/);
+  }
+  for (const checkMatch of deviceOpenMarkup.matchAll(
+    /<svg[^>]*class="remote-popover-check"[^>]*>/g,
+  )) {
+    assert.match(checkMatch[0], /aria-hidden="true"/);
+  }
+
+  // Empty device list keeps valid menu ownership with MenuPopoverEmpty
+  const emptyDeviceMarkup = renderToStaticMarkup(
+    createElement(RemoteSidebarSelectors, {
+      ...baseProps,
+      deviceList: [],
+      activeRunnerId: "",
+      activeDevice: undefined,
+      deviceMenuOpen: true,
+      hasPairedDevices: false,
+      onOpenDevicePairing: () => {},
+    }),
+  );
+  assertValidAriaMenus(emptyDeviceMarkup, 1);
+  assert.match(
+    emptyDeviceMarkup,
+    /<div class="remote-popover-empty" role="presentation">尚未配对电脑<\/div>/,
+  );
+
+  // Open agent menu
+  const agentOpenMarkup = renderToStaticMarkup(
+    createElement(RemoteSidebarSelectors, {
+      ...baseProps,
+      agentMenuOpen: true,
+    }),
+  );
+  assertValidAriaMenus(agentOpenMarkup, 1);
+  const agentTriggerControls = agentOpenMarkup.match(
+    /aria-haspopup="menu" aria-expanded="true" aria-controls="([^"]+)"/,
+  );
+  assert.ok(agentTriggerControls?.[1]);
+  assert.match(
+    agentOpenMarkup,
+    new RegExp(
+      `<div id="${agentTriggerControls[1]}" class="remote-selector-popover remote-agent-popover" role="menu" aria-labelledby="([^"]+)">`,
+    ),
+  );
+  for (const checkMatch of agentOpenMarkup.matchAll(
+    /<svg[^>]*class="remote-popover-check"[^>]*>/g,
+  )) {
+    assert.match(checkMatch[0], /aria-hidden="true"/);
+  }
+});
+
+test("RemoteAttachMenu and RemoteComposer wire aria-controls and valid ARIA menu group for quick prompts", () => {
+  const nullInputRef = { current: null };
+  const nullDivRef = { current: null };
+  const nullTextareaRef = { current: null };
+
+  const closedAttach = renderToStaticMarkup(
+    createElement(RemoteAttachMenu, {
+      open: false,
+      disabled: false,
+      triggerLabel: "添加内容或附件",
+      fileInputRef: nullInputRef,
+      menuWrapRef: nullDivRef,
+      onToggle: () => {},
+      onClose: () => {},
+      onFilesSelected: () => {},
+      onPasteFromClipboard: () => {},
+      onInsertCodeSnippet: () => {},
+    }),
+  );
+  assert.doesNotMatch(closedAttach, /aria-controls=/);
+  assert.doesNotMatch(closedAttach, /role="menu"/);
+
+  const composerBaseProps = {
+    session: makeTestSession("runner-1", "hub-1"),
+    events: [],
+    itemsCount: 0,
+    isMobile: false,
+    connected: true,
+    canTakeControl: false,
+    isReadOnlyExternal: false,
+    canSend: true,
+    busy: false,
+    isTurnExecuting: false,
+    submittingInterrupt: false,
+    showContinueChip: false,
+    onContinueInterrupted: () => {},
+    text: "",
+    setText: () => {},
+    attachments: [],
+    onRemoveAttachment: () => {},
+    onSendQueuedNow: () => {},
+    onEditQueued: () => {},
+    onCancelQueued: () => {},
+    textareaRef: nullTextareaRef,
+    fileInputRef: nullInputRef,
+    attachMenuRef: nullDivRef,
+    attachMenuOpen: true,
+    setAttachMenuOpen: () => {},
+    attachQuickPromptsOpen: false,
+    setAttachQuickPromptsOpen: () => {},
+    permissionMode: "default" as const,
+    onPermissionModeChange: () => {},
+    sessionModel: "default",
+    sessionModelOptions: [{ value: "default", label: "默认" }],
+    onSessionModelChange: () => {},
+    effort: "medium" as const,
+    onEffortChange: () => {},
+    adjustTextareaHeight: () => {},
+    onFilesSelected: () => {},
+    onPasteFromClipboard: () => {},
+    onInsertCodeSnippet: () => {},
+    onSendCurrentPrompt: () => {},
+    onEnqueueCurrentPrompt: () => {},
+    onInterrupt: () => {},
+  };
+
+  // Attach menu open, quick prompts collapsed
+  const collapsedQuickMarkup = renderToStaticMarkup(
+    createElement(RemoteComposer, composerBaseProps),
+  );
+  assertValidAriaMenus(collapsedQuickMarkup, 1);
+  const attachControls = collapsedQuickMarkup.match(
+    /aria-label="添加内容或附件" aria-haspopup="menu" aria-expanded="true" aria-controls="([^"]+)"/,
+  );
+  assert.ok(attachControls?.[1]);
+  assert.match(
+    collapsedQuickMarkup,
+    new RegExp(
+      `<div id="${attachControls[1]}" class="remote-attach-popover" role="menu" aria-label="添加附件或快捷内容">`,
+    ),
+  );
+  assert.match(
+    collapsedQuickMarkup,
+    /<button type="button" role="menuitem" aria-expanded="false" class="remote-attach-menu-item ">/,
+  );
+
+  // Attach menu open, quick prompts expanded
+  const expandedQuickMarkup = renderToStaticMarkup(
+    createElement(RemoteComposer, {
+      ...composerBaseProps,
+      attachQuickPromptsOpen: true,
+    }),
+  );
+  assertValidAriaMenus(expandedQuickMarkup, 1);
+  const quickToggle = expandedQuickMarkup.match(
+    /<button type="button" role="menuitem" aria-expanded="true" aria-controls="([^"]+)" class="remote-attach-menu-item active">/,
+  );
+  assert.ok(
+    quickToggle?.[1],
+    "Expanded quick prompts toggle should expose aria-controls",
+  );
+  assert.match(
+    expandedQuickMarkup,
+    new RegExp(
+      `<div id="${quickToggle[1]}" class="remote-attach-sublist" role="group" aria-label="快捷指令">`,
+    ),
+  );
+});
+
+test("RemoteHeaderMenu and RemoteHeaderSubagentSwitcher expose aria-controls, accessible names, and valid menu children", () => {
+  const originalDocument = globalThis.document;
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+  const session = makeTestSession("runner-1", "hub-1");
+  const headerHarness = createComponentTestHarness(
+    () =>
+      RemoteHeaderMenu({
+        selectedSessionKey: "runner-1/hub-1",
+        session,
+        connected: true,
+        codexSession: true,
+        canTakeControl: false,
+        canReleaseControl: true,
+        canDetachSession: true,
+        releasingControl: false,
+        busy: false,
+        copiedSessionId: null,
+        onCopySessionId: () => {},
+        onReconnect: () => {},
+        onReleaseControl: () => {},
+        onDetachSession: () => {},
+      }) as ReactElement,
+  );
+  const subagentHarness = createComponentTestHarness(
+    () =>
+      RemoteHeaderSubagentSwitcher({
+        family: {
+          runnerId: "runner-1",
+          parentProviderSessionId: "prov-parent",
+          parentTitle: "主任务",
+          parentWorkspacePath: "/work/repo",
+          parentProvider: "codex",
+          isViewingSubagent: false,
+          activeSubagent: null,
+          runningCount: 1,
+          subagents: [
+            {
+              runnerId: "runner-1",
+              parentProviderSessionId: "prov-parent",
+              parentTitle: "主任务",
+              parentWorkspacePath: "/work/repo",
+              parentProvider: "codex",
+              subagent: { id: "sub-1", provider_session_id: "prov-sub-1" },
+              previewSessionId: "prov-sub-1",
+              kind: "subagent",
+              title: "子任务一",
+              depth: 1,
+              parentSubagentId: null,
+              isRunning: true,
+              lastActivityAtMs: 1,
+            },
+          ],
+        },
+        onOpenSubagent: () => {},
+        onOpenParent: () => {},
+      }) as ReactElement,
+  );
+  try {
+    const closedHeader = headerHarness.render();
+    assert.doesNotMatch(closedHeader.markup, /aria-controls=/);
+    assert.doesNotMatch(closedHeader.markup, /role="menu"/);
+
+    const headerPopoverEl = findElement(
+      closedHeader.tree,
+      (el) => typeof el.props.renderTrigger === "function",
+    );
+    assert.ok(headerPopoverEl, "Expected MenuPopover in RemoteHeaderMenu");
+    const headerTriggerEl = (
+      headerPopoverEl.props.renderTrigger as (args: {
+        ref: { current: null };
+        ariaProps: Record<string, unknown>;
+        menuId: string;
+      }) => AnyReactElement
+    )({
+      ref: { current: null },
+      ariaProps: { "aria-haspopup": "menu", "aria-expanded": false },
+      menuId: "stub",
+    });
+    (headerTriggerEl.props.onClick as () => void)();
+
+    const openedHeader = headerHarness.render();
+    assertValidAriaMenus(openedHeader.markup, 1);
+    const headerControls = openedHeader.markup.match(
+      /aria-label="更多会话操作" aria-haspopup="menu" aria-expanded="true" aria-controls="([^"]+)"/,
+    );
+    assert.ok(headerControls?.[1]);
+    assert.match(
+      openedHeader.markup,
+      new RegExp(
+        `<div id="${headerControls[1]}" class="remote-header-overflow-menu" role="menu" aria-label="会话控制操作">`,
+      ),
+    );
+    assert.match(
+      openedHeader.markup,
+      /<div class="remote-header-overflow-divider" role="separator"><\/div>/,
+    );
+
+    const closedSubagent = subagentHarness.render();
+    assert.doesNotMatch(closedSubagent.markup, /aria-controls=/);
+    assert.doesNotMatch(closedSubagent.markup, /role="menu"/);
+
+    const subagentPopoverEl = findElement(
+      closedSubagent.tree,
+      (el) => typeof el.props.renderTrigger === "function",
+    );
+    assert.ok(subagentPopoverEl);
+    const subagentTriggerEl = (
+      subagentPopoverEl.props.renderTrigger as (args: {
+        ref: { current: null };
+        ariaProps: Record<string, unknown>;
+        menuId: string;
+      }) => AnyReactElement
+    )({
+      ref: { current: null },
+      ariaProps: { "aria-haspopup": "menu", "aria-expanded": false },
+      menuId: "stub",
+    });
+    (subagentTriggerEl.props.onClick as () => void)();
+
+    const openedSubagent = subagentHarness.render();
+    assertValidAriaMenus(openedSubagent.markup, 1);
+    const subagentControls = openedSubagent.markup.match(
+      /class="remote-subagent-trigger[^"]*" aria-haspopup="menu" aria-expanded="true" aria-controls="([^"]+)"/,
+    );
+    assert.ok(subagentControls?.[1]);
+    assert.match(
+      openedSubagent.markup,
+      new RegExp(
+        `<div id="${subagentControls[1]}" class="remote-subagent-popover" role="menu" aria-label="当前会话子代理">`,
+      ),
+    );
+  } finally {
+    headerHarness.unmount();
+    subagentHarness.unmount();
+    if (originalDocument === undefined) {
+      Reflect.deleteProperty(globalThis, "document");
+    } else {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: originalDocument,
       });
     }
   }

@@ -29,6 +29,38 @@ export {
   shouldShowLowerLiveShimmer,
 };
 
+const PROVISIONAL_TURN_MARKER = ":u:";
+const REAL_TURN_MARKER = ":t:";
+
+export function buildActiveTurnKey(
+  sessionKey: string,
+  currentTurnId: string | null | undefined,
+  latestUserTurnIndex: number | null | undefined,
+): string {
+  const normalizedTurnId = currentTurnId?.trim();
+  if (normalizedTurnId) {
+    return `${sessionKey}${REAL_TURN_MARKER}${normalizedTurnId}`;
+  }
+  return `${sessionKey}${PROVISIONAL_TURN_MARKER}${latestUserTurnIndex ?? -1}`;
+}
+
+export function isProvisionalTurnKeyPromotion(
+  prevKey: string | undefined,
+  nextKey: string | undefined,
+): boolean {
+  if (!prevKey || !nextKey) return false;
+  const markerIndex = prevKey.lastIndexOf(PROVISIONAL_TURN_MARKER);
+  if (markerIndex <= 0) return false;
+  const provisionalSuffix = prevKey.slice(
+    markerIndex + PROVISIONAL_TURN_MARKER.length,
+  );
+  if (!/^-?\d+$/.test(provisionalSuffix)) return false;
+  const prevSessionKey = prevKey.slice(0, markerIndex);
+  const expectedPrefix = `${prevSessionKey}${REAL_TURN_MARKER}`;
+  if (!nextKey.startsWith(expectedPrefix)) return false;
+  return nextKey.slice(expectedPrefix.length).trim().length > 0;
+}
+
 function PlanStepIcon({ status }: { status: PlanStepEntry["status"] }) {
   if (status === "completed") {
     return (
@@ -173,11 +205,8 @@ export function RemoteLiveProgress({
   useEffect(() => {
     const prevKey = prevTurnKeyRef.current;
     prevTurnKeyRef.current = activeTurnKey;
-    // Ignore provisional `u:N` -> real `turnId` promotion mid-turn so elapsed timer does not jump back to 0s.
-    const isProvisionalPromotion =
-      Boolean(prevKey?.startsWith("u:")) &&
-      Boolean(activeTurnKey && !activeTurnKey.startsWith("u:"));
-    if (isProvisionalPromotion) return;
+    // Ignore same-session provisional `:u:N` -> real `:t:turnId` promotion mid-turn so elapsed timer and expanded tools do not reset.
+    if (isProvisionalTurnKeyPromotion(prevKey, activeTurnKey)) return;
     const t = Date.now();
     setLiveToolsOpen(false);
     setLiveStartMs(
