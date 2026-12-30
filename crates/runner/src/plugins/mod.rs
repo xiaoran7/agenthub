@@ -33,7 +33,7 @@ use self::{
     },
     runtime::{
         cached_plugin_metadata, invalidate_runtime_cache, query_plugin_history,
-        query_plugin_metadata, spawn_plugin_server,
+        query_plugin_metadata, query_plugins_metadata_batch, spawn_plugin_server,
     },
     store::{PluginStore, bump_state_generation, current_state_generation},
     transaction::commit_staged_plugin_transaction,
@@ -539,26 +539,30 @@ impl PluginManager {
     }
 
     pub fn discover_all_sessions(&self) -> Vec<Value> {
-        let enabled = self.list_installed_enabled();
+        let targets: Vec<InstalledPluginRecord> = self
+            .list_installed_enabled()
+            .into_iter()
+            .filter(|rec| {
+                !is_gateway_category(&rec.manifest.category) && rec.manifest.capabilities.discover
+            })
+            .collect();
+        let snapshots = query_plugins_metadata_batch(&targets);
         let mut sessions = Vec::new();
-        for rec in enabled {
-            if is_gateway_category(&rec.manifest.category) || !rec.manifest.capabilities.discover {
-                continue;
-            }
-            let snap = query_plugin_metadata(&rec);
+        for snap in snapshots {
             sessions.extend(snap.sessions);
         }
         sessions
     }
 
     pub fn collect_all_models(&self) -> Vec<(String, Vec<Value>)> {
-        let enabled = self.list_installed_enabled();
+        let targets: Vec<InstalledPluginRecord> = self
+            .list_installed_enabled()
+            .into_iter()
+            .filter(|rec| rec.manifest.capabilities.models)
+            .collect();
+        let snapshots = query_plugins_metadata_batch(&targets);
         let mut out = Vec::new();
-        for rec in enabled {
-            if !rec.manifest.capabilities.models {
-                continue;
-            }
-            let snap = query_plugin_metadata(&rec);
+        for (rec, snap) in targets.into_iter().zip(snapshots) {
             if !snap.models.is_empty() {
                 out.push((rec.id, snap.models));
             }
