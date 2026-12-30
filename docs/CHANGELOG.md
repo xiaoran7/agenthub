@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 Web 会话内查找栏（`RemoteFindInChatBar`）的焦点恢复、状态播报与高亮对比度问题：`useFindInSessionBar` 在关闭转打开时记录 `document.activeElement`（重复按 `Ctrl+F` 不覆写），关闭且焦点仍在查找栏内时优先恢复原焦点或回退至当前会话视图中的可聚焦控件，切换会话时清空记录且不跨会话抢焦；视觉计数 `.remote-find-counter` 改为 `aria-hidden="true"` 并移除 `role="status"`，新增 `formatFindInChatAnnouncement` 经 `StatusAnnouncer` 对输入防抖播报（280ms，以查询词、匹配总数与当前索引作为防抖身份，确保同查询结果数变化与导航后结果数更新均会重新播报，并在上一处/下一处导航时即时播报且仅抑制该次已播报结果）；在 `tokens.css` 与 `19-find-in-chat.css` 中将半透明高亮替换为亮/暗双主题不透明语义令牌（对比度均 >= 8.83:1）并补充 `@media (forced-colors: active)` 的 `Mark`/`MarkText` 规则，同步补齐对比度、状态播报与焦点管理回归单测。
 - Runner 批量查询插件元数据时，过期快照仍立即返回，后台按同一批次的最多四路顺序刷新。六个插件同时过期时不再启动六个探测进程，同一插件的并发请求仍共用一次探测。
 
 - 优化 Runner 插件元数据刷新与本地存储扫描缓存：在 `crates/runner/src/plugins/runtime.rs` 为 `MetadataCacheState` 新增按 `(plugin_id, version, install_dir, epoch)` 隔离的单飞（single-flight）去重、30 秒缓存 TTL（含过期快照 stale-while-revalidate 后台单次刷新）及上限 4 并发的有界并行批量刷新辅助函数 `query_plugins_metadata_batch`，并接入 `PluginManager::{discover_all_sessions,collect_all_models,build_plugins_view}` 保持输出顺序确定性与代次失效防护；在 `crates/runner/src/remote_host/local_store_scanner.rs` 将 `LocalStoreCache.plugins_slice` 升级为含 `plugin_state_gen`、`scanned_at`、`has_running`、`digest`、`structural_digest` 与 `zst` 的 `PluginSlice`，在 `force_all` 为假、`state_generation()` 未变且位于活跃/空闲窗口内时直接复用插件切片并在变更或强制刷新时立即重扫，同步补齐并发单飞、stale-while-revalidate、并行发现与切片复用单元测试。

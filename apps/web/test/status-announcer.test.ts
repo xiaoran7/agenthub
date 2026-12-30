@@ -8,6 +8,10 @@ import {
   createStatusAnnouncerController,
 } from "../src/components/StatusAnnouncer";
 import { RemoteHeaderMenu } from "../src/components/remote/RemoteHeaderMenu";
+import {
+  RemoteFindInChatBar,
+  useFindInSessionBar,
+} from "../src/components/remote/RemoteFindInChatBar";
 import { RunnerInsightsCapabilitiesTab } from "../src/components/remote/RunnerInsightsCapabilitiesTab";
 import { SegmentedToggleGroup } from "../src/components/remote/SegmentedToggleGroup";
 import {
@@ -19,6 +23,7 @@ import {
   DEFAULT_FILTER_ANNOUNCE_DELAY_MS,
   createDebouncedFilterAnnouncer,
   formatCapabilitiesFilterAnnouncement,
+  formatFindInChatAnnouncement,
   formatPluginFilterAnnouncement,
   formatSessionFilterAnnouncement,
 } from "../src/lib/useDebouncedFilterAnnouncement";
@@ -1271,5 +1276,451 @@ test("AuditSettingsSection announces user-triggered scope transitions without mo
   } finally {
     harness.unmount();
     globalThis.fetch = origFetch;
+  }
+});
+
+test("formatFindInChatAnnouncement formats blank, zero-match, and matched find results clearly in Chinese", () => {
+  assert.equal(
+    formatFindInChatAnnouncement({ query: "", matchCount: 0, currentMatch: 0 }),
+    "",
+  );
+  assert.equal(
+    formatFindInChatAnnouncement({
+      query: "   ",
+      matchCount: 3,
+      currentMatch: 0,
+    }),
+    "",
+  );
+  assert.equal(
+    formatFindInChatAnnouncement({
+      query: " missing ",
+      matchCount: 0,
+      currentMatch: 0,
+    }),
+    '未找到与 "missing" 匹配的内容',
+  );
+  assert.equal(
+    formatFindInChatAnnouncement({
+      query: "error",
+      matchCount: 4,
+      currentMatch: 0,
+    }),
+    "第 1 处，共 4 处匹配",
+  );
+  assert.equal(
+    formatFindInChatAnnouncement({
+      query: "error",
+      matchCount: 4,
+      currentMatch: 2,
+    }),
+    "第 3 处，共 4 处匹配",
+  );
+});
+
+test("RemoteFindInChatBar hides visual counter from AT, debounces typing at 280ms, and announces prev/next navigation immediately", () => {
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+
+  let nextTimerId = 1;
+  const timers = new Map<number, { cb: () => void; ms: number }>();
+
+  globalThis.setTimeout = ((cb: () => void, ms?: number) => {
+    const id = nextTimerId++;
+    timers.set(id, { cb, ms: ms ?? 0 });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) timers.delete(id as unknown as number);
+  }) as typeof clearTimeout;
+  (globalThis as { window?: unknown }).window = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  globalThis.requestAnimationFrame = (() => 1) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+  const announcements: string[] = [];
+  const harness = createHookHarness({
+    announce: (msg) => announcements.push(msg),
+  });
+
+  try {
+    let query = "";
+    let matchCount = 0;
+    let currentMatch = 0;
+    const renderBar = () =>
+      harness.render(() =>
+        RemoteFindInChatBar({
+          query,
+          onQueryChange: (next) => {
+            query = next;
+          },
+          matchCount,
+          currentMatch,
+          onPrev: () => {
+            currentMatch =
+              matchCount > 0 ? (currentMatch - 1 + matchCount) % matchCount : 0;
+          },
+          onNext: () => {
+            currentMatch = matchCount > 0 ? (currentMatch + 1) % matchCount : 0;
+          },
+          onClose: () => {},
+        }),
+      );
+
+    // Initial mount with empty query stays silent and hides counter from AT
+    const initialTree = renderBar();
+    const initialMarkup = renderToStaticMarkup(initialTree);
+    assert.match(
+      initialMarkup,
+      /class="remote-find-counter" aria-hidden="true">0\/0<\/span>/,
+    );
+    assert.doesNotMatch(initialMarkup, /role="status"/);
+    assert.doesNotMatch(initialMarkup, /aria-live=/);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(announcements, []);
+
+    // Typing a query with zero matches debounces at 280ms and announces zero-match message
+    const input = findElement(initialTree, (el) => el.type === "input");
+    assert.ok(input, "Expected find input");
+    (input.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "notfound" },
+    });
+    matchCount = 0;
+    currentMatch = 0;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [zeroTimer] = [...timers.values()];
+    assert.equal(zeroTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    assert.deepEqual(announcements, []);
+    zeroTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, ['未找到与 "notfound" 匹配的内容']);
+
+    // Typing a matching query debounces at 280ms and announces match position
+    let tree = renderBar();
+    const input2 = findElement(tree, (el) => el.type === "input");
+    (input2!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "err" },
+    });
+    matchCount = 3;
+    currentMatch = 0;
+    tree = renderBar();
+    assert.equal(timers.size, 1);
+    const [matchTimer] = [...timers.values()];
+    assert.equal(matchTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    matchTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+    ]);
+
+    // Clicking Next announces immediately without scheduling a debounce timer
+    const nextBtn = findElement(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === "下一处匹配",
+    );
+    assert.ok(nextBtn, "Expected next match button");
+    (nextBtn.props.onClick as () => void)();
+    tree = renderBar();
+    assert.equal(timers.size, 0);
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 3 处匹配",
+    ]);
+
+    // Pressing Shift+Enter announces Prev immediately
+    const input3 = findElement(tree, (el) => el.type === "input");
+    (
+      input3!.props.onKeyDown as (e: {
+        key: string;
+        shiftKey: boolean;
+        keyCode: number;
+        nativeEvent: { isComposing: boolean };
+        preventDefault: () => void;
+      }) => void
+    )({
+      key: "Enter",
+      shiftKey: true,
+      keyCode: 13,
+      nativeEvent: { isComposing: false },
+      preventDefault: () => {},
+    });
+    tree = renderBar();
+    assert.equal(timers.size, 0);
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 3 处匹配",
+      "第 1 处，共 3 处匹配",
+    ]);
+
+    // Navigating immediately while a typing debounce is still pending cancels the pending debounce
+    const input4 = findElement(tree, (el) => el.type === "input");
+    (input4!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "warn" },
+    });
+    matchCount = 2;
+    currentMatch = 0;
+    tree = renderBar();
+    assert.equal(timers.size, 1);
+
+    const nextBtn2 = findElement(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === "下一处匹配",
+    );
+    (nextBtn2!.props.onClick as () => void)();
+    renderBar();
+    assert.equal(timers.size, 0);
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 3 处匹配",
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 2 处匹配",
+    ]);
+
+    // After navigation on the same query, streaming match count growth still schedules a debounced update
+    matchCount = 4;
+    currentMatch = 1;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [postNavGrowthTimer] = [...timers.values()];
+    assert.equal(postNavGrowthTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    postNavGrowthTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 3 处匹配",
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 2 处匹配",
+      "第 2 处，共 4 处匹配",
+    ]);
+
+    // Shrinking back to the previously navigated result count also announces (suppression was cleared)
+    matchCount = 2;
+    currentMatch = 1;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [shrinkTimer] = [...timers.values()];
+    shrinkTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 3 处匹配",
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 2 处匹配",
+      "第 2 处，共 4 处匹配",
+      "第 2 处，共 2 处匹配",
+    ]);
+
+    // After a 0-match debounce completes, same-query streaming matches (0 -> 2) announce via debounce
+    tree = renderBar();
+    const input5 = findElement(tree, (el) => el.type === "input");
+    (input5!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "alpha" },
+    });
+    matchCount = 0;
+    currentMatch = 0;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [alphaZeroTimer] = [...timers.values()];
+    alphaZeroTimer!.cb();
+    timers.clear();
+    assert.equal(
+      announcements[announcements.length - 1],
+      '未找到与 "alpha" 匹配的内容',
+    );
+
+    matchCount = 2;
+    currentMatch = 0;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [alphaFoundTimer] = [...timers.values()];
+    assert.equal(alphaFoundTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    alphaFoundTimer!.cb();
+    timers.clear();
+    assert.equal(
+      announcements[announcements.length - 1],
+      "第 1 处，共 2 处匹配",
+    );
+
+    // Single-match navigation while a typing debounce is pending cancels the pending debounce
+    tree = renderBar();
+    const input6 = findElement(tree, (el) => el.type === "input");
+    (input6!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "solo" },
+    });
+    matchCount = 1;
+    currentMatch = 0;
+    tree = renderBar();
+    assert.equal(timers.size, 1);
+    const nextBtnSolo = findElement(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === "下一处匹配",
+    );
+    (nextBtnSolo!.props.onClick as () => void)();
+    renderBar();
+    assert.equal(timers.size, 0);
+    assert.equal(
+      announcements[announcements.length - 1],
+      "第 1 处，共 1 处匹配",
+    );
+  } finally {
+    harness.unmount();
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    (globalThis as { window?: unknown }).window = origWindow;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
+});
+
+test("useFindInSessionBar saves focus on open, restores on close, falls back if trigger unmounted, preserves outside focus, and resets on session switch", () => {
+  const origDocument = (globalThis as { document?: unknown }).document;
+
+  interface FakeFocusNode {
+    name: string;
+    isConnected: boolean;
+    disabled?: boolean;
+    inFindBar?: boolean;
+    focusCalls: Array<unknown>;
+    focus: (opts?: unknown) => void;
+    closest: (selector: string) => FakeFocusNode | null;
+    contains: (node: FakeFocusNode | null) => boolean;
+    getAttribute: (attr: string) => string | null;
+  }
+
+  let activeElement: FakeFocusNode | null = null;
+  const selectorMap = new Map<string, FakeFocusNode[]>();
+
+  const makeNode = (
+    name: string,
+    opts: { isConnected?: boolean; inFindBar?: boolean } = {},
+  ): FakeFocusNode => {
+    const node: FakeFocusNode = {
+      name,
+      isConnected: opts.isConnected ?? true,
+      inFindBar: opts.inFindBar ?? false,
+      focusCalls: [],
+      focus(focusOpts?: unknown) {
+        node.focusCalls.push(focusOpts);
+        activeElement = node;
+      },
+      closest(selector: string) {
+        return selector === ".remote-find-bar" && node.inFindBar ? node : null;
+      },
+      contains(target: FakeFocusNode | null) {
+        return target === node;
+      },
+      getAttribute() {
+        return null;
+      },
+    };
+    return node;
+  };
+
+  const bodyNode = makeNode("body");
+  const docElementNode = makeNode("html");
+  const triggerBtn = makeNode("header-find-trigger");
+  const findInput = makeNode("find-input", { inFindBar: true });
+  const composerInput = makeNode("composer-textarea");
+  const otherControl = makeNode("sidebar-button");
+  const transientMenuItem = makeNode("menu-item");
+
+  selectorMap.set(
+    ".remote-session-view .remote-composer-input-wrapper textarea:not(:disabled)",
+    [composerInput],
+  );
+
+  (globalThis as { document?: unknown }).document = {
+    body: bodyNode,
+    documentElement: docElementNode,
+    get activeElement() {
+      return activeElement;
+    },
+    querySelector(selector: string) {
+      return selectorMap.get(selector)?.[0] ?? null;
+    },
+    querySelectorAll(selector: string) {
+      return selectorMap.get(selector) ?? [];
+    },
+  };
+
+  const harness = createHookHarness({ announce: () => {} });
+  let sessionKey = "runner-1/session-a";
+  const renderHook = () =>
+    harness.render(() => useFindInSessionBar(sessionKey));
+
+  try {
+    // 1. Open captures active element; repeated Ctrl+F while open does not overwrite it; close restores focus
+    activeElement = triggerBtn;
+    let bar = renderHook();
+    bar.openFind();
+    bar = renderHook();
+    assert.equal(bar.findOpen, true);
+    assert.equal(bar.findFocusEpoch, 1);
+
+    // Move focus into find input and press Ctrl+F again while open
+    activeElement = findInput;
+    bar.openFind();
+    bar = renderHook();
+    assert.equal(bar.findFocusEpoch, 2);
+
+    // Closing while focus is inside find bar restores focus to original triggerBtn
+    bar.closeFind();
+    bar = renderHook();
+    assert.equal(bar.findOpen, false);
+    assert.equal(activeElement, triggerBtn);
+    assert.deepEqual(triggerBtn.focusCalls, [{ preventScroll: true }]);
+
+    // 2. Disconnected saved trigger falls back to connected composer input in session view
+    activeElement = transientMenuItem;
+    bar.openFind();
+    bar = renderHook();
+    transientMenuItem.isConnected = false;
+    activeElement = findInput;
+    bar.closeFind();
+    bar = renderHook();
+    assert.equal(bar.findOpen, false);
+    assert.equal(activeElement, composerInput);
+    assert.deepEqual(composerInput.focusCalls, [{ preventScroll: true }]);
+
+    // 3. Closing after user clicked outside find bar does not steal focus
+    activeElement = triggerBtn;
+    bar.openFind();
+    bar = renderHook();
+    activeElement = otherControl;
+    bar.closeFind();
+    bar = renderHook();
+    assert.equal(bar.findOpen, false);
+    assert.equal(activeElement, otherControl);
+    assert.equal(triggerBtn.focusCalls.length, 1);
+
+    // 4. Switching selectedSessionKey closes find bar and clears saved focus without jumping focus
+    activeElement = triggerBtn;
+    bar.openFind();
+    bar = renderHook();
+    assert.equal(bar.findOpen, true);
+    activeElement = findInput;
+    sessionKey = "runner-1/session-b";
+    renderHook();
+    bar = renderHook();
+    assert.equal(bar.findOpen, false);
+    assert.equal(activeElement, findInput);
+    bar.closeFind();
+    assert.equal(activeElement, findInput);
+    assert.equal(triggerBtn.focusCalls.length, 1);
+  } finally {
+    harness.unmount();
+    (globalThis as { document?: unknown }).document = origDocument;
   }
 });
