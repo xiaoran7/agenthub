@@ -50,8 +50,14 @@ data class AppUiState(
         get() = config != null && account == null && !loggedOut && authenticating && error == null
 
     val enabledPluginIds: Set<String>
-        get() = plugins?.filter { it.enabled }?.mapTo(HashSet()) { it.id }.orEmpty()
+        get() = plugins?.filter(::isChatAgentPlugin)?.mapTo(HashSet()) { it.id }.orEmpty()
 }
+
+internal fun isChatAgentPlugin(plugin: AgentPlugin): Boolean =
+    plugin.enabled &&
+        plugin.installed &&
+        plugin.isAgent &&
+        (plugin.capabilities.discover || plugin.capabilities.launch)
 
 /**
  * Sanitizes an [AppConfig] update before saving so credentials from one

@@ -144,9 +144,17 @@ export function InstalledPluginCard({
           <PluginCompatibilityBadge compatibility={compatibility} />
         )}
         {caps.length > 0 && (
-          <div className="settings-plugin-caps" aria-label="支持能力">
+          <div
+            className="settings-plugin-caps"
+            role="list"
+            aria-label="支持能力"
+          >
             {caps.map((cap) => (
-              <span key={cap} className="settings-plugin-cap-chip">
+              <span
+                key={cap}
+                className="settings-plugin-cap-chip"
+                role="listitem"
+              >
                 {cap}
               </span>
             ))}
@@ -275,9 +283,17 @@ export function CatalogPluginCard({
         </span>
         <PluginCompatibilityBadge compatibility={compatibility} />
         {caps.length > 0 && (
-          <div className="settings-plugin-caps" aria-label="支持能力">
+          <div
+            className="settings-plugin-caps"
+            role="list"
+            aria-label="支持能力"
+          >
             {caps.map((cap) => (
-              <span key={cap} className="settings-plugin-cap-chip">
+              <span
+                key={cap}
+                className="settings-plugin-cap-chip"
+                role="listitem"
+              >
                 {cap}
               </span>
             ))}

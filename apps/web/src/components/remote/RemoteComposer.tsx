@@ -1,4 +1,4 @@
-import { useCallback, type RefObject } from "react";
+import { useCallback, useId, type RefObject } from "react";
 import type {
   DiscoveryCandidate,
   RemoteAttachment,
@@ -6,6 +6,8 @@ import type {
   RemotePermissionMode,
   RemoteSession,
 } from "@xiaoran7/agenthub-remote-core/fold";
+import { getDisclosureAriaProps } from "../../lib/aria-state";
+import { MenuPopoverGroup } from "../MenuPopover";
 import { QueuedPromptBar, type QueuedPrompt } from "../QueuedPromptBar";
 import {
   ChevronDownIcon,
@@ -111,6 +113,7 @@ export function RemoteComposer({
   onInterrupt,
 }: RemoteComposerProps) {
   const canComposeControls = (connected || canTakeControl) && !busy;
+  const quickPromptsGroupId = useId();
   const closeAttachMenu = useCallback(() => {
     setAttachMenuOpen(false);
     setAttachQuickPromptsOpen(false);
@@ -266,7 +269,10 @@ export function RemoteComposer({
                   <button
                     type="button"
                     role="menuitem"
-                    aria-expanded={attachQuickPromptsOpen}
+                    {...getDisclosureAriaProps(
+                      attachQuickPromptsOpen,
+                      quickPromptsGroupId,
+                    )}
                     className={`remote-attach-menu-item ${attachQuickPromptsOpen ? "active" : ""}`}
                     onClick={() => setAttachQuickPromptsOpen((prev) => !prev)}
                   >
@@ -298,7 +304,11 @@ export function RemoteComposer({
                     />
                   </button>
                   {attachQuickPromptsOpen && (
-                    <div className="remote-attach-sublist">
+                    <MenuPopoverGroup
+                      id={quickPromptsGroupId}
+                      className="remote-attach-sublist"
+                      ariaLabel="快捷指令"
+                    >
                       {QUICK_PROMPT_SNIPPETS.map((snippet) => (
                         <button
                           key={snippet.label}
@@ -320,7 +330,7 @@ export function RemoteComposer({
                           {snippet.label}
                         </button>
                       ))}
-                    </div>
+                    </MenuPopoverGroup>
                   )}
                 </>
               }

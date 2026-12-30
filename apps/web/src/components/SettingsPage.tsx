@@ -264,7 +264,11 @@ export function SettingsPage({
             })}
           </div>
 
-          <div className="settings-nav-actions" aria-label="快捷操作">
+          <div
+            className="settings-nav-actions"
+            role="group"
+            aria-label="快捷操作"
+          >
             <button
               type="button"
               className="settings-direct-action"
@@ -289,6 +293,7 @@ export function SettingsPage({
         <div
           key={activeEntry.key}
           className="settings-page-content settings-section-fade"
+          role="region"
           aria-label="设置内容"
         >
           {activeEntry.key === "appearance" && <AppearanceSettingsSection />}

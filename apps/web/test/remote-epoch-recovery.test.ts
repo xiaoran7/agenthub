@@ -334,7 +334,7 @@ test("409 cursor_epoch_changed isolates in-flight stale SSE (cursor=500) and ren
       };
       return snap as unknown as T;
     }
-    if (path === `/sessions/${runnerId}/${hub}`) {
+    if (path.split("?")[0] === `/sessions/${runnerId}/${hub}`) {
       const detail: RemoteSessionDetail =
         phase === "epoch1"
           ? {
@@ -532,7 +532,7 @@ test("replay_epoch change / cursor rewind clears preSeedEvents, drops stale SSE,
         ],
       } as unknown as T;
     }
-    if (path === `/sessions/${runnerId}/${hub}`) {
+    if (path.split("?")[0] === `/sessions/${runnerId}/${hub}`) {
       if (phase === "epoch1") {
         return {
           cursor: 100,
@@ -705,7 +705,7 @@ test("initial cold-start (!seeded) pre-buffering still merges same-epoch SSE eve
         ],
       } as unknown as T;
     }
-    if (path === `/sessions/${runnerId}/${hub}`) {
+    if (path.split("?")[0] === `/sessions/${runnerId}/${hub}`) {
       return {
         cursor: 5,
         replay_epoch: "epoch-1",

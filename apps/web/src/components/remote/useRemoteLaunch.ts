@@ -39,15 +39,12 @@ import {
   readSelectedAttachments,
 } from "./remote-model-options";
 import type { EffortLevel } from "./useRemoteComposer";
+import { normalizePluginCategory } from "../settings/plugin-catalog-model";
 
 export interface AvailableLaunchAgent {
   value: string;
   label: string;
   catalog: readonly string[];
-}
-
-function isGatewayPlugin(plugin: AgentPlugin | undefined): boolean {
-  return plugin?.category?.trim().toLowerCase() === "gateway";
 }
 
 function isLaunchablePlugin(plugin: AgentPlugin): boolean {
@@ -56,7 +53,7 @@ function isLaunchablePlugin(plugin: AgentPlugin): boolean {
     plugin.enabled &&
     plugin.runtimeStatus !== "disabled" &&
     plugin.available !== false &&
-    !isGatewayPlugin(plugin) &&
+    normalizePluginCategory(plugin.category) === "agent" &&
     plugin.capabilities?.launch !== false
   );
 }

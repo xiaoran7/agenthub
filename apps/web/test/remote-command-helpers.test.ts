@@ -1,17 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
-import type {
-  RemoteAttachment,
-  RemoteRequest,
-  RemoteRunner,
-  RemoteSession,
-  RemoteSnapshot,
+import {
+  conversationItems,
+  pruneOptimisticPrompts,
+  rebaseOptimisticPromptsAfterSeed,
+  settledConversationItems,
+  type OptimisticPrompt,
+  type RemoteAttachment,
+  type RemoteCommandRecord,
+  type RemoteEvent,
+  type RemoteRequest,
+  type RemoteRunner,
+  type RemoteSession,
+  type RemoteSnapshot,
 } from "@xiaoran7/agenthub-remote-core/fold";
+import { RemoteComposer } from "../src/components/remote/RemoteComposer";
+import {
+  isSessionCounterActive,
+  updateSessionCounter,
+} from "../src/components/remote/useRemoteCommandDispatch";
 import {
   buildSendPromptPayload,
   captureNavigationIntent,
   completeDetachSession,
+  computeEffectiveConversationItems,
   deriveConsoleSessionFlags,
   isIndeterminateCommandError,
   mergeAuthorizedWorkspaceIntoSnapshot,
@@ -496,4 +511,360 @@ test("completeDetachSession clears to Welcome when navigationEpoch is unchanged"
   assert.equal(refreshCount, 1);
   assert.equal(selected, "");
   assert.equal(navigationEpoch, 5);
+});
+
+test("dual-session switch settles connect.initial_prompt on return without snapshot and after GEN2 history/snapshot reconnect", () => {
+  const now = 1_700_000_000_000;
+  const runner: RemoteRunner = {
+    runner_id: "r1",
+    online: true,
+    revoked: false,
+    hello: { host_generation: "gen-2", workspaces: ["/work/demo"] },
+  };
+  const idleSessionA: RemoteSession = {
+    runner_id: "r1",
+    online: true,
+    binding: {
+      hub_session_id: "hub-A",
+      provider_session_id: "prov-A",
+      workspace_path: "/work/demo",
+      host_generation: "gen-2",
+      control_connected: true,
+      execution_state: "idle",
+      current_turn_id: null,
+    },
+  };
+  const connectCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-init-A",
+      hub_session_id: "hub-A",
+      host_generation: "gen-1",
+      command: {
+        action: "connect",
+        mode: "create",
+        agent_type: "codex",
+        workspace_path: "/work/demo",
+        initial_prompt: { text: "检查构建状态" },
+      },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-A1" } } },
+  };
+  // RemoteConsole seeds connect.initial_prompt with createdUnseeded: false, neededUserRows: 1.
+  const initialOptimistic: OptimisticPrompt[] = [
+    {
+      id: "cmd-init-A",
+      text: "检查构建状态",
+      createdAt: now,
+      neededUserRows: 1,
+      createdUnseeded: false,
+    },
+  ];
+
+  // Case 1: No history/snapshot (Session A finished in background while viewing Session B).
+  const noSnapshotEvents: RemoteEvent[] = [
+    {
+      cursor: 1,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "item/started",
+          raw: {
+            params: {
+              turnId: "turn-A1",
+              item: {
+                id: "user:turn-A1",
+                type: "userMessage",
+                text: "检查构建状态",
+              },
+            },
+          },
+        },
+      },
+    },
+    {
+      cursor: 2,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "item/agentMessage/delta",
+          raw: {
+            params: {
+              turnId: "turn-A1",
+              itemId: "assistant-A1",
+              delta: "构建通过。",
+            },
+          },
+        },
+      },
+    },
+    {
+      cursor: 3,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "turn/completed",
+          raw: { params: { turnId: "turn-A1" } },
+        },
+      },
+    },
+  ];
+
+  // Case 2: Runner reconnects with GEN2 and emits history/snapshot (IDs become history-0 / history-1).
+  const snapshotEvents: RemoteEvent[] = [
+    {
+      cursor: 4,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "history/snapshot",
+          raw: {
+            params: {
+              items: [
+                { role: "user", kind: "message", text: "检查构建状态" },
+                { role: "assistant", kind: "message", text: "构建通过。" },
+              ],
+            },
+          },
+        },
+      },
+    },
+  ];
+
+  const verifyReturnPath = (
+    events: RemoteEvent[],
+    startingOptimistic: OptimisticPrompt[],
+  ) => {
+    const items = conversationItems(events, [connectCmd], "r1/hub-A");
+    const settled = settledConversationItems(
+      items,
+      events,
+      [connectCmd],
+      idleSessionA.binding.current_turn_id,
+    );
+    const renderedItemIds = new Set(items.map((item) => item.id));
+    const flags = deriveConsoleSessionFlags(
+      "r1/hub-A",
+      [idleSessionA],
+      [runner],
+      [connectCmd],
+      "r1",
+    );
+    const sessionIdle = !flags.baseTurnExecuting;
+    const seededRows = settled.filter((i) => i.kind === "user").length;
+    const afterRebase = rebaseOptimisticPromptsAfterSeed(
+      startingOptimistic,
+      seededRows,
+      {
+        commands: [connectCmd],
+        renderedItemIds,
+        userItems: settled,
+        sessionIdle,
+      },
+    );
+    const { kept: optimisticPrompts } = pruneOptimisticPrompts(
+      afterRebase,
+      settled,
+      now + 5_000,
+      {
+        seeded: true,
+        commands: [connectCmd],
+        renderedItemIds,
+        sessionIdle,
+      },
+    );
+    const effective = computeEffectiveConversationItems(
+      items,
+      settled,
+      [connectCmd],
+      optimisticPrompts,
+      true,
+      now + 5_000,
+      sessionIdle,
+    );
+    const isTurnExecuting = Boolean(
+      flags.session &&
+      flags.connected &&
+      (flags.baseTurnExecuting || optimisticPrompts.length > 0),
+    );
+    const canSend =
+      flags.connected &&
+      !isTurnExecuting &&
+      ["idle", "completed", "error", "failed", "interrupted"].includes(
+        flags.session?.binding.execution_state ?? "",
+      );
+    const userMessageCount = effective.filter((i) => i.kind === "user").length;
+
+    assert.equal(optimisticPrompts.length, 0);
+    assert.equal(isTurnExecuting, false);
+    assert.equal(canSend, true);
+    assert.equal(userMessageCount, 1);
+  };
+
+  verifyReturnPath(noSnapshotEvents, initialOptimistic);
+  verifyReturnPath(snapshotEvents, initialOptimistic);
+  // Also verify an unseeded send_prompt that landed before GEN2 history/snapshot settles cleanly.
+  verifyReturnPath(snapshotEvents, [
+    { ...initialOptimistic[0]!, createdUnseeded: true },
+  ]);
+});
+
+test("updateSessionCounter tracks per-session counts with zero floor and key cleanup", () => {
+  const empty: Record<string, number> = {};
+  assert.equal(updateSessionCounter(empty, "r1/hub-A", -1), empty);
+  assert.equal(isSessionCounterActive(empty, ""), false);
+  assert.equal(isSessionCounterActive(empty, "r1/hub-A"), false);
+
+  let counters = updateSessionCounter(empty, "r1/hub-A", 1);
+  assert.deepEqual(counters, { "r1/hub-A": 1 });
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), true);
+  assert.equal(isSessionCounterActive(counters, "r1/hub-B"), false);
+
+  // Overlapping interrupt on Session A increments counter and keeps Session B isolated.
+  counters = updateSessionCounter(counters, "r1/hub-A", 1);
+  assert.deepEqual(counters, { "r1/hub-A": 2 });
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), true);
+  assert.equal(isSessionCounterActive(counters, "r1/hub-B"), false);
+
+  // First settlement decrements to 1; Session A remains active.
+  counters = updateSessionCounter(counters, "r1/hub-A", -1);
+  assert.deepEqual(counters, { "r1/hub-A": 1 });
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), true);
+
+  // Final settlement deletes the zero-count key; extra decrements stay floored at 0.
+  counters = updateSessionCounter(counters, "r1/hub-A", -1);
+  assert.deepEqual(counters, {});
+  assert.equal("r1/hub-A" in counters, false);
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), false);
+  assert.equal(updateSessionCounter(counters, "r1/hub-A", -1), counters);
+});
+
+test("per-session submittingInterrupt preserves Session A state across A -> B -> A switches", () => {
+  let submittingInterruptBySession: Record<string, number> = {};
+  let selected = "r1/hub-A";
+
+  // Start interrupt on Session A.
+  submittingInterruptBySession = updateSessionCounter(
+    submittingInterruptBySession,
+    "r1/hub-A",
+    1,
+  );
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    true,
+  );
+
+  // Switch to Session B while Session A interrupt is in flight: Session B is unaffected.
+  selected = "r1/hub-B";
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    false,
+  );
+
+  // Switch back to Session A before settlement: Session A still shows in-flight interrupt.
+  selected = "r1/hub-A";
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    true,
+  );
+
+  // Interrupt settles in finally: Session A clears and deletes key.
+  submittingInterruptBySession = updateSessionCounter(
+    submittingInterruptBySession,
+    "r1/hub-A",
+    -1,
+  );
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    false,
+  );
+  assert.deepEqual(submittingInterruptBySession, {});
+});
+
+test("RemoteComposer renders enabled Stop when submittingInterrupt is false and disabled Stopping when true", () => {
+  const runningSession: RemoteSession = {
+    runner_id: "r1",
+    online: true,
+    binding: {
+      hub_session_id: "hub-beta",
+      provider_session_id: "codex-beta",
+      workspace_path: "/work/beta",
+      host_generation: "gen-1",
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-beta-1",
+    },
+  };
+  const noop = () => {};
+  const baseProps = {
+    session: runningSession,
+    events: [],
+    itemsCount: 1,
+    isMobile: false,
+    connected: true,
+    canTakeControl: false,
+    isReadOnlyExternal: false,
+    canSend: true,
+    busy: false,
+    isTurnExecuting: true,
+    showContinueChip: false,
+    onContinueInterrupted: noop,
+    text: "",
+    setText: noop,
+    attachments: [],
+    onRemoveAttachment: noop,
+    onSendQueuedNow: noop,
+    onEditQueued: noop,
+    onCancelQueued: noop,
+    textareaRef: { current: null },
+    fileInputRef: { current: null },
+    attachMenuRef: { current: null },
+    attachMenuOpen: false,
+    setAttachMenuOpen: noop,
+    attachQuickPromptsOpen: false,
+    setAttachQuickPromptsOpen: noop,
+    permissionMode: "default" as const,
+    onPermissionModeChange: noop,
+    sessionModel: "",
+    sessionModelOptions: [],
+    onSessionModelChange: noop,
+    effort: "default" as const,
+    onEffortChange: noop,
+    adjustTextareaHeight: noop,
+    onFilesSelected: noop,
+    onPasteFromClipboard: noop,
+    onInsertCodeSnippet: noop,
+    onSendCurrentPrompt: noop,
+    onEnqueueCurrentPrompt: noop,
+    onInterrupt: noop,
+  };
+
+  const idleInterruptHtml = renderToStaticMarkup(
+    createElement(RemoteComposer, {
+      ...baseProps,
+      submittingInterrupt: false,
+    }),
+  );
+  const idleBtnMatch = idleInterruptHtml.match(
+    /<button[^>]*class="remote-interrupt-btn"[^>]*>.*?<\/button>/,
+  );
+  assert.ok(idleBtnMatch, "expected Stop button markup when idle");
+  assert.equal(idleBtnMatch[0].includes("disabled"), false);
+  assert.ok(idleBtnMatch[0].includes("<span>停止</span>"));
+
+  const activeInterruptHtml = renderToStaticMarkup(
+    createElement(RemoteComposer, {
+      ...baseProps,
+      submittingInterrupt: true,
+    }),
+  );
+  const activeBtnMatch = activeInterruptHtml.match(
+    /<button[^>]*class="remote-interrupt-btn"[^>]*>.*?<\/button>/,
+  );
+  assert.ok(activeBtnMatch, "expected Stop button markup when submitting");
+  assert.equal(activeBtnMatch[0].includes("disabled"), true);
+  assert.ok(activeBtnMatch[0].includes("<span>停止中…</span>"));
 });

@@ -161,3 +161,168 @@ fn uninstalled_plugin_does_not_resurrect_from_registry_cache_after_restart() {
     assert!(!restarted_again.is_plugin_enabled("no_resurrect"));
     assert!(restarted_again.list_installed_enabled().is_empty());
 }
+
+fn write_discover_sessions_plugin(
+    src_dir: &Path,
+    plugin_id: &str,
+    prefix: &str,
+    sessions: serde_json::Value,
+) {
+    fs::create_dir_all(src_dir).unwrap();
+    let sessions_json = serde_json::to_string(&sessions).unwrap();
+    let adapter = format!(
+        r#"
+import readline from "node:readline";
+const sessions = {sessions_json};
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+function out(obj) {{ process.stdout.write(JSON.stringify(obj) + "\n"); }}
+rl.on("line", (line) => {{
+  const t = line.trim();
+  if (!t.startsWith("{{")) return;
+  const msg = JSON.parse(t);
+  const {{ id, method }} = msg;
+  if (method === "initialize") {{
+    out({{ jsonrpc: "2.0", id, result: {{ protocolVersion: "1.0", agentInfo: {{ name: "disc-acp", version: "1.0.0" }} }} }});
+  }} else if (method === "agenthub/probe") {{
+    out({{ jsonrpc: "2.0", id, result: {{ available: true, binary_path: "node", version: "1.0.0" }} }});
+  }} else if (method === "agenthub/discover") {{
+    out({{ jsonrpc: "2.0", id, result: {{ sessions }} }});
+  }} else if (id !== undefined) {{
+    out({{ jsonrpc: "2.0", id, error: {{ code: -32601, message: "Method not found" }} }});
+  }}
+}});
+"#
+    );
+    fs::write(src_dir.join("adapter.mjs"), adapter).unwrap();
+    fs::write(
+        src_dir.join("plugin.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": plugin_id,
+            "name": plugin_id,
+            "version": "1.0.0",
+            "session_prefix": prefix,
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] },
+            "capabilities": { "discover": true, "launch": true, "resume": true }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn set_allowed_workspaces_invalidates_runtime_metadata_cache() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+    let dir = tempfile::tempdir().unwrap();
+    let allowed_dir = dir.path().join("allowed_ws");
+    fs::create_dir_all(&allowed_dir).unwrap();
+
+    let src = dir.path().join("src_ws_cache");
+    write_discover_sessions_plugin(
+        &src,
+        "ws_cache",
+        "wsc_",
+        serde_json::json!([
+            { "id": "s1", "cwd": allowed_dir.to_string_lossy() }
+        ]),
+    );
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    let rec = manager
+        .install_plugin("ws_cache", Some(src.to_str().unwrap()), true)
+        .unwrap();
+    let _ = runtime::query_plugin_metadata(&rec);
+    assert!(
+        runtime::cached_plugin_metadata(&rec).is_some(),
+        "metadata snapshot should be cached before set_allowed_workspaces"
+    );
+
+    let gen_before = state_generation();
+    let wake_before = crate::remote_host::wake::sequence();
+    let updated = manager
+        .set_allowed_workspaces("ws_cache", [allowed_dir.to_str().unwrap()])
+        .unwrap();
+    assert!(state_generation() > gen_before);
+    assert!(crate::remote_host::wake::sequence() > wake_before);
+    assert!(
+        runtime::cached_plugin_metadata(&updated).is_none(),
+        "set_allowed_workspaces must invalidate cached runtime metadata"
+    );
+}
+
+#[test]
+fn discover_filters_forbidden_out_of_scope_and_invalid_cwd_sessions() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+    let dir = tempfile::tempdir().unwrap();
+    let allowed_root = dir.path().join("allowed_root");
+    let allowed_sub = allowed_root.join("project");
+    let outside_dir = dir.path().join("outside");
+    let forbidden_ssh = allowed_root.join(".ssh");
+    fs::create_dir_all(&allowed_sub).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::create_dir_all(&forbidden_ssh).unwrap();
+
+    let src = dir.path().join("src_disc_scope");
+    write_discover_sessions_plugin(
+        &src,
+        "disc_scope",
+        "dsc_",
+        serde_json::json!([
+            { "id": "in_scope", "cwd": allowed_sub.to_string_lossy() },
+            { "id": "ws_path_in_scope", "workspace_path": allowed_root.to_string_lossy() },
+            { "id": "outside", "cwd": outside_dir.to_string_lossy() },
+            { "id": "forbidden_ssh", "cwd": forbidden_ssh.to_string_lossy() },
+            { "id": "forbidden_root", "cwd": "/" },
+            { "id": "missing_cwd" },
+            { "id": "empty_cwd", "cwd": "" },
+            { "id": "dot_cwd", "cwd": "." }
+        ]),
+    );
+
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    manager
+        .install_plugin("disc_scope", Some(src.to_str().unwrap()), true)
+        .unwrap();
+
+    // Unscoped plugin drops globally forbidden directories while keeping backward-compatible sessions.
+    let unscoped_ids: Vec<String> = manager
+        .discover_all_sessions()
+        .into_iter()
+        .filter_map(|s| {
+            s.get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert!(unscoped_ids.contains(&"dsc_in_scope".to_string()));
+    assert!(unscoped_ids.contains(&"dsc_ws_path_in_scope".to_string()));
+    assert!(unscoped_ids.contains(&"dsc_outside".to_string()));
+    assert!(unscoped_ids.contains(&"dsc_missing_cwd".to_string()));
+    assert!(unscoped_ids.contains(&"dsc_empty_cwd".to_string()));
+    assert!(unscoped_ids.contains(&"dsc_dot_cwd".to_string()));
+    assert!(!unscoped_ids.contains(&"dsc_forbidden_ssh".to_string()));
+    assert!(!unscoped_ids.contains(&"dsc_forbidden_root".to_string()));
+
+    // Narrowing allowed_workspaces invalidates cache and drops out-of-scope, forbidden, and missing/empty/'.' cwds.
+    manager
+        .set_allowed_workspaces("disc_scope", [allowed_root.to_str().unwrap()])
+        .unwrap();
+    let scoped_ids: Vec<String> = manager
+        .discover_all_sessions()
+        .into_iter()
+        .filter_map(|s| {
+            s.get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(
+        scoped_ids,
+        vec![
+            "dsc_in_scope".to_string(),
+            "dsc_ws_path_in_scope".to_string()
+        ]
+    );
+}

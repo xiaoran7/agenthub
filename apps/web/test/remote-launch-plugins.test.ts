@@ -251,3 +251,198 @@ test("resolveAvailableLaunchAgents overrides stale launchable probe with current
 
   assert.deepEqual(values, ["codex", "legacy_acp"]);
 });
+
+const TOOL_WITHOUT_CAPS: AgentPlugin = {
+  id: "magpie_tool",
+  name: "Magpie Tool",
+  category: "tool",
+  description: "Tool plugin without capabilities field",
+  version: "1.0.0",
+  installed: true,
+  enabled: true,
+  runtimeStatus: "ready",
+  available: true,
+  updatedAt: "2026-01-01T00:00:00Z",
+};
+
+const TOOL_WITH_LAUNCH_TRUE: AgentPlugin = {
+  id: "synth_tool_launch",
+  name: "Synth Tool Launch",
+  category: "tool",
+  description: "Tool plugin with stale capabilities.launch=true",
+  version: "1.0.0",
+  installed: true,
+  enabled: true,
+  runtimeStatus: "ready",
+  available: true,
+  capabilities: {
+    discover: false,
+    launch: true,
+    resume: false,
+    models: false,
+    history: false,
+    approvals: false,
+  },
+  updatedAt: "2026-01-01T00:00:00Z",
+};
+
+const LEGACY_ACP_CATEGORY_AGENT = {
+  ...LEGACY_AGENT_PLUGIN,
+  id: "legacy_acp_cat",
+  name: "Legacy ACP Cat",
+  displayName: "Legacy ACP Cat",
+  category: "acp",
+} as unknown as AgentPlugin;
+
+const OMITTED_CATEGORY_AGENT = {
+  id: "omitted_cat_agent",
+  name: "Omitted Category Agent",
+  displayName: "Omitted Category Agent",
+  description: "Legacy agent plugin without category",
+  version: "1.0.0",
+  installed: true,
+  enabled: true,
+  runtimeStatus: "ready",
+  available: true,
+  updatedAt: "2026-01-01T00:00:00Z",
+} as unknown as AgentPlugin;
+
+const NON_LAUNCHABLE_AGENT: AgentPlugin = {
+  ...LEGACY_AGENT_PLUGIN,
+  id: "readonly_agent",
+  name: "Read-Only Agent",
+  displayName: "Read-Only Agent",
+  capabilities: {
+    discover: true,
+    launch: false,
+    resume: false,
+    models: false,
+    history: true,
+    approvals: false,
+  },
+};
+
+test("resolveAvailableLaunchAgents excludes tool plugins regardless of capabilities and plugin: prefix in probed path", () => {
+  const plugins = [
+    LEGACY_AGENT_PLUGIN,
+    LEGACY_ACP_CATEGORY_AGENT,
+    OMITTED_CATEGORY_AGENT,
+    NON_LAUNCHABLE_AGENT,
+    TOOL_WITHOUT_CAPS,
+    TOOL_WITH_LAUNCH_TRUE,
+    GATEWAY_PLUGIN,
+    LEGACY_GATEWAY_WITHOUT_CAPS,
+  ];
+  const runner = makeRunner([
+    {
+      id: "codex",
+      label: "Codex",
+      kind: "native",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "legacy_acp",
+      label: "Legacy ACP Agent",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "legacy_acp_cat",
+      label: "Legacy ACP Cat",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "omitted_cat_agent",
+      label: "Omitted Category Agent",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "readonly_agent",
+      label: "Read-Only Agent",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "magpie_tool",
+      label: "Magpie Tool",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "plugin:magpie_tool",
+      label: "Magpie Tool Prefixed",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "synth_tool_launch",
+      label: "Synth Tool Launch",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "plugin:synth_tool_launch",
+      label: "Synth Tool Launch Prefixed",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+    {
+      id: "plugin:legacy_gateway",
+      label: "Legacy Gateway Prefixed",
+      kind: "plugin",
+      available: true,
+      launchable: true,
+    },
+  ]);
+
+  const values = resolveAvailableLaunchAgents(runner, plugins).map(
+    (item) => item.value,
+  );
+  assert.deepEqual(values, [
+    "codex",
+    "legacy_acp",
+    "legacy_acp_cat",
+    "omitted_cat_agent",
+  ]);
+});
+
+test("resolveAvailableLaunchAgents excludes tool plugins regardless of capabilities in fallback path while retaining legacy agents", () => {
+  const plugins = [
+    LEGACY_AGENT_PLUGIN,
+    LEGACY_ACP_CATEGORY_AGENT,
+    OMITTED_CATEGORY_AGENT,
+    NON_LAUNCHABLE_AGENT,
+    TOOL_WITHOUT_CAPS,
+    TOOL_WITH_LAUNCH_TRUE,
+    READONLY_TOOL_PLUGIN,
+    GATEWAY_PLUGIN,
+    LEGACY_GATEWAY_WITHOUT_CAPS,
+  ];
+  const runner = makeRunner(undefined);
+
+  const values = resolveAvailableLaunchAgents(runner, plugins).map(
+    (item) => item.value,
+  );
+  assert.ok(values.includes("codex"));
+  assert.ok(values.includes("claude_code"));
+  assert.ok(values.includes("legacy_acp"));
+  assert.ok(values.includes("legacy_acp_cat"));
+  assert.ok(values.includes("omitted_cat_agent"));
+  assert.ok(!values.includes("readonly_agent"));
+  assert.ok(!values.includes("magpie_tool"));
+  assert.ok(!values.includes("synth_tool_launch"));
+  assert.ok(!values.includes("readonly_tool"));
+  assert.ok(!values.includes("feishu_gateway"));
+  assert.ok(!values.includes("legacy_gateway"));
+});
