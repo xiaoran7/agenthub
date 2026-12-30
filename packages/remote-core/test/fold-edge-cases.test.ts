@@ -1636,6 +1636,16 @@ test("history/snapshot reconnect settles accepted prompt when sessionIdle is tru
   const historicalRepeatIds = new Set(
     historicalRepeatItems.map((item) => item.id),
   );
+  const secondRepeat = { ...repeatPrompt, neededUserRows: 2 };
+  assert.deepEqual(
+    pendingOptimisticPrompts([secondRepeat], historicalRepeatItems, {
+      seeded: true,
+      commands: [repeatCmd],
+      renderedItemIds: historicalRepeatIds,
+      sessionIdle: true,
+    }),
+    [secondRepeat],
+  );
 
   const rebasedActive = rebaseOptimisticPromptsAfterSeed([repeatPrompt], 1, {
     commands: [repeatCmd],
@@ -1646,6 +1656,15 @@ test("history/snapshot reconnect settles accepted prompt when sessionIdle is tru
   assert.equal(rebasedActive.length, 1);
   assert.equal(rebasedActive[0]?.neededUserRows, 2);
   assert.equal(rebasedActive[0]?.createdUnseeded, false);
+  assert.deepEqual(
+    pendingOptimisticPrompts(rebasedActive, historicalRepeatItems, {
+      seeded: true,
+      commands: [repeatCmd],
+      renderedItemIds: historicalRepeatIds,
+      sessionIdle: true,
+    }),
+    rebasedActive,
+  );
 
   assert.equal(
     pendingOptimisticPrompts(rebasedActive, historicalRepeatItems, {

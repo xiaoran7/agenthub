@@ -74,7 +74,7 @@ function normalizeOptimisticText(text?: string): string {
 }
 
 function hasCommandObservedPrompt(
-  prompt: Pick<OptimisticPrompt, "id" | "text" | "images">,
+  prompt: OptimisticPrompt,
   commands?: readonly RemoteCommandRecord[],
   renderedItemIds?: ReadonlySet<string>,
   userItems?: ReadonlyArray<OptimisticUserItemLike>,
@@ -100,6 +100,7 @@ function hasCommandObservedPrompt(
     return true;
   }
   if (
+    prompt.createdUnseeded &&
     options?.seeded === true &&
     options?.sessionIdle === true &&
     match.receipt?.status === "accepted" &&
@@ -109,14 +110,17 @@ function hasCommandObservedPrompt(
     const expectedText = normalizeOptimisticText(prompt.text);
     const expectedImageCount = prompt.images?.length ?? 0;
     if (expectedText.length > 0 || expectedImageCount > 0) {
-      const hasMatchingUserRow = userItems.some(
-        (item) =>
-          item.kind === "user" &&
+      let userRows = 0;
+      for (const item of userItems) {
+        if (item.kind !== "user") continue;
+        userRows += 1;
+        if (
+          userRows >= prompt.neededUserRows &&
           normalizeOptimisticText(item.text) === expectedText &&
-          (item.images?.length ?? 0) === expectedImageCount,
-      );
-      if (hasMatchingUserRow) {
-        return true;
+          (item.images?.length ?? 0) === expectedImageCount
+        ) {
+          return true;
+        }
       }
     }
   }
