@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createElement } from "react";
+import React, { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
   AgentPlugin,
@@ -13,9 +13,11 @@ import type {
 import {
   InstalledPluginCard,
   OFFLINE_ACTION_TOOLTIP,
+  PluginSettingsSection,
   getPluginBadgeState,
 } from "../src/components/PluginSettingsSection";
 import { CatalogPluginCard } from "../src/components/settings/PluginCardViews";
+import { PluginCatalogToolbar } from "../src/components/settings/PluginCatalogToolbar";
 import { getPluginCapabilityChips } from "../src/components/settings/plugin-catalog-model";
 import {
   DEFAULT_PLUGIN_REGISTRY_URL,
@@ -31,11 +33,13 @@ import {
   isPendingPluginInstallValid,
   omitPluginFailure,
   reconcileRemotePluginsResponse,
+  resolvePluginActionErrorMessage,
   resolvePluginFailureRetry,
+  resolveSectionPluginActionError,
   translatePluginActionError,
   type PluginActionFailure,
 } from "../src/components/settings/plugin-lifecycle-helpers";
-import { ApiError, sendPluginAction } from "../src/lib/api";
+import { ApiError, describeApiError, sendPluginAction } from "../src/lib/api";
 import type { PanelConfig } from "../src/lib/config";
 import type { DeviceRecord } from "../src/lib/types";
 
@@ -1457,4 +1461,735 @@ test("getPluginCapabilityLabels matches getPluginCapabilityChips strictly and fa
     /声明能力：发现会话、远程启动、恢复会话、模型列表、历史消息。/,
   );
   assert.doesNotMatch(agentCopy.description, /审批交互/);
+});
+
+test("sendPluginAction validates HTTP 200 receipts strictly for ok boolean, plugins array, and non-JSON payloads", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const installedPlugin = makePlugin({ installed: true, enabled: true });
+
+    // 1. Valid HTTP 200 with ok: true and plugins array returns normalized receipt
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          plugins: [installedPlugin],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+
+    const okResult = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      "dev_online_01",
+      { action: "install", plugin_id: "gemini-cli" },
+    );
+    assert.equal(okResult.ok, true);
+    assert.equal(okResult.runner, "dev_online_01");
+    assert.equal(okResult.registry_url, DEFAULT_PLUGIN_REGISTRY_URL);
+    assert.equal(okResult.plugins.length, 1);
+
+    // 2. HTTP 200 missing ok throws ApiError(500, "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ runner: "dev_online_01", plugins: [installedPlugin] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.code === "invalid_response",
+    );
+
+    // 3. HTTP 200 with non-boolean ok throws ApiError(500, "invalid_response")
+    for (const badOk of ["true", 1, null]) {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ ok: badOk, plugins: [installedPlugin] }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        )) as typeof fetch;
+      await assert.rejects(
+        () =>
+          sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+            action: "install",
+            plugin_id: "gemini-cli",
+          }),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.status === 500 &&
+          err.code === "invalid_response",
+      );
+    }
+
+    // 4. HTTP 200 with ok: true but missing plugins array throws ApiError(500, "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: true, runner: "dev_online_01" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.code === "invalid_response",
+    );
+
+    // 5. HTTP 200 with non-JSON body throws ApiError(500, "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response("<html>ok</html>", { status: 200 })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.code === "invalid_response",
+    );
+
+    // 6. HTTP 200 with ok: false and plugins array returns normalized failure receipt
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ok: false,
+          plugins: [installedPlugin],
+          error: "download_failed:timeout",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    const failedWithPlugins = await sendPluginAction(
+      SAMPLE_CONFIG,
+      SAMPLE_IDENTITY,
+      "dev_online_01",
+      { action: "install", plugin_id: "gemini-cli" },
+    );
+    assert.equal(failedWithPlugins.ok, false);
+    assert.equal(failedWithPlugins.runner, "dev_online_01");
+    assert.equal(failedWithPlugins.plugins.length, 1);
+    assert.equal(failedWithPlugins.error, "download_failed:timeout");
+
+    // 7. HTTP 200 with ok: false and no plugins array throws ApiError(400, code || "invalid_response")
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ ok: false, error: "unsupported_plugin_action" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.code === "unsupported_plugin_action",
+    );
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: false, error: "   " }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    await assert.rejects(
+      () =>
+        sendPluginAction(SAMPLE_CONFIG, SAMPLE_IDENTITY, "dev_online_01", {
+          action: "install",
+          plugin_id: "gemini-cli",
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.code === "invalid_response",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("resolvePluginActionErrorMessage translates known plugin ApiError codes and falls back to describeApiError for gateway errors", () => {
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(503, "runner_offline"),
+      describeApiError,
+    ),
+    "目标电脑当前离线，请上线后重试。",
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(403, "plugin_permission_denied"),
+      describeApiError,
+    ),
+    "当前账号没有管理插件的权限。",
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(400, "unsupported_plugin_action"),
+      describeApiError,
+    ),
+    "目标电脑暂不支持此插件操作，请升级客户端后重试。",
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(500, "invalid_response"),
+      describeApiError,
+    ),
+    "网关返回了无法解析的插件操作结果，请刷新后重试。",
+  );
+  assert.equal(
+    translatePluginActionError("invalid_response"),
+    "网关返回了无法解析的插件操作结果，请刷新后重试。",
+  );
+
+  // Gateway transport, auth, and internal errors fall back to describeApiError
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(0, "network_error"),
+      describeApiError,
+    ),
+    describeApiError(new ApiError(0, "network_error")),
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(401, "authentication_required"),
+      describeApiError,
+    ),
+    describeApiError(new ApiError(401, "authentication_required")),
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(
+      new ApiError(500, "internal_error"),
+      describeApiError,
+    ),
+    describeApiError(new ApiError(500, "internal_error")),
+  );
+  assert.equal(
+    resolvePluginActionErrorMessage(new Error("boom"), describeApiError),
+    "未知错误",
+  );
+});
+
+test("PluginSettingsSection strictly gates receipts on res.ok === true and records per-plugin failures on thrown errors", () => {
+  const sectionSrc = fs.readFileSync(
+    path.join(WEB_SRC_DIR, "components/PluginSettingsSection.tsx"),
+    "utf8",
+  );
+  assert.match(sectionSrc, /if\s*\(\s*res\.ok\s*!==\s*true\s*\)/);
+  assert.doesNotMatch(sectionSrc, /if\s*\(\s*res\.ok\s*===\s*false\s*\)/);
+  assert.match(
+    sectionSrc,
+    /resolvePluginActionErrorMessage\(\s*err,\s*describeApiError\s*\)/,
+  );
+  assert.match(
+    sectionSrc,
+    /catch\s*\(\s*err\s*\)\s*\{\s*recordFailure\(\s*resolvePluginActionErrorMessage\(\s*err,\s*describeApiError\s*\)\s*\);/,
+  );
+});
+
+type HookEffectSlot = {
+  deps: readonly unknown[] | undefined;
+  create: () => void | (() => void);
+  cleanup: (() => void) | undefined;
+};
+
+function mountStatefulComponent(renderFn: () => ReactElement): {
+  render: () => { element: ReactElement; markup: string };
+  unmount: () => void;
+} {
+  const internals = (
+    React as unknown as {
+      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: {
+        H: unknown;
+      };
+    }
+  ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  if (!internals) {
+    throw new Error("React client internals unavailable");
+  }
+
+  const stateSlots: unknown[] = [];
+  const refSlots: Array<{ current: unknown }> = [];
+  const memoSlots: Array<{
+    value: unknown;
+    deps: readonly unknown[] | undefined;
+  }> = [];
+  const effectSlots: HookEffectSlot[] = [];
+  let stateCursor = 0;
+  let refCursor = 0;
+  let memoCursor = 0;
+  let effectCursor = 0;
+  let initialized = false;
+  const pendingEffects: number[] = [];
+  let idCursor = 0;
+
+  const depsChanged = (
+    prev: readonly unknown[] | undefined,
+    next: readonly unknown[] | undefined,
+  ): boolean => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  };
+
+  const dispatcher = {
+    useId() {
+      return `:r${idCursor++}:`;
+    },
+    useContext<C>(context: { _currentValue: C }) {
+      return context._currentValue;
+    },
+    useState<S>(initial: S | (() => S)) {
+      const idx = stateCursor++;
+      if (!initialized) {
+        stateSlots[idx] =
+          typeof initial === "function" ? (initial as () => S)() : initial;
+      }
+      const setState = (next: S | ((prev: S) => S)) => {
+        stateSlots[idx] =
+          typeof next === "function"
+            ? (next as (prev: S) => S)(stateSlots[idx] as S)
+            : next;
+      };
+      return [stateSlots[idx] as S, setState] as const;
+    },
+    useRef<R>(initial: R) {
+      const idx = refCursor++;
+      if (!initialized) {
+        refSlots[idx] = { current: initial };
+      }
+      return refSlots[idx] as { current: R };
+    },
+    useCallback<F>(fn: F, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        memoSlots[idx] = { value: fn, deps };
+      }
+      return memoSlots[idx]!.value as F;
+    },
+    useMemo<M>(factory: () => M, deps?: readonly unknown[]) {
+      const idx = memoCursor++;
+      const slot = memoSlots[idx];
+      if (!slot || depsChanged(slot.deps, deps)) {
+        memoSlots[idx] = { value: factory(), deps };
+      }
+      return memoSlots[idx]!.value as M;
+    },
+    useEffect(create: () => void | (() => void), deps?: readonly unknown[]) {
+      const idx = effectCursor++;
+      const prev = effectSlots[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        effectSlots[idx] = { deps, create, cleanup: prev?.cleanup };
+        pendingEffects.push(idx);
+      }
+    },
+  };
+
+  const render = (): { element: ReactElement; markup: string } => {
+    stateCursor = 0;
+    refCursor = 0;
+    memoCursor = 0;
+    effectCursor = 0;
+    idCursor = 0;
+    pendingEffects.length = 0;
+    const prevDispatcher = internals.H;
+    internals.H = dispatcher;
+    let element: ReactElement;
+    try {
+      element = renderFn();
+    } finally {
+      internals.H = prevDispatcher;
+    }
+    initialized = true;
+    for (const idx of pendingEffects) {
+      const slot = effectSlots[idx]!;
+      slot.cleanup?.();
+      slot.cleanup = slot.create() || undefined;
+    }
+    return { element, markup: renderToStaticMarkup(element) };
+  };
+
+  return {
+    render,
+    unmount() {
+      for (const slot of effectSlots) {
+        slot.cleanup?.();
+      }
+    },
+  };
+}
+
+function findElementByType(
+  node: ReactNode,
+  targetType: unknown,
+): ReactElement | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElementByType(child, targetType);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!React.isValidElement(node)) {
+    return undefined;
+  }
+  if (node.type === targetType) {
+    return node;
+  }
+  const props = node.props as { children?: ReactNode };
+  return findElementByType(props.children, targetType);
+}
+
+test("resolveSectionPluginActionError falls back to section error only when latest failed plugin card is not visible on selected runner", () => {
+  const failure: PluginActionFailure = {
+    pluginId: "gemini-cli",
+    message: "无法连接到服务，请检查网络或服务地址",
+    request: { action: "toggle", plugin_id: "gemini-cli", enabled: false },
+    okMessage: "已停用插件 Gemini CLI。",
+    busyKey: "toggle:gemini-cli",
+  };
+  const pluginFailures = { "dev_online_01:gemini-cli": failure };
+
+  // Explicit section actionError always wins
+  assert.equal(
+    resolveSectionPluginActionError({
+      actionError: "仓库地址无效",
+      selectedRunner: "dev_online_01",
+      latestPluginFailure: {
+        runner: "dev_online_01",
+        pluginId: "gemini-cli",
+      },
+      pluginFailures,
+      visiblePluginIds: new Set(),
+    }),
+    "仓库地址无效",
+  );
+
+  // Visible card suppresses duplicate section fallback
+  assert.equal(
+    resolveSectionPluginActionError({
+      actionError: undefined,
+      selectedRunner: "dev_online_01",
+      latestPluginFailure: {
+        runner: "dev_online_01",
+        pluginId: "gemini-cli",
+      },
+      pluginFailures,
+      visiblePluginIds: new Set(["gemini-cli"]),
+    }),
+    undefined,
+  );
+
+  // Filtered-out or removed card falls back to section error
+  assert.equal(
+    resolveSectionPluginActionError({
+      actionError: undefined,
+      selectedRunner: "dev_online_01",
+      latestPluginFailure: {
+        runner: "dev_online_01",
+        pluginId: "gemini-cli",
+      },
+      pluginFailures,
+      visiblePluginIds: new Set(["relay-gateway"]),
+    }),
+    failure.message,
+  );
+
+  // Different selected runner does not display previous runner's failure
+  assert.equal(
+    resolveSectionPluginActionError({
+      actionError: undefined,
+      selectedRunner: "dev_other_02",
+      latestPluginFailure: {
+        runner: "dev_online_01",
+        pluginId: "gemini-cli",
+      },
+      pluginFailures,
+      visiblePluginIds: new Set(),
+    }),
+    undefined,
+  );
+});
+
+test("PluginSettingsSection falls back to section FormFieldError when a plugin action fails after search or category filters hide its card", async () => {
+  const originalFetch = globalThis.fetch;
+  let resolveInitialPlugins: ((res: Response) => void) | undefined;
+  const rejectActionFetches: Array<(err: unknown) => void> = [];
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (init?.method === "POST") {
+      return new Promise<Response>((_resolve, reject) => {
+        rejectActionFetches.push(reject);
+      });
+    }
+    if (url.includes("/v3/remote/plugins")) {
+      return new Promise<Response>((resolve) => {
+        resolveInitialPlugins = resolve;
+      });
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      });
+    });
+  }) as typeof fetch;
+
+  const agentPlugin = makePlugin({
+    id: "gemini-cli",
+    name: "gemini-cli",
+    displayName: "Gemini CLI",
+    category: "agent",
+    installed: true,
+    enabled: true,
+  });
+  const gatewayPlugin = makePlugin({
+    id: "relay-gateway",
+    name: "relay-gateway",
+    displayName: "Relay Gateway",
+    description: "Relay gateway bridge",
+    category: "gateway",
+    installed: false,
+    enabled: false,
+    runtimeStatus: "not_installed",
+  });
+
+  const mounted = mountStatefulComponent(() =>
+    PluginSettingsSection({
+      config: SAMPLE_CONFIG,
+      identity: SAMPLE_IDENTITY,
+      devices: [ONLINE_DEVICE],
+      onEnsureDevices: () => {},
+    }),
+  );
+
+  try {
+    mounted.render();
+    assert.ok(resolveInitialPlugins);
+    resolveInitialPlugins(
+      new Response(
+        JSON.stringify({
+          plugins: [agentPlugin, gatewayPlugin],
+          runners: [
+            {
+              runner: ONLINE_DEVICE.device_id,
+              registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+              updated_at: "2026-01-01T00:00:00.000Z",
+              plugins: [agentPlugin, gatewayPlugin],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const loaded = mounted.render();
+    const card = findElementByType(loaded.element, InstalledPluginCard);
+    const toolbar = findElementByType(loaded.element, PluginCatalogToolbar);
+    assert.ok(card, "expected InstalledPluginCard to be rendered");
+    assert.ok(toolbar, "expected PluginCatalogToolbar to be rendered");
+
+    // 1. Start toggle action on gemini-cli, then filter it out via search query before network failure settles
+    (card.props as { onToggle: (p: AgentPlugin) => void }).onToggle(
+      agentPlugin,
+    );
+    const rejectFirstAction = rejectActionFetches.shift();
+    assert.ok(
+      rejectFirstAction,
+      "expected plugin action fetch to be in flight",
+    );
+    (toolbar.props as { onQueryChange: (next: string) => void }).onQueryChange(
+      "relay",
+    );
+    mounted.render();
+
+    rejectFirstAction(new TypeError("fetch failed"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const filteredOutAfterError = mounted.render();
+    const expectedNetworkError = describeApiError(
+      new ApiError(0, "network_error"),
+    );
+    assert.doesNotMatch(filteredOutAfterError.markup, /Gemini CLI/);
+    assert.match(
+      filteredOutAfterError.markup,
+      new RegExp(
+        `<p id="[^"]+" class="error-text" role="alert">${expectedNetworkError}</p>`,
+      ),
+    );
+    assert.doesNotMatch(filteredOutAfterError.markup, /aria-invalid="true"/);
+
+    // 2. Clearing search brings the card back with its inline error + retry button and clears duplicate section error
+    const toolbarAfterFilter = findElementByType(
+      filteredOutAfterError.element,
+      PluginCatalogToolbar,
+    );
+    assert.ok(toolbarAfterFilter);
+    (
+      toolbarAfterFilter.props as { onQueryChange: (next: string) => void }
+    ).onQueryChange("");
+    const restored = mounted.render();
+    assert.match(
+      restored.markup,
+      /class="settings-plugin-inline-error" role="alert"/,
+    );
+    assert.doesNotMatch(restored.markup, /class="error-text" role="alert"/);
+
+    // 3. Filtering out via category change while a second action fails also surfaces section-level fallback
+    const restoredCard = findElementByType(
+      restored.element,
+      InstalledPluginCard,
+    );
+    const restoredToolbar = findElementByType(
+      restored.element,
+      PluginCatalogToolbar,
+    );
+    assert.ok(restoredCard);
+    assert.ok(restoredToolbar);
+    (restoredCard.props as { onToggle: (p: AgentPlugin) => void }).onToggle(
+      agentPlugin,
+    );
+    const rejectSecondAction = rejectActionFetches.shift();
+    assert.ok(rejectSecondAction);
+    (
+      restoredToolbar.props as {
+        onCategoryFilterChange: (
+          next: "all" | "agent" | "gateway" | "tool",
+        ) => void;
+      }
+    ).onCategoryFilterChange("gateway");
+    mounted.render();
+
+    rejectSecondAction(new TypeError("fetch failed"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const categoryHidden = mounted.render();
+    assert.doesNotMatch(categoryHidden.markup, /Gemini CLI/);
+    assert.match(
+      categoryHidden.markup,
+      new RegExp(
+        `<p id="[^"]+" class="error-text" role="alert">${expectedNetworkError}</p>`,
+      ),
+    );
+  } finally {
+    mounted.unmount();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("PluginSettingsSection falls back to section FormFieldError when catalog refresh removes the failing plugin card", async () => {
+  const originalFetch = globalThis.fetch;
+  let resolveInitialPlugins: ((res: Response) => void) | undefined;
+  let resolveActionFetch: ((res: Response) => void) | undefined;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (init?.method === "POST") {
+      return new Promise<Response>((resolve) => {
+        resolveActionFetch = resolve;
+      });
+    }
+    if (url.includes("/v3/remote/plugins")) {
+      return new Promise<Response>((resolve) => {
+        resolveInitialPlugins = resolve;
+      });
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      });
+    });
+  }) as typeof fetch;
+
+  const agentPlugin = makePlugin({
+    id: "gemini-cli",
+    name: "gemini-cli",
+    displayName: "Gemini CLI",
+    category: "agent",
+    installed: true,
+    enabled: true,
+  });
+
+  const mounted = mountStatefulComponent(() =>
+    PluginSettingsSection({
+      config: SAMPLE_CONFIG,
+      identity: SAMPLE_IDENTITY,
+      devices: [ONLINE_DEVICE],
+      onEnsureDevices: () => {},
+    }),
+  );
+
+  try {
+    mounted.render();
+    assert.ok(resolveInitialPlugins);
+    resolveInitialPlugins(
+      new Response(
+        JSON.stringify({
+          plugins: [agentPlugin],
+          runners: [
+            {
+              runner: ONLINE_DEVICE.device_id,
+              registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+              updated_at: "2026-01-01T00:00:00.000Z",
+              plugins: [agentPlugin],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const loaded = mounted.render();
+    const card = findElementByType(loaded.element, InstalledPluginCard);
+    assert.ok(card);
+    (card.props as { onToggle: (p: AgentPlugin) => void }).onToggle(
+      agentPlugin,
+    );
+    assert.ok(resolveActionFetch);
+
+    // Server responds with ok: false and a refreshed snapshot where gemini-cli was removed
+    resolveActionFetch(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          runner: ONLINE_DEVICE.device_id,
+          registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
+          plugins: [],
+          error: "plugin_not_found",
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const afterRemoval = mounted.render();
+    assert.doesNotMatch(afterRemoval.markup, /Gemini CLI/);
+    assert.match(
+      afterRemoval.markup,
+      /<p id="[^"]+" class="error-text" role="alert">未在目标电脑或目录中找到该插件，请刷新目录后重试。<\/p>/,
+    );
+  } finally {
+    mounted.unmount();
+    globalThis.fetch = originalFetch;
+  }
 });

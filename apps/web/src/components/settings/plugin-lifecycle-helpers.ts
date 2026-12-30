@@ -4,6 +4,7 @@ import type {
   PluginCapabilities,
   RemotePluginsResponse,
 } from "@agent-pulse/contracts";
+import { ApiError } from "../../lib/api";
 import { getDeviceLabel } from "../../lib/session-tree";
 import type { DeviceRecord } from "../../lib/types";
 import { getPluginCapabilityChips } from "./plugin-catalog-model";
@@ -556,11 +557,7 @@ const PLUGIN_ACTION_ERROR_PREFIX_RULES: ReadonlyArray<
   ],
 ];
 
-export function translatePluginActionError(rawError?: string): string {
-  const trimmed = rawError?.trim() ?? "";
-  if (!trimmed) {
-    return "插件操作失败，请稍后重试。";
-  }
+function matchKnownPluginActionError(trimmed: string): string | undefined {
   const lower = trimmed.toLowerCase();
   if (
     lower.includes("rollback_move_failed_dir") ||
@@ -650,7 +647,62 @@ export function translatePluginActionError(rawError?: string): string {
   if (lower.startsWith("unsupported_plugin_action")) {
     return "目标电脑暂不支持此插件操作，请升级客户端后重试。";
   }
-  return `操作失败：${trimmed}`;
+  if (lower === "invalid_response") {
+    return "网关返回了无法解析的插件操作结果，请刷新后重试。";
+  }
+  return undefined;
+}
+
+export function translatePluginActionError(rawError?: string): string {
+  const trimmed = rawError?.trim() ?? "";
+  if (!trimmed) {
+    return "插件操作失败，请稍后重试。";
+  }
+  return matchKnownPluginActionError(trimmed) ?? `操作失败：${trimmed}`;
+}
+
+export interface PluginFailureTarget {
+  runner: string;
+  pluginId: string;
+}
+
+export function resolveSectionPluginActionError(params: {
+  actionError: string | undefined;
+  selectedRunner: string;
+  latestPluginFailure: PluginFailureTarget | undefined;
+  pluginFailures: Record<string, PluginActionFailure>;
+  visiblePluginIds: ReadonlySet<string>;
+}): string | undefined {
+  if (params.actionError !== undefined) {
+    return params.actionError;
+  }
+  const latest = params.latestPluginFailure;
+  if (!latest || latest.runner !== params.selectedRunner) {
+    return undefined;
+  }
+  const failure = params.pluginFailures[`${latest.runner}:${latest.pluginId}`];
+  if (!failure) {
+    return undefined;
+  }
+  return params.visiblePluginIds.has(latest.pluginId)
+    ? undefined
+    : failure.message;
+}
+
+export function resolvePluginActionErrorMessage(
+  err: unknown,
+  fallbackDescribe: (error: unknown) => string,
+): string {
+  if (err instanceof ApiError) {
+    const code = err.code.trim();
+    if (code) {
+      const translated = matchKnownPluginActionError(code);
+      if (translated !== undefined) {
+        return translated;
+      }
+    }
+  }
+  return fallbackDescribe(err);
 }
 
 export function reconcileRemotePluginsResponse(
