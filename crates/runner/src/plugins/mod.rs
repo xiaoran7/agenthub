@@ -430,6 +430,7 @@ impl PluginManager {
         let out = rec.clone();
         self.store.save_state(&state)?;
         bump_state_generation();
+        invalidate_runtime_cache(Some(plugin_id));
         crate::remote_host::wake::notify();
         Ok(out)
     }
