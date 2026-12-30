@@ -9,6 +9,7 @@ import {
 import { MarkdownView } from "./MarkdownView";
 import { RemoteMessageImages } from "./RemoteMessageImages";
 import { ThinkingAccordion } from "./ThinkingAccordion";
+import { includesCaseInsensitive } from "../lib/transcript-find";
 
 export function CheckIcon({
   size = 12,
@@ -79,6 +80,8 @@ export interface RemoteMessageCardProps {
   isStreamingThis: boolean;
   providerName?: string | undefined;
   anchorKey?: string | undefined;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
 }
 
 export const RemoteMessageCard = memo(function RemoteMessageCard({
@@ -87,6 +90,8 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
   isStreamingThis,
   providerName,
   anchorKey,
+  highlightQuery,
+  isActiveMatch = false,
 }: RemoteMessageCardProps) {
   const { copied, copy } = useClipboardCopy({
     resetMs: 1800,
@@ -119,10 +124,18 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
     void copy(cleanText);
   };
 
+  const forceOpenThinking = Boolean(
+    isActiveMatch &&
+    thinking &&
+    highlightQuery &&
+    includesCaseInsensitive(thinking, highlightQuery),
+  );
+
   return (
     <article
-      className={`remote-message ${item.kind} ${isSending ? "sending optimistic" : ""}`}
+      className={`remote-message ${item.kind} ${isSending ? "sending optimistic" : ""}${isActiveMatch ? " is-find-active" : ""}`}
       data-anchor-key={anchorKey}
+      data-find-match={isActiveMatch ? "active" : undefined}
     >
       {item.kind !== "user" && (
         <div className="remote-turn-tag">
@@ -148,10 +161,18 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
           <ThinkingAccordion
             thoughtText={thinking}
             isThinking={isThinkingLive}
+            forceOpen={forceOpenThinking}
+            highlightQuery={highlightQuery}
+            isActiveMatch={isActiveMatch}
           />
         )}
         {(cleanText || (!thinking && !hasImages)) && (
-          <MarkdownView content={cleanText} streaming={isStreamingThis} />
+          <MarkdownView
+            content={cleanText}
+            streaming={isStreamingThis}
+            highlightQuery={highlightQuery}
+            isActiveMatch={isActiveMatch}
+          />
         )}
         {isSending && (
           <div className="remote-sending-indicator" role="status">

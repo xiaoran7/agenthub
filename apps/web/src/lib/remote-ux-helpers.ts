@@ -386,6 +386,7 @@ export interface CommandPaletteItem {
   workspaceId?: string | undefined;
   providerSessionId?: string | undefined;
   actionId?:
+    | "find_in_session"
     | "new_session"
     | "open_insights"
     | "open_settings"
@@ -548,7 +549,19 @@ export function buildCommandPaletteItems(params: {
   }
 
   // 3. Quick actions
-  const actions: CommandPaletteItem[] = [
+  const actions: CommandPaletteItem[] = [];
+  if (params.selectedSessionKey) {
+    actions.push({
+      id: "action-find-in-session",
+      section: "action",
+      title: "在当前会话中查找",
+      subtitle: `快捷键 ${GLOBAL_SHORTCUTS.findInSession.label}`,
+      searchText: "查找 搜索 当前会话 会话内查找 find search in session",
+      kind: "action",
+      actionId: "find_in_session",
+    });
+  }
+  actions.push(
     {
       id: "action-new-session",
       section: "action",
@@ -576,7 +589,7 @@ export function buildCommandPaletteItems(params: {
       kind: "action",
       actionId: "open_settings",
     },
-  ];
+  );
   if (!params.isMobile) {
     actions.push({
       id: "action-toggle-sidebar",

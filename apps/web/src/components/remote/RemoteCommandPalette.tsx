@@ -30,7 +30,11 @@ export interface RemoteCommandPaletteProps {
   ) => void;
   onAction: (
     actionId:
-      "new_session" | "open_insights" | "open_settings" | "toggle_sidebar",
+      | "find_in_session"
+      | "new_session"
+      | "open_insights"
+      | "open_settings"
+      | "toggle_sidebar",
   ) => void;
 }
 

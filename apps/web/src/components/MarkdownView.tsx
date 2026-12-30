@@ -15,12 +15,15 @@ import {
   normalizeLatexDelimiters,
 } from "@xiaoran7/agenthub-remote-core/chat-ux";
 import { ScrollableCodeRegion } from "./remote/ScrollableCodeRegion";
+import { HighlightText, createRehypeHighlightPlugin } from "./HighlightText";
 
 interface MarkdownViewProps {
   content: string;
   /** Appends a caret to the last block while the Agent is still writing. */
   streaming?: boolean;
   className?: string;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
 }
 
 /**
@@ -81,7 +84,17 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function CodeBlock({ language, value }: { language: string; value: string }) {
+function CodeBlock({
+  language,
+  value,
+  highlightQuery,
+  isActiveMatch,
+}: {
+  language: string;
+  value: string;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
+}) {
   const regionLabel = language ? `代码块（${language}）` : "代码块";
   return (
     <div className="remote-code-block">
@@ -94,7 +107,13 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
         className="remote-code-pre"
         label={regionLabel}
       >
-        <code>{value}</code>
+        <code>
+          <HighlightText
+            text={value}
+            query={highlightQuery}
+            active={isActiveMatch}
+          />
+        </code>
       </ScrollableCodeRegion>
     </div>
   );
@@ -311,18 +330,54 @@ export function stripStandaloneHtmlComments(raw: string): string {
 
 const MemoizedMarkdownBlock = React.memo(function MemoizedMarkdownBlock({
   source,
+  highlightQuery,
+  isActiveMatch = false,
 }: {
   source: string;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
 }) {
   const normalized = useMemo(
     () => normalizeLatexDelimiters(stripStandaloneHtmlComments(source)),
     [source],
   );
+  const trimmedQuery = highlightQuery?.trim() ?? "";
+  const rehypePlugins = useMemo(() => {
+    if (!trimmedQuery) return REHYPE_PLUGINS;
+    return [
+      ...REHYPE_PLUGINS,
+      createRehypeHighlightPlugin(trimmedQuery, isActiveMatch),
+    ];
+  }, [trimmedQuery, isActiveMatch]);
+  const components = useMemo(() => {
+    if (!trimmedQuery) return MARKDOWN_COMPONENTS;
+    return {
+      ...MARKDOWN_COMPONENTS,
+      pre({ children }: React.ComponentProps<"pre">) {
+        const child = React.Children.toArray(children)[0];
+        if (!React.isValidElement<React.ComponentProps<"code">>(child)) {
+          return <pre>{children}</pre>;
+        }
+        const language =
+          /(?:^|\s)language-(\S+)/.exec(child.props.className ?? "")?.[1] ??
+          "text";
+        const value = String(child.props.children ?? "").replace(/\n$/, "");
+        return (
+          <CodeBlock
+            language={language}
+            value={value}
+            highlightQuery={trimmedQuery}
+            isActiveMatch={isActiveMatch}
+          />
+        );
+      },
+    };
+  }, [trimmedQuery, isActiveMatch]);
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={REHYPE_PLUGINS}
-      components={MARKDOWN_COMPONENTS}
+      rehypePlugins={rehypePlugins}
+      components={components}
       urlTransform={safeMarkdownUrlTransform}
     >
       {normalized}
@@ -334,6 +389,8 @@ export const MarkdownView = React.memo(function MarkdownView({
   content,
   streaming = false,
   className = "",
+  highlightQuery,
+  isActiveMatch = false,
 }: MarkdownViewProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [showCaret, setShowCaret] = useState(streaming);
@@ -369,10 +426,19 @@ export const MarkdownView = React.memo(function MarkdownView({
     >
       {blocks.length > 0 ? (
         blocks.map((block, idx) => (
-          <MemoizedMarkdownBlock key={idx} source={block} />
+          <MemoizedMarkdownBlock
+            key={idx}
+            source={block}
+            highlightQuery={highlightQuery}
+            isActiveMatch={isActiveMatch}
+          />
         ))
       ) : (
-        <MemoizedMarkdownBlock source={content} />
+        <MemoizedMarkdownBlock
+          source={content}
+          highlightQuery={highlightQuery}
+          isActiveMatch={isActiveMatch}
+        />
       )}
       {showCaret && <Caret />}
     </div>

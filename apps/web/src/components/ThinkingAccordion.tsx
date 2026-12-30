@@ -1,6 +1,7 @@
 import React, { useId, useState } from "react";
 import { getDisclosureAriaProps } from "../lib/aria-state";
 import { useClipboardCopy } from "../lib/useClipboardCopy";
+import { HighlightText } from "./HighlightText";
 
 /**
  * Claude Design System (CDS) - ThinkingAccordion
@@ -17,6 +18,9 @@ export interface ThinkingAccordionProps {
   embedded?: boolean;
   elapsedMs?: number;
   className?: string;
+  forceOpen?: boolean | undefined;
+  highlightQuery?: string | undefined;
+  isActiveMatch?: boolean | undefined;
 }
 
 function CheckIcon({ size = 12 }: { size?: number }) {
@@ -68,9 +72,17 @@ export function ThinkingAccordion({
   embedded = false,
   elapsedMs = 0,
   className = "",
+  forceOpen = false,
+  highlightQuery,
+  isActiveMatch = false,
 }: ThinkingAccordionProps) {
   const bodyId = useId();
-  const [userExpanded, setUserExpanded] = useState(false);
+  const [userExpanded, setUserExpanded] = useState(forceOpen);
+  const [prevForceOpen, setPrevForceOpen] = useState(forceOpen);
+  if (forceOpen !== prevForceOpen) {
+    setPrevForceOpen(forceOpen);
+    if (forceOpen) setUserExpanded(true);
+  }
   const { copied: didCopy, copy } = useClipboardCopy({
     resetMs: 2000,
     defaultAnnouncement: "已复制思考过程",
@@ -186,7 +198,13 @@ export function ThinkingAccordion({
         }}
       >
         <div className="cds-thinking-body-inner">
-          <div className="cds-thinking-text">{thoughtText}</div>
+          <div className="cds-thinking-text">
+            <HighlightText
+              text={thoughtText}
+              query={highlightQuery}
+              active={isActiveMatch}
+            />
+          </div>
         </div>
       </div>
     </div>
