@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Runner 批量查询插件元数据时，过期快照仍立即返回，后台按同一批次的最多四路顺序刷新。六个插件同时过期时不再启动六个探测进程，同一插件的并发请求仍共用一次探测。
+
+- 优化 Runner 插件元数据刷新与本地存储扫描缓存：在 `crates/runner/src/plugins/runtime.rs` 为 `MetadataCacheState` 新增按 `(plugin_id, version, install_dir, epoch)` 隔离的单飞（single-flight）去重、30 秒缓存 TTL（含过期快照 stale-while-revalidate 后台单次刷新）及上限 4 并发的有界并行批量刷新辅助函数 `query_plugins_metadata_batch`，并接入 `PluginManager::{discover_all_sessions,collect_all_models,build_plugins_view}` 保持输出顺序确定性与代次失效防护；在 `crates/runner/src/remote_host/local_store_scanner.rs` 将 `LocalStoreCache.plugins_slice` 升级为含 `plugin_state_gen`、`scanned_at`、`has_running`、`digest`、`structural_digest` 与 `zst` 的 `PluginSlice`，在 `force_all` 为假、`state_generation()` 未变且位于活跃/空闲窗口内时直接复用插件切片并在变更或强制刷新时立即重扫，同步补齐并发单飞、stale-while-revalidate、并行发现与切片复用单元测试。
 - Web 代理模板检查发现运行时变量被替换或占位符未展开时立即失败，避免后一项检查通过掩盖前一项失败。
 - 修复 Web 容器 Nginx 模板环境变量过滤失效问题：将 `deploy/web.Dockerfile`、`.github/workflows/ci.yml`（Validate Web Proxy Config）、`scripts/test-web-proxy.sh` 与 `docs/PITFALLS.md` 中的 `ENVSUBST_FILTER` 更正为官方 `nginx:1.29-alpine` 入口脚本识别的 `NGINX_ENVSUBST_FILTER=^(GATEWAY_|WEB_)`；在 CI 与 `scripts/test-web-proxy.sh` 注入金丝雀环境变量 `scheme=canary_overwrite` 校验 `/etc/nginx/conf.d/default.conf` 保留字面量 `$scheme` 且无残留 `${...}` 占位符，并新增 `apps/web/test/web-dockerfile-contract.test.ts` 锁定 Dockerfile 过滤正则与模板占位符契约。
 - 修复 Web 端 Runner 洞察热力图对比度与无障碍状态播报：在 `apps/web/src/styles/tokens.css` 为亮/暗双主题新增 5 级不透明语义热力图令牌（`--remote-heat-lv0-*` 至 `--remote-heat-lv4-*`），更新 `apps/web/src/components/remote/styles/14-runner-insights.css` 移除 `color-mix()` 与 `.ri-heat-tile-date` 的 `opacity: 0.78`，确保 5 级热力图数值与日期文本在双主题下均满足 WCAG 2.2 SC 1.4.3（>= 4.5:1）并保持 `lv-3`/`lv-4` 填充与边框区分；在 `useDebouncedFilterAnnouncement.ts` 新增 `formatCapabilitiesFilterAnnouncement` 并接入 `RunnerInsightsCapabilitiesTab.tsx` 实现 280ms 防抖能力筛选播报；在 `AuditSettingsSection.tsx` 接入 `useStatusAnnouncer` 播报用户切换审计范围时的加载、空态与已加载条数状态（不移动焦点、不重复播报错误），并补齐对比度与状态播报回归测试。
