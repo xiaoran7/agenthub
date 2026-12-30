@@ -470,31 +470,8 @@
   width: 12px;
   height: 12px;
   border-radius: 3px;
-  background: var(--remote-bg);
-  border: 1px solid color-mix(in srgb, var(--remote-line) 70%, transparent);
-}
-
-.ri-heat-cell.lv-1,
-.ri-heat-tile.lv-1 {
-  background: color-mix(in srgb, #16a34a 24%, var(--remote-bg));
-  border-color: color-mix(in srgb, #16a34a 38%, transparent);
-}
-.ri-heat-cell.lv-2,
-.ri-heat-tile.lv-2 {
-  background: color-mix(in srgb, #16a34a 48%, var(--remote-bg));
-  border-color: color-mix(in srgb, #16a34a 62%, transparent);
-}
-.ri-heat-cell.lv-3,
-.ri-heat-tile.lv-3 {
-  background: color-mix(in srgb, #15803d 76%, var(--remote-bg));
-  border-color: color-mix(in srgb, #15803d 86%, transparent);
-  color: #ffffff;
-}
-.ri-heat-cell.lv-4,
-.ri-heat-tile.lv-4 {
-  background: #14532d;
-  border-color: #14532d;
-  color: #ffffff;
+  background: var(--remote-heat-lv0-bg);
+  border: 1px solid var(--remote-heat-lv0-border);
 }
 .ri-heat-grid-16d {
   display: grid;
@@ -509,16 +486,46 @@
   gap: 2px;
   padding: 8px 4px;
   border-radius: 8px;
-  background: var(--remote-bg);
-  border: 1px solid color-mix(in srgb, var(--remote-line) 75%, transparent);
+  background: var(--remote-heat-lv0-bg);
+  border: 1px solid var(--remote-heat-lv0-border);
+  color: var(--remote-heat-lv0-fg);
+  --ri-heat-date: var(--remote-heat-lv0-date);
   font-size: 11px;
 }
 .ri-heat-tile-date {
-  opacity: 0.78;
+  color: var(--ri-heat-date);
   font-size: 10px;
 }
 .ri-heat-tile-val {
   font-weight: 600;
+}
+.ri-heat-cell.lv-1,
+.ri-heat-tile.lv-1 {
+  background: var(--remote-heat-lv1-bg);
+  border-color: var(--remote-heat-lv1-border);
+  color: var(--remote-heat-lv1-fg);
+  --ri-heat-date: var(--remote-heat-lv1-date);
+}
+.ri-heat-cell.lv-2,
+.ri-heat-tile.lv-2 {
+  background: var(--remote-heat-lv2-bg);
+  border-color: var(--remote-heat-lv2-border);
+  color: var(--remote-heat-lv2-fg);
+  --ri-heat-date: var(--remote-heat-lv2-date);
+}
+.ri-heat-cell.lv-3,
+.ri-heat-tile.lv-3 {
+  background: var(--remote-heat-lv3-bg);
+  border-color: var(--remote-heat-lv3-border);
+  color: var(--remote-heat-lv3-fg);
+  --ri-heat-date: var(--remote-heat-lv3-date);
+}
+.ri-heat-cell.lv-4,
+.ri-heat-tile.lv-4 {
+  background: var(--remote-heat-lv4-bg);
+  border-color: var(--remote-heat-lv4-border);
+  color: var(--remote-heat-lv4-fg);
+  --ri-heat-date: var(--remote-heat-lv4-date);
 }
 .ri-heat-legend {
   display: flex;

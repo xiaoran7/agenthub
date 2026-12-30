@@ -361,6 +361,16 @@ const TEXT_CHECKS: ContrastCheck[] = [
     ["--remote-badge-live-fg", "--remote-badge-live-bg"],
     ["--remote-badge-current-fg", "--remote-badge-current-bg"],
     ["--remote-tool-running-fg", "--remote-tool-running-bg"],
+    ["--remote-heat-lv0-fg", "--remote-heat-lv0-bg"],
+    ["--remote-heat-lv0-date", "--remote-heat-lv0-bg"],
+    ["--remote-heat-lv1-fg", "--remote-heat-lv1-bg"],
+    ["--remote-heat-lv1-date", "--remote-heat-lv1-bg"],
+    ["--remote-heat-lv2-fg", "--remote-heat-lv2-bg"],
+    ["--remote-heat-lv2-date", "--remote-heat-lv2-bg"],
+    ["--remote-heat-lv3-fg", "--remote-heat-lv3-bg"],
+    ["--remote-heat-lv3-date", "--remote-heat-lv3-bg"],
+    ["--remote-heat-lv4-fg", "--remote-heat-lv4-bg"],
+    ["--remote-heat-lv4-date", "--remote-heat-lv4-bg"],
   ].map(([fg, bg]) => ({
     label: `${fg} on ${bg}`,
     fgToken: fg!,
@@ -1012,7 +1022,97 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
         );
       }
     }
+
+    // 9. Runner Insights heatmap tiles (.ri-heat-tile lv-0..lv-4) & .ri-heat-tile-date
+    const heatDateRule = resolveRuleChain(
+      cascadeRules,
+      [".ri-heat-tile-date"],
+      theme,
+    );
+    assert.equal(
+      heatDateRule.props.get("opacity"),
+      undefined,
+      `[${theme}] .ri-heat-tile-date must not apply translucent opacity`,
+    );
+    assert.equal(
+      heatDateRule.props.get("color")?.value,
+      "var(--ri-heat-date)",
+      `[${theme}] .ri-heat-tile-date must consume var(--ri-heat-date)`,
+    );
+
+    for (const lv of [0, 1, 2, 3, 4] as const) {
+      const sels =
+        lv === 0
+          ? [".ri-heat-tile"]
+          : [".ri-heat-tile", `.ri-heat-tile.lv-${lv}`];
+      checkRule(
+        cascadeRules,
+        `.ri-heat-tile.lv-${lv}`,
+        sels,
+        ["--remote-surface"],
+        { requireOpaqueBg: true, requireTokenBorder: true },
+      );
+
+      const tileChain = resolveRuleChain(cascadeRules, sels, theme);
+      const bgEntry = tileChain.props.get("background");
+      const dateVarEntry = tileChain.props.get("--ri-heat-date");
+      assert.ok(
+        bgEntry,
+        `[${theme}] .ri-heat-tile.lv-${lv} missing background`,
+      );
+      assert.ok(
+        dateVarEntry,
+        `[${theme}] .ri-heat-tile.lv-${lv} missing --ri-heat-date`,
+      );
+      const bgRes = resolveCssColorExpr(
+        tokens,
+        bgEntry.value,
+        `[${theme}] .ri-heat-tile.lv-${lv} bg`,
+      );
+      const dateRes = resolveCssColorExpr(
+        tokens,
+        dateVarEntry.value,
+        `[${theme}] .ri-heat-tile.lv-${lv} date`,
+      );
+      if (bgRes.error) failures.push(bgRes.error);
+      if (dateRes.error) failures.push(dateRes.error);
+      const dateRatio = contrastRatio(dateRes.color, bgRes.color);
+      if (dateRatio < 4.5) {
+        failures.push(
+          `[${theme}] .ri-heat-tile.lv-${lv} .ri-heat-tile-date contrast ${dateRatio.toFixed(2)}:1 < 4.5:1`,
+        );
+      }
+    }
+
+    assert.notEqual(
+      resolveTokenValue(tokens, "--remote-heat-lv3-bg").toLowerCase(),
+      resolveTokenValue(tokens, "--remote-heat-lv4-bg").toLowerCase(),
+      `[${theme}] lv-3 and lv-4 heatmap fills must stay distinct`,
+    );
+    assert.notEqual(
+      resolveTokenValue(tokens, "--remote-heat-lv3-border").toLowerCase(),
+      resolveTokenValue(tokens, "--remote-heat-lv4-border").toLowerCase(),
+      `[${theme}] lv-3 and lv-4 heatmap borders must stay distinct`,
+    );
   }
+
+  // Verify 14-runner-insights.css heatmap rules avoid color-mix()
+  const runnerInsightsCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/14-runner-insights.css"),
+    "utf8",
+  );
+  const heatColorMixRules = collectStyleRules(runnerInsightsCss).filter(
+    (rule) =>
+      rule.selectors.some((sel) => /\.ri-heat-(?:cell|tile)\b/.test(sel)) &&
+      [...rule.declarations.values()].some((val) =>
+        /color-mix\s*\(/i.test(val),
+      ),
+  );
+  assert.deepEqual(
+    heatColorMixRules,
+    [],
+    "14-runner-insights.css heatmap rules must not use color-mix()",
+  );
 
   // Verify reduced-motion fallback for .remote-text-shimmer.is-warn uses --remote-amber
   const liveProgressCss = fs.readFileSync(

@@ -5,6 +5,10 @@ import {
   staleReasonLabel,
 } from "@xiaoran7/agenthub-remote-core/cache";
 import {
+  formatCapabilitiesFilterAnnouncement,
+  useDebouncedFilterAnnouncement,
+} from "../../lib/useDebouncedFilterAnnouncement";
+import {
   SegmentedToggleGroup,
   type SegmentedToggleOption,
 } from "./SegmentedToggleGroup";
@@ -78,6 +82,18 @@ export function RunnerInsightsCapabilitiesTab({
   const showMcp = filter === "all" || filter === "mcp";
   const showSkills = filter === "all" || filter === "skills";
   const showHooks = filter === "all" || filter === "hooks";
+
+  useDebouncedFilterAnnouncement(
+    `${q}\0${filter}`,
+    formatCapabilitiesFilterAnnouncement({
+      filter,
+      query: q,
+      mcpCount: filteredMcp.length,
+      skillsCount: filteredSkills.length,
+      hooksCount: filteredHooks.length,
+    }),
+    { enabled: Boolean(capabilities) && !loading, deferWhileDisabled: true },
+  );
 
   const capFilterOptions = useMemo<
     ReadonlyArray<SegmentedToggleOption<CapFilter>>

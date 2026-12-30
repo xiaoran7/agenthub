@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   accountErrorMessage,
   fetchAuditEvents,
@@ -6,6 +6,7 @@ import {
   type AuditScope,
 } from "../../lib/account";
 import { formatClock } from "../../lib/format";
+import { useStatusAnnouncer } from "../StatusAnnouncer";
 import {
   AUDIT_ACTION_LABELS,
   auditDetail,
@@ -147,12 +148,32 @@ export function createAuditFeedController(
   };
 }
 
+export function formatAuditScopeStatusAnnouncement(params: {
+  loading: boolean;
+  page: AuditPage | undefined;
+  error: AuditLoadError | undefined;
+}): string | null {
+  if (params.error !== undefined) return null;
+  if (params.page === undefined && params.loading) {
+    return "正在读取审计记录…";
+  }
+  if (!params.loading && params.page !== undefined) {
+    if (params.page.events.length === 0) {
+      return "当前范围还没有审计记录。";
+    }
+    return `已加载 ${params.page.events.length} 条审计记录。`;
+  }
+  return null;
+}
+
 export interface AuditSettingsSectionProps {
   revision: number;
 }
 
 export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
+  const { announce } = useStatusAnnouncer();
   const [controller] = useState(() => createAuditFeedController());
+  const pendingScopeAnnouncementRef = useRef<AuditScope | null>(null);
   const {
     scope: auditScope,
     page: auditPage,
@@ -171,6 +192,21 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
     };
   }, [revision, auditScope, controller]);
 
+  useEffect(() => {
+    if (pendingScopeAnnouncementRef.current !== auditScope) return;
+    const message = formatAuditScopeStatusAnnouncement({
+      loading: auditLoading,
+      page: auditPage,
+      error: auditError,
+    });
+    if (message) {
+      announce(message);
+    }
+    if (!auditLoading) {
+      pendingScopeAnnouncementRef.current = null;
+    }
+  }, [auditScope, auditLoading, auditPage, auditError, announce]);
+
   return (
     <section className="settings-section" aria-labelledby="audit-settings">
       <div className="settings-section-heading audit-section-heading">
@@ -186,7 +222,12 @@ export function AuditSettingsSection({ revision }: AuditSettingsSectionProps) {
             <button
               aria-pressed={auditScope === scope}
               key={scope}
-              onClick={() => controller.setScope(scope)}
+              onClick={() => {
+                if (scope !== auditScope) {
+                  pendingScopeAnnouncementRef.current = scope;
+                  controller.setScope(scope);
+                }
+              }}
               type="button"
             >
               {scope === "account" ? "账户" : "当前工作区"}
