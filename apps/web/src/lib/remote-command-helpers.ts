@@ -295,6 +295,7 @@ export function computeEffectiveConversationItems(
   optimisticPrompts: OptimisticPrompt[],
   seeded: boolean,
   now = Date.now(),
+  sessionIdle?: boolean,
 ): ConversationItem[] {
   if (optimisticPrompts.length === 0) return items;
   const renderedIds = new Set(items.map((item) => item.id));
@@ -306,6 +307,7 @@ export function computeEffectiveConversationItems(
       seeded,
       commands,
       renderedItemIds: renderedIds,
+      sessionIdle,
     },
   );
   const rejectedIds = new Set(
