@@ -1,4 +1,9 @@
-import { useMemo } from "react";
+import {
+  useMemo,
+  type ButtonHTMLAttributes,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
 import { getCurrentItemAriaProps } from "../../lib/aria-state";
 import {
@@ -19,6 +24,153 @@ import { isCodexThreadId, sessionKey } from "./remote-model-options";
 
 const DEFER_RENDER_AFTER_INDEX = 16;
 const SHOW_MORE_STEP = 40;
+
+function EmptyActionPlusIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ marginRight: 6 }}
+    >
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <line x1="5" y1="12" x2="19" y2="12" />
+    </svg>
+  );
+}
+
+interface SessionTreeRowProps {
+  item: TreeSessionItem;
+  rowClassName: string;
+  buttonProps: Omit<
+    ButtonHTMLAttributes<HTMLButtonElement>,
+    "type" | "className"
+  >;
+  stateDotClass: string | null;
+  statusBadge: ReactNode;
+  pendingBadge?: ReactNode | undefined;
+  copyTargetId: string;
+  copiedSessionId: string | null;
+  sessions: RemoteSession[];
+  selected: string;
+  busy: boolean;
+  onSelectActiveSession: (sessionKey: string) => void;
+  onResumeCandidate: (
+    runnerId: string,
+    workspaceId: string,
+    providerSessionId: string,
+  ) => void;
+  onCopySessionId: (id: string, e: MouseEvent) => void;
+}
+
+function SessionTreeRow({
+  item,
+  rowClassName,
+  buttonProps,
+  stateDotClass,
+  statusBadge,
+  pendingBadge,
+  copyTargetId,
+  copiedSessionId,
+  sessions,
+  selected,
+  busy,
+  onSelectActiveSession,
+  onResumeCandidate,
+  onCopySessionId,
+}: SessionTreeRowProps) {
+  const wsName = workspaceLabel(item.workspaceId);
+  const wsTip = workspaceTooltip(item.workspaceId);
+  const tokenText = formatSessionTokens(item.totalTokens);
+  const tokenDetail = formatSessionTokenDetail(item);
+  const isCopied = copiedSessionId === copyTargetId;
+
+  return (
+    <div className="remote-session-with-subagents">
+      <div className={rowClassName}>
+        <button type="button" className="remote-session-main" {...buttonProps}>
+          <span className="remote-session-top-line">
+            <span
+              className="remote-session-icon-wrap"
+              title={item.provider.name}
+            >
+              <AgentBrandIcon agent={item.provider.type} size={16} />
+              {stateDotClass && (
+                <span
+                  className={`remote-session-state-dot ${stateDotClass}`}
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+            <span className="remote-session-title">{item.title}</span>
+          </span>
+          <span className="remote-session-meta">
+            {statusBadge}
+            {wsName && (
+              <span className="remote-session-ws-tag" title={wsTip || wsName}>
+                {wsName}
+              </span>
+            )}
+            {item.model && (
+              <span
+                className="remote-session-pill-tag"
+                title={`模型: ${item.model}`}
+              >
+                {item.model.replace(/^models\//u, "")}
+              </span>
+            )}
+            {tokenText && (
+              <span
+                className="remote-session-tokens"
+                title={
+                  tokenDetail ||
+                  `Token 用量: ${item.totalTokens?.toLocaleString()}`
+                }
+              >
+                {tokenText}
+              </span>
+            )}
+          </span>
+        </button>
+        <div className="remote-session-actions-hover">
+          {pendingBadge}
+          <button
+            type="button"
+            className={`remote-session-action-btn ${isCopied ? "copied" : ""}`}
+            title={isCopied ? "已复制会话ID" : "复制会话ID"}
+            aria-label="复制会话ID"
+            onClick={(e) => onCopySessionId(copyTargetId, e)}
+          >
+            {isCopied ? (
+              <>
+                <CheckIcon size={12} />
+                <span className="remote-copy-inline-label">已复制</span>
+              </>
+            ) : (
+              <CopyIcon size={12} />
+            )}
+          </button>
+        </div>
+      </div>
+      {item.subagents && item.subagents.length > 0 && (
+        <SidebarSubagentBranch
+          subagents={item.subagents}
+          sessions={sessions}
+          selected={selected}
+          busy={busy}
+          onSelectActiveSession={onSelectActiveSession}
+          onResumeCandidate={onResumeCandidate}
+        />
+      )}
+    </div>
+  );
+}
 
 export interface RemoteSessionTreeProps {
   activeRunnerId: string;
@@ -112,21 +264,7 @@ export function RemoteSessionTree({
               className="remote-empty-new-btn"
               onClick={onOpenDevicePairing}
             >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                style={{ marginRight: 6 }}
-              >
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
+              <EmptyActionPlusIcon />
               配对电脑
             </button>
           )}
@@ -158,21 +296,7 @@ export function RemoteSessionTree({
               className="remote-empty-new-btn"
               onClick={() => onOpenLaunchModal()}
             >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                style={{ marginRight: 6 }}
-              >
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
+              <EmptyActionPlusIcon />
               新建会话
             </button>
           )}
@@ -184,10 +308,6 @@ export function RemoteSessionTree({
               index >= DEFER_RENDER_AFTER_INDEX
                 ? " remote-session-deferred"
                 : "";
-            const wsName = workspaceLabel(item.workspaceId);
-            const wsTip = workspaceTooltip(item.workspaceId);
-            const tokenText = formatSessionTokens(item.totalTokens);
-            const tokenDetail = formatSessionTokenDetail(item);
 
             if (item.kind === "active") {
               const activeSession = sessionsByKey.get(item.sessionKey);
@@ -208,143 +328,58 @@ export function RemoteSessionTree({
                   : !item.session.control_connected && activeSession?.online
                     ? "reconnecting"
                     : "idle";
+              const statusBadge = isRunning ? (
+                <span className="remote-session-shimmer-label">
+                  {item.session.control_connected ? "正在工作" : "桌面端运行中"}
+                </span>
+              ) : item.session.execution_state === "awaiting_permission" ? (
+                <span className="remote-session-badge waiting">待审批</span>
+              ) : item.session.execution_state === "awaiting_input" ? (
+                <span className="remote-session-badge waiting">待输入</span>
+              ) : !item.session.control_connected && activeSession?.online ? (
+                <span className="remote-session-badge reconnecting">
+                  {item.session.execution_state === "releasing_control"
+                    ? "正在归还"
+                    : busy && isSelected
+                      ? "处理中"
+                      : "只读"}
+                </span>
+              ) : null;
+              const pendingBadge =
+                pendingCount > 0 ? (
+                  <span
+                    className="remote-tree-badge-pending"
+                    title={`有 ${pendingCount} 项待确认审批`}
+                    aria-label={`有 ${pendingCount} 项待确认审批`}
+                  >
+                    !{pendingCount > 1 ? ` ${pendingCount}` : ""}
+                  </span>
+                ) : null;
 
               return (
-                <div className="remote-session-with-subagents" key={item.key}>
-                  <div
-                    className={`remote-session${isSelected ? " selected" : ""}${deferredClass}`}
-                  >
-                    <button
-                      type="button"
-                      className="remote-session-main"
-                      {...getCurrentItemAriaProps(isSelected)}
-                      onClick={() => {
-                        if (activeSession === undefined) return;
-                        onSelectActiveSession(item.sessionKey);
-                      }}
-                    >
-                      <span className="remote-session-top-line">
-                        <span
-                          className="remote-session-icon-wrap"
-                          title={item.provider.name}
-                        >
-                          <AgentBrandIcon
-                            agent={item.provider.type}
-                            size={16}
-                          />
-                          <span
-                            className={`remote-session-state-dot ${liveStateClass}`}
-                            aria-hidden="true"
-                          />
-                        </span>
-                        <span className="remote-session-title">
-                          {item.title}
-                        </span>
-                      </span>
-                      <span className="remote-session-meta">
-                        {isRunning ? (
-                          <span className="remote-session-shimmer-label">
-                            {item.session.control_connected
-                              ? "正在工作"
-                              : "桌面端运行中"}
-                          </span>
-                        ) : item.session.execution_state ===
-                          "awaiting_permission" ? (
-                          <span className="remote-session-badge waiting">
-                            待审批
-                          </span>
-                        ) : item.session.execution_state ===
-                          "awaiting_input" ? (
-                          <span className="remote-session-badge waiting">
-                            待输入
-                          </span>
-                        ) : !item.session.control_connected &&
-                          activeSession?.online ? (
-                          <span className="remote-session-badge reconnecting">
-                            {item.session.execution_state ===
-                            "releasing_control"
-                              ? "正在归还"
-                              : busy && isSelected
-                                ? "处理中"
-                                : "只读"}
-                          </span>
-                        ) : null}
-                        {wsName && (
-                          <span
-                            className="remote-session-ws-tag"
-                            title={wsTip || wsName}
-                          >
-                            {wsName}
-                          </span>
-                        )}
-                        {item.model && (
-                          <span
-                            className="remote-session-pill-tag"
-                            title={`模型: ${item.model}`}
-                          >
-                            {item.model.replace(/^models\//u, "")}
-                          </span>
-                        )}
-                        {tokenText && (
-                          <span
-                            className="remote-session-tokens"
-                            title={
-                              tokenDetail ||
-                              `Token 用量: ${item.totalTokens?.toLocaleString()}`
-                            }
-                          >
-                            {tokenText}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                    <div className="remote-session-actions-hover">
-                      {pendingCount > 0 && (
-                        <span
-                          className="remote-tree-badge-pending"
-                          title={`有 ${pendingCount} 项待确认审批`}
-                          aria-label={`有 ${pendingCount} 项待确认审批`}
-                        >
-                          !{pendingCount > 1 ? ` ${pendingCount}` : ""}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        className={`remote-session-action-btn ${
-                          copiedSessionId === item.sessionKey ? "copied" : ""
-                        }`}
-                        title={
-                          copiedSessionId === item.sessionKey
-                            ? "已复制会话ID"
-                            : "复制会话ID"
-                        }
-                        aria-label="复制会话ID"
-                        onClick={(e) => onCopySessionId(item.sessionKey, e)}
-                      >
-                        {copiedSessionId === item.sessionKey ? (
-                          <>
-                            <CheckIcon size={12} />
-                            <span className="remote-copy-inline-label">
-                              已复制
-                            </span>
-                          </>
-                        ) : (
-                          <CopyIcon size={12} />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                  {item.subagents && item.subagents.length > 0 && (
-                    <SidebarSubagentBranch
-                      subagents={item.subagents}
-                      sessions={sessions}
-                      selected={selected}
-                      busy={busy}
-                      onSelectActiveSession={onSelectActiveSession}
-                      onResumeCandidate={onResumeCandidate}
-                    />
-                  )}
-                </div>
+                <SessionTreeRow
+                  key={item.key}
+                  item={item}
+                  rowClassName={`remote-session${isSelected ? " selected" : ""}${deferredClass}`}
+                  buttonProps={{
+                    ...getCurrentItemAriaProps(isSelected),
+                    onClick: () => {
+                      if (activeSession === undefined) return;
+                      onSelectActiveSession(item.sessionKey);
+                    },
+                  }}
+                  stateDotClass={liveStateClass}
+                  statusBadge={statusBadge}
+                  pendingBadge={pendingBadge}
+                  copyTargetId={item.sessionKey}
+                  copiedSessionId={copiedSessionId}
+                  sessions={sessions}
+                  selected={selected}
+                  busy={busy}
+                  onSelectActiveSession={onSelectActiveSession}
+                  onResumeCandidate={onResumeCandidate}
+                  onCopySessionId={onCopySessionId}
+                />
               );
             }
 
@@ -355,135 +390,49 @@ export function RemoteSessionTree({
               supportsUniversalPreview?.(item.runnerId) === true ||
               (supportsCodexControl(item.runnerId) &&
                 isCodexThreadId(item.providerSessionId));
+            const statusBadge = isResumingThis ? (
+              <span className="remote-session-badge reconnecting">打开中…</span>
+            ) : isDesktopRunning ? (
+              <span className="remote-session-shimmer-label">桌面端运行中</span>
+            ) : null;
 
             return (
-              <div className="remote-session-with-subagents" key={item.key}>
-                <div
-                  className={`remote-session candidate${isResumingThis ? " resuming" : ""}${isDesktopRunning ? " is-desktop-running" : ""}${deferredClass}`}
-                >
-                  <button
-                    type="button"
-                    className="remote-session-main"
-                    title={
-                      canPreview
-                        ? `${item.provider.name} · 查看历史会话`
-                        : item.candidate.resumable === false
-                          ? "电脑端目前仅发现会话元数据，尚不能远程恢复"
-                          : `${item.provider.name} · 点击恢复：${item.title}`
-                    }
-                    disabled={
-                      busy ||
-                      (!canPreview && item.candidate.resumable === false)
-                    }
-                    onClick={() =>
-                      onResumeCandidate(
-                        item.runnerId,
-                        item.workspaceId,
-                        item.providerSessionId,
-                      )
-                    }
-                  >
-                    <span className="remote-session-top-line">
-                      <span
-                        className="remote-session-icon-wrap"
-                        title={item.provider.name}
-                      >
-                        <AgentBrandIcon agent={item.provider.type} size={16} />
-                        {isResumingThis ? (
-                          <span
-                            className="remote-session-state-dot reconnecting"
-                            aria-hidden="true"
-                          />
-                        ) : isDesktopRunning ? (
-                          <span
-                            className="remote-session-state-dot running"
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                      </span>
-                      <span className="remote-session-title">{item.title}</span>
-                    </span>
-                    <span className="remote-session-meta">
-                      {isResumingThis ? (
-                        <span className="remote-session-badge reconnecting">
-                          打开中…
-                        </span>
-                      ) : isDesktopRunning ? (
-                        <span className="remote-session-shimmer-label">
-                          桌面端运行中
-                        </span>
-                      ) : null}
-                      {wsName && (
-                        <span
-                          className="remote-session-ws-tag"
-                          title={wsTip || wsName}
-                        >
-                          {wsName}
-                        </span>
-                      )}
-                      {item.model && (
-                        <span
-                          className="remote-session-pill-tag"
-                          title={`模型: ${item.model}`}
-                        >
-                          {item.model.replace(/^models\//u, "")}
-                        </span>
-                      )}
-                      {tokenText && (
-                        <span
-                          className="remote-session-tokens"
-                          title={
-                            tokenDetail ||
-                            `Token 用量: ${item.totalTokens?.toLocaleString()}`
-                          }
-                        >
-                          {tokenText}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  <div className="remote-session-actions-hover">
-                    <button
-                      type="button"
-                      className={`remote-session-action-btn ${
-                        copiedSessionId === item.providerSessionId
-                          ? "copied"
-                          : ""
-                      }`}
-                      title={
-                        copiedSessionId === item.providerSessionId
-                          ? "已复制会话ID"
-                          : "复制会话ID"
-                      }
-                      aria-label="复制会话ID"
-                      onClick={(e) =>
-                        onCopySessionId(item.providerSessionId, e)
-                      }
-                    >
-                      {copiedSessionId === item.providerSessionId ? (
-                        <>
-                          <CheckIcon size={12} />
-                          <span className="remote-copy-inline-label">
-                            已复制
-                          </span>
-                        </>
-                      ) : (
-                        <CopyIcon size={12} />
-                      )}
-                    </button>
-                  </div>
-                </div>
-                {item.subagents && item.subagents.length > 0 && (
-                  <SidebarSubagentBranch
-                    subagents={item.subagents}
-                    sessions={sessions}
-                    selected={selected}
-                    busy={busy}
-                    onSelectActiveSession={onSelectActiveSession}
-                    onResumeCandidate={onResumeCandidate}
-                  />
-                )}
-              </div>
+              <SessionTreeRow
+                key={item.key}
+                item={item}
+                rowClassName={`remote-session candidate${isResumingThis ? " resuming" : ""}${isDesktopRunning ? " is-desktop-running" : ""}${deferredClass}`}
+                buttonProps={{
+                  title: canPreview
+                    ? `${item.provider.name} · 查看历史会话`
+                    : item.candidate.resumable === false
+                      ? "电脑端目前仅发现会话元数据，尚不能远程恢复"
+                      : `${item.provider.name} · 点击恢复：${item.title}`,
+                  disabled:
+                    busy || (!canPreview && item.candidate.resumable === false),
+                  onClick: () =>
+                    onResumeCandidate(
+                      item.runnerId,
+                      item.workspaceId,
+                      item.providerSessionId,
+                    ),
+                }}
+                stateDotClass={
+                  isResumingThis
+                    ? "reconnecting"
+                    : isDesktopRunning
+                      ? "running"
+                      : null
+                }
+                statusBadge={statusBadge}
+                copyTargetId={item.providerSessionId}
+                copiedSessionId={copiedSessionId}
+                sessions={sessions}
+                selected={selected}
+                busy={busy}
+                onSelectActiveSession={onSelectActiveSession}
+                onResumeCandidate={onResumeCandidate}
+                onCopySessionId={onCopySessionId}
+              />
             );
           })}
           {remainingCount > 0 && (
