@@ -406,19 +406,5 @@ fun HostDetailScreen(
         }
     }
 
-    pluginActions.pendingInstall?.let { target ->
-        InstallPluginConfirmSheet(
-            pluginLabel = target.plugin.label,
-            onConfirm = { pluginActions.confirmInstall(runnerOnline = pluginHostGate.canMutatePlugins) },
-            onDismiss = { pluginActions.dismissInstall() },
-        )
-    }
-
-    pluginActions.pendingUninstall?.let { target ->
-        UninstallPluginConfirmSheet(
-            pluginLabel = target.plugin.label,
-            onConfirm = { pluginActions.confirmUninstall(runnerOnline = pluginHostGate.canMutatePlugins) },
-            onDismiss = { pluginActions.dismissUninstall() },
-        )
-    }
+    PluginActionConfirmHost(pluginActions, pluginHostGate, host.runnerId)
 }

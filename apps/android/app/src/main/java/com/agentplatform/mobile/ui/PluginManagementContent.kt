@@ -100,13 +100,7 @@ internal fun PluginManagementContent(
                     titleColor = refreshColor,
                     leading = { OrcaRefreshIcon(refreshColor, 18.dp) },
                     enabled = pendingAction == null && gate.canRefreshCatalog,
-                    onClick = {
-                        actions.run(
-                            action = "refresh_catalog",
-                            runnerId = activeRunnerId,
-                            runnerOnline = gate.canRefreshCatalog,
-                        )
-                    },
+                    onClick = { dispatchPluginCatalogRefresh(actions, activeRunnerId, gate) },
                 )
             }
 
@@ -431,31 +425,14 @@ private fun PluginRowCard(
     val pendingAction = actions.pendingAction
     val updating = pendingAction == plugin.id
     val rowGate = evaluatePluginRowGate(gate, plugin)
-    val categoryTag = pluginCategoryLabel(plugin.category)
-    val versionTag = "v${plugin.installedVersion ?: plugin.version}"
-    val metaText = plugin.error?.takeIf { it.isNotBlank() } ?: "$categoryTag · $versionTag"
+    val presentation = resolvePluginRowPresentation(plugin)
 
     OrcaRow(
         title = plugin.label,
         subtitle = plugin.description,
-        meta = metaText,
-        statusColor =
-            when {
-                !plugin.installed || !plugin.enabled -> OrcaColors.textMuted
-                plugin.runtimeStatus == "downloading" -> OrcaColors.accentBlue
-                plugin.runtimeStatus == "error" || !plugin.available || !plugin.error.isNullOrBlank() ->
-                    OrcaColors.accentAmber
-                else -> OrcaColors.accentGreen
-            },
-        statusText =
-            when {
-                !plugin.installed -> "未安装"
-                !plugin.enabled -> "已停用"
-                plugin.runtimeStatus == "downloading" -> "正在下载"
-                plugin.runtimeStatus == "error" || !plugin.error.isNullOrBlank() -> "异常"
-                !plugin.available -> "缺少底层 CLI"
-                else -> "已启用"
-            },
+        meta = presentation.meta,
+        statusColor = presentation.statusTone.toColor(),
+        statusText = presentation.statusText,
     )
 
     Row(
@@ -487,7 +464,7 @@ private fun PluginRowCard(
                 enabled = pendingAction == null && rowGate.canUninstall,
                 color = MaterialTheme.colorScheme.error,
             ) {
-                actions.requestUninstall(plugin, activeRunnerId, runnerOnline = gate.canMutatePlugins)
+                dispatchPluginUninstallRequest(actions, plugin, activeRunnerId, gate)
             }
         }
     }

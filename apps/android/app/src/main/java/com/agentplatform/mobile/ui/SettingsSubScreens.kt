@@ -272,21 +272,7 @@ internal fun SettingsPluginsSubScreen(
         }
     }
 
-    actions.pendingInstall?.let { target ->
-        InstallPluginConfirmSheet(
-            pluginLabel = target.plugin.label,
-            onConfirm = { actions.confirmInstall(runnerOnline = gate.canMutatePlugins && target.runnerId == activeRunnerId) },
-            onDismiss = { actions.dismissInstall() },
-        )
-    }
-
-    actions.pendingUninstall?.let { target ->
-        UninstallPluginConfirmSheet(
-            pluginLabel = target.plugin.label,
-            onConfirm = { actions.confirmUninstall(runnerOnline = gate.canMutatePlugins && target.runnerId == activeRunnerId) },
-            onDismiss = { actions.dismissUninstall() },
-        )
-    }
+    PluginActionConfirmHost(actions, gate, activeRunnerId)
 }
 
 @Composable
