@@ -1,9 +1,27 @@
-import { useId, useRef, type ReactNode, type RefObject } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useMemo,
+  useRef,
+  type ComponentPropsWithRef,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   getDisclosureAriaProps,
   type DisclosureAriaProps,
 } from "../lib/aria-state";
 import { useMenuKeyboard } from "../lib/useMenuKeyboard";
+
+export interface MenuPopoverContextValue {
+  menuId: string;
+  closeMenu: () => void;
+  closeAndRestoreFocus: () => void;
+}
+
+const MenuPopoverContext = createContext<MenuPopoverContextValue | null>(null);
 
 export type AccessibleNameProps =
   | {
@@ -87,6 +105,15 @@ export function MenuPopover({
     ...(autoFocusFirst !== undefined ? { autoFocusFirst } : {}),
   });
 
+  const menuContextValue = useMemo<MenuPopoverContextValue>(
+    () => ({
+      menuId,
+      closeMenu: onClose,
+      closeAndRestoreFocus,
+    }),
+    [menuId, onClose, closeAndRestoreFocus],
+  );
+
   const triggerNode = renderTrigger({
     ref: resolvedTriggerRef,
     ariaProps: getMenuTriggerAriaProps(open, menuId),
@@ -94,19 +121,21 @@ export function MenuPopover({
   });
 
   const menuNode = open ? (
-    <div
-      ref={resolvedMenuRef}
-      id={menuId}
-      className={menuClassName}
-      role="menu"
-      aria-label={ariaLabel}
-      aria-labelledby={ariaLabelledBy}
-      onKeyDown={onMenuKeyDown}
-    >
-      {typeof children === "function"
-        ? children({ menuId, closeAndRestoreFocus })
-        : children}
-    </div>
+    <MenuPopoverContext.Provider value={menuContextValue}>
+      <div
+        ref={resolvedMenuRef}
+        id={menuId}
+        className={menuClassName}
+        role="menu"
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        onKeyDown={onMenuKeyDown}
+      >
+        {typeof children === "function"
+          ? children({ menuId, closeAndRestoreFocus })
+          : children}
+      </div>
+    </MenuPopoverContext.Provider>
   ) : null;
 
   if (wrapperClassName || wrapperRef) {
@@ -123,6 +152,50 @@ export function MenuPopover({
       {triggerNode}
       {menuNode}
     </>
+  );
+}
+
+export type MenuPopoverItemRole =
+  "menuitem" | "menuitemradio" | "menuitemcheckbox";
+
+export type MenuPopoverItemCloseBehavior = "restore" | "transfer" | "none";
+
+export interface MenuPopoverItemProps extends Omit<
+  ComponentPropsWithRef<"button">,
+  "type" | "role" | "tabIndex"
+> {
+  role?: MenuPopoverItemRole | undefined;
+  closeBehavior?: MenuPopoverItemCloseBehavior | undefined;
+}
+
+export function MenuPopoverItem({
+  role = "menuitem",
+  closeBehavior = "restore",
+  disabled,
+  onClick,
+  ...rest
+}: MenuPopoverItemProps) {
+  const menuContext = useContext(MenuPopoverContext);
+
+  const handleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (closeBehavior === "restore") {
+      menuContext?.closeAndRestoreFocus();
+    } else if (closeBehavior === "transfer") {
+      menuContext?.closeMenu();
+    }
+    onClick?.(event);
+  };
+
+  return (
+    <button
+      {...rest}
+      type="button"
+      role={role}
+      tabIndex={-1}
+      disabled={disabled}
+      onClick={handleClick}
+    />
   );
 }
 

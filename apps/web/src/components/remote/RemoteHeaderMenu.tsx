@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
 import { Confirm } from "../Confirm";
-import { MenuPopover, MenuPopoverSeparator } from "../MenuPopover";
+import {
+  MenuPopover,
+  MenuPopoverItem,
+  MenuPopoverSeparator,
+} from "../MenuPopover";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
 
 export interface RemoteHeaderMenuProps {
@@ -106,30 +110,23 @@ export function RemoteHeaderMenu({
           </button>
         )}
       >
-        <button
-          type="button"
-          role="menuitem"
+        <MenuPopoverItem
           className="remote-header-overflow-item"
           onClick={(e) => {
             onCopySessionId(selectedSessionKey, e);
-            setOpen(false);
           }}
         >
           <span className="remote-header-overflow-icon" aria-hidden="true">
             {isCopied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
           </span>
           <span>{isCopied ? "已复制会话 ID" : "复制会话 ID"}</span>
-        </button>
+        </MenuPopoverItem>
 
         {onFindInSession && (
-          <button
-            type="button"
-            role="menuitem"
+          <MenuPopoverItem
+            closeBehavior="transfer"
             className="remote-header-overflow-item"
-            onClick={() => {
-              setOpen(false);
-              onFindInSession();
-            }}
+            onClick={onFindInSession}
           >
             <span className="remote-header-overflow-icon" aria-hidden="true">
               <svg
@@ -147,17 +144,14 @@ export function RemoteHeaderMenu({
               </svg>
             </span>
             <span>在会话中查找</span>
-          </button>
+          </MenuPopoverItem>
         )}
 
         {showTakeover && (
-          <button
-            type="button"
-            role="menuitem"
+          <MenuPopoverItem
             className="remote-header-overflow-item"
             disabled={busy}
             onClick={() => {
-              setOpen(false);
               onReconnect(session);
             }}
           >
@@ -180,19 +174,14 @@ export function RemoteHeaderMenu({
               </svg>
             </span>
             <span>{codexSession ? "立即接管会话" : "续接此会话"}</span>
-          </button>
+          </MenuPopoverItem>
         )}
 
         {showRelease && (
-          <button
-            type="button"
-            role="menuitem"
+          <MenuPopoverItem
             className="remote-header-overflow-item"
             disabled={busy}
-            onClick={() => {
-              setOpen(false);
-              onReleaseControl();
-            }}
+            onClick={onReleaseControl}
           >
             <span className="remote-header-overflow-icon" aria-hidden="true">
               <svg
@@ -211,19 +200,17 @@ export function RemoteHeaderMenu({
               </svg>
             </span>
             <span>{codexSession ? "归还控制给电脑" : "释放远程控制"}</span>
-          </button>
+          </MenuPopoverItem>
         )}
 
         {canDetachSession && (
           <>
             <MenuPopoverSeparator className="remote-header-overflow-divider" />
-            <button
-              type="button"
-              role="menuitem"
+            <MenuPopoverItem
+              closeBehavior="transfer"
               className="remote-header-overflow-item danger"
               disabled={busy}
               onClick={() => {
-                setOpen(false);
                 setConfirmDetachOpen(true);
               }}
             >
@@ -247,7 +234,7 @@ export function RemoteHeaderMenu({
                 </svg>
               </span>
               <span>退出远程托管</span>
-            </button>
+            </MenuPopoverItem>
           </>
         )}
       </MenuPopover>

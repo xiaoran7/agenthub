@@ -65,6 +65,25 @@ function getFocusableMenuItems(
   return Array.from(container.querySelectorAll<HTMLElement>(selector));
 }
 
+export function normalizeMenuItemsTabIndex(
+  container: Pick<HTMLElement, "querySelectorAll"> | null | undefined,
+  selector: string = DEFAULT_MENU_ITEM_SELECTOR,
+): number {
+  if (!container || typeof container.querySelectorAll !== "function") {
+    return 0;
+  }
+  let normalized = 0;
+  for (const item of Array.from(
+    container.querySelectorAll<HTMLElement>(selector),
+  )) {
+    if (item.getAttribute("tabindex") !== "-1") {
+      item.setAttribute("tabindex", "-1");
+      normalized += 1;
+    }
+  }
+  return normalized;
+}
+
 export function isKeyboardFocused(
   element: HTMLElement | null | undefined,
 ): boolean {
@@ -245,6 +264,7 @@ export function useMenuKeyboard({
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
+    normalizeMenuItemsTabIndex(menuRef.current, itemSelector);
     return attachMenuListeners({
       doc: document,
       getMenu: () => menuRef.current,
@@ -257,6 +277,7 @@ export function useMenuKeyboard({
     });
   }, [
     open,
+    itemSelector,
     clearPendingTabExit,
     closeAndRestoreFocus,
     menuRef,
@@ -275,6 +296,10 @@ export function useMenuKeyboard({
         return;
       }
       if (event.key === "Tab") {
+        normalizeMenuItemsTabIndex(
+          menuRef.current ?? event.currentTarget,
+          itemSelector,
+        );
         clearPendingTabExit();
         tabExitPendingRef.current = true;
         tabExitTimerRef.current = setTimeout(() => {
@@ -301,7 +326,14 @@ export function useMenuKeyboard({
         event.stopPropagation();
       }
     },
-    [clearPendingTabExit, closeAndRestoreFocus, menuRef, moveFocus, onClose],
+    [
+      clearPendingTabExit,
+      closeAndRestoreFocus,
+      itemSelector,
+      menuRef,
+      moveFocus,
+      onClose,
+    ],
   );
 
   return { onMenuKeyDown, closeAndRestoreFocus };

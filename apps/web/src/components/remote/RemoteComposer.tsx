@@ -7,7 +7,7 @@ import type {
   RemoteSession,
 } from "@xiaoran7/agenthub-remote-core/fold";
 import { getDisclosureAriaProps } from "../../lib/aria-state";
-import { MenuPopoverGroup } from "../MenuPopover";
+import { MenuPopoverGroup, MenuPopoverItem } from "../MenuPopover";
 import { QueuedPromptBar, type QueuedPrompt } from "../QueuedPromptBar";
 import {
   ChevronDownIcon,
@@ -266,9 +266,8 @@ export function RemoteComposer({
                     className="remote-attach-menu-divider"
                     role="separator"
                   />
-                  <button
-                    type="button"
-                    role="menuitem"
+                  <MenuPopoverItem
+                    closeBehavior="none"
                     {...getDisclosureAriaProps(
                       attachQuickPromptsOpen,
                       quickPromptsGroupId,
@@ -302,7 +301,7 @@ export function RemoteComposer({
                       size={12}
                       className={`remote-attach-chevron ${attachQuickPromptsOpen ? "open" : ""}`}
                     />
-                  </button>
+                  </MenuPopoverItem>
                   {attachQuickPromptsOpen && (
                     <MenuPopoverGroup
                       id={quickPromptsGroupId}
@@ -310,14 +309,11 @@ export function RemoteComposer({
                       ariaLabel="快捷指令"
                     >
                       {QUICK_PROMPT_SNIPPETS.map((snippet) => (
-                        <button
+                        <MenuPopoverItem
                           key={snippet.label}
-                          type="button"
-                          role="menuitem"
+                          closeBehavior="transfer"
                           className="remote-attach-subitem"
                           onClick={() => {
-                            setAttachMenuOpen(false);
-                            setAttachQuickPromptsOpen(false);
                             setText((prev) =>
                               prev ? `${prev}\n${snippet.text}` : snippet.text,
                             );
@@ -328,7 +324,7 @@ export function RemoteComposer({
                           }}
                         >
                           {snippet.label}
-                        </button>
+                        </MenuPopoverItem>
                       ))}
                     </MenuPopoverGroup>
                   )}

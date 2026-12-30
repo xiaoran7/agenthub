@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from "react";
-import { MenuPopover } from "../MenuPopover";
+import { MenuPopover, MenuPopoverItem } from "../MenuPopover";
 
 export interface RemoteAttachMenuProps {
   open: boolean;
@@ -79,13 +79,9 @@ export function RemoteAttachMenu({
       >
         {({ closeAndRestoreFocus: closeAttachMenuAndRestoreFocus }) => (
           <>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
+            <MenuPopoverItem
               className="remote-attach-menu-item"
               onClick={() => {
-                closeAttachMenuAndRestoreFocus();
                 fileInputRef.current?.click();
               }}
             >
@@ -109,11 +105,9 @@ export function RemoteAttachMenu({
               </span>
               <span className="remote-attach-menu-label">添加文件或图片</span>
               <kbd className="remote-attach-menu-kbd">Ctrl+U</kbd>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
+            </MenuPopoverItem>
+            <MenuPopoverItem
+              closeBehavior="none"
               className="remote-attach-menu-item"
               onClick={() =>
                 onPasteFromClipboard(closeAttachMenuAndRestoreFocus)
@@ -144,11 +138,9 @@ export function RemoteAttachMenu({
                 </svg>
               </span>
               <span className="remote-attach-menu-label">从剪贴板粘贴</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
+            </MenuPopoverItem>
+            <MenuPopoverItem
+              closeBehavior="none"
               className="remote-attach-menu-item"
               onClick={() =>
                 onInsertCodeSnippet(closeAttachMenuAndRestoreFocus)
@@ -177,7 +169,7 @@ export function RemoteAttachMenu({
                 </svg>
               </span>
               <span className="remote-attach-menu-label">插入代码片段</span>
-            </button>
+            </MenuPopoverItem>
             {extraMenuItems}
           </>
         )}
