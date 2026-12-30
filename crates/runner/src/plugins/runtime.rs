@@ -1,10 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -401,22 +398,28 @@ fn fetch_plugin_metadata_uncached(record: &InstalledPluginRecord) -> PluginMetad
     snapshot
 }
 
-enum MetadataLookupAction {
-    ReturnCached(PluginMetadataSnapshot),
-    ReturnStaleAndRefresh {
-        stale: PluginMetadataSnapshot,
-        leader: InFlightLeaderGuard,
-    },
-    WaitInFlight(Arc<InFlightRefresh>),
-    FetchLeader(InFlightLeaderGuard),
+type DeferredRefresh = (InstalledPluginRecord, InFlightLeaderGuard);
+
+fn refresh_in_background(pending: Vec<DeferredRefresh>) {
+    if pending.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("plugin-metadata".into())
+        .spawn(move || {
+            for (record, leader) in pending {
+                leader.finish(fetch_plugin_metadata_uncached(&record));
+            }
+        });
 }
 
 fn query_plugin_metadata_with_mode(
     record: &InstalledPluginRecord,
     force_refresh: bool,
+    pending: &mut Vec<DeferredRefresh>,
 ) -> PluginMetadataSnapshot {
     let cache_key_version = format!("{}:{}", record.version, record.install_dir);
-    let action = {
+    let (leader, stale) = {
         let Ok(mut guard) = metadata_cache().lock() else {
             return fetch_plugin_metadata_uncached(record);
         };
@@ -428,89 +431,57 @@ fn query_plugin_metadata_with_mode(
             epoch: expected_epoch,
         };
 
-        let cached_match = guard
+        let cached = guard
             .entries
             .get(&record.id)
             .filter(|(ver, _)| *ver == cache_key_version)
-            .map(|(_, snap)| snap.clone());
-
-        if let Some(snap) = cached_match {
-            let ttl = metadata_snapshot_ttl(&snap);
-            if snap.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
-                MetadataLookupAction::ReturnCached(snap)
-            } else if !force_refresh && snap.fetched_at.is_some() {
-                if guard.in_flight.contains_key(&key) {
-                    MetadataLookupAction::ReturnCached(snap)
-                } else {
-                    let flight = Arc::new(InFlightRefresh::default());
-                    guard.in_flight.insert(key.clone(), Arc::clone(&flight));
-                    MetadataLookupAction::ReturnStaleAndRefresh {
-                        stale: snap,
-                        leader: InFlightLeaderGuard {
-                            key,
-                            cache_key_version,
-                            flight,
-                            finished: false,
-                        },
-                    }
-                }
-            } else if let Some(flight) = guard.in_flight.get(&key) {
-                MetadataLookupAction::WaitInFlight(Arc::clone(flight))
-            } else {
-                let flight = Arc::new(InFlightRefresh::default());
-                guard.in_flight.insert(key.clone(), Arc::clone(&flight));
-                MetadataLookupAction::FetchLeader(InFlightLeaderGuard {
-                    key,
-                    cache_key_version,
-                    flight,
-                    finished: false,
-                })
-            }
-        } else if let Some(flight) = guard.in_flight.get(&key) {
-            MetadataLookupAction::WaitInFlight(Arc::clone(flight))
-        } else {
-            let flight = Arc::new(InFlightRefresh::default());
-            guard.in_flight.insert(key.clone(), Arc::clone(&flight));
-            MetadataLookupAction::FetchLeader(InFlightLeaderGuard {
-                key,
-                cache_key_version,
-                flight,
-                finished: false,
-            })
+            .map(|(_, snapshot)| snapshot);
+        if let Some(snapshot) = cached
+            && snapshot
+                .fetched_at
+                .is_some_and(|at| at.elapsed() < metadata_snapshot_ttl(snapshot))
+        {
+            return snapshot.clone();
         }
+        let stale = cached
+            .filter(|snapshot| !force_refresh && snapshot.fetched_at.is_some())
+            .cloned();
+        if let Some(flight) = guard.in_flight.get(&key).cloned() {
+            drop(guard);
+            return stale
+                .or_else(|| flight.wait())
+                .unwrap_or_else(|| fetch_plugin_metadata_uncached(record));
+        }
+        let flight = Arc::new(InFlightRefresh::default());
+        guard.in_flight.insert(key.clone(), Arc::clone(&flight));
+        let leader = InFlightLeaderGuard {
+            key,
+            cache_key_version,
+            flight,
+            finished: false,
+        };
+        (leader, stale)
     };
-
-    match action {
-        MetadataLookupAction::ReturnCached(snap) => snap,
-        MetadataLookupAction::ReturnStaleAndRefresh { stale, leader } => {
-            let record_bg = record.clone();
-            let _ = std::thread::Builder::new()
-                .name(format!("plugin-meta-{}", record.id))
-                .spawn(move || {
-                    let snapshot = fetch_plugin_metadata_uncached(&record_bg);
-                    let _ = leader.finish(snapshot);
-                });
-            stale
-        }
-        MetadataLookupAction::WaitInFlight(flight) => flight
-            .wait()
-            .unwrap_or_else(|| fetch_plugin_metadata_uncached(record)),
-        MetadataLookupAction::FetchLeader(leader) => {
-            let snapshot = fetch_plugin_metadata_uncached(record);
-            leader.finish(snapshot)
-        }
+    if let Some(snapshot) = stale {
+        pending.push((record.clone(), leader));
+        snapshot
+    } else {
+        leader.finish(fetch_plugin_metadata_uncached(record))
     }
 }
 
 pub fn query_plugin_metadata(record: &InstalledPluginRecord) -> PluginMetadataSnapshot {
-    query_plugin_metadata_with_mode(record, false)
+    let mut pending = Vec::new();
+    let snapshot = query_plugin_metadata_with_mode(record, false, &mut pending);
+    refresh_in_background(pending);
+    snapshot
 }
 
 #[cfg(test)]
 pub(crate) fn query_plugin_metadata_fresh(
     record: &InstalledPluginRecord,
 ) -> PluginMetadataSnapshot {
-    query_plugin_metadata_with_mode(record, true)
+    query_plugin_metadata_with_mode(record, true, &mut Vec::new())
 }
 
 pub fn query_plugins_metadata_batch(
@@ -521,34 +492,34 @@ pub fn query_plugins_metadata_batch(
         1 => vec![query_plugin_metadata(&records[0])],
         count => {
             let worker_count = count.min(MAX_PARALLEL_METADATA_WORKERS);
-            let next_index = AtomicUsize::new(0);
-            let results: Mutex<Vec<Option<PluginMetadataSnapshot>>> = Mutex::new(vec![None; count]);
+            let mut results = vec![PluginMetadataSnapshot::default(); count];
 
             std::thread::scope(|scope| {
-                for _ in 0..worker_count {
-                    let next_index = &next_index;
-                    let results = &results;
-                    scope.spawn(move || {
-                        loop {
-                            let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                            if idx >= count {
-                                break;
-                            }
-                            let snap = query_plugin_metadata(&records[idx]);
-                            if let Ok(mut slots) = results.lock() {
-                                slots[idx] = Some(snap);
-                            }
+                let mut workers = Vec::new();
+                for start in 0..worker_count {
+                    workers.push(scope.spawn(move || {
+                        let mut pending = Vec::new();
+                        let mut snapshots = Vec::new();
+                        for index in (start..count).step_by(worker_count) {
+                            let snapshot = query_plugin_metadata_with_mode(
+                                &records[index],
+                                false,
+                                &mut pending,
+                            );
+                            snapshots.push((index, snapshot));
                         }
-                    });
+                        refresh_in_background(pending);
+                        snapshots
+                    }));
+                }
+                for worker in workers {
+                    for (index, snapshot) in worker.join().expect("plugin metadata worker panicked")
+                    {
+                        results[index] = snapshot;
+                    }
                 }
             });
-
             results
-                .into_inner()
-                .unwrap_or_else(|e| e.into_inner())
-                .into_iter()
-                .map(|slot| slot.unwrap_or_default())
-                .collect()
         }
     }
 }

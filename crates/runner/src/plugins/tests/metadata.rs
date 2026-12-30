@@ -578,6 +578,67 @@ fn query_plugin_metadata_stale_while_revalidate_returns_immediately_with_single_
 }
 
 #[test]
+fn stale_batch_limits_background_probes_and_refreshes_every_plugin() {
+    let _env_lock = PLUGIN_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_dir(dir.path().join("state"));
+    let release = dir.path().join("refresh.ready");
+    fs::write(&release, "go").unwrap();
+    let mut records = Vec::new();
+    let mut logs = Vec::new();
+    for index in 0..6 {
+        let id = format!("stale_{index}");
+        let source = dir.path().join(&id);
+        let log = dir.path().join(format!("{id}.spawns"));
+        write_counting_plugin(&source, &id, &format!("{id}_"), &log, 0, Some(&release));
+        let record = manager
+            .install_plugin(&id, Some(source.to_str().unwrap()), true)
+            .unwrap();
+        let _ = fs::remove_file(&log);
+        invalidate_runtime_cache(Some(&id));
+        records.push(record);
+        logs.push(log);
+    }
+    let initial = runtime::query_plugins_metadata_batch(&records);
+    fs::remove_file(&release).unwrap();
+    for record in &records {
+        runtime::expire_cached_metadata_for_test(&record.id);
+    }
+    let stale = runtime::query_plugins_metadata_batch(&records);
+    for (prior, current) in initial.iter().zip(stale) {
+        assert_eq!(current.version, prior.version);
+    }
+    let started = || {
+        logs.iter()
+            .filter(|path| count_spawn_lines(path) > 1)
+            .count()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while started() < 4 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let blocked = started();
+    fs::write(&release, "go").unwrap();
+    let refreshed = || {
+        records.iter().all(|record| {
+            runtime::cached_plugin_metadata(record)
+                .is_some_and(|snapshot| snapshot.version.as_deref() == Some("1.0.2"))
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !refreshed() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(blocked, 4);
+    assert!(refreshed());
+    assert!(logs.iter().all(|path| count_spawn_lines(path) == 2));
+}
+
+#[test]
 fn parallel_batch_discovery_runs_concurrently_and_preserves_deterministic_order() {
     let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
