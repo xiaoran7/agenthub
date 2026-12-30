@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 修复 Web 远程启动选择器泄漏工具插件（`tool`）的问题：`apps/web/src/components/remote/useRemoteLaunch.ts` 的 `isLaunchablePlugin` 改为复用 `normalizePluginCategory(plugin.category) === "agent"`（移除仅排除网关的 `isGatewayPlugin`），在探测（含 `plugin:<id>` 条目）与回退两条路径统一过滤 `tool` 与 `gateway` 插件，同时保留旧版 `"acp"`/省略分类归入 `"agent"` 及 `capabilities?.launch !== false` 行为，并在 `apps/web/test/remote-launch-plugins.test.ts` 补齐回归单测。
+- 收敛 `apps/web/src/components/remote/RemoteSessionTree.tsx` 中重复的空状态加号图标与会话行 JSX：抽取模块私有 `EmptyActionPlusIcon` 与 `SessionTreeRow` 辅助组件，统一活跃与候选会话的行壳层、元数据标签、复制会话 ID 按钮及 `SidebarSubagentBranch` 渲染，保持既有 DOM 结构、无障碍属性、`className` 与 `sessionsByKey` O(1) 查找不变，并在 `apps/web/test/remote-session-tree-index.test.ts` 补齐活跃行、候选行、复制态、元数据标签、子代理分支与空状态按钮静态标记回归测试。
 - 读取目录期间禁用旧路径的搜索框，防止慢速跳转被上个目录的防抖请求取消。同目录搜索期间仍可继续修改关键词。
 - Web 端目录浏览器（`RemoteFolderBrowserModal`）接入 220ms 防抖服务端前缀搜索并始终展示筛选输入框：通过 `URLSearchParams` 向 `/runners/:runner/fs/dirs` 透传 `path` 与 `prefix`，支持在超过 200 项的大目录中按关键字跨页检索以及在小目录中输入 `.` 发现隐藏目录；使用 `abortRef` 与 `loadSeqRef` 取消过期在途请求、保留同目录筛选词并在切换目录或新建文件夹时重置，新增无布局偏移的内联搜索中状态、`has_more` 关键字筛选引导与 `invalid_fs_prefix` 字段级 `FormFieldError` 绑定及 `aria-live="polite"` 播报，补齐 Web 单元测试。
 - 修复 Web 远端控制台 `useRemoteCommandDispatch` 将 `submittingInterrupt` 存为全局布尔值导致跨会话串扰的问题：改为按会话键引用计数（`submittingInterruptBySession`）并与 `busyBySession` 共用计数更新辅助函数，切至其他运行中会话时不再禁用其"停止"按钮，切回原会话时仍保持"停止中…"直至请求在 `finally` 中结算并清理零计数键，同时补齐单元与 `RemoteComposer` 组件回归测试（`apps/web/src/components/remote/useRemoteCommandDispatch.ts`, `apps/web/test/remote-command-helpers.test.ts`）。
