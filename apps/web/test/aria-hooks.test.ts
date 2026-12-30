@@ -287,12 +287,19 @@ test("useListboxNavigation helpers handle wrapping, empty lists, and disabled it
 });
 
 test("remote console widgets wire shared keyboard hooks and valid ARIA semantics", () => {
+  const menuPopoverSrc = readSrc("components/MenuPopover.tsx");
+  assert.match(menuPopoverSrc, /useMenuKeyboard\(/);
+  assert.match(menuPopoverSrc, /getDisclosureAriaProps\(/);
+  assert.match(menuPopoverSrc, /"aria-haspopup": "menu"/);
+  assert.match(menuPopoverSrc, /role="menu"/);
+  assert.match(menuPopoverSrc, /onKeyDown=\{onMenuKeyDown\}/);
+
   const subagentSrc = readSrc("components/remote/RemoteSubagentSwitcher.tsx");
-  assert.match(subagentSrc, /useMenuKeyboard\(/);
+  assert.match(subagentSrc, /<MenuPopover\b/);
   assert.doesNotMatch(
     subagentSrc,
     /document\.addEventListener\("keydown"/,
-    "RemoteSubagentSwitcher should delegate Escape handling to useMenuKeyboard",
+    "RemoteSubagentSwitcher should delegate Escape handling to useMenuKeyboard via MenuPopover",
   );
   assert.match(subagentSrc, /role="menuitemradio"/);
   assert.match(subagentSrc, /aria-checked=\{!family\.isViewingSubagent\}/);
@@ -304,15 +311,15 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
   assert.match(subagentSrc, /className="sr-only"/);
   assert.match(
     subagentSrc,
-    /<div className="remote-subagent-popover-head" role="presentation">/,
+    /<MenuPopoverHeader className="remote-subagent-popover-head">/,
   );
-  assert.match(subagentSrc, /className="remote-subagent-list"\s+role="group"/);
+  assert.match(
+    subagentSrc,
+    /<MenuPopoverGroup\s+className="remote-subagent-list"/,
+  );
 
   const attachMenuSrc = readSrc("components/remote/RemoteAttachMenu.tsx");
-  assert.match(attachMenuSrc, /useMenuKeyboard\(/);
-  assert.match(attachMenuSrc, /aria-haspopup="menu"/);
-  assert.match(attachMenuSrc, /role="menu"/);
-  assert.match(attachMenuSrc, /onKeyDown=\{onAttachMenuKeyDown\}/);
+  assert.match(attachMenuSrc, /<MenuPopover\b/);
   const sharedMenuItems =
     attachMenuSrc.match(/role="menuitem"\s+tabIndex=\{-1\}/g) ?? [];
   assert.equal(
@@ -323,7 +330,7 @@ test("remote console widgets wire shared keyboard hooks and valid ARIA semantics
   assert.doesNotMatch(
     attachMenuSrc,
     /document\.addEventListener\("keydown"/,
-    "RemoteAttachMenu should delegate Escape handling to useMenuKeyboard",
+    "RemoteAttachMenu should delegate Escape handling to useMenuKeyboard via MenuPopover",
   );
   const attachMenuCloseRestoreRefs =
     attachMenuSrc.match(/closeAttachMenuAndRestoreFocus\b/g) ?? [];
