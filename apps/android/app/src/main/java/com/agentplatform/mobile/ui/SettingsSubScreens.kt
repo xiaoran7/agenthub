@@ -226,6 +226,7 @@ internal fun SettingsPluginsSubScreen(
     LaunchedEffect(activeRunnerId, isSelectedHostOnline, gate.canMutatePlugins) {
         actions.syncRunner(activeRunnerId, isSelectedHostOnline)
         if (!gate.canMutatePlugins) {
+            actions.dismissInstall()
             actions.dismissUninstall()
         }
     }
@@ -354,12 +355,7 @@ internal fun SettingsPluginsSubScreen(
                                     label = if (updating) "处理中…" else "安装",
                                     enabled = pendingAction == null && rowGate.canInstall,
                                 ) {
-                                    actions.run(
-                                        action = "install",
-                                        runnerId = activeRunnerId,
-                                        plugin = plugin,
-                                        runnerOnline = isSelectedHostOnline,
-                                    )
+                                    actions.requestInstall(plugin, activeRunnerId, gate.canMutatePlugins)
                                 }
                             } else {
                                 OrcaTextAction(
@@ -387,6 +383,14 @@ internal fun SettingsPluginsSubScreen(
                 }
             }
         }
+    }
+
+    actions.pendingInstall?.let { target ->
+        InstallPluginConfirmSheet(
+            pluginLabel = target.plugin.label,
+            onConfirm = { actions.confirmInstall(runnerOnline = gate.canMutatePlugins && target.runnerId == activeRunnerId) },
+            onDismiss = { actions.dismissInstall() },
+        )
     }
 
     actions.pendingUninstall?.let { target ->
