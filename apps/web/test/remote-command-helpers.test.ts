@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   conversationItems,
@@ -15,6 +17,11 @@ import {
   type RemoteSession,
   type RemoteSnapshot,
 } from "@xiaoran7/agenthub-remote-core/fold";
+import { RemoteComposer } from "../src/components/remote/RemoteComposer";
+import {
+  isSessionCounterActive,
+  updateSessionCounter,
+} from "../src/components/remote/useRemoteCommandDispatch";
 import {
   buildSendPromptPayload,
   captureNavigationIntent,
@@ -703,4 +710,161 @@ test("dual-session switch settles connect.initial_prompt on return without snaps
   verifyReturnPath(snapshotEvents, [
     { ...initialOptimistic[0]!, createdUnseeded: true },
   ]);
+});
+
+test("updateSessionCounter tracks per-session counts with zero floor and key cleanup", () => {
+  const empty: Record<string, number> = {};
+  assert.equal(updateSessionCounter(empty, "r1/hub-A", -1), empty);
+  assert.equal(isSessionCounterActive(empty, ""), false);
+  assert.equal(isSessionCounterActive(empty, "r1/hub-A"), false);
+
+  let counters = updateSessionCounter(empty, "r1/hub-A", 1);
+  assert.deepEqual(counters, { "r1/hub-A": 1 });
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), true);
+  assert.equal(isSessionCounterActive(counters, "r1/hub-B"), false);
+
+  // Overlapping interrupt on Session A increments counter and keeps Session B isolated.
+  counters = updateSessionCounter(counters, "r1/hub-A", 1);
+  assert.deepEqual(counters, { "r1/hub-A": 2 });
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), true);
+  assert.equal(isSessionCounterActive(counters, "r1/hub-B"), false);
+
+  // First settlement decrements to 1; Session A remains active.
+  counters = updateSessionCounter(counters, "r1/hub-A", -1);
+  assert.deepEqual(counters, { "r1/hub-A": 1 });
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), true);
+
+  // Final settlement deletes the zero-count key; extra decrements stay floored at 0.
+  counters = updateSessionCounter(counters, "r1/hub-A", -1);
+  assert.deepEqual(counters, {});
+  assert.equal("r1/hub-A" in counters, false);
+  assert.equal(isSessionCounterActive(counters, "r1/hub-A"), false);
+  assert.equal(updateSessionCounter(counters, "r1/hub-A", -1), counters);
+});
+
+test("per-session submittingInterrupt preserves Session A state across A -> B -> A switches", () => {
+  let submittingInterruptBySession: Record<string, number> = {};
+  let selected = "r1/hub-A";
+
+  // Start interrupt on Session A.
+  submittingInterruptBySession = updateSessionCounter(
+    submittingInterruptBySession,
+    "r1/hub-A",
+    1,
+  );
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    true,
+  );
+
+  // Switch to Session B while Session A interrupt is in flight: Session B is unaffected.
+  selected = "r1/hub-B";
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    false,
+  );
+
+  // Switch back to Session A before settlement: Session A still shows in-flight interrupt.
+  selected = "r1/hub-A";
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    true,
+  );
+
+  // Interrupt settles in finally: Session A clears and deletes key.
+  submittingInterruptBySession = updateSessionCounter(
+    submittingInterruptBySession,
+    "r1/hub-A",
+    -1,
+  );
+  assert.equal(
+    isSessionCounterActive(submittingInterruptBySession, selected),
+    false,
+  );
+  assert.deepEqual(submittingInterruptBySession, {});
+});
+
+test("RemoteComposer renders enabled Stop when submittingInterrupt is false and disabled Stopping when true", () => {
+  const runningSession: RemoteSession = {
+    runner_id: "r1",
+    online: true,
+    binding: {
+      hub_session_id: "hub-beta",
+      provider_session_id: "codex-beta",
+      workspace_path: "/work/beta",
+      host_generation: "gen-1",
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-beta-1",
+    },
+  };
+  const noop = () => {};
+  const baseProps = {
+    session: runningSession,
+    events: [],
+    itemsCount: 1,
+    isMobile: false,
+    connected: true,
+    canTakeControl: false,
+    isReadOnlyExternal: false,
+    canSend: true,
+    busy: false,
+    isTurnExecuting: true,
+    showContinueChip: false,
+    onContinueInterrupted: noop,
+    text: "",
+    setText: noop,
+    attachments: [],
+    onRemoveAttachment: noop,
+    onSendQueuedNow: noop,
+    onEditQueued: noop,
+    onCancelQueued: noop,
+    textareaRef: { current: null },
+    fileInputRef: { current: null },
+    attachMenuRef: { current: null },
+    attachMenuOpen: false,
+    setAttachMenuOpen: noop,
+    attachQuickPromptsOpen: false,
+    setAttachQuickPromptsOpen: noop,
+    permissionMode: "default" as const,
+    onPermissionModeChange: noop,
+    sessionModel: "",
+    sessionModelOptions: [],
+    onSessionModelChange: noop,
+    effort: "default" as const,
+    onEffortChange: noop,
+    adjustTextareaHeight: noop,
+    onFilesSelected: noop,
+    onPasteFromClipboard: noop,
+    onInsertCodeSnippet: noop,
+    onSendCurrentPrompt: noop,
+    onEnqueueCurrentPrompt: noop,
+    onInterrupt: noop,
+  };
+
+  const idleInterruptHtml = renderToStaticMarkup(
+    createElement(RemoteComposer, {
+      ...baseProps,
+      submittingInterrupt: false,
+    }),
+  );
+  const idleBtnMatch = idleInterruptHtml.match(
+    /<button[^>]*class="remote-interrupt-btn"[^>]*>.*?<\/button>/,
+  );
+  assert.ok(idleBtnMatch, "expected Stop button markup when idle");
+  assert.equal(idleBtnMatch[0].includes("disabled"), false);
+  assert.ok(idleBtnMatch[0].includes("<span>停止</span>"));
+
+  const activeInterruptHtml = renderToStaticMarkup(
+    createElement(RemoteComposer, {
+      ...baseProps,
+      submittingInterrupt: true,
+    }),
+  );
+  const activeBtnMatch = activeInterruptHtml.match(
+    /<button[^>]*class="remote-interrupt-btn"[^>]*>.*?<\/button>/,
+  );
+  assert.ok(activeBtnMatch, "expected Stop button markup when submitting");
+  assert.equal(activeBtnMatch[0].includes("disabled"), true);
+  assert.ok(activeBtnMatch[0].includes("<span>停止中…</span>"));
 });
