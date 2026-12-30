@@ -310,6 +310,7 @@ export function RemoteWelcome({
             {showAdvancedPanel && (
               <div
                 className="remote-launch-stage-advanced"
+                role="group"
                 aria-label="高级启动选项"
               >
                 <div className="remote-launch-stage-advanced-field">

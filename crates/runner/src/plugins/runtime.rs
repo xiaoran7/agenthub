@@ -179,6 +179,24 @@ fn run_probe_rpc(
     }
 }
 
+fn is_discovered_session_workspace_allowed(record: &InstalledPluginRecord, item: &Value) -> bool {
+    let cwd = item
+        .get("cwd")
+        .or_else(|| item.get("workspace_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if cwd.is_empty() || cwd == "." {
+        return record.allowed_workspaces.is_empty();
+    }
+    super::security::validate_plugin_workspace_path(
+        record,
+        Path::new(cwd),
+        &crate::remote_network::is_forbidden_workspace_dir,
+    )
+    .is_ok()
+}
+
 fn collect_secondary_metadata(
     server: &mut AcpAppServer,
     record: &InstalledPluginRecord,
@@ -195,6 +213,9 @@ fn collect_secondary_metadata(
                         .iter()
                         .filter_map(|raw| {
                             normalize_plugin_session(raw, &record.id, &prefix, resumable_allowed)
+                                .filter(|item| {
+                                    is_discovered_session_workspace_allowed(record, item)
+                                })
                         })
                         .collect();
                 }

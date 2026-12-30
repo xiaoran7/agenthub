@@ -95,14 +95,28 @@ pub(crate) fn ledger_cache() -> &'static RwLock<LedgerCache> {
 /// done by a request that arrives between ticks.
 const LEDGER_TTL: Duration = Duration::from_millis(1200);
 
-/// Drops the memoised walk. A session moved to the trash is still on disk at
-/// its old path in the cache until the next park, and the fingerprint of a
-/// path that no longer exists never matches, so the calls of a deleted
-/// conversation would otherwise stay in the ledger for its TTL.
+/// Drops the memoised walk and file-backed transcript caches. A session moved
+/// to the trash is still on disk at its old path in the cache until the next
+/// park, and the fingerprint of a path that no longer exists never matches,
+/// so the calls of a deleted conversation would otherwise stay in the ledger
+/// for its TTL.
+///
+/// Push-ingested `plugin_usage` records survive transcript cache resets and
+/// are cleared only on explicit source switches or [`clear_plugin_usage_records`].
+/// `generation` and `cache_epoch` advance monotonically so concurrent queries
+/// cannot persist stale derived caches across the reset.
 pub fn forget_transcripts() {
     let _walk = LEDGER_WALK.lock().unwrap_or_else(|err| err.into_inner());
     if let Ok(mut guard) = ledger_cache().write() {
-        *guard = LedgerCache::default();
+        let plugin_usage = std::mem::take(&mut guard.plugin_usage);
+        let generation = guard.generation.wrapping_add(1).max(1);
+        let cache_epoch = guard.cache_epoch.wrapping_add(1);
+        *guard = LedgerCache {
+            plugin_usage,
+            generation,
+            cache_epoch,
+            ..LedgerCache::default()
+        };
     }
     prune_interner();
 }

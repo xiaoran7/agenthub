@@ -16,7 +16,6 @@ import {
   staleReasonLabel,
 } from "@xiaoran7/agenthub-remote-core/cache";
 import { getDeviceLabel } from "../../lib/session-tree";
-import { useRovingTablist } from "../../lib/useRovingTablist";
 import {
   SegmentedToggleGroup,
   type SegmentedToggleOption,
@@ -30,10 +29,6 @@ import {
   type UsageChartMetric,
   type UsageHeatmapRange,
 } from "./RunnerInsightsChartTable";
-
-const USAGE_PERIOD_TABS: readonly UsagePeriod[] = USAGE_PERIOD_OPTIONS.map(
-  (opt) => opt.value,
-);
 
 const CHART_METRIC_OPTIONS: ReadonlyArray<
   SegmentedToggleOption<UsageChartMetric>
@@ -300,29 +295,15 @@ export function RunnerInsightsUsageTab({
     });
   }, [selectedRunnerId, summaryRunners, metric, digest?.cost]);
 
-  const { getTabProps } = useRovingTablist<UsagePeriod>({
-    tabs: USAGE_PERIOD_TABS,
-    activeTab: period,
-    onSelectTab: onPeriodChange,
-    hasPanel: false,
-  });
-
   return (
     <div className="ri-stack">
       <div className="ri-toolbar">
-        <div className="ri-segmented" role="tablist" aria-label="统计周期">
-          {USAGE_PERIOD_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              {...getTabProps(opt.value)}
-              className={`ri-seg-btn${period === opt.value ? " active" : ""}`}
-              onClick={() => onPeriodChange(opt.value)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedToggleGroup
+          label="统计周期"
+          options={USAGE_PERIOD_OPTIONS}
+          value={period}
+          onChange={onPeriodChange}
+        />
         <button
           type="button"
           className="ri-action-btn"

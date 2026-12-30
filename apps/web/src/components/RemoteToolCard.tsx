@@ -242,16 +242,20 @@ export const RemoteToolCard = memo(function RemoteToolCard({
             />
           </span>
           {hasDiff && (
-            <span
-              className="remote-diff-badge"
-              aria-label={`+${diffStats.additions} -${diffStats.deletions}`}
-            >
+            <span className="remote-diff-badge">
               {diffStats.additions > 0 && (
-                <span className="diff-add">+{diffStats.additions}</span>
+                <span className="diff-add" aria-hidden="true">
+                  +{diffStats.additions}
+                </span>
               )}
               {diffStats.deletions > 0 && (
-                <span className="diff-del">-{diffStats.deletions}</span>
+                <span className="diff-del" aria-hidden="true">
+                  -{diffStats.deletions}
+                </span>
               )}
+              <span className="sr-only">
+                新增 {diffStats.additions} 行，删除 {diffStats.deletions} 行
+              </span>
             </span>
           )}
         </span>

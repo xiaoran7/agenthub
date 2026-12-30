@@ -95,12 +95,7 @@ export function RemoteConsole({
     (sKey: string, text: string, attachments?: RemoteAttachment[]) => void
   >(() => {});
   const seedOptimisticPromptRef = useRef<
-    (
-      sKey: string,
-      clientCmdId: string,
-      text: string,
-      images?: MessageImage[],
-    ) => void
+    (s: string, id: string, text: string, images?: MessageImage[]) => void
   >(() => {});
   const timelineRef = useRef<HTMLDivElement>(null);
   const timelineAnchorsRef = useRef(new Map<string, TimelineAnchorSnapshot>());
@@ -253,6 +248,7 @@ export function RemoteConsole({
     session,
     runners: sync.runners,
     commands: sync.commands,
+    items,
     settledItems,
     sessionSeeded: sync.sessionSeeded,
     connected,
@@ -280,7 +276,7 @@ export function RemoteConsole({
         ...(images && images.length > 0 ? { images } : {}),
         createdAt: Date.now(),
         neededUserRows: 1,
-        createdUnseeded: true,
+        createdUnseeded: false,
       },
     ]);
   };
@@ -299,6 +295,8 @@ export function RemoteConsole({
         sync.commands,
         composer.optimisticPrompts,
         sync.sessionSeeded,
+        undefined,
+        !baseTurnExecuting,
       ),
     [
       items,
@@ -306,6 +304,7 @@ export function RemoteConsole({
       sync.commands,
       composer.optimisticPrompts,
       sync.sessionSeeded,
+      baseTurnExecuting,
     ],
   );
   const itemGroups = useMemo(

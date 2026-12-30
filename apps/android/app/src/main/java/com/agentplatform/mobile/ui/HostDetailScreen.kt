@@ -94,6 +94,7 @@ fun HostDetailScreen(
     LaunchedEffect(host.runnerId, host.online, pluginHostGate.canMutatePlugins) {
         pluginActions.syncRunner(host.runnerId, host.online)
         if (!pluginHostGate.canMutatePlugins) {
+            pluginActions.dismissInstall()
             pluginActions.dismissUninstall()
         }
     }
@@ -445,7 +446,7 @@ fun HostDetailScreen(
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else "安装",
                                             enabled = pluginActions.pendingAction == null && rowGate.canInstall,
-                                        ) { pluginActions.run("install", host.runnerId, plugin, runnerOnline = host.online) }
+                                        ) { pluginActions.requestInstall(plugin, host.runnerId, runnerOnline = pluginHostGate.canMutatePlugins) }
                                     } else {
                                         OrcaTextAction(
                                             label = if (updating) "处理中…" else if (plugin.enabled) "停用" else "启用",
@@ -487,6 +488,14 @@ fun HostDetailScreen(
                 }
             }
         }
+    }
+
+    pluginActions.pendingInstall?.let { target ->
+        InstallPluginConfirmSheet(
+            pluginLabel = target.plugin.label,
+            onConfirm = { pluginActions.confirmInstall(runnerOnline = pluginHostGate.canMutatePlugins) },
+            onDismiss = { pluginActions.dismissInstall() },
+        )
     }
 
     pluginActions.pendingUninstall?.let { target ->

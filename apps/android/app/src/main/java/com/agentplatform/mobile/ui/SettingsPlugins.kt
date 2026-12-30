@@ -16,6 +16,11 @@ import com.agentplatform.mobile.data.RunnerPluginSnapshot
 
 internal const val OFFLINE_PLUGIN_ACTION_ERROR = "当前没有在线的电脑 Runner，无法执行插件操作。"
 
+internal data class PendingPluginInstall(
+    val plugin: AgentPlugin,
+    val runnerId: String,
+)
+
 internal data class PendingPluginUninstall(
     val plugin: AgentPlugin,
     val runnerId: String,
@@ -122,6 +127,8 @@ internal class SettingsPluginActions(
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var pendingInstall by mutableStateOf<PendingPluginInstall?>(null)
+        private set
     var pendingUninstall by mutableStateOf<PendingPluginUninstall?>(null)
         private set
 
@@ -133,6 +140,7 @@ internal class SettingsPluginActions(
     fun invalidate() {
         requestGeneration += 1L
         pendingAction = null
+        pendingInstall = null
         pendingUninstall = null
         error = null
     }
@@ -152,6 +160,34 @@ internal class SettingsPluginActions(
             error = null
             dispatcher.loadPlugins(force = true)
         }
+    }
+
+    fun requestInstall(
+        plugin: AgentPlugin,
+        runnerId: String?,
+        runnerOnline: Boolean = true,
+    ) {
+        if (runnerId.isNullOrBlank() || !isRunnerOnline(runnerId, runnerOnline)) {
+            pendingInstall = null
+            error = OFFLINE_PLUGIN_ACTION_ERROR
+            return
+        }
+        pendingInstall = PendingPluginInstall(plugin = plugin, runnerId = runnerId)
+    }
+
+    fun dismissInstall() {
+        pendingInstall = null
+    }
+
+    fun confirmInstall(runnerOnline: Boolean = true) {
+        val target = pendingInstall ?: return
+        pendingInstall = null
+        run(
+            action = "install",
+            runnerId = target.runnerId,
+            plugin = target.plugin,
+            runnerOnline = runnerOnline,
+        )
     }
 
     fun requestUninstall(

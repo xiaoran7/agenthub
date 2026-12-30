@@ -347,6 +347,54 @@ internal fun AppearanceSwatch(theme: AppearanceTheme) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun InstallPluginConfirmSheet(
+    pluginLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = OrcaColors.bgPanel,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(OrcaSpace.md),
+        ) {
+            Text(
+                text = "安装插件 \"$pluginLabel\"？",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = "将在电脑 Runner 上安装该插件。插件作为宿主子进程运行，不提供进程沙箱隔离，仅建议安装可信来源插件。安装完成后默认保持停用状态，需手动启用后才会生效。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OrcaPrimaryButton(
+                label = "确认安装",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onConfirm,
+            )
+            OrcaSecondaryButton(
+                label = "取消",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss,
+            )
+        }
+    }
+}
+
 @Composable
 internal fun UninstallPluginConfirmSheet(
     pluginLabel: String,

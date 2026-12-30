@@ -175,8 +175,8 @@ export const RemoteMessageCard = memo(function RemoteMessageCard({
           />
         )}
         {isSending && (
-          <div className="remote-sending-indicator" aria-label="正在发送">
-            <span className="remote-sending-dot" />
+          <div className="remote-sending-indicator" role="status">
+            <span className="remote-sending-dot" aria-hidden="true" />
             <span>发送中…</span>
           </div>
         )}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RemoteSession } from "@xiaoran7/agenthub-remote-core/fold";
-import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
 import { Confirm } from "../Confirm";
+import { MenuPopover, MenuPopoverSeparator } from "../MenuPopover";
 import { CheckIcon, CopyIcon } from "../RemoteMessageCard";
 
 export interface RemoteHeaderMenuProps {
@@ -42,16 +42,8 @@ export function RemoteHeaderMenu({
   const [open, setOpen] = useState(false);
   const [confirmDetachOpen, setConfirmDetachOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
 
   const closeMenu = useCallback(() => setOpen(false), []);
-  const { onMenuKeyDown } = useMenuKeyboard({
-    open,
-    menuRef,
-    triggerRef,
-    onClose: closeMenu,
-  });
 
   useEffect(() => {
     setOpen(false);
@@ -83,197 +75,182 @@ export function RemoteHeaderMenu({
 
   return (
     <>
-      <div className="remote-header-overflow-wrap" ref={wrapRef}>
-        <button
-          ref={triggerRef}
-          type="button"
-          className={`remote-header-overflow-btn ${open ? "open" : ""}`}
-          title="会话操作"
-          aria-label="更多会话操作"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={() => setOpen((prev) => !prev)}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            aria-hidden="true"
+      <MenuPopover
+        open={open}
+        onClose={closeMenu}
+        wrapperClassName="remote-header-overflow-wrap"
+        wrapperRef={wrapRef}
+        menuClassName="remote-header-overflow-menu"
+        ariaLabel="会话控制操作"
+        renderTrigger={({ ref, ariaProps }) => (
+          <button
+            ref={ref}
+            type="button"
+            className={`remote-header-overflow-btn ${open ? "open" : ""}`}
+            title="会话操作"
+            aria-label="更多会话操作"
+            {...ariaProps}
+            onClick={() => setOpen((prev) => !prev)}
           >
-            <circle cx="5" cy="12" r="1.8" />
-            <circle cx="12" cy="12" r="1.8" />
-            <circle cx="19" cy="12" r="1.8" />
-          </svg>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <circle cx="5" cy="12" r="1.8" />
+              <circle cx="12" cy="12" r="1.8" />
+              <circle cx="19" cy="12" r="1.8" />
+            </svg>
+          </button>
+        )}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="remote-header-overflow-item"
+          onClick={(e) => {
+            onCopySessionId(selectedSessionKey, e);
+            setOpen(false);
+          }}
+        >
+          <span className="remote-header-overflow-icon" aria-hidden="true">
+            {isCopied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+          </span>
+          <span>{isCopied ? "已复制会话 ID" : "复制会话 ID"}</span>
         </button>
 
-        {open && (
-          <div
-            ref={menuRef}
-            className="remote-header-overflow-menu"
-            role="menu"
-            aria-label="会话控制操作"
-            onKeyDown={onMenuKeyDown}
+        {onFindInSession && (
+          <button
+            type="button"
+            role="menuitem"
+            className="remote-header-overflow-item"
+            onClick={() => {
+              setOpen(false);
+              onFindInSession();
+            }}
           >
-            {onFindInSession && (
-              <button
-                type="button"
-                role="menuitem"
-                className="remote-header-overflow-item"
-                onClick={() => {
-                  setOpen(false);
-                  onFindInSession();
-                }}
+            <span className="remote-header-overflow-icon" aria-hidden="true">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               >
-                <span
-                  className="remote-header-overflow-icon"
-                  aria-hidden="true"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <circle cx="11" cy="11" r="8" />
-                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                  </svg>
-                </span>
-                <span>在会话中查找</span>
-              </button>
-            )}
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </span>
+            <span>在会话中查找</span>
+          </button>
+        )}
 
+        {showTakeover && (
+          <button
+            type="button"
+            role="menuitem"
+            className="remote-header-overflow-item"
+            disabled={busy}
+            onClick={() => {
+              setOpen(false);
+              onReconnect(session);
+            }}
+          >
+            <span className="remote-header-overflow-icon" aria-hidden="true">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                data-icon="arrow-right"
+              >
+                <g className="ah-p ah-arrow-right">
+                  <path d="M5 12h14" />
+                  <path d="m12 5 7 7-7 7" />
+                </g>
+              </svg>
+            </span>
+            <span>{codexSession ? "立即接管会话" : "续接此会话"}</span>
+          </button>
+        )}
+
+        {showRelease && (
+          <button
+            type="button"
+            role="menuitem"
+            className="remote-header-overflow-item"
+            disabled={busy}
+            onClick={() => {
+              setOpen(false);
+              onReleaseControl();
+            }}
+          >
+            <span className="remote-header-overflow-icon" aria-hidden="true">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                data-icon="return-left"
+              >
+                <path className="ah-p ah-return-head" d="M9 14 4 9l5-5" />
+                <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+              </svg>
+            </span>
+            <span>{codexSession ? "归还控制给电脑" : "释放远程控制"}</span>
+          </button>
+        )}
+
+        {canDetachSession && (
+          <>
+            <MenuPopoverSeparator className="remote-header-overflow-divider" />
             <button
               type="button"
               role="menuitem"
-              className="remote-header-overflow-item"
-              onClick={(e) => {
-                onCopySessionId(selectedSessionKey, e);
+              className="remote-header-overflow-item danger"
+              disabled={busy}
+              onClick={() => {
                 setOpen(false);
+                setConfirmDetachOpen(true);
               }}
             >
               <span className="remote-header-overflow-icon" aria-hidden="true">
-                {isCopied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  data-icon="logout"
+                >
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <g className="ah-p ah-logout-arrow">
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </g>
+                </svg>
               </span>
-              <span>{isCopied ? "已复制会话 ID" : "复制会话 ID"}</span>
+              <span>退出远程托管</span>
             </button>
-
-            {showTakeover && (
-              <button
-                type="button"
-                role="menuitem"
-                className="remote-header-overflow-item"
-                disabled={busy}
-                onClick={() => {
-                  setOpen(false);
-                  onReconnect(session);
-                }}
-              >
-                <span
-                  className="remote-header-overflow-icon"
-                  aria-hidden="true"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    data-icon="arrow-right"
-                  >
-                    <g className="ah-p ah-arrow-right">
-                      <path d="M5 12h14" />
-                      <path d="m12 5 7 7-7 7" />
-                    </g>
-                  </svg>
-                </span>
-                <span>{codexSession ? "立即接管会话" : "续接此会话"}</span>
-              </button>
-            )}
-
-            {showRelease && (
-              <button
-                type="button"
-                role="menuitem"
-                className="remote-header-overflow-item"
-                disabled={busy}
-                onClick={() => {
-                  setOpen(false);
-                  onReleaseControl();
-                }}
-              >
-                <span
-                  className="remote-header-overflow-icon"
-                  aria-hidden="true"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    data-icon="return-left"
-                  >
-                    <path className="ah-p ah-return-head" d="M9 14 4 9l5-5" />
-                    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-                  </svg>
-                </span>
-                <span>{codexSession ? "归还控制给电脑" : "释放远程控制"}</span>
-              </button>
-            )}
-
-            {canDetachSession && (
-              <>
-                <div className="remote-header-overflow-divider" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="remote-header-overflow-item danger"
-                  disabled={busy}
-                  onClick={() => {
-                    setOpen(false);
-                    setConfirmDetachOpen(true);
-                  }}
-                >
-                  <span
-                    className="remote-header-overflow-icon"
-                    aria-hidden="true"
-                  >
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      data-icon="logout"
-                    >
-                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                      <g className="ah-p ah-logout-arrow">
-                        <polyline points="16 17 21 12 16 7" />
-                        <line x1="21" y1="12" x2="9" y2="12" />
-                      </g>
-                    </svg>
-                  </span>
-                  <span>退出远程托管</span>
-                </button>
-              </>
-            )}
-          </div>
+          </>
         )}
-      </div>
+      </MenuPopover>
 
       <Confirm
         open={confirmDetachOpen && canDetachSession}

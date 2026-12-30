@@ -182,6 +182,56 @@ class SessionFastParserTest {
         assertEquals("t-1", fastDetail.commands[0].receiptTurnId)
         assertEquals(fastDetail.commands[0], SessionDetailFastParser.parseSessionDetailBytes(detailBytes).commands[0])
         assertNotEquals(fastDetail.commands[0], RemoteCommandRecord(JSONObject().put("client_cmd_id", "other"), null))
+        assertEquals(null, fastDetail.embeddedEvents)
+        assertEquals(null, fastDetail.eventsStartCursor)
+        assertFalse(fastDetail.eventsHasMore)
+        assertFalse(fastDetail.eventsTruncated)
+
+        val embeddedEvent =
+            JSONObject()
+                .put("cursor", 499L)
+                .put("runner_id", "runner-eq")
+                .put(
+                    "payload",
+                    JSONObject()
+                        .put("type", "event")
+                        .put(
+                            "event",
+                            JSONObject()
+                                .put("hub_session_id", "hub-1")
+                                .put("host_generation", "gen-9")
+                                .put("kind", "item/completed")
+                                .put(
+                                    "raw",
+                                    JSONObject().put(
+                                        "params",
+                                        JSONObject().put(
+                                            "item",
+                                            JSONObject()
+                                                .put("id", "m-499")
+                                                .put("type", "agentMessage")
+                                                .put("text", "embedded reply"),
+                                        ),
+                                    ),
+                                ),
+                        ),
+                )
+        val detailWithEventsJson =
+            JSONObject(detailJson.toString())
+                .put("events", JSONArray().put(embeddedEvent))
+                .put("events_start_cursor", 399L)
+                .put("events_has_more", true)
+                .put("events_truncated", true)
+        val withEventsBytes = detailWithEventsJson.toString().toByteArray(StandardCharsets.UTF_8)
+        val legWithEvents = SessionDetail.parse(detailWithEventsJson)
+        val fastWithEvents = SessionDetailFastParser.parseSessionDetailBytes(withEventsBytes)
+        assertEquals(399L, fastWithEvents.eventsStartCursor)
+        assertEquals(legWithEvents.eventsStartCursor, fastWithEvents.eventsStartCursor)
+        assertTrue(fastWithEvents.eventsHasMore)
+        assertTrue(fastWithEvents.eventsTruncated)
+        assertEquals(1, fastWithEvents.embeddedEvents?.size)
+        assertEquals(499L, fastWithEvents.embeddedEvents?.first()?.cursor)
+        assertEquals(legWithEvents.embeddedEvents?.size, fastWithEvents.embeddedEvents?.size)
     }
 
     @Test

@@ -41,11 +41,28 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.agentplatform.mobile.data.AgentPlugin
 import com.agentplatform.mobile.data.EngineKind
+import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.PendingApproval
 import com.agentplatform.mobile.data.Snapshot
 import com.agentplatform.mobile.data.requiresFullReview
+import com.agentplatform.mobile.isChatAgentPlugin
 import java.time.LocalDate
 import java.time.ZoneId
+
+internal fun resolveSessionFilterEngines(
+    enabledPluginIds: Set<String>,
+    hosts: List<HostDevice>,
+    providerFilter: EngineKind?,
+): List<EngineKind> {
+    val hasChatAgentPlugin =
+        enabledPluginIds.isNotEmpty() ||
+            hosts.any { host -> host.hello?.plugins?.any(::isChatAgentPlugin) == true }
+    return EngineKind.entries.filter { engine ->
+        engine != EngineKind.PLUGIN ||
+            hasChatAgentPlugin ||
+            providerFilter == EngineKind.PLUGIN
+    }
+}
 
 @Composable
 fun SessionsScreen(
@@ -76,12 +93,11 @@ fun SessionsScreen(
         }
     val hosts = remember(snapshot.hosts) { snapshot.hosts.filterNot { it.revoked }.distinctBy { it.runnerId } }
     val filterEngines = remember(enabledPluginIds, hosts, providerFilter) {
-        EngineKind.entries.filter { engine ->
-            engine != EngineKind.PLUGIN ||
-                enabledPluginIds.isNotEmpty() ||
-                providerFilter == EngineKind.PLUGIN ||
-                hosts.any { host -> host.hello?.plugins?.any { it.enabled } == true }
-        }
+        resolveSessionFilterEngines(
+            enabledPluginIds = enabledPluginIds,
+            hosts = hosts,
+            providerFilter = providerFilter,
+        )
     }
 
     var selectedRunnerId by rememberSaveable { mutableStateOf<String?>(null) }

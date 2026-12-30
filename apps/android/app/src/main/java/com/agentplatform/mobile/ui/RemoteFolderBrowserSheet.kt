@@ -439,71 +439,11 @@ private fun ShortcutWorkspaceContent(
             modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 340.dp),
         ) {
             items(filtered, key = { it.id }) { choice ->
-                val active = choice.id == selectedWorkspaceId
-                Surface(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(OrcaRadius.tile))
-                            .clickable(enabled = choice.enabled) { onSelectWorkspace(choice.id) },
-                    shape = RoundedCornerShape(OrcaRadius.tile),
-                    color =
-                        if (active) OrcaColors.accentBlue.copy(alpha = 0.12f)
-                        else OrcaColors.bgRaised.copy(alpha = 0.55f),
-                    border =
-                        BorderStroke(
-                            1.dp,
-                            if (active) OrcaColors.accentBlue.copy(alpha = 0.55f)
-                            else OrcaColors.borderSubtle,
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = choice.title,
-                                style =
-                                    MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!choice.subtitle.isNullOrBlank()) {
-                                Text(
-                                    text = choice.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (!choice.badge.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(OrcaRadius.pill),
-                                color = if (active) OrcaColors.accentBlue.copy(alpha = 0.14f) else OrcaColors.bgPanel,
-                            ) {
-                                Text(
-                                    text = choice.badge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) OrcaColors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                        if (active) {
-                            OrcaCheckIcon(tint = OrcaColors.accentBlue, size = 16.dp)
-                        }
-                    }
-                }
+                LaunchSheetChoiceCard(
+                    choice = choice,
+                    active = choice.id == selectedWorkspaceId,
+                    onClick = { onSelectWorkspace(choice.id) },
+                )
             }
         }
     }
@@ -729,52 +669,6 @@ private fun NavQuickPill(label: String, active: Boolean, enabled: Boolean = true
             color = if (active) OrcaColors.accentBlue else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
         )
-    }
-}
-
-@Composable
-private fun CompactSearchBar(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(OrcaRadius.pill),
-        color = OrcaColors.bgRaised,
-        border = BorderStroke(1.dp, OrcaColors.borderSubtle),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(OrcaColors.accentBlue),
-                )
-            }
-            if (value.isNotEmpty()) {
-                Text(
-                    text = "清除",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = OrcaColors.accentBlue,
-                    modifier = Modifier.clickable { onValueChange("") },
-                )
-            }
-        }
     }
 }
 

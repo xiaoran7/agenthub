@@ -291,7 +291,7 @@ test("RemoteSessionTree renders active row status, metadata tags, pending badge,
   assert.ok(html.includes('class="remote-session-tokens"'));
   assert.ok(
     html.includes(
-      'class="remote-tree-badge-pending" title="有 3 项待确认审批" aria-label="有 3 项待确认审批">! 3</span>',
+      'class="remote-tree-badge-pending" title="有 3 项待确认审批"><span aria-hidden="true">! 3</span><span class="sr-only">有 3 项待确认审批</span></span>',
     ),
   );
   assert.ok(
