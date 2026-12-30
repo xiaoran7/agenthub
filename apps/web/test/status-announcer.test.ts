@@ -1485,6 +1485,95 @@ test("RemoteFindInChatBar hides visual counter from AT, debounces typing at 280m
       "第 1 处，共 3 处匹配",
       "第 2 处，共 2 处匹配",
     ]);
+
+    // After navigation on the same query, streaming match count growth still schedules a debounced update
+    matchCount = 4;
+    currentMatch = 1;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [postNavGrowthTimer] = [...timers.values()];
+    assert.equal(postNavGrowthTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    postNavGrowthTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 3 处匹配",
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 2 处匹配",
+      "第 2 处，共 4 处匹配",
+    ]);
+
+    // Shrinking back to the previously navigated result count also announces (suppression was cleared)
+    matchCount = 2;
+    currentMatch = 1;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [shrinkTimer] = [...timers.values()];
+    shrinkTimer!.cb();
+    timers.clear();
+    assert.deepEqual(announcements, [
+      '未找到与 "notfound" 匹配的内容',
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 3 处匹配",
+      "第 1 处，共 3 处匹配",
+      "第 2 处，共 2 处匹配",
+      "第 2 处，共 4 处匹配",
+      "第 2 处，共 2 处匹配",
+    ]);
+
+    // After a 0-match debounce completes, same-query streaming matches (0 -> 2) announce via debounce
+    tree = renderBar();
+    const input5 = findElement(tree, (el) => el.type === "input");
+    (input5!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "alpha" },
+    });
+    matchCount = 0;
+    currentMatch = 0;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [alphaZeroTimer] = [...timers.values()];
+    alphaZeroTimer!.cb();
+    timers.clear();
+    assert.equal(
+      announcements[announcements.length - 1],
+      '未找到与 "alpha" 匹配的内容',
+    );
+
+    matchCount = 2;
+    currentMatch = 0;
+    renderBar();
+    assert.equal(timers.size, 1);
+    const [alphaFoundTimer] = [...timers.values()];
+    assert.equal(alphaFoundTimer!.ms, DEFAULT_FILTER_ANNOUNCE_DELAY_MS);
+    alphaFoundTimer!.cb();
+    timers.clear();
+    assert.equal(
+      announcements[announcements.length - 1],
+      "第 1 处，共 2 处匹配",
+    );
+
+    // Single-match navigation while a typing debounce is pending cancels the pending debounce
+    tree = renderBar();
+    const input6 = findElement(tree, (el) => el.type === "input");
+    (input6!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "solo" },
+    });
+    matchCount = 1;
+    currentMatch = 0;
+    tree = renderBar();
+    assert.equal(timers.size, 1);
+    const nextBtnSolo = findElement(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === "下一处匹配",
+    );
+    (nextBtnSolo!.props.onClick as () => void)();
+    renderBar();
+    assert.equal(timers.size, 0);
+    assert.equal(
+      announcements[announcements.length - 1],
+      "第 1 处，共 1 处匹配",
+    );
   } finally {
     harness.unmount();
     globalThis.setTimeout = origSetTimeout;

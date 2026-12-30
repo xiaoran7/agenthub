@@ -141,6 +141,18 @@ export interface RemoteFindInChatBarProps {
   onClose: () => void;
 }
 
+function buildFindResultKey(
+  cleanQuery: string,
+  matchCount: number,
+  currentMatch: number,
+): string {
+  if (!cleanQuery) return "";
+  const safeCount = Math.max(0, matchCount);
+  const safeIndex =
+    safeCount > 0 ? clampMatchIndex(currentMatch, safeCount) : -1;
+  return `${cleanQuery}\0${safeCount}\0${safeIndex}`;
+}
+
 export function RemoteFindInChatBar({
   query,
   onQueryChange,
@@ -154,23 +166,32 @@ export function RemoteFindInChatBar({
   const inputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const { announce } = useStatusAnnouncer();
-  const [navigatedQuery, setNavigatedQuery] = useState<string | null>(null);
+  const [navigatedResultKey, setNavigatedResultKey] = useState<string | null>(
+    null,
+  );
 
   const cleanQuery = query.trim();
   const hasMatches = matchCount > 0;
+  const resultKey = buildFindResultKey(cleanQuery, matchCount, currentMatch);
   const announcement = formatFindInChatAnnouncement({
     query,
     matchCount,
     currentMatch,
   });
 
-  useDebouncedFilterAnnouncement(cleanQuery, announcement, {
-    enabled: Boolean(cleanQuery) && navigatedQuery !== cleanQuery,
+  useDebouncedFilterAnnouncement(resultKey, announcement, {
+    enabled: Boolean(cleanQuery) && navigatedResultKey !== resultKey,
   });
+
+  useEffect(() => {
+    if (navigatedResultKey !== null && navigatedResultKey !== resultKey) {
+      setNavigatedResultKey(null);
+    }
+  }, [navigatedResultKey, resultKey]);
 
   const handleQueryChange = useCallback(
     (next: string) => {
-      setNavigatedQuery(null);
+      setNavigatedResultKey(null);
       onQueryChange(next);
     },
     [onQueryChange],
@@ -184,7 +205,9 @@ export function RemoteFindInChatBar({
         matchCount,
         delta,
       );
-      setNavigatedQuery(cleanQuery);
+      setNavigatedResultKey(
+        buildFindResultKey(cleanQuery, matchCount, nextIndex),
+      );
       if (delta === -1) {
         onPrev();
       } else {
