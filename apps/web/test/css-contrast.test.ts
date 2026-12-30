@@ -371,6 +371,8 @@ const TEXT_CHECKS: ContrastCheck[] = [
     ["--remote-heat-lv3-date", "--remote-heat-lv3-bg"],
     ["--remote-heat-lv4-fg", "--remote-heat-lv4-bg"],
     ["--remote-heat-lv4-date", "--remote-heat-lv4-bg"],
+    ["--remote-find-mark-fg", "--remote-find-mark-bg"],
+    ["--remote-find-mark-active-fg", "--remote-find-mark-active-bg"],
   ].map(([fg, bg]) => ({
     label: `${fg} on ${bg}`,
     fgToken: fg!,
@@ -1094,7 +1096,65 @@ test("Component stylesheets in remote.css cascade order meet WCAG 2.2 AA contras
       resolveTokenValue(tokens, "--remote-heat-lv4-border").toLowerCase(),
       `[${theme}] lv-3 and lv-4 heatmap borders must stay distinct`,
     );
+
+    // 10. Find-in-chat marks (.remote-find-mark and .remote-find-mark.is-active) use opaque semantic tokens
+    checkRule(
+      cascadeRules,
+      ".remote-find-mark",
+      [".remote-find-mark"],
+      ["--remote-bg"],
+      { requireOpaqueBg: true },
+    );
+    checkRule(
+      cascadeRules,
+      ".remote-find-mark.is-active",
+      [".remote-find-mark", ".remote-find-mark.is-active"],
+      ["--remote-bg"],
+      { requireOpaqueBg: true },
+    );
   }
+
+  // Verify 19-find-in-chat.css defines forced-colors Mark/MarkText styling without redundant dark overrides
+  const findInChatCss = fs.readFileSync(
+    path.join(WEB_SRC, "components/remote/styles/19-find-in-chat.css"),
+    "utf8",
+  );
+  const findInChatAtRules = collectStyleRules(findInChatCss, {
+    includeAtRules: true,
+  });
+  const forcedColorsFindMarkRule = findInChatAtRules.find(
+    (rule) =>
+      rule.atRules.some((at) =>
+        /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/i.test(at),
+      ) &&
+      rule.selectors.includes(".remote-find-mark") &&
+      rule.selectors.includes(".remote-find-mark.is-active"),
+  );
+  assert.ok(
+    forcedColorsFindMarkRule,
+    "Expected @media (forced-colors: active) rule for .remote-find-mark and .remote-find-mark.is-active in 19-find-in-chat.css",
+  );
+  assert.equal(
+    forcedColorsFindMarkRule.declarations.get("background"),
+    "Mark",
+    "Forced-colors .remote-find-mark must use system Mark background",
+  );
+  assert.equal(
+    forcedColorsFindMarkRule.declarations.get("color"),
+    "MarkText",
+    "Forced-colors .remote-find-mark must use system MarkText foreground",
+  );
+  const redundantDarkFindMarks = collectStyleRules(findInChatCss).filter(
+    (rule) =>
+      rule.selectors.some((sel) =>
+        /(?:data-theme="dark"|\.dark).*\.remote-find-mark\b/.test(sel),
+      ),
+  );
+  assert.deepEqual(
+    redundantDarkFindMarks,
+    [],
+    "19-find-in-chat.css must not keep redundant dark-theme overrides for .remote-find-mark",
+  );
 
   // Verify 14-runner-insights.css heatmap rules avoid color-mix()
   const runnerInsightsCss = fs.readFileSync(

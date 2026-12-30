@@ -127,6 +127,11 @@
   --remote-heat-lv4-border: #0c361d;
   --remote-heat-lv4-fg: #ffffff;
   --remote-heat-lv4-date: #dcf2e3;
+  --remote-find-mark-bg: #fde68a;
+  --remote-find-mark-fg: var(--remote-ink);
+  --remote-find-mark-active-bg: #fbbf24;
+  --remote-find-mark-active-fg: var(--remote-ink);
+  --remote-find-mark-active-ring: #b45309;
   --remote-modal-shadow: 0 20px 60px rgba(22, 34, 28, 0.14);
 }
 /* Dark Theme: Qoder Obsidian-Forest Dark */
@@ -219,5 +224,10 @@
   --remote-heat-lv4-border: #0c361d;
   --remote-heat-lv4-fg: #ffffff;
   --remote-heat-lv4-date: #dcf2e3;
+  --remote-find-mark-bg: #4a3810;
+  --remote-find-mark-fg: var(--remote-ink);
+  --remote-find-mark-active-bg: #f59e0b;
+  --remote-find-mark-active-fg: var(--remote-bg);
+  --remote-find-mark-active-ring: var(--remote-amber-strong);
   --remote-modal-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
 }

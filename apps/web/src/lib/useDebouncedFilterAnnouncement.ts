@@ -114,6 +114,23 @@ export function formatSessionFilterAnnouncement(params: {
   return `当前显示 ${params.matchCount} 个会话`;
 }
 
+export function formatFindInChatAnnouncement(params: {
+  query: string;
+  matchCount: number;
+  currentMatch: number;
+}): string {
+  const cleanQuery = params.query.trim();
+  if (!cleanQuery) return "";
+  if (params.matchCount <= 0) {
+    return `未找到与 "${cleanQuery}" 匹配的内容`;
+  }
+  const safeIndex = Math.min(
+    Math.max(0, params.currentMatch),
+    params.matchCount - 1,
+  );
+  return `第 ${safeIndex + 1} 处，共 ${params.matchCount} 处匹配`;
+}
+
 export function formatCapabilitiesFilterAnnouncement(params: {
   filter: "all" | "mcp" | "skills" | "hooks";
   query: string;
