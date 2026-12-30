@@ -18,6 +18,10 @@ internal object SessionDetailFastParser {
         var commands: List<RemoteCommandRecord> = emptyList()
         var provider: String? = null
         var replayEpoch: String? = null
+        var embeddedEvents: List<RemoteEvent>? = null
+        var eventsStartCursor: Long? = null
+        var eventsHasMore = false
+        var eventsTruncated = false
         while (r.nextObjectKey()) {
             when {
                 r.keyEquals("binding") -> binding = readBindingOrNull(r)
@@ -36,6 +40,16 @@ internal object SessionDetailFastParser {
                 r.keyEquals("commands") -> commands = readCommandRecordList(r)
                 r.keyEquals("provider") -> provider = r.readNullableNonBlankString()
                 r.keyEquals("replay_epoch") -> replayEpoch = r.readNullableNonBlankString()
+                r.keyEquals("events") -> {
+                    if (r.peek() == '['.code) {
+                        embeddedEvents = RemoteEventFastParser.parseEventsArray(r)
+                    } else {
+                        r.skipValue()
+                    }
+                }
+                r.keyEquals("events_start_cursor") -> eventsStartCursor = r.readLongOrNull()
+                r.keyEquals("events_has_more") -> eventsHasMore = r.readBoolean(false)
+                r.keyEquals("events_truncated") -> eventsTruncated = r.readBoolean(false)
                 else -> r.skipValue()
             }
         }
@@ -47,6 +61,10 @@ internal object SessionDetailFastParser {
             commands = commands,
             provider = provider,
             replayEpoch = replayEpoch,
+            embeddedEvents = embeddedEvents,
+            eventsStartCursor = eventsStartCursor,
+            eventsHasMore = eventsHasMore,
+            eventsTruncated = eventsTruncated,
         )
     }
 

@@ -22,7 +22,11 @@ import {
   getDisclosureAriaProps,
 } from "../../lib/aria-state";
 import { sanitizeSessionTitle } from "../../lib/session-tree";
-import { useMenuKeyboard } from "../../lib/useMenuKeyboard";
+import {
+  MenuPopover,
+  MenuPopoverGroup,
+  MenuPopoverHeader,
+} from "../MenuPopover";
 import { sessionKey } from "./remote-model-options";
 
 export type { SessionSubagentFamily, SubagentLink };
@@ -148,16 +152,8 @@ export function RemoteHeaderSubagentSwitcher({
 }: RemoteHeaderSubagentSwitcherProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
 
   const closeMenu = useCallback(() => setOpen(false), []);
-  const { onMenuKeyDown } = useMenuKeyboard({
-    open,
-    menuRef,
-    triggerRef,
-    onClose: closeMenu,
-  });
 
   useEffect(() => {
     if (!open) return;
@@ -175,122 +171,112 @@ export function RemoteHeaderSubagentSwitcher({
   const parentTitle = sanitizeSessionTitle(family.parentTitle) || "主会话";
 
   return (
-    <div className="remote-subagent-switcher" ref={rootRef}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`remote-subagent-trigger${family.runningCount > 0 ? " has-running" : ""}${family.isViewingSubagent ? " is-child" : ""}`}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        title="查看或切换当前会话的子代理"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <SubagentGraphIcon size={14} />
-        <span className="remote-subagent-trigger-label">
-          子代理 {family.subagents.length}
-        </span>
+    <MenuPopover
+      open={open}
+      onClose={closeMenu}
+      wrapperClassName="remote-subagent-switcher"
+      wrapperRef={rootRef}
+      menuClassName="remote-subagent-popover"
+      ariaLabel="当前会话子代理"
+      renderTrigger={({ ref, ariaProps }) => (
+        <button
+          ref={ref}
+          type="button"
+          className={`remote-subagent-trigger${family.runningCount > 0 ? " has-running" : ""}${family.isViewingSubagent ? " is-child" : ""}`}
+          {...ariaProps}
+          title="查看或切换当前会话的子代理"
+          onClick={() => setOpen((v) => !v)}
+        >
+          <SubagentGraphIcon size={14} />
+          <span className="remote-subagent-trigger-label">
+            子代理 {family.subagents.length}
+          </span>
+          {family.runningCount > 0 && (
+            <>
+              <span className="remote-subagent-live-dot" aria-hidden="true" />
+              <span className="sr-only">
+                {family.runningCount} 个子代理运行中
+              </span>
+            </>
+          )}
+        </button>
+      )}
+    >
+      <MenuPopoverHeader className="remote-subagent-popover-head">
+        <span>本会话 · 子代理 ({family.subagents.length})</span>
         {family.runningCount > 0 && (
-          <>
-            <span className="remote-subagent-live-dot" aria-hidden="true" />
-            <span className="sr-only">
-              {family.runningCount} 个子代理运行中
-            </span>
-          </>
+          <span className="remote-subagent-popover-running">
+            {family.runningCount} 运行中
+          </span>
+        )}
+      </MenuPopoverHeader>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={!family.isViewingSubagent}
+        className={`remote-subagent-item is-parent${!family.isViewingSubagent ? " is-active" : ""}`}
+        disabled={busy}
+        onClick={() => {
+          setOpen(false);
+          if (family.isViewingSubagent) onOpenParent();
+        }}
+      >
+        <span className="remote-subagent-item-badge">主</span>
+        <span className="remote-subagent-item-body">
+          <span className="remote-subagent-item-title">{parentTitle}</span>
+          <span className="remote-subagent-item-meta">主会话</span>
+        </span>
+        {!family.isViewingSubagent && (
+          <span className="remote-subagent-item-current">当前</span>
         )}
       </button>
 
-      {open && (
-        <div
-          ref={menuRef}
-          className="remote-subagent-popover"
-          role="menu"
-          aria-label="当前会话子代理"
-          onKeyDown={onMenuKeyDown}
-        >
-          <div className="remote-subagent-popover-head" role="presentation">
-            <span>本会话 · 子代理 ({family.subagents.length})</span>
-            {family.runningCount > 0 && (
-              <span className="remote-subagent-popover-running">
-                {family.runningCount} 运行中
+      <MenuPopoverGroup className="remote-subagent-list" ariaLabel="子代理列表">
+        {family.subagents.map((link) => {
+          const isCurrent =
+            family.isViewingSubagent &&
+            family.activeSubagent?.previewSessionId === link.previewSessionId;
+          const meta = [
+            link.isRunning ? "正在工作" : "已完成",
+            link.kind !== "subagent" ? link.kind : null,
+            link.subagent.model
+              ? link.subagent.model.replace(/^models\//u, "")
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return (
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={isCurrent}
+              key={link.previewSessionId}
+              className={`remote-subagent-item${isCurrent ? " is-active" : ""}`}
+              style={{
+                paddingLeft: `${10 + Math.min(link.depth - 1, 3) * 12}px`,
+              }}
+              disabled={busy}
+              onClick={() => {
+                setOpen(false);
+                if (!isCurrent) onOpenSubagent(link);
+              }}
+            >
+              <span
+                className={`remote-subagent-status-dot${link.isRunning ? " running" : ""}`}
+                aria-hidden="true"
+              />
+              <span className="remote-subagent-item-body">
+                <span className="remote-subagent-item-title">{link.title}</span>
+                <span className="remote-subagent-item-meta">{meta}</span>
               </span>
-            )}
-          </div>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={!family.isViewingSubagent}
-            className={`remote-subagent-item is-parent${!family.isViewingSubagent ? " is-active" : ""}`}
-            disabled={busy}
-            onClick={() => {
-              setOpen(false);
-              if (family.isViewingSubagent) onOpenParent();
-            }}
-          >
-            <span className="remote-subagent-item-badge">主</span>
-            <span className="remote-subagent-item-body">
-              <span className="remote-subagent-item-title">{parentTitle}</span>
-              <span className="remote-subagent-item-meta">主会话</span>
-            </span>
-            {!family.isViewingSubagent && (
-              <span className="remote-subagent-item-current">当前</span>
-            )}
-          </button>
-
-          <div
-            className="remote-subagent-list"
-            role="group"
-            aria-label="子代理列表"
-          >
-            {family.subagents.map((link) => {
-              const isCurrent =
-                family.isViewingSubagent &&
-                family.activeSubagent?.previewSessionId ===
-                  link.previewSessionId;
-              const meta = [
-                link.isRunning ? "正在工作" : "已完成",
-                link.kind !== "subagent" ? link.kind : null,
-                link.subagent.model
-                  ? link.subagent.model.replace(/^models\//u, "")
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(" · ");
-              return (
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={isCurrent}
-                  key={link.previewSessionId}
-                  className={`remote-subagent-item${isCurrent ? " is-active" : ""}`}
-                  style={{
-                    paddingLeft: `${10 + Math.min(link.depth - 1, 3) * 12}px`,
-                  }}
-                  disabled={busy}
-                  onClick={() => {
-                    setOpen(false);
-                    if (!isCurrent) onOpenSubagent(link);
-                  }}
-                >
-                  <span
-                    className={`remote-subagent-status-dot${link.isRunning ? " running" : ""}`}
-                    aria-hidden="true"
-                  />
-                  <span className="remote-subagent-item-body">
-                    <span className="remote-subagent-item-title">
-                      {link.title}
-                    </span>
-                    <span className="remote-subagent-item-meta">{meta}</span>
-                  </span>
-                  {isCurrent && (
-                    <span className="remote-subagent-item-current">当前</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
+              {isCurrent && (
+                <span className="remote-subagent-item-current">当前</span>
+              )}
+            </button>
+          );
+        })}
+      </MenuPopoverGroup>
+    </MenuPopover>
   );
 }
 

@@ -350,9 +350,13 @@ export function RemoteSessionTree({
                   <span
                     className="remote-tree-badge-pending"
                     title={`有 ${pendingCount} 项待确认审批`}
-                    aria-label={`有 ${pendingCount} 项待确认审批`}
                   >
-                    !{pendingCount > 1 ? ` ${pendingCount}` : ""}
+                    <span aria-hidden="true">
+                      !{pendingCount > 1 ? ` ${pendingCount}` : ""}
+                    </span>
+                    <span className="sr-only">
+                      有 {pendingCount} 项待确认审批
+                    </span>
                   </span>
                 ) : null;
 

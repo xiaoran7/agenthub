@@ -14,9 +14,17 @@ export function RemoteAttachmentList({
   if (attachments.length === 0) return null;
 
   return (
-    <div className="remote-composer-attachments" aria-label="已选附件">
+    <div
+      className="remote-composer-attachments"
+      role="list"
+      aria-label="已选附件"
+    >
       {attachments.map((att, idx) => (
-        <div className="remote-attachment-chip" key={`${att.name}-${idx}`}>
+        <div
+          className="remote-attachment-chip"
+          role="listitem"
+          key={`${att.name}-${idx}`}
+        >
           {att.encoding === "base64" &&
           att.data.length > 0 &&
           PREVIEWABLE_IMAGE_MIME_RE.test(att.media_type) ? (

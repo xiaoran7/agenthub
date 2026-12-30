@@ -5,7 +5,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { RemoteToolCard } from "../src/components/RemoteToolCard";
 import { RemoteActivityGroup } from "../src/components/remote/RemoteActivityGroup";
-import { RemoteLiveProgress } from "../src/components/remote/RemoteLiveProgress";
+import {
+  RemoteLiveProgress,
+  buildActiveTurnKey,
+  isProvisionalTurnKeyPromotion,
+} from "../src/components/remote/RemoteLiveProgress";
 import { RemoteTimeline } from "../src/components/remote/RemoteTimeline";
 import type {
   ConversationActivityEntry,
@@ -549,4 +553,125 @@ test("RemoteTimeline passes allowLiveRunning to RemoteLiveProgress to suppress o
   assert.match(onlineMarkup, /remote-plan-dots/);
   assert.match(onlineMarkup, /remote-bg-tasks-block/);
   assert.match(onlineMarkup, /remote-text-shimmer/);
+});
+
+test("buildActiveTurnKey formats provisional and real keys consistently", () => {
+  assert.equal(
+    buildActiveTurnKey("runner-1/hub-1", undefined, 0),
+    "runner-1/hub-1:u:0",
+  );
+  assert.equal(
+    buildActiveTurnKey("runner-1/hub-1", null, 3),
+    "runner-1/hub-1:u:3",
+  );
+  assert.equal(
+    buildActiveTurnKey("runner-1/hub-1", "", 2),
+    "runner-1/hub-1:u:2",
+  );
+  assert.equal(
+    buildActiveTurnKey("runner-1/hub-1", "   ", null),
+    "runner-1/hub-1:u:-1",
+  );
+  assert.equal(
+    buildActiveTurnKey("runner-1/hub-1", "turn-real-99", 0),
+    "runner-1/hub-1:t:turn-real-99",
+  );
+  assert.equal(
+    buildActiveTurnKey("runner:eu:1/hub:s1", "turn:a:b", 4),
+    "runner:eu:1/hub:s1:t:turn:a:b",
+  );
+});
+
+test("isProvisionalTurnKeyPromotion allows same-session promotion and rejects switches or non-promotions", () => {
+  // Same-session provisional -> real promotion
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("runner-1/hub-1", null, 0),
+      buildActiveTurnKey("runner-1/hub-1", "turn-real-99", 0),
+    ),
+    true,
+  );
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("runner-1/hub-1", undefined, null),
+      buildActiveTurnKey("runner-1/hub-1", "turn-real-1", 0),
+    ),
+    true,
+  );
+
+  // Colons inside sessionKey and currentTurnId
+  const colonSession = "runner:eu:1/hub:session:u:tag";
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey(colonSession, undefined, 2),
+      buildActiveTurnKey(colonSession, "turn:real:99", 2),
+    ),
+    true,
+  );
+
+  // Cross-session switch must reset
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("runner-1/hub-1", null, 0),
+      buildActiveTurnKey("runner-1/hub-2", "turn-real-99", 0),
+    ),
+    false,
+  );
+
+  // Provisional -> provisional must reset
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("runner-1/hub-1", null, 0),
+      buildActiveTurnKey("runner-1/hub-1", null, 1),
+    ),
+    false,
+  );
+
+  // Real -> real must reset
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("runner-1/hub-1", "turn-1", 0),
+      buildActiveTurnKey("runner-1/hub-1", "turn-2", 1),
+    ),
+    false,
+  );
+
+  // Real -> provisional must reset
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("runner-1/hub-1", "turn-1", 0),
+      buildActiveTurnKey("runner-1/hub-1", null, 1),
+    ),
+    false,
+  );
+
+  // Empty sessionKey transitions must never promote
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("", null, 0),
+      buildActiveTurnKey("runner-1/hub-1", "turn-real-99", 0),
+    ),
+    false,
+  );
+  assert.equal(
+    isProvisionalTurnKeyPromotion(
+      buildActiveTurnKey("", null, 0),
+      buildActiveTurnKey("", "turn-real-99", 0),
+    ),
+    false,
+  );
+
+  // Malformed or empty turn IDs must return false
+  assert.equal(
+    isProvisionalTurnKeyPromotion("runner-1/hub-1:u:0", "runner-1/hub-1:t:"),
+    false,
+  );
+  assert.equal(
+    isProvisionalTurnKeyPromotion("runner-1/hub-1:u:abc", "runner-1/hub-1:t:1"),
+    false,
+  );
+  assert.equal(
+    isProvisionalTurnKeyPromotion(undefined, "runner-1/hub-1:t:1"),
+    false,
+  );
 });

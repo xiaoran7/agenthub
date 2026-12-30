@@ -15,12 +15,14 @@ import {
 import {
   mergeMonotonicEvents,
   updateBoundedSessionState,
-  computeResumeStartCursor,
   createRafBatcher,
   extractReadyRunnerIds,
   extractSnapshotBindingUpdates,
+  fetchSessionDetailWithEvents,
   fetchSessionEventsSince,
+  latestNonEmptySnapshotCursor,
   parseDirectSseBatch,
+  resolveSessionEventSyncPlan,
   upsertSnapshotSessions,
   followContentStream,
   reviveContentStreams,
@@ -45,22 +47,6 @@ const EMPTY_COMMANDS: RemoteCommandRecord[] = [];
 const SNAPSHOT_FALLBACK_MS = 30_000;
 const DETAIL_FALLBACK_MS = 30_000;
 const WAKE_RECONCILE_DEDUP_MS = 5_000;
-
-function isNonEmptyHistorySnapshot(ev: RemoteEvent): boolean {
-  const native = ev.payload.event;
-  return (
-    native?.kind === "history/snapshot" &&
-    Array.isArray(native.raw?.params?.items) &&
-    (native.raw.params.items as unknown[]).length > 0
-  );
-}
-
-function latestNonEmptySnapshotCursor(events: readonly RemoteEvent[]): number {
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    if (isNonEmptyHistorySnapshot(events[i]!)) return events[i]!.cursor;
-  }
-  return -1;
-}
 
 interface WakeReviveState {
   id: number;
@@ -542,12 +528,15 @@ export function useRemoteSync({
       wakeGuard.beginPoll();
       let latestDetail: RemoteSessionDetail | null = null;
       try {
-        const detail = await requestWithIdentity<RemoteSessionDetail>(
-          `/sessions/${encodeURIComponent(runnerId)}/${encodeURIComponent(hub)}`,
-          undefined,
-          25000,
-          undefined,
-          abortController.signal,
+        const detail = await fetchSessionDetailWithEvents(
+          requestWithIdentity,
+          runnerId,
+          hub,
+          {
+            after: httpCursor,
+            epoch: replayEpoch,
+            signal: abortController.signal,
+          },
         );
         if (stopped) return;
         latestDetail = detail;
@@ -559,24 +548,30 @@ export function useRemoteSync({
         ) {
           resetReplay();
         }
-        if (detail.cursor > lastPolledGlobalCursor || sseCursor > httpCursor) {
+        if (
+          detail.cursor > lastPolledGlobalCursor ||
+          sseCursor > httpCursor ||
+          detail.events_truncated === true
+        ) {
           const epochQuery =
             detail.replay_epoch === undefined
               ? ""
               : `&epoch=${encodeURIComponent(detail.replay_epoch)}`;
-          const resumeStart = detail.resume
-            ? computeResumeStartCursor(detail.resume)
-            : 0;
-          const jumpToResume = resumeStart > httpCursor;
-          if (jumpToResume) {
+          const resetWindow = (clearGlobal: boolean) => {
             liveBatcher.cancel();
             accumulated = [];
+            if (clearGlobal) {
+              preSeedEvents = [];
+              lastPolledGlobalCursor = -1;
+            }
             httpCursor = 0;
             sseCursor = 0;
             lastMergedSnapshotCursor = -1;
             resetCleared = true;
-          }
-          const startCursor = jumpToResume ? resumeStart : httpCursor;
+          };
+          const { jumpToResume, embeddedTruncated, startCursor, initialBatch } =
+            resolveSessionEventSyncPlan(detail, httpCursor);
+          if (jumpToResume) resetWindow(embeddedTruncated);
           const result = await fetchSessionEventsSince({
             requestPage: (after) =>
               requestWithIdentity<RemoteEventsBatchResponse>(
@@ -593,20 +588,14 @@ export function useRemoteSync({
             startCursor,
             resume: detail.resume,
             isStopped: () => stopped,
-            onTruncatedReset: () => {
-              liveBatcher.cancel();
-              preSeedEvents = [];
-              httpCursor = 0;
-              sseCursor = 0;
-              lastPolledGlobalCursor = -1;
-              lastMergedSnapshotCursor = -1;
-              resetCleared = true;
-            },
+            onTruncatedReset: () => resetWindow(true),
+            initialBatch,
           });
           if (stopped) return;
-          httpCursor = result.truncatedReset
-            ? result.nextHttpCursor
-            : Math.max(httpCursor, result.nextHttpCursor);
+          httpCursor =
+            result.truncatedReset || embeddedTruncated
+              ? result.nextHttpCursor
+              : Math.max(httpCursor, result.nextHttpCursor);
           sseCursor = Math.max(sseCursor, result.maxSeenCursor, httpCursor);
           const wasEpochReplace = resetCleared || epochRecovering;
           if (result.changed || wasEpochReplace || result.truncatedReset) {

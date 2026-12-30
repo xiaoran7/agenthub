@@ -607,3 +607,105 @@ fn p3_cross_source_deduplication_covers_empty_and_populated_local_records() {
             .any(|r| r.agent == "codex" && r.error.is_none())
     );
 }
+
+#[test]
+fn forget_transcripts_preserves_plugin_usage_and_advances_epochs() {
+    let _lock = super::tests::TEST_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = MagpieSourceGuard::set(MagpieUsageSource::Plugin);
+    clear_plugin_usage_records(None);
+    forget_transcripts();
+
+    let batch = SanitizedPluginUsageBatch {
+        schema_version: PLUGIN_USAGE_SCHEMA_VERSION,
+        plugin_id: "magpie".to_owned(),
+        records: vec![SanitizedPluginUsageRecord {
+            t: 1_760_522_400_000,
+            asked: Some(1_760_522_399_500),
+            account: Some("default".to_owned()),
+            agent: "claude_code".to_owned(),
+            provider: Some("Anthropic".to_owned()),
+            model: "claude-sonnet-5".to_owned(),
+            session: Some("sess-plugin-survives-delete".to_owned()),
+            cwd: None,
+            input: 420,
+            output: 120,
+            cache_read: 30,
+            cache_write: 10,
+            duration_ms: Some(500),
+            ttft_ms: Some(90),
+            error: None,
+            cost: None,
+            cache_hit_ratio: None,
+        }],
+    };
+    let outcome = ingest_plugin_usage_batch_with_routed(&batch, &HashMap::new())
+        .expect("ingest plugin usage batch in Plugin mode");
+    assert_eq!(outcome.accepted_records, 1);
+
+    let (gen_before, epoch_before) = {
+        let mut cache = ledger_cache().write().unwrap();
+        let mark = FileMark {
+            len: 64,
+            modified_ms: 1_760_522_400_000,
+        };
+        cache.files.insert(
+            PathBuf::from("/tmp/claude.jsonl"),
+            TranscriptState::default(),
+        );
+        cache.codex.insert(
+            PathBuf::from("/tmp/codex.jsonl"),
+            (mark.clone(), CodexCallHistory::default()),
+        );
+        cache.other_files.insert(
+            PathBuf::from("/tmp/other.jsonl"),
+            (mark.clone(), Vec::new()),
+        );
+        cache
+            .magpie_gateway
+            .insert(PathBuf::from("/tmp/usage.jsonl"), (mark, Vec::new()));
+        cache.digests.insert(
+            ("all", 20, "2026-10-15".to_owned()),
+            Arc::new(digest(&[], Period::All, 20)),
+        );
+        cache.heat_cache = Some(("2026-10-15".to_owned(), vec![DayPoint::default()]));
+        cache.walked_at = Some(Instant::now());
+        (cache.generation, cache.cache_epoch)
+    };
+
+    forget_transcripts();
+
+    {
+        let cache = ledger_cache().read().unwrap();
+        assert!(cache.files.is_empty(), "files cache must clear");
+        assert!(cache.codex.is_empty(), "codex cache must clear");
+        assert!(cache.other_files.is_empty(), "other_files cache must clear");
+        assert!(
+            cache.magpie_gateway.is_empty(),
+            "magpie_gateway cache must clear"
+        );
+        assert!(cache.digests.is_empty(), "digests cache must clear");
+        assert!(cache.heat_cache.is_none(), "heat_cache must clear");
+        assert!(cache.walked_at.is_none(), "walked_at must clear");
+        assert_eq!(
+            cache.plugin_usage.get("magpie").map(Vec::len),
+            Some(1),
+            "plugin_usage must survive forget_transcripts"
+        );
+        assert!(
+            cache.generation > gen_before,
+            "generation must strictly increase across forget_transcripts"
+        );
+        assert!(
+            cache.cache_epoch > epoch_before,
+            "cache_epoch must strictly increase across forget_transcripts"
+        );
+    }
+
+    let (records, _) = collect_windowed_records(i64::MIN);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].session.as_ref(), "sess-plugin-survives-delete");
+    assert_eq!(records[0].input, 420);
+    assert_eq!(records[0].output, 120);
+}
