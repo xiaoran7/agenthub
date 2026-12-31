@@ -579,6 +579,9 @@ where
             return Err("invalid_allowed_workspace".into());
         }
         let raw_path = Path::new(trimmed);
+        if !raw_path.is_absolute() {
+            return Err("invalid_allowed_workspace".into());
+        }
         if crate::remote_network::is_forbidden_workspace_dir(raw_path) {
             return Err("workspace_path_forbidden".into());
         }

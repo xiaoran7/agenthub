@@ -359,6 +359,24 @@ pub enum PluginCommand {
     Disable { id: String },
     /// Override or inspect the plugin registry JSON URL.
     SetRegistry { url: String },
+    /// Inspect or configure allowed workspace roots for an installed plugin
+    /// (policy boundary only; plugins still run as unsandboxed host subprocesses).
+    Workspaces {
+        id: String,
+        #[arg(
+            long = "set",
+            value_name = "DIR",
+            conflicts_with = "clear",
+            help = "Replace allowed workspace roots with one or more absolute directories (repeatable)"
+        )]
+        set: Vec<String>,
+        #[arg(
+            long,
+            conflicts_with = "set",
+            help = "Clear all workspace restrictions for this plugin"
+        )]
+        clear: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -652,5 +670,79 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn plugin_workspaces_cli_parses_inspect_set_clear_and_rejects_conflicts() {
+        match Cli::try_parse_from(["agenthub-runner", "plugin", "workspaces", "demo_plug"])
+            .expect("parse inspect")
+            .command
+        {
+            Some(Command::Plugin {
+                command: PluginCommand::Workspaces { id, set, clear },
+            }) => {
+                assert_eq!(id, "demo_plug");
+                assert!(set.is_empty());
+                assert!(!clear);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        match Cli::try_parse_from([
+            "agenthub-runner",
+            "plugin",
+            "workspaces",
+            "demo_plug",
+            "--set",
+            "/tmp/ws-a",
+            "--set",
+            "/tmp/ws-b",
+        ])
+        .expect("parse repeatable --set")
+        .command
+        {
+            Some(Command::Plugin {
+                command: PluginCommand::Workspaces { id, set, clear },
+            }) => {
+                assert_eq!(id, "demo_plug");
+                assert_eq!(set, vec!["/tmp/ws-a", "/tmp/ws-b"]);
+                assert!(!clear);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        match Cli::try_parse_from([
+            "agenthub-runner",
+            "plugin",
+            "workspaces",
+            "demo_plug",
+            "--clear",
+        ])
+        .expect("parse --clear")
+        .command
+        {
+            Some(Command::Plugin {
+                command: PluginCommand::Workspaces { id, set, clear },
+            }) => {
+                assert_eq!(id, "demo_plug");
+                assert!(set.is_empty());
+                assert!(clear);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        assert!(
+            Cli::try_parse_from([
+                "agenthub-runner",
+                "plugin",
+                "workspaces",
+                "demo_plug",
+                "--set",
+                "/tmp/ws-a",
+                "--clear",
+            ])
+            .is_err(),
+            "--set and --clear must conflict"
+        );
     }
 }

@@ -172,6 +172,35 @@ pub(crate) fn handle_plugin_route(
             }
             Ok(true)
         }
+        ("POST", "/api/plugins/workspaces") => {
+            #[derive(Deserialize)]
+            struct WorkspacesReq {
+                plugin_id: String,
+                allowed_workspaces: Vec<String>,
+            }
+            let req = match serde_json::from_slice::<WorkspacesReq>(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    send_bad_plugin_request(
+                        stream,
+                        format!("invalid_plugin_workspaces_payload: {err}"),
+                    )?;
+                    return Ok(true);
+                }
+            };
+            match crate::plugins::set_plugin_allowed_workspaces(
+                &req.plugin_id,
+                &req.allowed_workspaces,
+            ) {
+                Ok(record) => {
+                    refresh_after_plugin_mutation();
+                    let val = serde_json::to_value(record).unwrap_or(serde_json::Value::Null);
+                    send_local_plugins_ok(stream, Some(("plugin", val)))?;
+                }
+                Err(err) => send_bad_plugin_request(stream, err)?,
+            }
+            Ok(true)
+        }
         ("POST", "/api/plugins/registry") => {
             #[derive(Deserialize)]
             struct RegistryReq {
