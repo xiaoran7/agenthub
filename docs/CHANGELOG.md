@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 Runner 插件工作区白名单为空时可绕过受禁目录守卫的安全问题：`crates/runner/src/plugins/security.rs` 中 `validate_plugin_workspace_path` 改为仅调用一次 `dunce::canonicalize` 并先校验原始路径 `is_forbidden(path)`，对无法直接规范化的路径拒绝包含 `Component::ParentDir` 的 `..` 穿越、通过 `canonicalize_workspace_for_scope` 解析最深已存在祖先并在 `rec.allowed_workspaces.is_empty()` 早退前执行 `is_forbidden(&scoped_target)` 校验，同步在 `crates/runner/src/plugins/tests/security_cases.rs` 补齐符号链接指向 `.ssh` 下的不存在子路径、`..` 穿越至 `/etc` 与 `/tmp` 下合法不存在子路径的回归单元测试。
 - Runner 允许在本机 CLI 和控制台 API 查看、设置或清空插件工作区白名单，拒绝相对路径和无效目录。清空白名单会解除目录限制。
 
 - 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。

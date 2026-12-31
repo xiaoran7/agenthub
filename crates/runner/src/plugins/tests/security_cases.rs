@@ -1059,3 +1059,93 @@ fn plugin_view_serializes_allowed_workspaces_and_rejects_relative_paths() {
         .is_ok()
     );
 }
+
+#[test]
+fn empty_allowed_workspaces_still_enforces_canonical_forbidden_and_traversal_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("unscoped_guard_plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+
+    let record = InstalledPluginRecord {
+        id: "unscoped_guard".into(),
+        version: "1.0.0".into(),
+        enabled: true,
+        install_dir: plugin_dir.to_string_lossy().to_string(),
+        installed_at: "2026-01-01T00:00:00Z".into(),
+        source_url: None,
+        runtime_status: String::new(),
+        error: None,
+        allowed_workspaces: Vec::new(),
+        manifest: PluginManifest {
+            schema_version: 1,
+            id: "unscoped_guard".into(),
+            name: "Unscoped Guard".into(),
+            display_name: None,
+            version: "1.0.0".into(),
+            category: "agent".into(),
+            description: String::new(),
+            author: None,
+            license: None,
+            homepage: None,
+            min_runner_version: None,
+            session_prefix: Some("unscoped_".into()),
+            session_prefixes: vec![],
+            icon: None,
+            aliases: vec![],
+            capabilities: PluginCapabilities::default(),
+            runtime: PluginRuntimeSpec {
+                protocol: "acp".into(),
+                command: "node".into(),
+                args: vec!["adapter.mjs".into()],
+                binary_hints: vec![],
+                env: Default::default(),
+            },
+        },
+    };
+
+    #[cfg(unix)]
+    {
+        let forbidden_ssh = dir.path().join(".ssh");
+        fs::create_dir_all(&forbidden_ssh).unwrap();
+        let symlink_to_ssh = dir.path().join("link_to_ssh");
+        std::os::unix::fs::symlink(&forbidden_ssh, &symlink_to_ssh).unwrap();
+        let missing_child_under_symlink = symlink_to_ssh.join("nonexistent_child");
+        assert_eq!(
+            security::validate_plugin_workspace_path(
+                &record,
+                &missing_child_under_symlink,
+                &crate::remote_network::is_forbidden_workspace_dir,
+            ),
+            Err("workspace_path_forbidden")
+        );
+    }
+
+    let traversal_to_etc = Path::new("/tmp/agenthub_nonexistent_parent/../../etc/nonexistent_ws");
+    assert_eq!(
+        security::validate_plugin_workspace_path(
+            &record,
+            traversal_to_etc,
+            &crate::remote_network::is_forbidden_workspace_dir,
+        ),
+        Err("workspace_path_not_allowed")
+    );
+
+    let valid_nonexistent_child = dir.path().join("nonexistent_valid_child");
+    assert!(
+        security::validate_plugin_workspace_path(
+            &record,
+            &valid_nonexistent_child,
+            &crate::remote_network::is_forbidden_workspace_dir,
+        )
+        .is_ok()
+    );
+    #[cfg(unix)]
+    assert!(
+        security::validate_plugin_workspace_path(
+            &record,
+            Path::new("/tmp/agenthub_nonexistent_valid_child_ws"),
+            &crate::remote_network::is_forbidden_workspace_dir,
+        )
+        .is_ok()
+    );
+}

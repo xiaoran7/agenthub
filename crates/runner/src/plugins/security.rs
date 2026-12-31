@@ -608,23 +608,26 @@ pub(crate) fn validate_plugin_workspace_path(
     path: &Path,
     is_forbidden: &dyn Fn(&Path) -> bool,
 ) -> Result<(), &'static str> {
-    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if is_forbidden(&canonical) || is_forbidden(path) {
+    if is_forbidden(path) {
+        return Err("workspace_path_forbidden");
+    }
+    let scoped_target = match dunce::canonicalize(path) {
+        Ok(canonical) => canonical,
+        Err(_) => {
+            if path.components().any(|c| matches!(c, Component::ParentDir)) {
+                return Err("workspace_path_not_allowed");
+            }
+            let Some(resolved) = canonicalize_workspace_for_scope(path) else {
+                return Err("workspace_path_not_allowed");
+            };
+            resolved
+        }
+    };
+    if is_forbidden(&scoped_target) {
         return Err("workspace_path_forbidden");
     }
     if rec.allowed_workspaces.is_empty() {
         return Ok(());
-    }
-    if path.components().any(|c| matches!(c, Component::ParentDir))
-        && dunce::canonicalize(path).is_err()
-    {
-        return Err("workspace_path_not_allowed");
-    }
-    let Some(scoped_target) = canonicalize_workspace_for_scope(path) else {
-        return Err("workspace_path_not_allowed");
-    };
-    if is_forbidden(&scoped_target) {
-        return Err("workspace_path_forbidden");
     }
     for root_raw in &rec.allowed_workspaces {
         let trimmed = root_raw.trim();
