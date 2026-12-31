@@ -344,6 +344,12 @@ pub enum PluginCommand {
             help = "Install from a local plugin directory instead of the remote registry"
         )]
         source: Option<String>,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Enable the plugin immediately after install (plugins stay disabled by default until enabled)"
+        )]
+        enable: bool,
     },
     /// Remove an installed plugin.
     Uninstall { id: String },
@@ -609,5 +615,42 @@ mod tests {
         .expect("parse web --no-tray");
         assert!(cli_no_tray.no_tray);
         assert!(cli_no_tray.is_tray_disabled());
+    }
+
+    #[test]
+    fn plugin_install_enable_defaults_to_false_and_accepts_opt_in_flag() {
+        let cli_default = Cli::try_parse_from(["agenthub-runner", "plugin", "install", "demo"])
+            .expect("parse default plugin install");
+        match cli_default.command {
+            Some(Command::Plugin {
+                command: PluginCommand::Install { id, source, enable },
+            }) => {
+                assert_eq!(id, "demo");
+                assert_eq!(source, None);
+                assert!(!enable, "plugin install --enable must default to false");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_enabled = Cli::try_parse_from([
+            "agenthub-runner",
+            "plugin",
+            "install",
+            "demo",
+            "--source",
+            "/tmp/demo-plugin",
+            "--enable",
+        ])
+        .expect("parse plugin install --enable");
+        match cli_enabled.command {
+            Some(Command::Plugin {
+                command: PluginCommand::Install { id, source, enable },
+            }) => {
+                assert_eq!(id, "demo");
+                assert_eq!(source.as_deref(), Some("/tmp/demo-plugin"));
+                assert!(enable, "plugin install --enable must set enable to true");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }
