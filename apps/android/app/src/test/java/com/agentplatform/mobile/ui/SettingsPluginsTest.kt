@@ -575,4 +575,38 @@ class SettingsPluginsTest {
         actions.confirmInstall(runnerOnline = false)
         assertTrue(dispatcher.actions.isEmpty())
     }
+
+    @Test
+    fun `requestInstall blocks incompatible runnerVersion with upgrade hint and never opens confirm sheet`() {
+        val dispatcher = FakePluginActionDispatcher()
+        val actions = SettingsPluginActions(dispatcher)
+        val plugin =
+            samplePlugin("grok-cli", enabled = false, installed = false)
+                .copy(minRunnerVersion = "v2.9.0")
+
+        actions.syncRunner("host-a", online = true)
+        actions.requestInstall(plugin, "host-a", runnerOnline = true, runnerVersion = "2.8.81")
+        assertNull(actions.pendingInstall)
+        assertTrue(dispatcher.actions.isEmpty())
+        assertEquals("grok-cli", actions.lastErrorPluginId)
+        assertEquals("install", actions.lastErrorAction)
+        assertTrue(actions.error?.contains("v2.8.81") == true)
+        assertTrue(actions.error?.contains("v2.9.0") == true)
+        assertEquals(actions.error, actions.pluginErrors["grok-cli"])
+
+        // Prerelease below release is also blocked before opening InstallPluginConfirmSheet.
+        actions.requestInstall(plugin, "host-a", runnerOnline = true, runnerVersion = "2.9.0-rc.1")
+        assertNull(actions.pendingInstall)
+        assertTrue(actions.error?.contains("v2.9.0-rc.1") == true)
+        assertTrue(actions.error?.contains("v2.9.0") == true)
+
+        // Exact match opens confirm sheet normally.
+        actions.requestInstall(plugin, "host-a", runnerOnline = true, runnerVersion = "2.9.0")
+        assertEquals(PendingPluginInstall(plugin, "host-a"), actions.pendingInstall)
+
+        // Unknown/missing runnerVersion stays non-blocking so Runner remains authoritative.
+        actions.dismissInstall()
+        actions.requestInstall(plugin, "host-a", runnerOnline = true, runnerVersion = null)
+        assertEquals(PendingPluginInstall(plugin, "host-a"), actions.pendingInstall)
+    }
 }

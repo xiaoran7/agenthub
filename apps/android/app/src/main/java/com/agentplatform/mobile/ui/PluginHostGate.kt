@@ -18,6 +18,7 @@ internal data class PluginHostGateState(
     val canMutatePlugins: Boolean,
     val blockReason: PluginHostBlockReason?,
     val readOnlyNotice: String?,
+    val runnerVersion: String? = null,
 )
 
 internal data class PluginRowGateState(
@@ -29,6 +30,12 @@ internal data class PluginRowGateState(
     val canResume: Boolean,
     val canDiscover: Boolean,
     val blockReason: PluginHostBlockReason?,
+    val compatibility: PluginCompatibilityInfo =
+        PluginCompatibilityInfo(
+            status = PluginCompatibilityStatus.UNKNOWN,
+            badgeLabel = "未声明最低版本",
+        ),
+    val upgradeHint: String? = compatibility.upgradeHint,
 )
 
 /**
@@ -47,8 +54,10 @@ internal fun evaluatePluginHostGate(
             canMutatePlugins = false,
             blockReason = PluginHostBlockReason.NO_HOST,
             readOnlyNotice = "当前没有已连接的电脑，插件管理暂为只读。",
+            runnerVersion = null,
         )
     }
+    val runnerVersion = host.hello?.runnerVersion
     if (host.revoked) {
         return PluginHostGateState(
             targetRunnerId = host.runnerId,
@@ -56,6 +65,7 @@ internal fun evaluatePluginHostGate(
             canMutatePlugins = false,
             blockReason = PluginHostBlockReason.REVOKED,
             readOnlyNotice = "这台电脑已被撤销，插件管理已设为只读。",
+            runnerVersion = runnerVersion,
         )
     }
     if (!host.online) {
@@ -65,6 +75,7 @@ internal fun evaluatePluginHostGate(
             canMutatePlugins = false,
             blockReason = PluginHostBlockReason.OFFLINE,
             readOnlyNotice = "电脑当前离线，插件管理暂为只读，恢复连线后自动同步。",
+            runnerVersion = runnerVersion,
         )
     }
     if (host.pluginsV2 == false) {
@@ -74,6 +85,7 @@ internal fun evaluatePluginHostGate(
             canMutatePlugins = false,
             blockReason = PluginHostBlockReason.UNSUPPORTED_HOST,
             readOnlyNotice = "该电脑的 Runner 暂不支持远程插件管理，当前为只读模式。",
+            runnerVersion = runnerVersion,
         )
     }
     val hasPluginSignal =
@@ -87,6 +99,7 @@ internal fun evaluatePluginHostGate(
             canMutatePlugins = false,
             blockReason = PluginHostBlockReason.MISSING_SNAPSHOT,
             readOnlyNotice = "尚未同步这台电脑的插件快照，请先刷新插件目录。",
+            runnerVersion = runnerVersion,
         )
     }
     return PluginHostGateState(
@@ -95,28 +108,33 @@ internal fun evaluatePluginHostGate(
         canMutatePlugins = true,
         blockReason = null,
         readOnlyNotice = null,
+        runnerVersion = runnerVersion,
     )
 }
 
 /**
  * Computes per-plugin action and runtime capability availability from the host
- * gate and [AgentPlugin.capabilities].
+ * gate, SemVer compatibility, and [AgentPlugin.capabilities].
  */
 internal fun evaluatePluginRowGate(
     hostGate: PluginHostGateState,
     plugin: AgentPlugin,
 ): PluginRowGateState {
+    val compatibility = evaluatePluginCompatibility(hostGate.runnerVersion, plugin.minRunnerVersion)
+    val isIncompatible = compatibility.status == PluginCompatibilityStatus.INCOMPATIBLE
     val canMutate = hostGate.canMutatePlugins && !hostGate.targetRunnerId.isNullOrBlank()
     val active = canMutate && plugin.installed && plugin.enabled && plugin.isAgent
     return PluginRowGateState(
         targetRunnerId = hostGate.targetRunnerId,
-        canInstall = canMutate && !plugin.installed,
+        canInstall = canMutate && !plugin.installed && !isIncompatible,
         canToggle = canMutate && plugin.installed,
         canUninstall = canMutate && plugin.installed,
         canLaunch = active && plugin.capabilities.launch,
         canResume = active && plugin.capabilities.resume,
         canDiscover = active && plugin.capabilities.discover,
         blockReason = hostGate.blockReason,
+        compatibility = compatibility,
+        upgradeHint = compatibility.upgradeHint,
     )
 }
 

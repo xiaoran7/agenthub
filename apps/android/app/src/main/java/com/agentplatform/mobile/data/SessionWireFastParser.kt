@@ -133,12 +133,14 @@ internal object SessionWireFastParser {
         var questionsCount = 0
         var pluginsList: List<AgentPlugin> = emptyList()
         var availableAgentsList: List<AvailableAgent> = emptyList()
+        var runnerVersion: String? = null
 
         while (r.nextObjectKey()) {
             when {
                 r.keyEquals("host_generation") -> hostGeneration = r.readStringOrEmpty()
                 r.keyEquals("device_name") -> deviceName = r.readNullableNonBlankString()?.trim()?.takeIf { it.isNotEmpty() }
                 r.keyEquals("provider") -> provider = r.readNullableNonBlankString()
+                r.keyEquals("runner_version") -> runnerVersion = r.readNullableNonBlankString()?.trim()?.takeIf { it.isNotEmpty() }
                 r.keyEquals("workspaces") -> workspaces = r.readStringList()
                 r.keyEquals("workspace_labels") -> workspaceLabels = r.readStringMap()
                 r.keyEquals("discovery") -> candidates = readDiscoveryCandidates(r)
@@ -172,6 +174,7 @@ internal object SessionWireFastParser {
             pendingQuestionsList = questionsList,
             plugins = pluginsList,
             availableAgents = availableAgentsList,
+            runnerVersion = runnerVersion,
         )
     }
 
