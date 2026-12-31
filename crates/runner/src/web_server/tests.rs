@@ -1038,6 +1038,7 @@ fn dashboard_summary_excludes_gateway_plugins_and_emits_category() {
             session_prefix: format!("{id}_"),
             session_prefixes: vec![format!("{id}_")],
             aliases: Vec::new(),
+            allowed_workspaces: Vec::new(),
             icon: None,
             capabilities,
             available: Some(true),
@@ -1135,3 +1136,4 @@ fn dashboard_plugin_install_requires_confirmation_and_defaults_disabled() {
 }
 
 mod icons;
+mod plugin_workspaces;

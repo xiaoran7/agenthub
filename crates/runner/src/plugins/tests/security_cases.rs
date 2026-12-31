@@ -926,3 +926,136 @@ fn runtime_security_rejects_forbidden_node_flags_and_env_keys() {
     };
     assert!(installer::validate_runtime_spec(&valid_spec, &plugin_dir).is_ok());
 }
+
+#[test]
+fn plugin_view_serializes_allowed_workspaces_and_rejects_relative_paths() {
+    let _env_lock = PLUGIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", Some("1"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let store_root = dir.path().join("plugins_store");
+    let src_dir = dir.path().join("src_view_ws");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(src_dir.join("adapter.mjs"), "export {};\n").unwrap();
+    fs::write(
+        src_dir.join("plugin.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "id": "view_ws_agent",
+            "name": "View WS Agent",
+            "version": "1.0.0",
+            "category": "agent",
+            "session_prefix": "viewws_",
+            "runtime": { "protocol": "acp", "command": "node", "args": ["adapter.mjs"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let manager = PluginManager::with_dir(store_root);
+    manager
+        .install_plugin("view_ws_agent", Some(&src_dir.to_string_lossy()), false)
+        .expect("install plugin");
+
+    // 1. Default PluginView includes camelCase allowedWorkspaces: [].
+    let (views, _) = manager.list_local_plugins_view();
+    let view = views
+        .iter()
+        .find(|v| v.id == "view_ws_agent")
+        .expect("installed plugin view");
+    assert!(view.allowed_workspaces.is_empty());
+    let mut view_json = serde_json::to_value(view).expect("serialize PluginView");
+    assert_eq!(view_json["allowedWorkspaces"], serde_json::json!([]));
+
+    // Legacy PluginView JSON without allowedWorkspaces deserializes cleanly.
+    view_json
+        .as_object_mut()
+        .unwrap()
+        .remove("allowedWorkspaces");
+    let decoded: PluginView =
+        serde_json::from_value(view_json).expect("deserialize legacy PluginView");
+    assert!(decoded.allowed_workspaces.is_empty());
+
+    // 2. Relative paths (even existing ones), empty paths, files, and missing paths are rejected.
+    let file_path = dir.path().join("not_a_dir.txt");
+    fs::write(&file_path, "hello").unwrap();
+    let missing_path = dir.path().join("does_not_exist");
+    for bad in [
+        "".to_string(),
+        "   ".to_string(),
+        ".".to_string(),
+        "..".to_string(),
+        "./relative_dir".to_string(),
+        "crates".to_string(),
+        file_path.to_string_lossy().to_string(),
+        missing_path.to_string_lossy().to_string(),
+    ] {
+        let err = manager
+            .set_allowed_workspaces("view_ws_agent", [bad.as_str()])
+            .expect_err("invalid or relative path must be rejected");
+        assert_eq!(err, "invalid_allowed_workspace", "bad={bad}");
+    }
+
+    // 3. Setting valid absolute directories persists, bumps state generation, updates PluginView,
+    // and enforces immediate scope boundaries.
+    let ws_allowed = dir.path().join("ws_allowed");
+    let ws_child = ws_allowed.join("subproject");
+    let ws_outside = dir.path().join("ws_outside");
+    fs::create_dir_all(&ws_child).unwrap();
+    fs::create_dir_all(&ws_outside).unwrap();
+
+    let gen_before = state_generation();
+    let updated = manager
+        .set_allowed_workspaces("view_ws_agent", [ws_allowed.to_string_lossy().to_string()])
+        .expect("set allowed workspaces");
+    assert!(state_generation() > gen_before);
+    let canon_allowed = dunce::canonicalize(&ws_allowed)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(updated.allowed_workspaces, vec![canon_allowed.clone()]);
+
+    let (views_after, _) = manager.list_local_plugins_view();
+    let view_after = views_after
+        .iter()
+        .find(|v| v.id == "view_ws_agent")
+        .expect("updated plugin view");
+    let view_after_json = serde_json::to_value(view_after).expect("serialize updated PluginView");
+    assert_eq!(
+        view_after_json["allowedWorkspaces"],
+        serde_json::json!([canon_allowed])
+    );
+
+    assert!(
+        security::validate_plugin_workspace_path(
+            &updated,
+            &ws_child,
+            &crate::remote_network::is_forbidden_workspace_dir,
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        security::validate_plugin_workspace_path(
+            &updated,
+            &ws_outside,
+            &crate::remote_network::is_forbidden_workspace_dir,
+        ),
+        Err("workspace_path_not_allowed")
+    );
+
+    // 4. Clearing resets allowed_workspaces to empty and restores access.
+    let gen_before_clear = state_generation();
+    let cleared = manager
+        .set_allowed_workspaces("view_ws_agent", std::iter::empty::<&str>())
+        .expect("clear allowed workspaces");
+    assert!(state_generation() > gen_before_clear);
+    assert!(cleared.allowed_workspaces.is_empty());
+    assert!(
+        security::validate_plugin_workspace_path(
+            &cleared,
+            &ws_outside,
+            &crate::remote_network::is_forbidden_workspace_dir,
+        )
+        .is_ok()
+    );
+}

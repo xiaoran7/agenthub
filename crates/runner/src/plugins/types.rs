@@ -521,6 +521,8 @@ pub struct PluginView {
     pub session_prefixes: Vec<String>,
     #[serde(default)]
     pub aliases: Vec<String>,
+    #[serde(default)]
+    pub allowed_workspaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub capabilities: PluginCapabilities,

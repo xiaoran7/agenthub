@@ -628,6 +628,10 @@ pub fn list_installed_enabled() -> Vec<InstalledPluginRecord> {
     global_manager().list_installed_enabled()
 }
 
+pub fn get_installed_plugin(plugin_id: &str) -> Option<InstalledPluginRecord> {
+    global_manager().get_installed(plugin_id)
+}
+
 pub fn get_enabled_plugin(provider_or_id: &str) -> Option<InstalledPluginRecord> {
     global_manager().get_enabled_plugin(provider_or_id)
 }

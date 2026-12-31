@@ -1205,6 +1205,7 @@ fn ready_and_plugin_state_isolate_legacy_custom_categories_while_keeping_valid_e
             session_prefix: format!("{id}_"),
             session_prefixes: vec![format!("{id}_")],
             aliases: Vec::new(),
+            allowed_workspaces: Vec::new(),
             icon: None,
             capabilities: crate::plugins::PluginCapabilities::default(),
             available: installed.then_some(true),

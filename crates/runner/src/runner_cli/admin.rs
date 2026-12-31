@@ -337,8 +337,34 @@ pub fn handle_plugin(command: PluginCommand) -> Result<()> {
                 .map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::json!({ "registry_url": effective }));
         }
+        PluginCommand::Workspaces { id, set, clear } => {
+            let payload = resolve_plugin_workspaces_json(&id, &set, clear)?;
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        }
     }
     Ok(())
+}
+
+fn resolve_plugin_workspaces_json(
+    id: &str,
+    set: &[String],
+    clear: bool,
+) -> Result<serde_json::Value> {
+    let rec = if clear {
+        agenthub_runner::plugins::set_plugin_allowed_workspaces(id, &[])
+            .map_err(anyhow::Error::msg)?
+    } else if !set.is_empty() {
+        agenthub_runner::plugins::set_plugin_allowed_workspaces(id, set)
+            .map_err(anyhow::Error::msg)?
+    } else {
+        agenthub_runner::plugins::validate_plugin_id(id).map_err(anyhow::Error::msg)?;
+        agenthub_runner::plugins::get_installed_plugin(id)
+            .ok_or_else(|| anyhow::anyhow!("plugin_not_installed:{id}"))?
+    };
+    Ok(json!({
+        "plugin_id": rec.id,
+        "allowedWorkspaces": rec.allowed_workspaces,
+    }))
 }
 
 pub fn print_auth_snapshots(
@@ -359,3 +385,7 @@ pub fn print_auth_snapshots(
     println!("{}", serde_json::to_string_pretty(&snapshots)?);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "admin_tests.rs"]
+mod tests;

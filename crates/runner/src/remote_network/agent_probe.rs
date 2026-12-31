@@ -528,6 +528,7 @@ mod tests {
                 session_prefix: format!("{id}_"),
                 session_prefixes: vec![format!("{id}_")],
                 aliases: Vec::new(),
+                allowed_workspaces: Vec::new(),
                 icon: None,
                 capabilities,
                 available: Some(true),
