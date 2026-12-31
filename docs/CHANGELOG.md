@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。
 - Runner 全量发现共享只读 Codex 标题、历史计数、rollout 路径和增强索引，压缩缓存本地线程页，按行转移会话与子代理数据，目录空闲后释放派生表。远端结构变更检测只借用参与比较的字段。候选数上限、排序、工作区校验与本地/远端路径隔离不变。
 - 修复 Web 会话内查找栏（`RemoteFindInChatBar`）的焦点恢复、状态播报与高亮对比度问题：`useFindInSessionBar` 在关闭转打开时记录 `document.activeElement`（重复按 `Ctrl+F` 不覆写），关闭且焦点仍在查找栏内时优先恢复原焦点或回退至当前会话视图中的可聚焦控件，切换会话时清空记录且不跨会话抢焦；视觉计数 `.remote-find-counter` 改为 `aria-hidden="true"` 并移除 `role="status"`，新增 `formatFindInChatAnnouncement` 经 `StatusAnnouncer` 对输入防抖播报（280ms，以查询词、匹配总数与当前索引作为防抖身份，确保同查询结果数变化与导航后结果数更新均会重新播报，并在上一处/下一处导航时即时播报且仅抑制该次已播报结果）；在 `tokens.css` 与 `19-find-in-chat.css` 中将半透明高亮替换为亮/暗双主题不透明语义令牌（对比度均 >= 8.83:1）并补充 `@media (forced-colors: active)` 的 `Mark`/`MarkText` 规则，同步补齐对比度、状态播报与焦点管理回归单测。
 - 修复 Web 远端控制台五个菜单的键盘 Tab 退出与内联操作后焦点丢失问题：在 `MenuPopover` 新增上下文（暴露 `closeMenu` 与 `closeAndRestoreFocus`）与共享按钮原语 `MenuPopoverItem`（强制 `type="button"` 与 `tabIndex={-1}`，支持 `restore`/`transfer`/`none` 三种关闭焦点策略并保留 render-prop 兼容），在 `useMenuKeyboard` 新增 `normalizeMenuItemsTabIndex` 防御性归一化，迁移 `RemoteHeaderMenu`、`RemoteSubagentSwitcher`、`RemoteSidebarSelectors`、`RemoteAttachMenu`、`RemoteComposer` 及 `RemoteConsole` 的设备/Agent 选择回调，并补齐无障碍与焦点恢复回归测试。
