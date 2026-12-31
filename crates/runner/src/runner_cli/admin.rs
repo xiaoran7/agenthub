@@ -313,10 +313,14 @@ pub fn handle_plugin(command: PluginCommand) -> Result<()> {
                 }))?
             );
         }
-        PluginCommand::Install { id, source } => {
-            let rec = agenthub_runner::plugins::install_plugin(&id, source.as_deref(), true)
-                .map_err(anyhow::Error::msg)?;
-            println!("{}", serde_json::to_string_pretty(&rec)?);
+        PluginCommand::Install { id, source, enable } => {
+            install_plugin_cli(
+                &id,
+                source.as_deref(),
+                enable,
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            )?;
         }
         PluginCommand::Uninstall { id } => {
             agenthub_runner::plugins::uninstall_plugin(&id).map_err(anyhow::Error::msg)?;
@@ -358,4 +362,239 @@ pub fn print_auth_snapshots(
     }
     println!("{}", serde_json::to_string_pretty(&snapshots)?);
     Ok(())
+}
+
+fn install_plugin_cli(
+    id: &str,
+    source: Option<&str>,
+    enable: bool,
+    stdout: &mut impl std::io::Write,
+    stderr: &mut impl std::io::Write,
+) -> Result<agenthub_runner::plugins::InstalledPluginRecord> {
+    let rec =
+        agenthub_runner::plugins::install_plugin_with_option(id, source, enable.then_some(true))
+            .map_err(anyhow::Error::msg)?;
+    writeln!(stdout, "{}", serde_json::to_string_pretty(&rec)?)?;
+    if !rec.enabled {
+        writeln!(
+            stderr,
+            "Notice: plugin '{}' is installed but disabled. Plugins run as unsandboxed host subprocesses; run `agenthub plugin enable {}` to activate it.",
+            rec.id, rec.id
+        )?;
+    }
+    Ok(rec)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, fs, path::Path};
+
+    use super::*;
+
+    struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let prev = std::env::var_os(key);
+            unsafe {
+                std::env::set_var(key, value);
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match self.prev.take() {
+                    Some(v) => std::env::set_var(self.key, v),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    fn write_local_plugin_dir(root: &Path, plugin_id: &str, prefix: &str) -> PathBuf {
+        let dir = root.join(plugin_id);
+        fs::create_dir_all(&dir).expect("create plugin source dir");
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": plugin_id,
+            "name": "CLI Test Plugin",
+            "display_name": "CLI Test Plugin",
+            "version": "1.0.0",
+            "category": "agent",
+            "description": "Test plugin for CLI install defaults",
+            "session_prefix": prefix,
+            "icon": "icon.svg",
+            "runtime": {
+                "protocol": "acp",
+                "command": "node",
+                "args": ["adapter.mjs"]
+            },
+            "capabilities": {
+                "discover": false,
+                "launch": false,
+                "resume": false,
+                "models": false,
+                "history": false,
+                "approvals": false
+            }
+        });
+        let adapter = r#"
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function out(obj) { process.stdout.write(JSON.stringify(obj) + "\n"); }
+rl.on("line", (line) => {
+  const t = line.trim();
+  if (!t.startsWith("{")) return;
+  const msg = JSON.parse(t);
+  const { id, method } = msg;
+  if (method === "initialize") {
+    out({ jsonrpc: "2.0", id, result: { protocolVersion: "1.0", agentInfo: { name: "cli-test", version: "1.0.0" } } });
+  } else if (method === "agenthub/probe") {
+    out({ jsonrpc: "2.0", id, result: { available: true, binary_path: "node", version: "1.0.0" } });
+  } else if (id !== undefined) {
+    out({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+  }
+});
+"#;
+        let icon = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#;
+        fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_vec_pretty(&manifest).expect("serialize manifest"),
+        )
+        .expect("write plugin.json");
+        fs::write(dir.join("adapter.mjs"), adapter).expect("write adapter.mjs");
+        fs::write(dir.join("icon.svg"), icon).expect("write icon.svg");
+        dir
+    }
+
+    #[test]
+    fn cli_plugin_install_defaults_disabled_and_preserves_state_on_reinstall() {
+        let plugins_tmp = tempfile::tempdir().expect("create plugins tempdir");
+        let sources_tmp = tempfile::tempdir().expect("create sources tempdir");
+        let _plugins_dir = EnvVarGuard::set(
+            "AGENTHUB_PLUGINS_DIR",
+            plugins_tmp.path().to_str().expect("utf8 path"),
+        );
+        let _allow_insecure = EnvVarGuard::set("AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY", "1");
+
+        let plugin_a_dir = write_local_plugin_dir(sources_tmp.path(), "cli-default-off", "clioff_");
+        let plugin_a_src = plugin_a_dir.to_str().expect("utf8 source path");
+
+        // 1. First-time install without --enable stays disabled and prints stderr notice.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let rec = install_plugin_cli(
+            "cli-default-off",
+            Some(plugin_a_src),
+            false,
+            &mut out,
+            &mut err,
+        )
+        .expect("first-time install without --enable");
+        assert!(
+            !rec.enabled,
+            "first-time CLI install must default to disabled"
+        );
+        let stdout_json: serde_json::Value =
+            serde_json::from_slice(&out).expect("stdout must remain valid JSON");
+        assert_eq!(stdout_json["id"], "cli-default-off");
+        assert_eq!(stdout_json["enabled"], false);
+        let stderr_text = std::str::from_utf8(&err).expect("utf8 stderr");
+        assert!(
+            stderr_text.contains("unsandboxed host subprocesses"),
+            "stderr should disclose unsandboxed host subprocess execution: {stderr_text}"
+        );
+        assert!(
+            stderr_text.contains("agenthub plugin enable cli-default-off"),
+            "stderr should include enable command: {stderr_text}"
+        );
+
+        // 2. Reinstall without --enable preserves prior disabled state.
+        out.clear();
+        err.clear();
+        let rec = install_plugin_cli(
+            "cli-default-off",
+            Some(plugin_a_src),
+            false,
+            &mut out,
+            &mut err,
+        )
+        .expect("reinstall disabled plugin without --enable");
+        assert!(
+            !rec.enabled,
+            "reinstall without --enable must preserve disabled state"
+        );
+        assert!(
+            !err.is_empty(),
+            "disabled reinstall should still print stderr notice"
+        );
+
+        // 3. Reinstall with --enable activates the plugin and leaves stderr empty.
+        out.clear();
+        err.clear();
+        let rec = install_plugin_cli(
+            "cli-default-off",
+            Some(plugin_a_src),
+            true,
+            &mut out,
+            &mut err,
+        )
+        .expect("reinstall with --enable");
+        assert!(rec.enabled, "--enable must activate plugin");
+        let stdout_json: serde_json::Value =
+            serde_json::from_slice(&out).expect("stdout must remain valid JSON");
+        assert_eq!(stdout_json["enabled"], true);
+        assert!(
+            err.is_empty(),
+            "enabled install must not print disabled notice"
+        );
+
+        // 4. Reinstall without --enable preserves prior enabled state.
+        out.clear();
+        err.clear();
+        let rec = install_plugin_cli(
+            "cli-default-off",
+            Some(plugin_a_src),
+            false,
+            &mut out,
+            &mut err,
+        )
+        .expect("reinstall enabled plugin without --enable");
+        assert!(
+            rec.enabled,
+            "reinstall without --enable must preserve prior enabled state"
+        );
+        assert!(
+            err.is_empty(),
+            "preserved enabled reinstall must not print disabled notice"
+        );
+
+        // 5. First-time install with --enable activates immediately.
+        let plugin_b_dir = write_local_plugin_dir(sources_tmp.path(), "cli-opt-in-on", "clion_");
+        let plugin_b_src = plugin_b_dir.to_str().expect("utf8 source path");
+        out.clear();
+        err.clear();
+        let rec = install_plugin_cli(
+            "cli-opt-in-on",
+            Some(plugin_b_src),
+            true,
+            &mut out,
+            &mut err,
+        )
+        .expect("first-time install with --enable");
+        assert!(
+            rec.enabled,
+            "first-time install with --enable must activate plugin"
+        );
+        assert!(
+            err.is_empty(),
+            "first-time enabled install must not print disabled notice"
+        );
+    }
 }
