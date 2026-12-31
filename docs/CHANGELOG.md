@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复跨进程通过 CLI 收窄插件工作区白名单后活跃 ACP 会话未即时回收的问题：在 `crates/runner/src/remote_host/plugin_auth.rs` 抽离支持独立借用的 `is_cached_workspace_allowed` 并在 `crates/runner/src/remote_host/multi_drain.rs` 的 `drain_acp_servers_with_policy` 每次拉取前校验会话缓存工作区，对越界或非空白名单下缺失/空白/`.` 工作区的插件会话立即按 `PLUGIN_WORKSPACE_REVOKED_MESSAGE` 终止回收且不再转发消息或审批请求，同时在 `crates/runner/src/remote_host/plugin_auth_tests.rs` 补齐跨进程拉取吊销单元测试。
+
 - Runner 允许在本机 CLI 和控制台 API 查看、设置或清空插件工作区白名单，拒绝相对路径和无效目录。清空白名单会解除目录限制。
 
 - 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。

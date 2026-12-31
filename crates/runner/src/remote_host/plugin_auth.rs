@@ -121,6 +121,22 @@ pub(crate) fn is_acp_approval_request(msg: &Value) -> bool {
     )
 }
 
+/// Returns `true` when an ACP session's cached workspace `cwd` is permitted
+/// under `rec` and `policy`, failing closed for missing, empty, or `.` paths
+/// whenever `rec.allowed_workspaces` is non-empty.
+pub(crate) fn is_cached_workspace_allowed(
+    cached_cwd: Option<&Path>,
+    rec: &InstalledPluginRecord,
+    policy: &dyn PluginAuthPolicy,
+) -> bool {
+    match cached_cwd {
+        Some(cwd) if !cwd.as_os_str().is_empty() && cwd != Path::new(".") => {
+            policy.validate_workspace_cwd(rec, cwd, None).is_ok()
+        }
+        _ => rec.allowed_workspaces.is_empty(),
+    }
+}
+
 impl MultiProviderTransport {
     /// Terminates and cleans up a single ACP session, emitting terminal tool,
     /// pending-request, and turn/status cleanup events into `out`.
@@ -198,12 +214,11 @@ impl MultiProviderTransport {
         rec: &InstalledPluginRecord,
         policy: &dyn PluginAuthPolicy,
     ) -> bool {
-        match self.acp_cached_cwds.get(sid) {
-            Some(cwd) if !cwd.as_os_str().is_empty() && cwd.as_path() != Path::new(".") => policy
-                .validate_workspace_cwd(rec, cwd.as_path(), None)
-                .is_ok(),
-            _ => rec.allowed_workspaces.is_empty(),
-        }
+        is_cached_workspace_allowed(
+            self.acp_cached_cwds.get(sid).map(PathBuf::as_path),
+            rec,
+            policy,
+        )
     }
 
     /// Sweeps all ACP sessions whose owning plugin is disabled, uninstalled, or
