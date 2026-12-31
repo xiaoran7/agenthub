@@ -868,3 +868,224 @@ test("RemoteComposer renders enabled Stop when submittingInterrupt is false and 
   assert.equal(activeBtnMatch[0].includes("disabled"), true);
   assert.ok(activeBtnMatch[0].includes("<span>停止中…</span>"));
 });
+
+test("running seed settles trailing unseeded prompt (with or without tool) and recovers immediately to idle on turn completion", () => {
+  const now = 1_700_000_030_000;
+  const runner: RemoteRunner = {
+    runner_id: "r1",
+    online: true,
+    revoked: false,
+    hello: { host_generation: "gen-1", workspaces: ["/work/demo"] },
+  };
+  const runningSession: RemoteSession = {
+    runner_id: "r1",
+    online: true,
+    binding: {
+      hub_session_id: "hub-run",
+      provider_session_id: "prov-run",
+      workspace_path: "/work/demo",
+      host_generation: "gen-1",
+      control_connected: true,
+      execution_state: "running",
+      current_turn_id: "turn-live-1",
+    },
+  };
+  const idleSession: RemoteSession = {
+    ...runningSession,
+    binding: {
+      ...runningSession.binding,
+      execution_state: "idle",
+      current_turn_id: null,
+    },
+  };
+  const sendCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-unseeded-run-1",
+      hub_session_id: "hub-run",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "部署预发环境" },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-live-1" } } },
+  };
+  const unseededPrompt: OptimisticPrompt = {
+    id: "cmd-unseeded-run-1",
+    text: "部署预发环境",
+    createdAt: now,
+    neededUserRows: 1,
+    createdUnseeded: true,
+  };
+
+  const makeRunningSnapshot = (includeTool: boolean): RemoteEvent[] => [
+    {
+      cursor: 10,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "history/snapshot",
+          raw: {
+            params: {
+              items: [
+                { role: "user", kind: "message", text: "上一轮问题" },
+                { role: "assistant", kind: "message", text: "上一轮回答" },
+                { role: "user", kind: "message", text: "部署预发环境" },
+                ...(includeTool
+                  ? [
+                      {
+                        role: "tool",
+                        kind: "tool",
+                        name: "bash",
+                        text: "npm run build",
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          },
+        },
+      },
+    },
+  ];
+
+  for (const includeTool of [false, true]) {
+    const runningEvents = makeRunningSnapshot(includeTool);
+    const items = conversationItems(runningEvents, [sendCmd], "r1/hub-run");
+    const settled = settledConversationItems(
+      items,
+      runningEvents,
+      [sendCmd],
+      runningSession.binding.current_turn_id,
+    );
+    const renderedItemIds = new Set(items.map((item) => item.id));
+    const runningFlags = deriveConsoleSessionFlags(
+      "r1/hub-run",
+      [runningSession],
+      [runner],
+      [sendCmd],
+      "r1",
+    );
+    assert.equal(runningFlags.baseTurnExecuting, true);
+    const runningSessionIdle = !runningFlags.baseTurnExecuting;
+    assert.equal(runningSessionIdle, false);
+
+    const seededRows = settled.filter((i) => i.kind === "user").length;
+    const afterRebase = rebaseOptimisticPromptsAfterSeed(
+      [unseededPrompt],
+      seededRows,
+      {
+        commands: [sendCmd],
+        renderedItemIds,
+        userItems: settled,
+        sessionIdle: runningSessionIdle,
+      },
+    );
+    const { kept: optimisticWhileRunning } = pruneOptimisticPrompts(
+      afterRebase,
+      settled,
+      now + 1_000,
+      {
+        seeded: true,
+        commands: [sendCmd],
+        renderedItemIds,
+        sessionIdle: runningSessionIdle,
+      },
+    );
+    const effectiveRunning = computeEffectiveConversationItems(
+      items,
+      settled,
+      [sendCmd],
+      optimisticWhileRunning,
+      true,
+      now + 1_000,
+      runningSessionIdle,
+    );
+    assert.equal(afterRebase.length, 0);
+    assert.equal(optimisticWhileRunning.length, 0);
+    assert.equal(
+      effectiveRunning.filter(
+        (i) => i.kind === "user" && i.text === "部署预发环境",
+      ).length,
+      1,
+    );
+
+    // Turn completes: assistant reply arrives and session returns to idle immediately.
+    const completedEvents: RemoteEvent[] = [
+      ...runningEvents,
+      {
+        cursor: 11,
+        runner_id: "r1",
+        payload: {
+          type: "event",
+          event: {
+            kind: "item/agentMessage/delta",
+            raw: {
+              params: {
+                turnId: "turn-live-1",
+                itemId: "assistant-live-1",
+                delta: "预发环境已部署完成。",
+              },
+            },
+          },
+        },
+      },
+      {
+        cursor: 12,
+        runner_id: "r1",
+        payload: {
+          type: "event",
+          event: {
+            kind: "turn/completed",
+            raw: { params: { turnId: "turn-live-1" } },
+          },
+        },
+      },
+    ];
+    const doneItems = conversationItems(
+      completedEvents,
+      [sendCmd],
+      "r1/hub-run",
+    );
+    const doneSettled = settledConversationItems(
+      doneItems,
+      completedEvents,
+      [sendCmd],
+      idleSession.binding.current_turn_id,
+    );
+    const idleFlags = deriveConsoleSessionFlags(
+      "r1/hub-run",
+      [idleSession],
+      [runner],
+      [sendCmd],
+      "r1",
+    );
+    const isTurnExecuting = Boolean(
+      idleFlags.session &&
+      idleFlags.connected &&
+      (idleFlags.baseTurnExecuting || optimisticWhileRunning.length > 0),
+    );
+    const canSend =
+      idleFlags.connected &&
+      !isTurnExecuting &&
+      ["idle", "completed", "error", "failed", "interrupted"].includes(
+        idleFlags.session?.binding.execution_state ?? "",
+      );
+    const effectiveDone = computeEffectiveConversationItems(
+      doneItems,
+      doneSettled,
+      [sendCmd],
+      optimisticWhileRunning,
+      true,
+      now + 5_000,
+      !idleFlags.baseTurnExecuting,
+    );
+
+    assert.equal(isTurnExecuting, false);
+    assert.equal(canSend, true);
+    assert.equal(
+      effectiveDone.filter(
+        (i) => i.kind === "user" && i.text === "部署预发环境",
+      ).length,
+      1,
+    );
+  }
+});

@@ -102,7 +102,6 @@ function hasCommandObservedPrompt(
   if (
     prompt.createdUnseeded &&
     options?.seeded === true &&
-    options?.sessionIdle === true &&
     match.receipt?.status === "accepted" &&
     userItems &&
     userItems.length > 0
@@ -110,11 +109,22 @@ function hasCommandObservedPrompt(
     const expectedText = normalizeOptimisticText(prompt.text);
     const expectedImageCount = prompt.images?.length ?? 0;
     if (expectedText.length > 0 || expectedImageCount > 0) {
+      let lastAssistantIndex = -1;
+      if (options.sessionIdle !== true) {
+        for (let i = userItems.length - 1; i >= 0; i -= 1) {
+          if (userItems[i]?.kind === "assistant") {
+            lastAssistantIndex = i;
+            break;
+          }
+        }
+      }
       let userRows = 0;
-      for (const item of userItems) {
+      for (let i = 0; i < userItems.length; i += 1) {
+        const item = userItems[i]!;
         if (item.kind !== "user") continue;
         userRows += 1;
         if (
+          (options.sessionIdle === true || i > lastAssistantIndex) &&
           userRows >= prompt.neededUserRows &&
           normalizeOptimisticText(item.text) === expectedText &&
           (item.images?.length ?? 0) === expectedImageCount

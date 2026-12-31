@@ -1676,3 +1676,171 @@ test("history/snapshot reconnect settles accepted prompt when sessionIdle is tru
     1,
   );
 });
+
+test("running seed settles accepted unseeded prompt when landed as trailing user item (with or without tool)", () => {
+  const now = 1_700_000_010_000;
+  const prompt: OptimisticPrompt = {
+    id: "cmd-running-tail-1",
+    text: "检查构建\n并汇总结果",
+    createdAt: now,
+    neededUserRows: 1,
+    createdUnseeded: true,
+  };
+  const acceptedCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-running-tail-1",
+      hub_session_id: "hub-1",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "检查构建\n并汇总结果" },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-live-1" } } },
+  };
+
+  // Case 1: Plain trailing user item after prior completed turn.
+  const trailingUserItems = [
+    { kind: "user", id: "r1/hub-1/history-0", text: "上一轮问题" },
+    { kind: "assistant", id: "r1/hub-1/history-1", text: "上一轮回复" },
+    { kind: "user", id: "r1/hub-1/history-2", text: "检查构建   并汇总结果" },
+  ];
+  const trailingIds = new Set(trailingUserItems.map((item) => item.id));
+
+  assert.deepEqual(
+    rebaseOptimisticPromptsAfterSeed([prompt], 2, {
+      commands: [acceptedCmd],
+      renderedItemIds: trailingIds,
+      userItems: trailingUserItems,
+      sessionIdle: false,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    pruneOptimisticPrompts([prompt], trailingUserItems, now + 500, {
+      seeded: true,
+      commands: [acceptedCmd],
+      renderedItemIds: trailingIds,
+      sessionIdle: false,
+    }).visible,
+    [],
+  );
+
+  // Case 2: Trailing user item followed by a tool item (no assistant item after it yet).
+  const trailingWithToolItems = [
+    ...trailingUserItems,
+    { kind: "tool", id: "r1/hub-1/history-3", text: "npm test" },
+  ];
+  const trailingWithToolIds = new Set(
+    trailingWithToolItems.map((item) => item.id),
+  );
+
+  assert.deepEqual(
+    rebaseOptimisticPromptsAfterSeed([prompt], 2, {
+      commands: [acceptedCmd],
+      renderedItemIds: trailingWithToolIds,
+      userItems: trailingWithToolItems,
+      sessionIdle: false,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    pendingOptimisticPrompts([prompt], trailingWithToolItems, {
+      seeded: true,
+      commands: [acceptedCmd],
+      renderedItemIds: trailingWithToolIds,
+      sessionIdle: false,
+    }),
+    [],
+  );
+
+  // Case 3: Repeated short text ("继续") that only appears before the last assistant item stays protected.
+  const repeatPrompt: OptimisticPrompt = {
+    id: "cmd-running-repeat",
+    text: "继续",
+    createdAt: now + 1_000,
+    neededUserRows: 1,
+    createdUnseeded: true,
+  };
+  const repeatCmd: RemoteCommandRecord = {
+    command: {
+      client_cmd_id: "cmd-running-repeat",
+      hub_session_id: "hub-1",
+      host_generation: "gen-1",
+      command: { action: "send_prompt", text: "继续" },
+    },
+    receipt: { status: "accepted", result: { turn: { id: "turn-live-2" } } },
+  };
+  const answeredRepeatItems = [
+    { kind: "user", id: "r1/hub-1/history-0", text: "继续" },
+    { kind: "assistant", id: "r1/hub-1/history-1", text: "已完成上一步" },
+  ];
+  const rebasedRepeat = rebaseOptimisticPromptsAfterSeed([repeatPrompt], 1, {
+    commands: [repeatCmd],
+    renderedItemIds: new Set(answeredRepeatItems.map((item) => item.id)),
+    userItems: answeredRepeatItems,
+    sessionIdle: false,
+  });
+  assert.equal(rebasedRepeat.length, 1);
+  assert.equal(rebasedRepeat[0]?.neededUserRows, 2);
+  assert.equal(rebasedRepeat[0]?.createdUnseeded, false);
+});
+
+test("running seed settles first accepted trailing prompt without bumping unseededOffset for second in-flight prompt", () => {
+  const now = 1_700_000_020_000;
+  const firstPrompt: OptimisticPrompt = {
+    id: "cmd-multi-1",
+    text: "先跑单测",
+    createdAt: now,
+    neededUserRows: 1,
+    createdUnseeded: true,
+  };
+  const secondPrompt: OptimisticPrompt = {
+    id: "cmd-multi-2",
+    text: "再构建 web",
+    createdAt: now + 100,
+    neededUserRows: 2,
+    createdUnseeded: true,
+  };
+  const commands: RemoteCommandRecord[] = [
+    {
+      command: {
+        client_cmd_id: "cmd-multi-1",
+        hub_session_id: "hub-1",
+        host_generation: "gen-1",
+        command: { action: "send_prompt", text: "先跑单测" },
+      },
+      receipt: { status: "accepted", result: { turn: { id: "turn-multi-1" } } },
+    },
+    {
+      command: {
+        client_cmd_id: "cmd-multi-2",
+        hub_session_id: "hub-1",
+        host_generation: "gen-1",
+        command: { action: "send_prompt", text: "再构建 web" },
+      },
+      receipt: null,
+    },
+  ];
+  const seededItems = [
+    { kind: "user", id: "r1/hub-1/history-0", text: "历史提问" },
+    { kind: "assistant", id: "r1/hub-1/history-1", text: "历史回复" },
+    { kind: "user", id: "r1/hub-1/history-2", text: "先跑单测" },
+    { kind: "tool", id: "r1/hub-1/history-3", text: "running npm test" },
+  ];
+
+  // seededUserRowCount is 2 (history-0 and history-2).
+  // firstPrompt settles without incrementing unseededOffset; secondPrompt rebases to 2 + 1 = 3.
+  const rebased = rebaseOptimisticPromptsAfterSeed(
+    [firstPrompt, secondPrompt],
+    2,
+    {
+      commands,
+      renderedItemIds: new Set(seededItems.map((item) => item.id)),
+      userItems: seededItems,
+      sessionIdle: false,
+    },
+  );
+
+  assert.equal(rebased.length, 1);
+  assert.equal(rebased[0]?.id, "cmd-multi-2");
+  assert.equal(rebased[0]?.neededUserRows, 3);
+  assert.equal(rebased[0]?.createdUnseeded, false);
+});
