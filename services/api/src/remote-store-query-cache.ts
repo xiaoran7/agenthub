@@ -402,6 +402,18 @@ export class RemoteStoreQueryCache {
         );
       }
     }
+    if (prunedThrough !== undefined) {
+      const nullCur = this.runnerNullCursors.get(rKey);
+      if (nullCur !== undefined && nullCur <= prunedThrough) {
+        this.runnerNullCursors.delete(rKey);
+      }
+      const sPrefix = `${owner}\u0000${runner}\u0000`;
+      for (const [k, cur] of this.sessionCursors) {
+        if (k.startsWith(sPrefix) && cur <= prunedThrough) {
+          this.sessionCursors.delete(k);
+        }
+      }
+    }
     // Selectively evict only affected cached event pages.
     for (const [k, page] of this.eventPages) {
       if (page.owner !== owner) continue;
