@@ -7,6 +7,9 @@ import com.agentplatform.mobile.data.HostDevice
 import com.agentplatform.mobile.data.HostHello
 import com.agentplatform.mobile.data.PluginCapabilities
 import com.agentplatform.mobile.data.RunnerPluginSnapshot
+import com.agentplatform.mobile.data.SessionWireFastParser
+import com.agentplatform.mobile.data.mergeHostHello
+import java.nio.charset.StandardCharsets
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +26,7 @@ class PluginHostGateTest {
         enabled: Boolean = true,
         runnerId: String? = null,
         capabilities: PluginCapabilities = PluginCapabilities.Default,
+        minRunnerVersion: String? = null,
     ) =
         AgentPlugin(
             id = id,
@@ -37,6 +41,7 @@ class PluginHostGateTest {
             error = null,
             capabilities = capabilities,
             runnerId = runnerId,
+            minRunnerVersion = minRunnerVersion,
         )
 
     private fun host(
@@ -45,6 +50,7 @@ class PluginHostGateTest {
         revoked: Boolean = false,
         pluginsV2: Boolean? = null,
         helloPlugins: List<AgentPlugin> = emptyList(),
+        runnerVersion: String? = null,
     ) =
         HostDevice(
             runnerId = runnerId,
@@ -60,6 +66,7 @@ class PluginHostGateTest {
                     pendingApprovals = 0,
                     pendingQuestions = 0,
                     plugins = helloPlugins,
+                    runnerVersion = runnerVersion,
                 ),
             pluginsV2 = pluginsV2,
         )
@@ -395,5 +402,105 @@ class PluginHostGateTest {
             )
         val resolvedWires = EngineKind.resolveAvailableAgents(probedHost, allPlugins).map { it.wire }
         assertEquals(listOf("codex", "acp-agent"), resolvedWires)
+    }
+
+    @Test
+    fun `evaluatePluginRowGate blocks incompatible installs, preserves toggle and uninstall, and recomputes on workstation switch`() {
+        val olderHost = host(runnerId = "r-old", online = true, pluginsV2 = true, runnerVersion = "2.8.81")
+        val prereleaseHost = host(runnerId = "r-rc", online = true, pluginsV2 = true, runnerVersion = "2.9.0-rc.1")
+        val compatibleHost = host(runnerId = "r-new", online = true, pluginsV2 = true, runnerVersion = "2.9.0")
+        val unknownHost = host(runnerId = "r-unknown", online = true, pluginsV2 = true, runnerVersion = null)
+
+        val catalogPlugin = plugin(id = "acp-v29", installed = false, enabled = false, minRunnerVersion = "v2.9.0")
+        val installedPlugin = plugin(id = "acp-v29-installed", installed = true, enabled = true, minRunnerVersion = "2.9.0")
+
+        val oldHostGate = evaluatePluginHostGate(olderHost, null)
+        assertEquals("2.8.81", oldHostGate.runnerVersion)
+        val oldRow = evaluatePluginRowGate(oldHostGate, catalogPlugin)
+        assertFalse(oldRow.canInstall)
+        assertEquals(PluginCompatibilityStatus.INCOMPATIBLE, oldRow.compatibility.status)
+        assertTrue(oldRow.upgradeHint?.contains("v2.8.81") == true)
+        assertTrue(oldRow.upgradeHint?.contains("v2.9.0") == true)
+
+        // Installed plugins still allow toggle and uninstall when host gate permits mutations.
+        val oldInstalledRow = evaluatePluginRowGate(oldHostGate, installedPlugin)
+        assertFalse(oldInstalledRow.canInstall)
+        assertTrue(oldInstalledRow.canToggle)
+        assertTrue(oldInstalledRow.canUninstall)
+
+        // Prerelease below release is incompatible.
+        val rcRow = evaluatePluginRowGate(evaluatePluginHostGate(prereleaseHost, null), catalogPlugin)
+        assertFalse(rcRow.canInstall)
+        assertEquals(PluginCompatibilityStatus.INCOMPATIBLE, rcRow.compatibility.status)
+
+        // Switching workstation to a compatible host enables install and clears upgrade hint.
+        val newHostGate = evaluatePluginHostGate(compatibleHost, null)
+        assertEquals("2.9.0", newHostGate.runnerVersion)
+        val newRow = evaluatePluginRowGate(newHostGate, catalogPlugin)
+        assertTrue(newRow.canInstall)
+        assertEquals(PluginCompatibilityStatus.COMPATIBLE, newRow.compatibility.status)
+        assertNull(newRow.upgradeHint)
+
+        // Unknown runner version stays non-blocking so server-side Runner check remains authoritative.
+        val unknownRow = evaluatePluginRowGate(evaluatePluginHostGate(unknownHost, null), catalogPlugin)
+        assertTrue(unknownRow.canInstall)
+        assertEquals(PluginCompatibilityStatus.UNKNOWN, unknownRow.compatibility.status)
+        assertNull(unknownRow.upgradeHint)
+    }
+
+    @Test
+    fun `HostHello, SessionWireFastParser, AgentPlugin, and mergeHostHello parse and preserve version fields`() {
+        val hostJson =
+            JSONObject()
+                .put("runner_id", "runner-ver")
+                .put("online", true)
+                .put(
+                    "hello",
+                    JSONObject()
+                        .put("host_generation", "gen-1")
+                        .put("runner_version", "2.8.81"),
+                )
+        val domHost = requireNotNull(HostDevice.parse(hostJson))
+        val fastHost =
+            requireNotNull(
+                SessionWireFastParser.parseHostDeviceBytes(
+                    hostJson.toString().toByteArray(StandardCharsets.UTF_8),
+                ),
+            )
+        assertEquals("2.8.81", domHost.hello?.runnerVersion)
+        assertEquals("2.8.81", fastHost.hello?.runnerVersion)
+        assertEquals(domHost, fastHost)
+
+        val camelPlugin =
+            requireNotNull(
+                AgentPlugin.parse(
+                    JSONObject()
+                        .put("id", "p-camel")
+                        .put("name", "Camel")
+                        .put("minRunnerVersion", "2.9.0"),
+                ),
+            )
+        assertEquals("2.9.0", camelPlugin.minRunnerVersion)
+
+        val snakePlugin =
+            requireNotNull(
+                AgentPlugin.parse(
+                    JSONObject()
+                        .put("id", "p-snake")
+                        .put("name", "Snake")
+                        .put("min_runner_version", "v2.9.1"),
+                ),
+            )
+        assertEquals("v2.9.1", snakePlugin.minRunnerVersion)
+
+        // mergeHostHello preserves cachedFull.runnerVersion when fresh omits or blanks it.
+        val cached = HostHello.Empty.copy(hostGeneration = "g1", runnerVersion = "2.8.81")
+        val freshMissing = HostHello.Empty.copy(hostGeneration = "g2", runnerVersion = null)
+        val freshBlank = HostHello.Empty.copy(hostGeneration = "g2", runnerVersion = "   ")
+        val freshUpdated = HostHello.Empty.copy(hostGeneration = "g3", runnerVersion = "2.9.0")
+
+        assertEquals("2.8.81", mergeHostHello(freshMissing, cached)?.runnerVersion)
+        assertEquals("2.8.81", mergeHostHello(freshBlank, cached)?.runnerVersion)
+        assertEquals("2.9.0", mergeHostHello(freshUpdated, cached)?.runnerVersion)
     }
 }

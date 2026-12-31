@@ -299,6 +299,7 @@ data class HostHello(
     val pendingQuestionsList: List<PendingQuestion> = emptyList(),
     val plugins: List<AgentPlugin> = emptyList(),
     val availableAgents: List<AvailableAgent> = emptyList(),
+    val runnerVersion: String? = null,
 ) {
     companion object {
         val Empty = HostHello(
@@ -365,6 +366,7 @@ data class HostHello(
                 pendingQuestionsList = questionsList,
                 plugins = pluginsList,
                 availableAgents = availableAgentsList,
+                runnerVersion = json.optNullableString("runner_version")?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -391,6 +393,8 @@ fun mergeHostHello(fresh: HostHello?, cachedFull: HostHello?): HostHello? {
         plugins = if (fresh.plugins.isNotEmpty()) fresh.plugins else cachedFull.plugins,
         availableAgents =
             if (fresh.availableAgents.isNotEmpty()) fresh.availableAgents else cachedFull.availableAgents,
+        runnerVersion =
+            fresh.runnerVersion?.trim()?.takeIf { it.isNotEmpty() } ?: cachedFull.runnerVersion,
     )
 }
 
@@ -440,6 +444,7 @@ data class AgentPlugin(
     val aliases: List<String> = emptyList(),
     val capabilities: PluginCapabilities = PluginCapabilities.parse(null, category),
     val runnerId: String? = null,
+    val minRunnerVersion: String? = null,
 ) {
     val label: String
         get() = displayName?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
@@ -477,6 +482,11 @@ data class AgentPlugin(
                 aliases = json.optJSONArray("aliases")?.strings().orEmpty(),
                 capabilities = PluginCapabilities.parse(json.optJSONObject("capabilities"), category),
                 runnerId = json.optNullableString("runner_id") ?: json.optNullableString("runner"),
+                minRunnerVersion =
+                    (json.optNullableString("minRunnerVersion")
+                        ?: json.optNullableString("min_runner_version"))
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() },
             )
         }
     }

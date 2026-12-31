@@ -426,6 +426,8 @@ private fun PluginRowCard(
     val updating = pendingAction == plugin.id
     val rowGate = evaluatePluginRowGate(gate, plugin)
     val presentation = resolvePluginRowPresentation(plugin)
+    val incompatible = !plugin.installed && rowGate.compatibility.status == PluginCompatibilityStatus.INCOMPATIBLE
+    val upgradeHint = rowGate.upgradeHint?.takeIf { incompatible }
 
     OrcaRow(
         title = plugin.label,
@@ -441,10 +443,20 @@ private fun PluginRowCard(
     ) {
         if (!plugin.installed) {
             OrcaTextAction(
-                label = if (updating) "处理中…" else "安装",
+                label =
+                    when {
+                        incompatible -> "版本不兼容"
+                        updating -> "处理中…"
+                        else -> "安装"
+                    },
                 enabled = pendingAction == null && rowGate.canInstall,
             ) {
-                actions.requestInstall(plugin, activeRunnerId, runnerOnline = gate.canMutatePlugins)
+                actions.requestInstall(
+                    plugin = plugin,
+                    runnerId = activeRunnerId,
+                    runnerOnline = gate.canMutatePlugins,
+                    runnerVersion = gate.runnerVersion,
+                )
             }
         } else {
             OrcaTextAction(
@@ -467,6 +479,13 @@ private fun PluginRowCard(
                 dispatchPluginUninstallRequest(actions, plugin, activeRunnerId, gate)
             }
         }
+    }
+
+    if (upgradeHint != null && pluginError != upgradeHint) {
+        OrcaInlineError(
+            message = upgradeHint,
+            modifier = Modifier.padding(start = OrcaSpace.rowH, end = OrcaSpace.rowH, bottom = OrcaSpace.sm),
+        )
     }
 
     if (pluginError != null) {

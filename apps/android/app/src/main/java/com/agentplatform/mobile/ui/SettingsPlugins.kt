@@ -317,6 +317,7 @@ internal class SettingsPluginActions(
         plugin: AgentPlugin,
         runnerId: String?,
         runnerOnline: Boolean = true,
+        runnerVersion: String? = null,
     ) {
         if (runnerId.isNullOrBlank() || !isRunnerOnline(runnerId, runnerOnline)) {
             pendingInstall = null
@@ -324,6 +325,17 @@ internal class SettingsPluginActions(
             lastErrorPluginId = plugin.id
             lastErrorAction = "install"
             pluginErrors = pluginErrors + (plugin.id to OFFLINE_PLUGIN_ACTION_ERROR)
+            receipt = null
+            return
+        }
+        val compatibility = evaluatePluginCompatibility(runnerVersion, plugin.minRunnerVersion)
+        if (compatibility.status == PluginCompatibilityStatus.INCOMPATIBLE) {
+            val message = compatibility.upgradeHint ?: compatibility.badgeLabel
+            pendingInstall = null
+            error = message
+            lastErrorPluginId = plugin.id
+            lastErrorAction = "install"
+            pluginErrors = pluginErrors + (plugin.id to message)
             receipt = null
             return
         }
