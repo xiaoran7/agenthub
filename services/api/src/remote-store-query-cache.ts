@@ -6,7 +6,10 @@ import {
   queryCommandHistoryInSqlite,
   querySessionCursorInSqlite,
 } from "./remote-store-bounds.js";
-import { isExplicitlyPrivilegedCommand } from "./remote-member-policy.js";
+import {
+  isExplicitlyPrivilegedCommand,
+  isPluginBackedSessionInSqlite,
+} from "./remote-member-policy.js";
 import {
   readEventsRawJsonPageCached,
   type CachedRemoteSession,
@@ -275,7 +278,13 @@ export class RemoteStoreQueryCache {
     if (providerSessionId !== undefined && set.natives.has(providerSessionId)) {
       return true;
     }
-    return false;
+    return isPluginBackedSessionInSqlite(
+      stmt,
+      owner,
+      runner,
+      hub,
+      providerSessionId,
+    );
   }
 
   onBindingsWritten(

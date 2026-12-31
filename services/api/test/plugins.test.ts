@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { WebSocket } from "ws";
+import { InMemoryAccountStore, SessionAuthenticator } from "../src/accounts.js";
 import { createGatewayApp } from "../src/app.js";
 import { BearerTokenAuthenticator } from "../src/auth.js";
 import {
@@ -20,7 +21,13 @@ import {
 import { RemoteContentStore, RemoteStoreError } from "../src/remote-store.js";
 import { InMemoryGatewayStore } from "../src/store.js";
 import type { RemotePluginsResponse } from "@agent-pulse/contracts";
-import { connectRunnerWs, makeDevice, makeRunnerKeys } from "./test-helpers.js";
+import {
+  connectRunnerWs,
+  makeDevice,
+  makeRunnerKeys,
+  sessionCookie,
+  setupTeamOwnerAndMember,
+} from "./test-helpers.js";
 
 test("Runner-authoritative plugins API: ready sync, intermediate downloading state, action relay, and toggle", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agenthub-plugins-"));
@@ -1146,4 +1153,141 @@ test("normalizePluginItem and parsePluginStateFrame normalize compatibility/prov
   assert.equal(frame.plugins[0]!.author, undefined);
   assert.equal(frame.plugins[0]!.license, undefined);
   assert.equal(frame.plugins[0]!.homepage, undefined);
+});
+
+test("GET /v3/remote/plugins denies workspace members with plugin_permission_denied while preserving full output for owner and admin", async () => {
+  const accounts = new InMemoryAccountStore();
+  const devices = new InMemoryGatewayStore();
+  const remoteContent = new RemoteContentStore(":memory:");
+  const app = createGatewayApp({
+    accounts,
+    store: devices,
+    remoteContent,
+    authenticator: new SessionAuthenticator(accounts),
+    singleAdmin: false,
+  });
+
+  try {
+    const { ownerId, ownerCookie, memberCookie } =
+      await setupTeamOwnerAndMember(app, accounts, "plugins-rbac");
+
+    // Also invite and accept an admin user on the same team.
+    const adminEmail = "plugins-rbac-admin@example.com";
+    const adminReg = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { email: adminEmail, password: "correct horse battery staple" },
+    });
+    assert.equal(adminReg.statusCode, 201);
+    const adminCookie = sessionCookie(adminReg);
+    const adminInv = await app.inject({
+      method: "POST",
+      url: "/v1/team/invitations",
+      headers: { cookie: ownerCookie },
+      payload: { email: adminEmail, role: "admin" },
+    });
+    assert.equal(adminInv.statusCode, 201);
+    const adminToken = decodeURIComponent(
+      String(adminInv.json().invitation_url).split("#token=")[1]!,
+    );
+    const adminAccept = await app.inject({
+      method: "POST",
+      url: "/v1/team/invitations/accept",
+      headers: { cookie: adminCookie },
+      payload: { token: adminToken },
+    });
+    assert.equal(adminAccept.statusCode, 200);
+    const adminSwitch = await app.inject({
+      method: "POST",
+      url: "/v1/team/workspace",
+      headers: { cookie: adminCookie },
+      payload: { workspace_owner_id: ownerId },
+    });
+    assert.equal(adminSwitch.statusCode, 200);
+
+    const dev = makeDevice("plugins-rbac-runner");
+    await devices.registerDevice(ownerId, dev.deviceId, dev.publicKey);
+    remoteContent.saveRunnerPlugins(
+      ownerId,
+      dev.deviceId,
+      "https://plugins.example.com/registry.json",
+      [
+        {
+          id: "zcode",
+          name: "ZCode",
+          displayName: "ZCode",
+          category: "agent",
+          description: "ACP ZCode adapter",
+          version: "1.0.0",
+          installedVersion: "1.0.0",
+          installed: true,
+          enabled: true,
+          runtimeStatus: "ready",
+          available: true,
+          binaryPath: "/Users/owner/.agenthub/plugins/zcode/bin/zcode",
+          sourceUrl: "https://plugins.example.com/zcode.json",
+          capabilities: {
+            discover: true,
+            launch: true,
+            resume: true,
+            models: true,
+            history: true,
+            approvals: false,
+          },
+          updatedAt: "2026-12-31T00:00:00Z",
+        },
+      ],
+    );
+
+    // Member is rejected with 403 plugin_permission_denied and receives no host-local paths.
+    for (const url of [
+      "/v3/remote/plugins",
+      `/v3/remote/plugins?runner=${dev.deviceId}`,
+    ]) {
+      const memberRes = await app.inject({
+        method: "GET",
+        url,
+        headers: { cookie: memberCookie },
+      });
+      assert.equal(memberRes.statusCode, 403, url);
+      assert.deepEqual(memberRes.json(), { error: "plugin_permission_denied" });
+      assert.equal(memberRes.body.includes("/Users/owner"), false);
+      assert.equal(memberRes.body.includes("plugins.example.com"), false);
+      assert.equal(memberRes.body.includes("zcode"), false);
+    }
+
+    // Owner and admin retain full plugin inventory output.
+    for (const [roleLabel, cookie] of [
+      ["owner", ownerCookie],
+      ["admin", adminCookie],
+    ] as const) {
+      const res = await app.inject({
+        method: "GET",
+        url: "/v3/remote/plugins",
+        headers: { cookie },
+      });
+      assert.equal(res.statusCode, 200, roleLabel);
+      const body = res.json() as RemotePluginsResponse;
+      assert.equal(body.plugins.length, 1, roleLabel);
+      assert.equal(body.plugins[0]?.id, "zcode", roleLabel);
+      assert.equal(
+        body.plugins[0]?.binaryPath,
+        "/Users/owner/.agenthub/plugins/zcode/bin/zcode",
+        roleLabel,
+      );
+      assert.equal(
+        body.plugins[0]?.sourceUrl,
+        "https://plugins.example.com/zcode.json",
+        roleLabel,
+      );
+      assert.equal(
+        body.runners[0]?.registry_url,
+        "https://plugins.example.com/registry.json",
+        roleLabel,
+      );
+    }
+  } finally {
+    await app.close();
+    remoteContent.close();
+  }
 });

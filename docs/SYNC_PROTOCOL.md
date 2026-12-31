@@ -8,7 +8,7 @@
 - Ed25519 出站 WSS，`connection_epoch` / `host_generation` 隔离新旧连接，`AGENTHUB_RUNNER_OFFLINE_GRACE_MS=6000` 防闪断。`clamp_ready_payload_limits` 限 `plugins <= 128`、`candidates <= 1024`（`<=960 KiB`），纯 token/时间戳跳变冷却 `120s`。
 
 ## 3. 身份权限与瘦列表投影
-- Cookie 会话优先；团队 `member` 禁 `bypassPermissions`（含 `connect.initial_prompt.permission_mode`）及高权审批。`RUNNER_HELLO_LIST_FIELDS` 保留 `host_generation`、`device_name`、`workspaces`、`workspace_labels`、`pending_approvals`、`pending_questions`、`provider`、`plugins`、`available_agents`；完整目录走 `GET /v3/remote/runners/:runner/hello`。
+- Cookie 会话优先；团队 `member` 禁 `bypassPermissions`（含 `connect.initial_prompt.permission_mode`）、高权审批、启动或控制非原生插件/`acp` 无沙箱会话（仅允许原生 `codex`/`claude_code`/`claude_desktop`/`antigravity` 及既有只读 `preview` 边界，其余拒返 `workspace_permission_denied`），且禁读 `GET /v3/remote/plugins` 主机插件目录与路径（返 `plugin_permission_denied`）。`RUNNER_HELLO_LIST_FIELDS` 保留 `host_generation`、`device_name`、`workspaces`、`workspace_labels`、`pending_approvals`、`pending_questions`、`provider`、`plugins`、`available_agents`；完整目录走 `GET /v3/remote/runners/:runner/hello`。
 
 ## 4. 水位 ACK 与幂等回执
 - 单调 `seq` 落盘回 `ack_seq`；写命令绑 `client_cmd_id`，回执透传 `binding`、`turn.id`、`approval_id`、`question_id`、`response_sent`、`detached` 及中断标记（`ok`、`interrupted`、`already_completed`、`stale_turn`），落盘同步脱水 SQLite 与 `RemoteStoreQueryCache` 附件 `data`。支持 `receipt_replay`、`replay_epoch`（过期返 `400 cursor_epoch_changed`）与 `codex_session_control`（`preview`/`take_control`/`release_control`）。
