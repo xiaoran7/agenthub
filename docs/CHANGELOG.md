@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 加固 Remote v3 团队 `member` 权限边界，阻止无沙箱插件会话启动、接管与主机插件目录泄露：在 `services/api/src/remote-member-policy.ts` 定义原生受沙箱 Agent 白名单（`codex`/`claude_code`/`claude_desktop`/`antigravity`），`isExplicitlyPrivilegedCommand` 将任何白名单外非空 `connect.agent_type`（含已安装插件与原始 `acp`）视为特权会话，自动在 `enforceMemberCommandPolicy` 拒绝 `member` 启动（返回 `workspace_permission_denied`）并在 `recordPrivilegedCommandInSqlite` 登记所有者启动的插件会话；新增 `isPluginBackedSessionInSqlite` 并接入 `isPrivilegedSessionInSqlite` 与 `RemoteStoreQueryCache.isPrivilegedSession`，按 `acp_` 前缀、Runner 插件 `sessionPrefix`/`sessionPrefixes` 与 `discovery.candidates` 非原生 `provider` 元数据识别存量或发现的插件会话，禁止 `member` 对其执行 `resume`/`take_control`/`attach`/`send_prompt`/`answer_question`/`interrupt`/`release_control`/`detach_session`（保留未指定非原生 `agent_type` 时的只读 `preview` 边界）；将 `GET /v3/remote/plugins`（`services/api/src/remote-plugins.ts`）改为调用 `resolveActor` 并对 `member` 返回 `403 plugin_permission_denied` 以避免泄露主机 `binaryPath`/`registry_url`/`sourceUrl` 等路径，保留 `owner`/`admin` 完整能力，同步更新 `docs/SYNC_PROTOCOL.md` 并补齐单测（`services/api/test/remote-connect-initial-prompt.test.ts`, `services/api/test/plugins.test.ts`）。
+
 - Runner 允许在本机 CLI 和控制台 API 查看、设置或清空插件工作区白名单，拒绝相对路径和无效目录。清空白名单会解除目录限制。
 
 - 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。

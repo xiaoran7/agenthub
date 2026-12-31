@@ -367,3 +367,334 @@ test("enforceMemberCommandPolicy blocks bypassPermissions in connect.initial_pro
     "default",
   );
 });
+
+test("enforceMemberCommandPolicy allows native agents and rejects plugin or raw acp connect for members", () => {
+  const wsId = "ws-demo-0123456789abcdef";
+
+  for (const agentType of ["zcode", "grok_build", "acp", " custom_plugin "]) {
+    const pluginConnect: RemoteCommand = {
+      client_cmd_id: `cmd-${agentType.trim()}`,
+      hub_session_id: `hub-${agentType.trim()}`,
+      host_generation: "gen-1",
+      command: {
+        action: "connect",
+        mode: "create",
+        workspace_path: wsId,
+        agent_type: agentType,
+      },
+    };
+    assert.equal(
+      isExplicitlyPrivilegedCommand(pluginConnect),
+      true,
+      `expected ${agentType} to be privileged`,
+    );
+    assert.throws(
+      () =>
+        enforceMemberCommandPolicy(
+          "member",
+          "owner-a",
+          "runner-1",
+          pluginConnect,
+          () => false,
+        ),
+      (err: unknown) =>
+        err instanceof RemoteStoreError &&
+        err.code === "workspace_permission_denied",
+    );
+    // Owner and admin remain allowed to launch plugin sessions.
+    assert.deepEqual(
+      enforceMemberCommandPolicy(
+        "owner",
+        "owner-a",
+        "runner-1",
+        pluginConnect,
+        () => false,
+      ),
+      pluginConnect,
+    );
+    assert.deepEqual(
+      enforceMemberCommandPolicy(
+        "admin",
+        "owner-a",
+        "runner-1",
+        pluginConnect,
+        () => false,
+      ),
+      pluginConnect,
+    );
+  }
+
+  for (const agentType of [
+    undefined,
+    "codex",
+    "claude_code",
+    "claude_desktop",
+    "antigravity",
+  ] as const) {
+    const nativeConnect: RemoteCommand = {
+      client_cmd_id: `cmd-native-${agentType ?? "default"}`,
+      hub_session_id: `hub-native-${agentType ?? "default"}`,
+      host_generation: "gen-1",
+      command: {
+        action: "connect",
+        mode: "create",
+        workspace_path: wsId,
+        ...(agentType !== undefined ? { agent_type: agentType } : {}),
+      },
+    };
+    assert.equal(isExplicitlyPrivilegedCommand(nativeConnect), false);
+    const normalized = enforceMemberCommandPolicy(
+      "member",
+      "owner-a",
+      "runner-1",
+      nativeConnect,
+      () => false,
+    );
+    assert.equal(normalized.command.action, "connect");
+    if (normalized.command.action === "connect") {
+      assert.equal(normalized.command.sandbox, "workspace-write");
+      assert.equal(normalized.command.approval_policy, "on-request");
+      assert.equal(normalized.command.permission_mode, "default");
+    }
+  }
+});
+
+test("owner-launched and runner-discovered plugin sessions are recorded as privileged and block member control while preserving preview", () => {
+  const store = new RemoteContentStore(":memory:");
+  const owner = "owner-plugin-priv";
+  const runner = "dev_" + "f".repeat(32);
+  const wsId = "ws-demo-0123456789abcdef";
+
+  try {
+    // 1. Owner launches a plugin session; submit() records it in remote_privileged_sessions.
+    const ownerLaunch: RemoteCommand = {
+      client_cmd_id: "cmd-owner-plugin-launch",
+      hub_session_id: "hub-owner-plugin",
+      host_generation: "gen-1",
+      command: {
+        action: "connect",
+        mode: "create",
+        workspace_path: wsId,
+        agent_type: "zcode",
+      },
+    };
+    assert.equal(isExplicitlyPrivilegedCommand(ownerLaunch), true);
+    store.submit(owner, runner, ownerLaunch);
+    assert.equal(
+      store.isPrivilegedSession(owner, runner, "hub-owner-plugin"),
+      true,
+    );
+
+    // Runner binds provider_session_id on ready, plus pre-existing/discovered plugin & native sessions.
+    store.receive(owner, runner, 1, {
+      type: "ready",
+      host_generation: "gen-1",
+      workspaces: [wsId],
+      plugins: [
+        {
+          id: "zcode",
+          name: "ZCode",
+          displayName: "ZCode",
+          category: "agent",
+          version: "1.0.0",
+          installed: true,
+          enabled: true,
+          runtimeStatus: "ready",
+          sessionPrefix: "zcode_",
+          sessionPrefixes: ["zcode_", "legacy_z_"],
+        },
+      ],
+      discovery: {
+        candidates: [
+          {
+            provider_session_id: "discovered-custom-plugin-1",
+            provider: "custom_plugin",
+            workspace_path: wsId,
+          },
+          {
+            provider_session_id: "claude_native_1",
+            provider: "claude_code",
+            workspace_path: wsId,
+          },
+        ],
+      },
+      sessions: [
+        {
+          hub_session_id: "hub-owner-plugin",
+          provider_session_id: "zcode_owner_1",
+          workspace_path: wsId,
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "idle",
+          current_turn_id: null,
+        },
+        {
+          hub_session_id: "hub-preexisting-prefix",
+          provider_session_id: "legacy_z_999",
+          workspace_path: wsId,
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "idle",
+          current_turn_id: null,
+        },
+        {
+          hub_session_id: "hub-preexisting-acp",
+          provider_session_id: "acp_raw_42",
+          workspace_path: wsId,
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "idle",
+          current_turn_id: null,
+        },
+        {
+          hub_session_id: "hub-discovered-provider",
+          provider_session_id: "discovered-custom-plugin-1",
+          workspace_path: wsId,
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "idle",
+          current_turn_id: null,
+        },
+        {
+          hub_session_id: "hub-native-claude",
+          provider_session_id: "claude_native_1",
+          workspace_path: wsId,
+          host_generation: "gen-1",
+          control_connected: true,
+          execution_state: "idle",
+          current_turn_id: null,
+        },
+      ],
+    });
+
+    const isPrivileged = (
+      o: string,
+      r: string,
+      hub: string,
+      providerSessionId?: string,
+    ) => store.isPrivilegedSession(o, r, hub, providerSessionId);
+
+    const assertMemberDenied = (cmd: RemoteCommand) => {
+      assert.throws(
+        () =>
+          enforceMemberCommandPolicy(
+            "member",
+            owner,
+            runner,
+            cmd,
+            isPrivileged,
+          ),
+        (err: unknown) =>
+          err instanceof RemoteStoreError &&
+          err.code === "workspace_permission_denied",
+        `expected member denial for ${cmd.client_cmd_id}`,
+      );
+    };
+
+    // Every control action is denied on owner-launched, prefix-matched, acp_, and discovery-provider plugin sessions.
+    for (const [label, hubId, providerId] of [
+      ["owner-launched", "hub-owner-plugin", "zcode_owner_1"],
+      ["prefix-matched", "hub-preexisting-prefix", "legacy_z_999"],
+      ["acp-prefix", "hub-preexisting-acp", "acp_raw_42"],
+      [
+        "discovery-provider",
+        "hub-discovered-provider",
+        "discovered-custom-plugin-1",
+      ],
+    ] as const) {
+      for (const mode of ["resume", "take_control", "attach"] as const) {
+        assertMemberDenied({
+          client_cmd_id: `cmd-${label}-${mode}`,
+          hub_session_id: `hub-fresh-${label}-${mode}`,
+          host_generation: "gen-1",
+          command: {
+            action: "connect",
+            mode,
+            workspace_path: wsId,
+            provider_session_id: providerId,
+          },
+        });
+      }
+      assertMemberDenied({
+        client_cmd_id: `cmd-${label}-prompt`,
+        hub_session_id: hubId,
+        host_generation: "gen-1",
+        command: { action: "send_prompt", text: "run shell" },
+      });
+      assertMemberDenied({
+        client_cmd_id: `cmd-${label}-answer`,
+        hub_session_id: hubId,
+        host_generation: "gen-1",
+        command: {
+          action: "answer_question",
+          question_id: "q-1",
+          answer: "yes",
+        },
+      });
+      assertMemberDenied({
+        client_cmd_id: `cmd-${label}-interrupt`,
+        hub_session_id: hubId,
+        host_generation: "gen-1",
+        command: { action: "interrupt" },
+      });
+      assertMemberDenied({
+        client_cmd_id: `cmd-${label}-release`,
+        hub_session_id: hubId,
+        host_generation: "gen-1",
+        command: { action: "release_control" },
+      });
+      assertMemberDenied({
+        client_cmd_id: `cmd-${label}-detach`,
+        hub_session_id: hubId,
+        host_generation: "gen-1",
+        command: { action: "detach_session" },
+      });
+
+      // Read-only preview without non-native agent_type remains allowed, while preview with plugin agent_type is denied.
+      const previewAllowed = enforceMemberCommandPolicy(
+        "member",
+        owner,
+        runner,
+        {
+          client_cmd_id: `cmd-${label}-preview`,
+          hub_session_id: `hub-preview-${label}`,
+          host_generation: "gen-1",
+          command: {
+            action: "connect",
+            mode: "preview",
+            workspace_path: wsId,
+            provider_session_id: providerId,
+          },
+        },
+        isPrivileged,
+      );
+      assert.equal(previewAllowed.command.action, "connect");
+    }
+
+    // Native discovered session remains usable by member.
+    assert.equal(
+      store.isPrivilegedSession(
+        owner,
+        runner,
+        "hub-native-claude",
+        "claude_native_1",
+      ),
+      false,
+    );
+    const nativePrompt = enforceMemberCommandPolicy(
+      "member",
+      owner,
+      runner,
+      {
+        client_cmd_id: "cmd-native-prompt",
+        hub_session_id: "hub-native-claude",
+        host_generation: "gen-1",
+        command: { action: "send_prompt", text: "hello native" },
+      },
+      isPrivileged,
+    );
+    assert.equal(nativePrompt.command.action, "send_prompt");
+  } finally {
+    store.close();
+  }
+});

@@ -2,7 +2,10 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { queryRemoteEventsRawPageInSqlite } from "./remote-store-events-page.js";
 import type { RemoteBinding, RemoteCommand } from "@agent-pulse/contracts";
-import { isExplicitlyPrivilegedCommand } from "./remote-member-policy.js";
+import {
+  isExplicitlyPrivilegedCommand,
+  isPluginBackedSessionInSqlite,
+} from "./remote-member-policy.js";
 import type { CachedRunnerHello } from "./remote-store-ingest.js";
 import {
   RemoteStoreError,
@@ -277,7 +280,14 @@ export function isPrivilegedSessionInSqlite(
     providerSessionId ?? null,
     providerSessionId ?? null,
   );
-  return Boolean(byPending);
+  if (byPending) return true;
+  return isPluginBackedSessionInSqlite(
+    stmt,
+    owner,
+    runner,
+    hub,
+    providerSessionId,
+  );
 }
 
 export function findSupersededCommandInSqlite(

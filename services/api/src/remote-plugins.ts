@@ -565,7 +565,6 @@ export function registerRemotePluginRoutes<C extends PluginRouteConn>(
     pluginBroker,
     listRunnerPlugins,
     listActiveRunners,
-    resolveOwner,
     resolveActor,
     requireDevice,
     transmit,
@@ -574,10 +573,13 @@ export function registerRemotePluginRoutes<C extends PluginRouteConn>(
   app.get<{ Querystring: { runner?: string } }>(
     "/v3/remote/plugins",
     async (request) => {
-      const owner = await resolveOwner(request);
-      const resp = listRunnerPlugins(owner, request.query?.runner);
+      const actor = await resolveActor(request);
+      if (actor.role === "member") {
+        throw new RemoteStoreError("plugin_permission_denied");
+      }
+      const resp = listRunnerPlugins(actor.owner, request.query?.runner);
       if (!listActiveRunners) return resp;
-      const active = await listActiveRunners(owner);
+      const active = await listActiveRunners(actor.owner);
       const runners = resp.runners.filter((r) => active.has(r.runner));
       const byId = new Map<string, AgentPlugin>();
       for (const r of runners) {
