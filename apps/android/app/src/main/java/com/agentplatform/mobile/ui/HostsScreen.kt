@@ -1,6 +1,8 @@
 package com.agentplatform.mobile.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -26,10 +28,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,10 +77,43 @@ fun HostsScreen(
     var binding by remember { mutableStateOf<DeviceBinding?>(null) }
     var bindingBusy by remember { mutableStateOf(false) }
     var bindingCopied by remember { mutableStateOf(false) }
-    var confirmRevokeId by remember { mutableStateOf<String?>(null) }
+    var bindingBaselineRunnerIds by remember { mutableStateOf<Set<String>?>(null) }
+    var pairedHostNotice by remember { mutableStateOf<String?>(null) }
+    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var pendingRevokeHost by remember { mutableStateOf<HostDevice?>(null) }
     var revokingId by remember { mutableStateOf<String?>(null) }
     val activeHosts = remember(snapshot.hosts) { snapshot.hosts.filterNot { it.revoked }.distinctBy { it.runnerId } }
     val sessionsByRunner = remember(snapshot.sessions) { snapshot.sessions.groupBy { it.runnerId } }
+    val bindingExpiresAtMs = remember(binding) { parseBindingExpiresAtEpochMs(binding?.expiresAt) }
+    val countdownState =
+        remember(binding, bindingExpiresAtMs, nowEpochMs) {
+            if (binding == null) null else resolvePairingCountdown(bindingExpiresAtMs, nowEpochMs)
+        }
+    val isBindingExpired = countdownState == PairingCountdownState.Expired
+
+    fun dismissBinding() {
+        binding = null
+        bindingCopied = false
+        bindingBaselineRunnerIds = null
+    }
+
+    fun requestBindingCode() {
+        if (bindingBusy) return
+        bindingBusy = true
+        bindingCopied = false
+        pairedHostNotice = null
+        controller.createBindingCode { res ->
+            bindingBusy = false
+            res
+                .onSuccess { created ->
+                    nowEpochMs = System.currentTimeMillis()
+                    bindingBaselineRunnerIds = activeRunnerIds(controller.state.snapshot.hosts)
+                    bindingCopied = false
+                    binding = created
+                }
+                .onFailure { controller.reportError(describeGatewayError(it)) }
+        }
+    }
 
     LaunchedEffect(activeHosts.map { it.runnerId to it.online }) {
         for (host in activeHosts) {
@@ -86,10 +123,50 @@ fun HostsScreen(
         }
     }
 
+    LaunchedEffect(activeHosts, pendingRevokeHost) {
+        val target = pendingRevokeHost ?: return@LaunchedEffect
+        if (activeHosts.none { it.runnerId == target.runnerId }) {
+            pendingRevokeHost = null
+        }
+    }
+
     LaunchedEffect(bindingCopied) {
         if (bindingCopied) {
             delay(2000)
             bindingCopied = false
+        }
+    }
+
+    LaunchedEffect(binding, bindingExpiresAtMs) {
+        if (binding == null || bindingExpiresAtMs == null) return@LaunchedEffect
+        while (true) {
+            val current = System.currentTimeMillis()
+            nowEpochMs = current
+            if (current >= bindingExpiresAtMs) break
+            delay(HOST_PAIRING_TICK_INTERVAL_MS)
+        }
+    }
+
+    LaunchedEffect(binding, isBindingExpired) {
+        if (binding == null || isBindingExpired) return@LaunchedEffect
+        while (true) {
+            delay(HOST_PAIRING_POLL_INTERVAL_MS)
+            controller.refresh()
+        }
+    }
+
+    LaunchedEffect(binding, isBindingExpired, bindingBaselineRunnerIds, activeHosts) {
+        val baseline = bindingBaselineRunnerIds ?: return@LaunchedEffect
+        if (binding == null || isBindingExpired) return@LaunchedEffect
+        val newlyPaired = detectNewlyPairedHost(activeHosts, baseline) ?: return@LaunchedEffect
+        dismissBinding()
+        pairedHostNotice = formatPairedHostBanner(newlyPaired)
+    }
+
+    LaunchedEffect(pairedHostNotice) {
+        if (pairedHostNotice != null) {
+            delay(HOST_PAIRED_BANNER_DURATION_MS)
+            pairedHostNotice = null
         }
     }
 
@@ -140,19 +217,25 @@ fun HostsScreen(
                     enabled = !bindingBusy,
                     modifier = Modifier.padding(start = OrcaSpace.sm),
                 ) {
-                    bindingBusy = true
-                    controller.createBindingCode { res ->
-                        bindingBusy = false
-                        res
-                            .onSuccess { binding = it }
-                            .onFailure { controller.reportError(describeGatewayError(it)) }
-                    }
+                    requestBindingCode()
                 }
             }
         }
 
-        if (binding != null) {
-            item {
+        val notice = pairedHostNotice
+        if (notice != null) {
+            item(key = "paired-host-notice") {
+                PairedHostBanner(
+                    message = notice,
+                    modifier = Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xs),
+                    onDismiss = { pairedHostNotice = null },
+                )
+            }
+        }
+
+        val activeBinding = binding
+        if (activeBinding != null && countdownState != null) {
+            item(key = "pairing-code-card") {
                 OrcaCard(Modifier.padding(horizontal = OrcaSpace.lg, vertical = OrcaSpace.xs)) {
                     Column(
                         Modifier.padding(OrcaSpace.md),
@@ -164,29 +247,72 @@ fun HostsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "一次性设备绑定码（10 分钟内有效）",
+                                text = formatPairingCountdownHeader(countdownState),
                                 style = OrcaType.section,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color =
+                                    if (isBindingExpired) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f).padding(end = OrcaSpace.xs),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            OrcaTextAction(if (bindingCopied) "已复制" else "复制") {
-                                val code = binding?.bindingCode.orEmpty()
-                                val clipboardManager = context.getSystemService(ClipboardManager::class.java)
-                                val clip = ClipData.newPlainText("device-binding-code", code)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    clip.description.extras =
-                                        PersistableBundle().apply {
-                                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                                        }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(OrcaSpace.xxs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OrcaTextAction(
+                                    label = if (bindingCopied) "已复制" else "复制",
+                                    enabled = !isBindingExpired,
+                                ) {
+                                    if (isBindingExpired) return@OrcaTextAction
+                                    val code = activeBinding.bindingCode
+                                    val clipboardManager = context.getSystemService(ClipboardManager::class.java)
+                                    val clip = ClipData.newPlainText("device-binding-code", code)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        clip.description.extras =
+                                            PersistableBundle().apply {
+                                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                            }
+                                    }
+                                    clipboardManager?.setPrimaryClip(clip)
+                                    bindingCopied = true
                                 }
-                                clipboardManager?.setPrimaryClip(clip)
-                                bindingCopied = true
+                                OrcaTextAction(
+                                    label = "关闭",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    onClick = { dismissBinding() },
+                                )
                             }
                         }
                         Text(
-                            text = binding?.bindingCode.orEmpty(),
+                            text = activeBinding.bindingCode,
                             style = OrcaType.code,
-                            color = OrcaColors.accentBlue,
+                            color =
+                                if (isBindingExpired) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                } else {
+                                    OrcaColors.accentBlue
+                                },
                         )
+                        if (isBindingExpired) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "绑定码已失效，请重新生成后继续配对。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f).padding(end = OrcaSpace.xs),
+                                )
+                                OrcaTextAction(
+                                    label = if (bindingBusy) "生成中…" else "重新生成",
+                                    enabled = !bindingBusy,
+                                    onClick = { requestBindingCode() },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -234,7 +360,6 @@ fun HostsScreen(
                     sessions = sessionsByRunner[host.runnerId].orEmpty(),
                     plugins = mergeHostPlugins(host.hello?.plugins, controller.state.plugins.orEmpty()),
                     resumingKey = resumingKey,
-                    confirmingRevoke = confirmRevokeId == host.runnerId,
                     revoking = revokingId == host.runnerId,
                     onOpenDetail = onOpenDetail?.let { cb -> ({ cb(host.runnerId) }) },
                     onLaunch = { onLaunch(host.runnerId) },
@@ -243,19 +368,65 @@ fun HostsScreen(
                     onOpenAllSessions = onOpenAllSessions,
                     onRefresh = onRefresh,
                     onRevoke = {
-                        if (confirmRevokeId == host.runnerId) {
-                            confirmRevokeId = null
-                            revokingId = host.runnerId
-                            controller.revokeHostDevice(host.runnerId) { res ->
-                                revokingId = null
-                                res.onFailure { controller.reportError(describeGatewayError(it)) }
-                            }
-                        } else {
-                            confirmRevokeId = host.runnerId
+                        if (revokingId != host.runnerId) {
+                            pendingRevokeHost = host
                         }
                     },
                 )
             }
+        }
+    }
+
+    val revokeTarget = pendingRevokeHost
+    if (revokeTarget != null) {
+        val targetName = deviceLabel(revokeTarget.runnerId, revokeTarget.hello?.deviceName)
+        OrcaDestructiveConfirmSheet(
+            title = "撤销 \"$targetName\"？",
+            description = "现有会话历史将完整保留。撤销后随时可在电脑端使用新配对码重新绑定连接。",
+            confirmLabel = "撤销设备",
+            onConfirm = {
+                if (revokingId == revokeTarget.runnerId) return@OrcaDestructiveConfirmSheet
+                pendingRevokeHost = null
+                revokingId = revokeTarget.runnerId
+                controller.revokeHostDevice(revokeTarget.runnerId) { res ->
+                    revokingId = null
+                    res.onFailure { controller.reportError(describeGatewayError(it)) }
+                }
+            },
+            onDismiss = { pendingRevokeHost = null },
+        )
+    }
+}
+
+@Composable
+private fun PairedHostBanner(
+    message: String,
+    modifier: Modifier = Modifier,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = OrcaColors.accentGreen.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, OrcaColors.accentGreen.copy(alpha = 0.36f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OrcaStatusDot(OrcaColors.accentGreen, 6.dp)
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = OrcaColors.accentGreen,
+                modifier = Modifier.weight(1f),
+            )
+            OrcaCompactBannerAction(
+                label = "关闭",
+                color = OrcaColors.accentGreen,
+                onClick = onDismiss,
+            )
         }
     }
 }
@@ -267,7 +438,6 @@ private fun HostCard(
     sessions: List<RemoteSessionRow>,
     plugins: List<AgentPlugin>,
     resumingKey: String?,
-    confirmingRevoke: Boolean,
     revoking: Boolean,
     onOpenDetail: (() -> Unit)?,
     onLaunch: () -> Unit,
@@ -370,13 +540,9 @@ private fun HostCard(
                 )
                 OrcaTextAction(label = "刷新", onClick = onRefresh)
                 OrcaTextAction(
-                    label =
-                        when {
-                            revoking -> "撤销中…"
-                            confirmingRevoke -> "再点确认撤销"
-                            else -> "撤销设备"
-                        },
+                    label = if (revoking) "撤销中…" else "撤销设备",
                     enabled = !revoking,
+                    color = MaterialTheme.colorScheme.error,
                     onClick = onRevoke,
                 )
             }
