@@ -1043,3 +1043,216 @@ fn acp_respond_rejects_excluded_or_missing_workspace_with_plugin_workspace_forbi
     assert_eq!(received[0]["id"], "perm_cmd_1");
     assert_eq!(received[0]["result"]["outcome"]["optionId"], "allow_once");
 }
+
+#[test]
+fn drain_revokes_excluded_and_missing_cwd_workspace_sessions_without_state_gen_bump() {
+    let _env_lock = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed_root = tmp.path().join("allowed");
+    let allowed_sub = allowed_root.join("project");
+    let excluded_dir = tmp.path().join("excluded");
+    let srv_ok_dir = tmp.path().join("srv_ok");
+    let srv_out_dir = tmp.path().join("srv_out");
+    let srv_missing_dir = tmp.path().join("srv_missing");
+    for dir in [
+        &allowed_sub,
+        &excluded_dir,
+        &srv_ok_dir,
+        &srv_out_dir,
+        &srv_missing_dir,
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    let (srv_ok, _log_ok) = spawn_synthetic_acp_server(&srv_ok_dir, true);
+    let (srv_out, log_out) = spawn_synthetic_acp_server(&srv_out_dir, true);
+    let (srv_missing, log_missing) = spawn_synthetic_acp_server(&srv_missing_dir, true);
+
+    let mut transport = MultiProviderTransport::new(None);
+    transport
+        .acp_servers
+        .insert("ws_in_scope".to_string(), srv_ok);
+    transport
+        .acp_session_plugins
+        .insert("ws_in_scope".to_string(), "ws_drain".to_string());
+    transport
+        .acp_cached_cwds
+        .insert("ws_in_scope".to_string(), allowed_sub);
+    transport
+        .acp_active_turns
+        .insert("ws_in_scope".to_string(), "turn_ok".to_string());
+    transport
+        .acp_pending_requests
+        .insert("req_ok".to_string(), "ws_in_scope".to_string());
+
+    transport
+        .acp_servers
+        .insert("ws_excluded".to_string(), srv_out);
+    transport
+        .acp_session_plugins
+        .insert("ws_excluded".to_string(), "ws_drain".to_string());
+    transport
+        .acp_cached_cwds
+        .insert("ws_excluded".to_string(), excluded_dir);
+    transport
+        .acp_active_turns
+        .insert("ws_excluded".to_string(), "turn_out".to_string());
+    transport
+        .acp_pending_requests
+        .insert("req_out".to_string(), "ws_excluded".to_string());
+
+    transport
+        .acp_servers
+        .insert("ws_missing_cwd".to_string(), srv_missing);
+    transport
+        .acp_session_plugins
+        .insert("ws_missing_cwd".to_string(), "ws_drain".to_string());
+    transport
+        .acp_active_turns
+        .insert("ws_missing_cwd".to_string(), "turn_missing".to_string());
+    transport
+        .acp_pending_requests
+        .insert("req_missing".to_string(), "ws_missing_cwd".to_string());
+
+    let mut rec = synthetic_record(
+        "ws_drain",
+        PluginCapabilities {
+            approvals: true,
+            ..Default::default()
+        },
+    );
+    rec.allowed_workspaces = vec![
+        dunce::canonicalize(&allowed_root)
+            .unwrap()
+            .to_string_lossy()
+            .to_string(),
+    ];
+    let unscoped = synthetic_record("ws_unscoped", PluginCapabilities::default());
+    let policy = SyntheticPolicy::new(vec![rec.clone(), unscoped.clone()]);
+
+    // Missing, empty, and `.` cached cwds fail closed when allowlist is non-empty,
+    // while empty allowlist preserves backward-compatible behavior.
+    for missing_or_blank in [None, Some(Path::new("")), Some(Path::new("."))] {
+        assert!(!plugin_auth::is_cached_workspace_allowed(
+            missing_or_blank,
+            &rec,
+            &policy
+        ));
+        assert!(plugin_auth::is_cached_workspace_allowed(
+            missing_or_blank,
+            &unscoped,
+            &policy
+        ));
+    }
+
+    // Keep PLUGIN_STATE_GEN unchanged (simulating cross-process CLI update to state.json).
+    let gen_before = crate::plugins::state_generation();
+    let mut stale_events = Vec::new();
+    assert_eq!(
+        transport.sweep_revoked_plugin_sessions_if_stale(&mut stale_events),
+        0
+    );
+    assert!(stale_events.is_empty());
+
+    // Give revoked subprocesses a brief window to enqueue permission requests before draining
+    // so we prove drain_acp_servers_with_policy never drains or forwards them.
+    std::thread::sleep(Duration::from_millis(50));
+
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        transport.drain_acp_servers_with_policy(&policy, &mut events);
+        let in_scope_approvals = events
+            .iter()
+            .filter(|e| {
+                e["params"]["threadId"] == "ws_in_scope" && plugin_auth::is_acp_approval_request(e)
+            })
+            .count();
+        if in_scope_approvals >= 2 || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_eq!(crate::plugins::state_generation(), gen_before);
+
+    // Excluded and missing-cwd sessions must be reaped with PLUGIN_WORKSPACE_REVOKED_MESSAGE,
+    // resolve pending requests, emit terminal error + turn/completed, and never forward messages.
+    for (sid, req_id) in [
+        ("ws_excluded", "req_out"),
+        ("ws_missing_cwd", "req_missing"),
+    ] {
+        assert!(!transport.acp_servers.contains_key(sid), "sid={sid}");
+        assert!(
+            !transport.acp_session_plugins.contains_key(sid),
+            "sid={sid}"
+        );
+        assert!(!transport.acp_active_turns.contains_key(sid), "sid={sid}");
+        assert!(
+            !transport.acp_pending_requests.contains_key(req_id),
+            "req_id={req_id}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["method"] == "serverRequest/resolved"
+                    && e["params"]["threadId"] == sid
+                    && e["params"]["requestId"] == format!("acp_req_{req_id}")
+            }),
+            "missing serverRequest/resolved for {sid}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["method"] == "error"
+                    && e["params"]["threadId"] == sid
+                    && e["params"]["error"]["message"]
+                        == plugin_auth::PLUGIN_WORKSPACE_REVOKED_MESSAGE
+            }),
+            "missing error event for {sid}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["method"] == "turn/completed"
+                    && e["params"]["threadId"] == sid
+                    && e["params"]["turn"]["status"] == "failed"
+                    && e["params"]["turn"]["error"] == plugin_auth::PLUGIN_WORKSPACE_REVOKED_MESSAGE
+            }),
+            "missing turn/completed event for {sid}"
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|e| e["params"]["threadId"] == sid)
+                .all(|e| {
+                    !plugin_auth::is_acp_approval_request(e)
+                        && matches!(
+                            e["method"].as_str(),
+                            Some("serverRequest/resolved" | "error" | "turn/completed")
+                        )
+                }),
+            "revoked session {sid} must never forward messages or approval prompts"
+        );
+    }
+    assert!(!log_out.exists());
+    assert!(!log_missing.exists());
+
+    // In-scope session must stay alive and continue forwarding approval prompts.
+    assert!(transport.acp_servers.contains_key("ws_in_scope"));
+    assert!(transport.acp_session_plugins.contains_key("ws_in_scope"));
+    assert!(transport.acp_active_turns.contains_key("ws_in_scope"));
+    assert!(transport.acp_pending_requests.contains_key("req_ok"));
+    assert!(
+        events
+            .iter()
+            .filter(|e| {
+                e["params"]["threadId"] == "ws_in_scope" && plugin_auth::is_acp_approval_request(e)
+            })
+            .count()
+            >= 2
+    );
+    assert!(events.iter().all(|e| {
+        e["params"]["threadId"] != "ws_in_scope"
+            || !matches!(e["method"].as_str(), Some("error" | "turn/completed"))
+    }));
+}

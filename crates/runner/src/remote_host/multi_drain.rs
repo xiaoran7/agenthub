@@ -340,6 +340,17 @@ impl MultiProviderTransport {
                     ));
                     continue;
                 };
+                if !super::plugin_auth::is_cached_workspace_allowed(
+                    self.acp_cached_cwds.get(session_id).map(PathBuf::as_path),
+                    &rec,
+                    policy,
+                ) {
+                    dead_acp_sessions.push((
+                        session_id.clone(),
+                        super::plugin_auth::PLUGIN_WORKSPACE_REVOKED_MESSAGE.to_string(),
+                    ));
+                    continue;
+                }
                 Some(rec)
             } else {
                 None
