@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 Web 端 `useRemoteSync` 中迟到的 `/sessions` 轮询回包覆盖已由更高 `cursor` 详情或 SSE 合入的会话绑定状态的问题：在 `remoteSyncGuards.ts` 与 `useRemoteSync.ts` 中按 `runner_id/hub_session_id` 记录最新绑定高水位 `{ cursor, replayEpoch, binding }`，将 `/sessions` 快照合入改为游标保护更新（同 `replay_epoch` 且旧游标时保留更新绑定、仍更新 `runners` 与其余会话；`replay_epoch` 变更或游标追平时清空过期缓存并正常覆写；已从 `/sessions` 移除的会话不再复活），并补充竞态回归单元测试（`apps/web/src/components/remote/{remoteSyncGuards,useRemoteSync}.ts`, `apps/web/test/remote-snapshot-cursor-guard.test.ts`）。
 - Runner 允许在本机 CLI 和控制台 API 查看、设置或清空插件工作区白名单，拒绝相对路径和无效目录。清空白名单会解除目录限制。
 
 - 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。
