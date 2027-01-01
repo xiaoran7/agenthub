@@ -424,7 +424,8 @@ function reducePendingApprovals(
       pending.delete(native.approval_id);
     }
     if (
-      native?.kind === "turn/completed" &&
+      (native?.kind === "turn/completed" ||
+        native?.kind === "session_detached") &&
       (native.binding?.hub_session_id ??
         native.hub_session_id ??
         envelope.hub_session_id) === hubSessionId
@@ -502,7 +503,8 @@ function reducePendingQuestions(
       pending.delete(native.question_id);
     }
     if (
-      native?.kind === "turn/completed" &&
+      (native?.kind === "turn/completed" ||
+        native?.kind === "session_detached") &&
       (native.binding?.hub_session_id ??
         native.hub_session_id ??
         envelope.hub_session_id) === hubSessionId
@@ -552,6 +554,7 @@ export function trimSupersededEvents(events: RemoteEvent[]): RemoteEvent[] {
       kind === "question_requested" ||
       kind === "question_resolved" ||
       kind === "turn/completed" ||
+      kind === "session_detached" ||
       acceptedResponseReceipt ||
       acceptedDetachReceipt
     ) {
