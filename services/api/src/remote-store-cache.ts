@@ -159,15 +159,15 @@ class OwnerEventRing {
     const idx = this.lowerBound(after);
     if (idx === null) return null;
     const sessionScoped = runner !== undefined && hub !== undefined;
+    const matchesScope = (entry: RingEventEntry): boolean =>
+      (runner === undefined || entry.runner_id === runner) &&
+      (hub === undefined || entry.hub === null || entry.hub === hub);
     const matched: RingEventEntry[] = [];
     let pendingReady: RingEventEntry | null = null;
-    let scannedAll = true;
+    let hasRemainingMatch = false;
     for (let i = idx; i < this.entries.length; i++) {
       const entry = this.entries[i]!;
-      if (runner !== undefined && entry.runner_id !== runner) continue;
-      if (hub !== undefined && entry.hub !== null && entry.hub !== hub) {
-        continue;
-      }
+      if (!matchesScope(entry)) continue;
       if (
         sessionScoped &&
         entry.hub === null &&
@@ -182,12 +182,21 @@ class OwnerEventRing {
       }
       matched.push(entry);
       if (matched.length >= limit) {
-        if (i + 1 < this.entries.length) scannedAll = false;
+        for (let j = i + 1; j < this.entries.length; j++) {
+          if (matchesScope(this.entries[j]!)) {
+            hasRemainingMatch = true;
+            break;
+          }
+        }
         break;
       }
     }
-    if (pendingReady !== null && matched.length < limit) {
-      matched.push(pendingReady);
+    if (pendingReady !== null) {
+      if (matched.length < limit) {
+        matched.push(pendingReady);
+      } else {
+        hasRemainingMatch = true;
+      }
     }
 
     let filtered = matched;
@@ -216,7 +225,10 @@ class OwnerEventRing {
     let totalBytes = 0;
     let hasMore = false;
     for (const entry of filtered) {
-      if (out.length >= limit) break;
+      if (out.length >= limit) {
+        hasMore = true;
+        break;
+      }
       const entryBytes = Buffer.byteLength(entry.rawEventJson, "utf8") + 1;
       if (out.length > 0 && totalBytes + entryBytes > maxBytes) {
         hasMore = true;
@@ -225,7 +237,7 @@ class OwnerEventRing {
       totalBytes += entryBytes;
       out.push(entry.rawEventJson);
     }
-    if (!scannedAll && out.length < limit) {
+    if (!hasMore && hasRemainingMatch) {
       hasMore = true;
     }
     return { items: out, hasMore };

@@ -144,6 +144,274 @@ test("OwnerEventRing prunes only expired events without wiping hot tail on reten
   }
 });
 
+function readyFrame(gen = "gen-1") {
+  return {
+    type: "ready",
+    host_generation: gen,
+    workspaces: [],
+    sessions: [],
+    pending_approvals: [],
+  };
+}
+
+function parseRawPage(page: { rawJson: string; hasMore: boolean }) {
+  const items = JSON.parse(`[${page.rawJson}]`) as Array<{
+    cursor: number;
+    payload: { type: string; event?: { event_id?: string } };
+  }>;
+  return { items, hasMore: page.hasMore };
+}
+
+test("OwnerEventRing.readRawEventJsonsPage reports accurate hasMore across limit, pendingReady, scope, and snapshot folding boundaries", () => {
+  // Case 2A: [E1, ready, E2] with limit=2 -> hasMore: true, next page returns E2 with hasMore: false
+  {
+    const { dir, dbPath } = makeTempDb("agenthub-ring-2a-");
+    try {
+      const store = new RemoteContentStore(dbPath);
+      const c1 = store.receive(
+        "owner-a",
+        "runner-1",
+        1,
+        snapshotEvent("hub-1", "ev-1", "first"),
+      );
+      const c2 = store.receive("owner-a", "runner-1", 2, readyFrame());
+      const c3 = store.receive(
+        "owner-a",
+        "runner-1",
+        3,
+        snapshotEvent("hub-1", "ev-2", "second"),
+      );
+
+      const page1 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page1.items.map((e) => e.cursor),
+        [c1, c2],
+      );
+      assert.equal(page1.hasMore, true);
+
+      const page2 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", c2, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page2.items.map((e) => e.cursor),
+        [c3],
+      );
+      assert.equal(page2.hasMore, false);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Case 2B: [2:ready, 3:E2, 4:ready] with after=1, limit=2 -> hasMore: true, next page returns trailing ready
+  {
+    const { dir, dbPath } = makeTempDb("agenthub-ring-2b-");
+    try {
+      const store = new RemoteContentStore(dbPath);
+      const c1 = store.receive(
+        "owner-a",
+        "runner-1",
+        1,
+        snapshotEvent("hub-1", "ev-1", "first"),
+      );
+      const c2 = store.receive("owner-a", "runner-1", 2, readyFrame("gen-1"));
+      const c3 = store.receive(
+        "owner-a",
+        "runner-1",
+        3,
+        snapshotEvent("hub-1", "ev-2", "second"),
+      );
+      const c4 = store.receive("owner-a", "runner-1", 4, readyFrame("gen-2"));
+
+      const page1 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", c1, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page1.items.map((e) => e.cursor),
+        [c2, c3],
+      );
+      assert.equal(page1.hasMore, true);
+
+      const page2 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", c3, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page2.items.map((e) => e.cursor),
+        [c4],
+      );
+      assert.equal(page2.hasMore, false);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Control case: full page followed only by entries from other hub/runner -> hasMore: false
+  {
+    const { dir, dbPath } = makeTempDb("agenthub-ring-control-");
+    try {
+      const store = new RemoteContentStore(dbPath);
+      const c1 = store.receive(
+        "owner-a",
+        "runner-1",
+        1,
+        snapshotEvent("hub-1", "ev-1", "one"),
+      );
+      const c2 = store.receive(
+        "owner-a",
+        "runner-1",
+        2,
+        snapshotEvent("hub-1", "ev-2", "two"),
+      );
+      store.receive(
+        "owner-a",
+        "runner-1",
+        3,
+        snapshotEvent("hub-other", "ev-other-hub", "other hub"),
+      );
+      store.receive(
+        "owner-a",
+        "runner-2",
+        1,
+        snapshotEvent("hub-1", "ev-other-runner", "other runner"),
+      );
+
+      const page = parseRawPage(
+        store.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page.items.map((e) => e.cursor),
+        [c1, c2],
+      );
+      assert.equal(page.hasMore, false);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Snapshot folding: out.length < limit with remaining matching entry -> hasMore: true;
+  // and matched > limit via pendingReady collapsed to <= limit with no remaining match -> hasMore: false
+  {
+    const { dir, dbPath } = makeTempDb("agenthub-ring-snap-fold-");
+    try {
+      const store = new RemoteContentStore(dbPath);
+      const large = "x".repeat(4500);
+      const c1 = store.receive(
+        "owner-a",
+        "runner-1",
+        1,
+        snapshotEvent("hub-1", "snap-1", large),
+      );
+      const c2 = store.receive(
+        "owner-a",
+        "runner-1",
+        2,
+        snapshotEvent("hub-1", "snap-2", large),
+      );
+      const c3 = store.receive(
+        "owner-a",
+        "runner-1",
+        3,
+        snapshotEvent("hub-1", "ev-3", "after-collapse"),
+      );
+
+      const page1 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page1.items.map((e) => e.cursor),
+        [c2],
+      );
+      assert.ok(c1 < c2);
+      assert.equal(page1.hasMore, true);
+
+      const page2 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", c2, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page2.items.map((e) => e.cursor),
+        [c3],
+      );
+      assert.equal(page2.hasMore, false);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  {
+    const { dir, dbPath } = makeTempDb("agenthub-ring-snap-ready-collapse-");
+    try {
+      const store = new RemoteContentStore(dbPath);
+      const large = "y".repeat(4500);
+      store.receive(
+        "owner-a",
+        "runner-1",
+        1,
+        snapshotEvent("hub-1", "snap-1", large),
+      );
+      const c2 = store.receive("owner-a", "runner-1", 2, readyFrame());
+      const c3 = store.receive(
+        "owner-a",
+        "runner-1",
+        3,
+        snapshotEvent("hub-1", "snap-2", large),
+      );
+
+      const page = parseRawPage(
+        store.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-1", 2),
+      );
+      assert.deepEqual(
+        page.items.map((e) => e.cursor),
+        [c2, c3],
+      );
+      assert.equal(page.hasMore, false);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // limit=1 starting with ready followed by a session event
+  {
+    const { dir, dbPath } = makeTempDb("agenthub-ring-limit1-ready-");
+    try {
+      const store = new RemoteContentStore(dbPath);
+      const c1 = store.receive("owner-a", "runner-1", 1, readyFrame());
+      const c2 = store.receive(
+        "owner-a",
+        "runner-1",
+        2,
+        snapshotEvent("hub-1", "ev-1", "session-event"),
+      );
+
+      const page1 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", 0, "runner-1", "hub-1", 1),
+      );
+      assert.deepEqual(
+        page1.items.map((e) => e.cursor),
+        [c1],
+      );
+      assert.equal(page1.hasMore, true);
+
+      const page2 = parseRawPage(
+        store.eventsRawJsonPage("owner-a", c1, "runner-1", "hub-1", 1),
+      );
+      assert.deepEqual(
+        page2.items.map((e) => e.cursor),
+        [c2],
+      );
+      assert.equal(page2.hasMore, false);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("RemoteStoreQueryCache keeps watermarks, sessionCursor, commandHistory, privileged, and eventPages consistent", () => {
   const { dir, dbPath } = makeTempDb("agenthub-qcache-");
   try {
