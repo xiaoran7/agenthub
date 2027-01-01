@@ -737,3 +737,144 @@ test("trimSupersededEvents retains accepted non-replay detach receipts past inde
   assert.equal(pendingApprovals(trimmed, hub).length, 0);
   assert.equal(pendingQuestions(trimmed, hub).length, 0);
 });
+
+test("pendingApprovals and pendingQuestions clear on session_detached for matching session only and retain subsequent prompts", () => {
+  const hubA = "hub-session-detached-a";
+  const hubB = "hub-session-detached-b";
+  const base: RemoteEvent[] = [
+    makeApprovalEvent(1, "apr-sd-a", hubA),
+    makeQuestionEvent(2, "q-sd-a", hubA),
+    makeApprovalEvent(3, "apr-sd-b", hubB),
+    makeQuestionEvent(4, "q-sd-b", hubB),
+  ];
+
+  // Missing hub_session_id must be ignored and must not clear any session
+  const missingIdDetach: RemoteEvent = {
+    cursor: 5,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "session_detached",
+        binding: null,
+      },
+    },
+  };
+  const afterMissingId = [...base, missingIdDetach];
+  assert.equal(pendingApprovals(afterMissingId, hubA).length, 1);
+  assert.equal(pendingQuestions(afterMissingId, hubA).length, 1);
+  assert.equal(pendingApprovals(afterMissingId, hubB).length, 1);
+  assert.equal(pendingQuestions(afterMissingId, hubB).length, 1);
+
+  // Matching via native.hub_session_id clears hubB while preserving cross-session isolation for hubA
+  const detachBByNativeId: RemoteEvent = {
+    cursor: 6,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "session_detached",
+        hub_session_id: hubB,
+        binding: null,
+      },
+    },
+  };
+  const afterDetachB = [...afterMissingId, detachBByNativeId];
+  assert.equal(pendingApprovals(afterDetachB, hubB).length, 0);
+  assert.equal(pendingQuestions(afterDetachB, hubB).length, 0);
+  assert.equal(pendingApprovals(afterDetachB, hubA).length, 1);
+  assert.equal(pendingQuestions(afterDetachB, hubA).length, 1);
+
+  // Matching via native.binding.hub_session_id clears hubA
+  const detachAByBinding: RemoteEvent = {
+    cursor: 7,
+    runner_id: "r1",
+    payload: {
+      type: "event",
+      event: {
+        kind: "session_detached",
+        binding: {
+          hub_session_id: hubA,
+          provider_session_id: "prov-a",
+          workspace_path: "/ws/a",
+          host_generation: "gen-1",
+          control_connected: false,
+          execution_state: "idle",
+          current_turn_id: null,
+        },
+      },
+    },
+  };
+  const afterDetachABinding = [...afterDetachB, detachAByBinding];
+  assert.equal(pendingApprovals(afterDetachABinding, hubA).length, 0);
+  assert.equal(pendingQuestions(afterDetachABinding, hubA).length, 0);
+
+  // Subsequent prompts after session_detached (re-attach) are retained by sequential folding
+  const afterReattach: RemoteEvent[] = [
+    ...afterDetachABinding,
+    makeApprovalEvent(8, "apr-sd-a-2", hubA),
+    makeQuestionEvent(9, "q-sd-a-2", hubA),
+  ];
+  assert.deepEqual(
+    pendingApprovals(afterReattach, hubA).map((item) => item.approval_id),
+    ["apr-sd-a-2"],
+  );
+  assert.deepEqual(
+    pendingQuestions(afterReattach, hubA).map((item) => item.question_id),
+    ["q-sd-a-2"],
+  );
+
+  // Matching via envelope.hub_session_id fallback clears hubA when native.binding is null and native.hub_session_id is omitted
+  const detachAByEnvelope: RemoteEvent = {
+    cursor: 10,
+    runner_id: "r1",
+    hub_session_id: hubA,
+    payload: {
+      type: "event",
+      event: {
+        kind: "session_detached",
+        binding: null,
+      },
+    },
+  };
+  const afterDetachAEnvelope = [...afterReattach, detachAByEnvelope];
+  assert.equal(pendingApprovals(afterDetachAEnvelope, hubA).length, 0);
+  assert.equal(pendingQuestions(afterDetachAEnvelope, hubA).length, 0);
+});
+
+test("trimSupersededEvents retains session_detached past index 64 so cleared prompts do not resurrect", () => {
+  const hub = "hub-trim-session-detached";
+  const events: RemoteEvent[] = [
+    makeApprovalEvent(1, "apr-trim-sd", hub),
+    makeQuestionEvent(2, "q-trim-sd", hub),
+    {
+      cursor: 3,
+      runner_id: "r1",
+      payload: {
+        type: "event",
+        event: {
+          kind: "session_detached",
+          hub_session_id: hub,
+          binding: null,
+        },
+      },
+    },
+  ];
+  for (let c = 4; c <= 69; c++) {
+    events.push(makeDeltaEvent(c, "a-old", "x"));
+  }
+  events.push(
+    makeSnapshotEvent(70, [
+      { id: "h-1", kind: "message", role: "user", text: "from snapshot" },
+    ]),
+  );
+
+  const trimmed = trimSupersededEvents(events);
+  // approval_requested (1), question_requested (2), session_detached (3), and snapshot (70) are retained; deltas are trimmed
+  assert.deepEqual(
+    trimmed.map((e) => e.cursor),
+    [1, 2, 3, 70],
+  );
+  assert.equal(pendingApprovals(trimmed, hub).length, 0);
+  assert.equal(pendingQuestions(trimmed, hub).length, 0);
+});
