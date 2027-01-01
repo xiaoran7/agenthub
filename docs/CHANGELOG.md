@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Web 端 Service Worker 推送通知切会话绕过 `selectUserSession` 导致在途异步操作误清空选区或抢回焦点的问题：`apps/web/src/components/RemoteConsole.tsx` 将 `selectUserSession` 以 `useCallback(..., [])` 稳定化并作为 `setSelected` 传入 `useRemoteSync`，使通知切会话同步更新 `selectedRef` 与 `navigationEpochRef` 且不触发 `useRemoteAuxiliarySync` 重复订阅 Service Worker 监听或重复发送 `consume-pending-session`，并在 `apps/web/test/remote-sw-session-switch.test.ts` 补齐回归单测。
+
 - Runner 允许在本机 CLI 和控制台 API 查看、设置或清空插件工作区白名单，拒绝相对路径和无效目录。清空白名单会解除目录限制。
 
 - 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。
