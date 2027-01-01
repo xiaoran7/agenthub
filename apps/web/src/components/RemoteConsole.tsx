@@ -231,7 +231,6 @@ export function RemoteConsole({
     codexSession,
     sessionLoading: sync.sessionLoading,
     itemsCount: items.length,
-    launchBusy: launchState.launchBusy,
     attempts,
     requestWithIdentity,
     refresh: sync.refresh,

@@ -29,7 +29,6 @@ export interface UseRemoteCommandDispatchParams {
   codexSession: boolean;
   sessionLoading: boolean;
   itemsCount: number;
-  launchBusy: boolean;
   attempts: MutableRefObject<Map<string, RemoteCommand>>;
   requestWithIdentity: RemoteRequest;
   refresh: MutableRefObject<() => void>;
@@ -81,7 +80,6 @@ export function useRemoteCommandDispatch({
   codexSession,
   sessionLoading,
   itemsCount,
-  launchBusy,
   attempts,
   requestWithIdentity,
   refresh,
@@ -118,9 +116,7 @@ export function useRemoteCommandDispatch({
     );
   };
 
-  const busy = Boolean(
-    launchBusy || isSessionCounterActive(busyBySession, selected),
-  );
+  const busy = isSessionCounterActive(busyBySession, selected);
   const submittingInterrupt = isSessionCounterActive(
     submittingInterruptBySession,
     selected,
