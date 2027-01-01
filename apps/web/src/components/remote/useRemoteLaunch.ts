@@ -492,36 +492,11 @@ export function useRemoteLaunch({
       setInitialPrompt("");
       setAttachments([]);
       setNativeId("");
-      if (
-        !shouldApplyAsyncSessionSwitch(
-          navIntent,
-          selectedRef.current,
-          navigationEpochRef.current,
-        )
-      ) {
-        refresh.current();
-        return;
-      }
-      setSelectedRunnerId(runner);
-      if (!nativeId) {
-        const nextProvider: ProviderKind =
-          agentType === "claude_code"
-            ? "claude"
-            : agentType === "antigravity"
-              ? "antigravity"
-              : agentType === "codex"
-                ? "codex"
-                : agentType;
-        userSelectedProviderRef.current = true;
-        setProviderFilter(nextProvider);
-      }
       const launchedKey = `${runner}/${command.hub_session_id}`;
       pendingLaunchPermissionRef.current = {
         sessionKey: launchedKey,
         mode: launchPermissionMode,
       };
-      setPermissionMode(launchPermissionMode);
-      setPermissionModeTouched(launchPermissionMode !== "default");
       if (
         (built.fallbackDraftText ||
           built.fallbackDraftAttachments.length > 0) &&
@@ -548,6 +523,31 @@ export function useRemoteLaunch({
           optimisticImages,
         );
       }
+      if (
+        !shouldApplyAsyncSessionSwitch(
+          navIntent,
+          selectedRef.current,
+          navigationEpochRef.current,
+        )
+      ) {
+        refresh.current();
+        return;
+      }
+      setSelectedRunnerId(runner);
+      if (!nativeId) {
+        const nextProvider: ProviderKind =
+          agentType === "claude_code"
+            ? "claude"
+            : agentType === "antigravity"
+              ? "antigravity"
+              : agentType === "codex"
+                ? "codex"
+                : agentType;
+        userSelectedProviderRef.current = true;
+        setProviderFilter(nextProvider);
+      }
+      setPermissionMode(launchPermissionMode);
+      setPermissionModeTouched(launchPermissionMode !== "default");
       onSelectSession(launchedKey);
       if (isMobile) setMobileDrawerOpen(false);
       refresh.current();
