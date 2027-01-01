@@ -1,5 +1,5 @@
 import { preloadUsageSummary } from "@xiaoran7/agenthub-remote-core/cache";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteCommand } from "@agent-pulse/contracts/remote";
 import type { AccountView } from "../lib/account";
 import type { PanelConfig } from "../lib/config";
@@ -68,11 +68,11 @@ export function RemoteConsole({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const navigationEpochRef = useRef(0);
-  const selectUserSession = (next: string) => {
+  const selectUserSession = useCallback((next: string) => {
     navigationEpochRef.current += 1;
     selectedRef.current = next;
     setSelected(next);
-  };
+  }, []);
   const [runner, setRunner] = useState("");
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -127,7 +127,7 @@ export function RemoteConsole({
   const sync = useRemoteSync({
     requestWithIdentity,
     selected,
-    setSelected,
+    setSelected: selectUserSession,
     onAuthenticationRequired,
     panelConfig: settings.panelConfig,
     account,
