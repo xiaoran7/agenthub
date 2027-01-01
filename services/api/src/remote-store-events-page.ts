@@ -232,7 +232,10 @@ function applyRowByteBudget(
   let totalBytes = 0;
   let hasMore = false;
   for (let i = 0; i < rows.length; i++) {
-    if (out.length >= limit) break;
+    if (out.length >= limit) {
+      hasMore = true;
+      break;
+    }
     const row = rows[i]!;
     const compacted = compactReadyPayloadJson(row.payload);
     // Approximate envelope overhead: {"cursor":...,"runner_id":"...","payload":...},
@@ -262,11 +265,21 @@ export function queryRemoteEventsRawPageInSqlite(
 ): RawEventPageResult {
   const boundedLimit = Math.min(Math.max(1, Number(limit) || 256), 1000);
   if (runner !== undefined && hub !== undefined) {
-    const sessionRows = stmt(
+    const sessionRowsRaw = stmt(
       `SELECT id,runner,payload FROM remote_events
          WHERE owner=? AND runner=? AND hub=? AND id>?
          ORDER BY id LIMIT ?`,
-    ).all(owner, runner, hub, after, boundedLimit) as unknown as RawEventRow[];
+    ).all(
+      owner,
+      runner,
+      hub,
+      after,
+      boundedLimit + 1,
+    ) as unknown as RawEventRow[];
+    const sessionHasMore = sessionRowsRaw.length > boundedLimit;
+    const sessionRows = sessionHasMore
+      ? sessionRowsRaw.slice(0, boundedLimit)
+      : sessionRowsRaw;
 
     if (sessionRows.length === 0) {
       const latestNull = stmt(
@@ -286,7 +299,7 @@ export function queryRemoteEventsRawPageInSqlite(
          ORDER BY id DESC LIMIT 1`,
     ).get(owner, runner, after, firstId) as unknown as RawEventRow | undefined;
 
-    const midNull =
+    const midNullRaw =
       lastId > firstId
         ? (stmt(
             `SELECT id,runner,payload FROM remote_events
@@ -297,17 +310,18 @@ export function queryRemoteEventsRawPageInSqlite(
             runner,
             firstId,
             lastId,
-            boundedLimit,
+            boundedLimit + 1,
           ) as unknown as RawEventRow[])
         : [];
 
-    const midCapped = midNull.length >= boundedLimit;
+    const midCapped = midNullRaw.length > boundedLimit;
+    const midNull = midCapped ? midNullRaw.slice(0, boundedLimit) : midNullRaw;
     const cutoffId = midCapped
       ? Number(midNull[midNull.length - 1]!.id)
       : Number.MAX_SAFE_INTEGER;
 
     const postNull =
-      !midCapped && sessionRows.length < boundedLimit
+      !midCapped && !sessionHasMore
         ? (stmt(
             `SELECT id,runner,payload FROM remote_events
                WHERE owner=? AND runner=? AND hub IS NULL AND id>?
@@ -324,12 +338,11 @@ export function queryRemoteEventsRawPageInSqlite(
     if (postNull) merged.push(postNull);
     merged.sort((a, b) => Number(a.id) - Number(b.id));
 
-    const sessionHitLimit = sessionRows.length >= boundedLimit;
     const collapsed = collapseSupersededSnapshotRows(
       collapseConsecutiveReadyRows(merged),
     );
     const result = applyRowByteBudget(collapsed, boundedLimit, maxBytes);
-    if ((midCapped || sessionHitLimit) && result.rows.length < boundedLimit) {
+    if (midCapped || sessionHasMore) {
       return { rows: result.rows, hasMore: true };
     }
     return result;
@@ -338,10 +351,10 @@ export function queryRemoteEventsRawPageInSqlite(
   const rows = (runner !== undefined
     ? stmt(
         "SELECT id,runner,payload FROM remote_events WHERE owner=? AND runner=? AND id>? ORDER BY id LIMIT ?",
-      ).all(owner, runner, after, boundedLimit)
+      ).all(owner, runner, after, boundedLimit + 1)
     : stmt(
         "SELECT id,runner,payload FROM remote_events WHERE owner=? AND id>? ORDER BY id LIMIT ?",
-      ).all(owner, after, boundedLimit)) as unknown as RawEventRow[];
+      ).all(owner, after, boundedLimit + 1)) as unknown as RawEventRow[];
 
   return applyRowByteBudget(rows, boundedLimit, maxBytes);
 }
