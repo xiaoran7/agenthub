@@ -421,6 +421,7 @@ function continueFold(
     events,
     commandsKey,
     scope: previous.scope,
+    sessionHubId: previous.sessionHubId,
     frozen: previous.frozen,
     trailingPromptIds: [],
     planSteps: previous.planSteps,

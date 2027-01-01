@@ -63,6 +63,7 @@ export interface ConversationFold {
   events: RemoteEvent[];
   commandsKey: string;
   scope: string;
+  sessionHubId?: string | null | undefined;
   historyIndex: number;
   history: Array<Record<string, unknown>> | undefined;
   historyItemCount: number;
@@ -156,11 +157,36 @@ export function extractEventTurnId(
   return undefined;
 }
 
+function extractScopeHubSessionId(scope: string): string | null {
+  const trimmed = scope.replace(/\/+$/u, "");
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash === trimmed.length - 1) return null;
+  const hub = trimmed.slice(slash + 1);
+  return hub.length > 0 && !hub.includes("/") ? hub : null;
+}
+
+function matchesFoldSession(
+  fold: ConversationFold,
+  hub: string | null | undefined,
+): boolean {
+  if (!fold.sessionHubId || !hub) return true;
+  return hub === fold.sessionHubId;
+}
+
+function settleFoldOnDetachOrHostLost(fold: ConversationFold): void {
+  fold.currentTurnId = null;
+  fold.lastCompletedTurnId = null;
+  closeOpenThinkingAndToolsOnHostLost(fold);
+}
+
 export function foldEventsInto(
   fold: ConversationFold,
   events: RemoteEvent[],
   start: number,
 ): void {
+  if (fold.sessionHubId === undefined) {
+    fold.sessionHubId = extractScopeHubSessionId(fold.scope);
+  }
   const {
     items: result,
     byId: items,
@@ -175,15 +201,51 @@ export function foldEventsInto(
   };
 
   for (let eventIndex = start; eventIndex < events.length; eventIndex++) {
-    const payload = events[eventIndex]!.payload;
+    const envelope = events[eventIndex]!;
+    const payload = envelope.payload;
     if (payload.type === "host_lost") {
-      fold.currentTurnId = null;
-      fold.lastCompletedTurnId = null;
-      closeOpenThinkingAndToolsOnHostLost(fold);
+      settleFoldOnDetachOrHostLost(fold);
+      continue;
+    }
+    if (
+      payload.type === "receipt" &&
+      payload.receipt_replay !== true &&
+      payload.receipt?.status === "accepted" &&
+      payload.receipt?.result?.detached === true
+    ) {
+      const receiptHub =
+        payload.receipt.hub_session_id ??
+        payload.receipt.result?.binding?.hub_session_id ??
+        envelope.hub_session_id ??
+        undefined;
+      if (matchesFoldSession(fold, receiptHub)) {
+        settleFoldOnDetachOrHostLost(fold);
+      }
       continue;
     }
     const native = payload.event;
     if (!native) continue;
+    if (payload.type === "event" && native.kind === "session_detached") {
+      const eventHub =
+        native.hub_session_id ??
+        native.binding?.hub_session_id ??
+        envelope.hub_session_id ??
+        undefined;
+      if (matchesFoldSession(fold, eventHub)) {
+        settleFoldOnDetachOrHostLost(fold);
+      }
+      continue;
+    }
+    if (fold.sessionHubId === null) {
+      const observedHub =
+        native.hub_session_id ??
+        native.binding?.hub_session_id ??
+        envelope.hub_session_id ??
+        null;
+      if (typeof observedHub === "string" && observedHub.length > 0) {
+        fold.sessionHubId = observedHub;
+      }
+    }
     const p = native.raw?.params ?? {};
     const evtTurnId = extractEventTurnId(p);
     if (evtTurnId) fold.seenTurnIds.add(evtTurnId);

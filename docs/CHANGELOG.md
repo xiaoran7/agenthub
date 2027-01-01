@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 `packages/remote-core` 在跨会话归约与会话交还（`session_detached` / `detach_session`）时的重试态残留与折叠运行态未收口问题：`packages/remote-core/src/remote-fold-helpers.ts` 中 `reduceTurnFailure` 改为按 `native.hub_session_id ?? native.binding?.hub_session_id ?? envelope.hub_session_id` 隔离会话（保留无 `hub_session_id` 单会话旧事件兼容），并在匹配当前会话的 `session_detached` 事件或非重放已接受 `detach_session` 回执到达时将 `failure.retrying` 收口为 `false`；`packages/remote-core/src/remote-transcript-events.ts` 与 `remote-transcript-fold.ts` 在 `foldEventsInto` 收到匹配当前会话（或未限定）的 `session_detached` 事件与非重放已接受 `detach_session` 回执时清空 `currentTurnId`、`lastCompletedTurnId`、`planSteps` 并闭合未结束思考块与运行中工具（忽略 `receipt_replay: true` 及其他会话帧，重新接管后的 `turn/started` 正常开启新回合），同步新增 `packages/remote-core/test/detach-session-isolation.test.ts` 回归单测。
+
 - Runner 允许在本机 CLI 和控制台 API 查看、设置或清空插件工作区白名单，拒绝相对路径和无效目录。清空白名单会解除目录限制。
 
 - 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。

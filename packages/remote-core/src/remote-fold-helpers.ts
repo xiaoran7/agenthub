@@ -39,22 +39,48 @@ interface TurnFailureState {
 function reduceTurnFailure(
   hubSessionId: string,
 ): (state: TurnFailureState, envelope: RemoteEvent) => void {
+  const settleRetrying = (state: TurnFailureState) => {
+    if (state.failure?.retrying) {
+      state.failure = {
+        ...state.failure,
+        retrying: false,
+      };
+    }
+  };
   return (state, envelope) => {
     if (envelope.payload.type === "host_lost") {
-      if (state.failure?.retrying) {
-        state.failure = {
-          ...state.failure,
-          retrying: false,
-        };
+      settleRetrying(state);
+      return;
+    }
+    if (isAcceptedDetachReceipt(envelope)) {
+      const receiptHub =
+        envelope.payload.receipt?.hub_session_id ??
+        envelope.payload.receipt?.result?.binding?.hub_session_id ??
+        envelope.hub_session_id ??
+        undefined;
+      if (
+        !hubSessionId ||
+        receiptHub === undefined ||
+        receiptHub === hubSessionId
+      ) {
+        settleRetrying(state);
       }
       return;
     }
     const native = envelope.payload.event;
     if (!native) return;
+    const eventHub =
+      native.hub_session_id ??
+      native.binding?.hub_session_id ??
+      envelope.hub_session_id ??
+      undefined;
     const belongsToSession =
-      native.binding?.hub_session_id === undefined ||
-      native.binding.hub_session_id === hubSessionId;
+      !hubSessionId || eventHub === undefined || eventHub === hubSessionId;
     if (!belongsToSession) return;
+    if (native.kind === "session_detached") {
+      settleRetrying(state);
+      return;
+    }
     if (native.kind === "turn/started") {
       state.failure = null;
       return;
