@@ -40,63 +40,21 @@ import {
   type SessionCursorMeta,
 } from "@xiaoran7/agenthub-remote-core/cache";
 import { useRemoteAuxiliarySync } from "./useRemoteAuxiliarySync";
+import {
+  createWakeReconnectGuard,
+  extractLatestBindingCursor,
+  mergeGuardedSnapshot,
+  recordLatestBindingCursor,
+  type LatestBindingCursorEntry,
+  type SnapshotWithEpoch,
+  type WakeReviveState,
+} from "./remoteSyncGuards";
 
 const EMPTY_SNAPSHOT: RemoteSnapshot = { cursor: 0, runners: [], sessions: [] };
 const EMPTY_EVENTS: RemoteEvent[] = [];
 const EMPTY_COMMANDS: RemoteCommandRecord[] = [];
 const SNAPSHOT_FALLBACK_MS = 30_000;
 const DETAIL_FALLBACK_MS = 30_000;
-const WAKE_RECONCILE_DEDUP_MS = 5_000;
-
-interface WakeReviveState {
-  id: number;
-  at: number;
-}
-
-function createWakeReconnectGuard(wakeReviveRef: { current: WakeReviveState }) {
-  let activeWakeId = 0;
-  let lastSucceededWakeId = 0;
-  let consumedWakeId = 0;
-  let retryOnError = false;
-  return {
-    beginPoll() {
-      retryOnError = false;
-      activeWakeId = wakeReviveRef.current.id;
-    },
-    markPollSucceeded() {
-      if (activeWakeId > 0) {
-        lastSucceededWakeId = activeWakeId;
-      }
-    },
-    consumeRetryOnError(): boolean {
-      return retryOnError;
-    },
-    endPoll() {
-      activeWakeId = 0;
-      retryOnError = false;
-    },
-    shouldSkipReconnectResync(inFlight: boolean): boolean {
-      const wake = wakeReviveRef.current;
-      if (
-        wake.id === 0 ||
-        wake.id === consumedWakeId ||
-        Date.now() - wake.at > WAKE_RECONCILE_DEDUP_MS
-      ) {
-        return false;
-      }
-      if (inFlight && activeWakeId === wake.id) {
-        consumedWakeId = wake.id;
-        retryOnError = true;
-        return true;
-      }
-      if (lastSucceededWakeId === wake.id) {
-        consumedWakeId = wake.id;
-        return true;
-      }
-      return false;
-    },
-  };
-}
 
 export interface UseRemoteSyncParams {
   requestWithIdentity: RemoteRequest;
@@ -135,6 +93,9 @@ export function useRemoteSync({
   >({ byKey: {}, order: [] });
   const commandsBySession = commandsState.byKey;
   const sessionCursorRef = useRef<Map<string, SessionCursorMeta>>(new Map());
+  const latestBindingCursorRef = useRef<Map<string, LatestBindingCursorEntry>>(
+    new Map(),
+  );
   const preloadFreshnessRef = useRef<Map<string, PreloadFreshnessEntry>>(
     new Map(),
   );
@@ -264,7 +225,7 @@ export function useRemoteSync({
       wakeGuard.beginPoll();
       clearTimeout(timer);
       try {
-        const value = await requestWithIdentity<RemoteSnapshot>(
+        const value = await requestWithIdentity<SnapshotWithEpoch>(
           "/sessions",
           undefined,
           25000,
@@ -273,7 +234,9 @@ export function useRemoteSync({
         );
         if (!stopped) {
           wakeGuard.markPollSucceeded();
-          setSnapshot(value);
+          setSnapshot(() =>
+            mergeGuardedSnapshot(value, latestBindingCursorRef.current),
+          );
           setLoading(false);
           if (isTransientRemoteMessage(errorRef.current)) {
             setError("");
@@ -371,6 +334,7 @@ export function useRemoteSync({
   useEffect(() => {
     preloadFreshnessRef.current.clear();
     preloadInFlightRef.current.clear();
+    latestBindingCursorRef.current.clear();
   }, [panelConfig?.gatewayBase, panelConfig?.userId, account?.user.user_id]);
 
   const discoveredRef = useRef(aux.discovered);
@@ -491,6 +455,7 @@ export function useRemoteSync({
       lastPolledGlobalCursor = -1;
       lastMergedSnapshotCursor = -1;
       epochRecovering = true;
+      latestBindingCursorRef.current.clear();
     };
     const consumeNewSnapshot = (
       nextEvents: readonly RemoteEvent[],
@@ -506,7 +471,16 @@ export function useRemoteSync({
     const applyBindingUpdate = (
       resolvedBinding: RemoteSession["binding"],
       provider?: string,
+      cursor?: number,
+      bindingReplayEpoch?: string,
     ) => {
+      recordLatestBindingCursor(
+        latestBindingCursorRef.current,
+        runnerId,
+        resolvedBinding,
+        cursor,
+        bindingReplayEpoch,
+      );
       setSnapshot((prev) =>
         upsertSnapshotSessions(prev, [
           {
@@ -650,7 +624,13 @@ export function useRemoteSync({
         if (isTransientRemoteMessage(errorRef.current)) {
           setError("");
         }
-        if (detail.binding) applyBindingUpdate(detail.binding, detail.provider);
+        if (detail.binding)
+          applyBindingUpdate(
+            detail.binding,
+            detail.provider,
+            detail.cursor,
+            detail.replay_epoch,
+          );
       } catch (err) {
         if (
           !stopped &&
@@ -732,7 +712,13 @@ export function useRemoteSync({
           void poll();
           return;
         }
-        if (parsed.latestBinding) applyBindingUpdate(parsed.latestBinding);
+        if (parsed.latestBinding)
+          applyBindingUpdate(
+            parsed.latestBinding,
+            undefined,
+            extractLatestBindingCursor(parsed.events),
+            replayEpoch,
+          );
         if (!seeded) {
           if (parsed.events.length > 0) {
             preSeedEvents.push(...parsed.events);
