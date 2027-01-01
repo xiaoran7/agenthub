@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 `services/api/src/remote-store-ingest-frame.ts` 的 `ingestSingleFrameInTx` 在 `receipt` 分支遇到过期 `host_generation`（`!receiptGenOk`）时未设置 `dropFrame = true` 导致迟到旧代回执仍更新 `remote_commands`、写入 `remote_events` 并广播 SSE（进而在新代 `ready` 含待审批后被旧代 `detach_session` 回执误清空客户端 `pendingApprovals`）的问题：在保留前置 `receipt_session_conflict` 与 `binding_conflict` 校验的前提下，当 `!receiptGenOk` 时设置 `dropFrame = true` 并跳过命令表更新与事件落库（仅推进 `runner_seq` 返回 `committed: false` 且抑制 `onChange` 通知），同时在 `services/api/test/remote-generation-convergence.test.ts` 补齐已回执/未回执旧代回执丢弃、冲突校验与无 `host_generation` 兼容命令回归单测。
 - Runner 允许在本机 CLI 和控制台 API 查看、设置或清空插件工作区白名单，拒绝相对路径和无效目录。清空白名单会解除目录限制。
 
 - 优化 Android 电脑列表（`HostsScreen`）的设备撤销确认与配对码生命周期：将 `HostCard` 撤销操作改为错误语义色并移除内联二次点击，点击后弹出 `OrcaDestructiveConfirmSheet` 展示目标电脑名称及"保留历史会话、可随时重新配对"说明；新增 `HostPairingLifecycle.kt` 解析 `DeviceBinding.expiresAt` 驱动配对码实时倒计时（缺失或无法解析时回退 10 分钟静态文案），倒计时归零后标记过期、禁用复制、停止轮询并提供"重新生成"入口；补充显式"关闭"操作，重新生成时立即重置已复制状态，配对码有效期内每 2 秒调用 `AppController.refresh()` 轮询新接入非撤销电脑，检测到新电脑后自动关闭配对卡片并展示带主机名的配对成功提示，同时补齐 `HostPairingLifecycleTest` 单元测试。

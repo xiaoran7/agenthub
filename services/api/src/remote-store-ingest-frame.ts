@@ -343,15 +343,17 @@ export function ingestSingleFrameInTx(
         activeGeneration === undefined ||
         cmdGen === undefined ||
         cmdGen === activeGeneration;
-      if (queued.receipt === null) {
-        if (
-          payload.receipt_replay !== true &&
-          reportedBinding &&
-          (activeGeneration === undefined ||
-            reportedBinding.host_generation === activeGeneration)
-        )
-          binding = reportedBinding;
-        if (receiptGenOk) {
+      if (!receiptGenOk) {
+        dropFrame = true;
+      } else {
+        if (queued.receipt === null) {
+          if (
+            payload.receipt_replay !== true &&
+            reportedBinding &&
+            (activeGeneration === undefined ||
+              reportedBinding.host_generation === activeGeneration)
+          )
+            binding = reportedBinding;
           if (
             receipt.status === "accepted" &&
             receipt.result?.detached === true
@@ -413,29 +415,29 @@ export function ingestSingleFrameInTx(
             }
           }
         }
-      }
-      const dehydrated = dehydrateRemoteCommandBody(rawBody);
-      const updateResult = ctx
-        .stmt(
-          "UPDATE remote_commands SET receipt=?, body=? WHERE runner=? AND cmd_id=? AND receipt IS NULL",
-        )
-        .run(
-          JSON.stringify(receipt),
-          dehydrated,
-          runner,
-          receipt.client_cmd_id,
-        );
-      receiptCommandId = receipt.client_cmd_id;
-      receiptValue = receipt;
-      if (Number(updateResult.changes) > 0) {
-        const prev = state.receiptedCount;
-        state.receiptedCount = pruneReceiptedRunnerCommands(
-          (sql) => ctx.stmt(sql),
-          runner,
-          ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
-          prev !== undefined ? prev + 1 : undefined,
-        );
-        state.receiptedCountMutated = true;
+        const dehydrated = dehydrateRemoteCommandBody(rawBody);
+        const updateResult = ctx
+          .stmt(
+            "UPDATE remote_commands SET receipt=?, body=? WHERE runner=? AND cmd_id=? AND receipt IS NULL",
+          )
+          .run(
+            JSON.stringify(receipt),
+            dehydrated,
+            runner,
+            receipt.client_cmd_id,
+          );
+        receiptCommandId = receipt.client_cmd_id;
+        receiptValue = receipt;
+        if (Number(updateResult.changes) > 0) {
+          const prev = state.receiptedCount;
+          state.receiptedCount = pruneReceiptedRunnerCommands(
+            (sql) => ctx.stmt(sql),
+            runner,
+            ctx.maxReceiptedCommands ?? MAX_RECEIPTED_COMMANDS_PER_RUNNER,
+            prev !== undefined ? prev + 1 : undefined,
+          );
+          state.receiptedCountMutated = true;
+        }
       }
     }
   } else if (payload.type === "ready") {

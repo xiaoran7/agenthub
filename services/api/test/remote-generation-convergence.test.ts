@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import test from "node:test";
 import type { RemoteBinding, RemoteCommand } from "@agent-pulse/contracts";
+import {
+  pendingApprovals,
+  type RemoteEvent,
+} from "@xiaoran7/agenthub-remote-core";
 import WebSocket from "ws";
 import { createGatewayApp } from "../src/app.js";
 import { DevelopmentIdentityAuthenticator } from "../src/auth.js";
@@ -30,13 +34,17 @@ function makeBinding(
   };
 }
 
-function makeReady(hostGeneration: string, sessions: RemoteBinding[]) {
+function makeReady(
+  hostGeneration: string,
+  sessions: RemoteBinding[],
+  pendingApprovalsList: unknown[] = [],
+) {
   return {
     type: "ready",
     host_generation: hostGeneration,
     workspaces: [workspaceId],
     sessions,
-    pending_approvals: [],
+    pending_approvals: pendingApprovalsList,
   };
 }
 
@@ -391,5 +399,318 @@ test("WS transport stays open without 1008 loop when late superseded receipt arr
     }
   } finally {
     await app.close();
+  }
+});
+
+test("drops stale gen-1 receipts (receipted and unreceipted) under gen-2 without polluting remote_events or clearing pending approvals", () => {
+  const store = new RemoteContentStore(":memory:");
+  try {
+    const bindingAGen1 = makeBinding(
+      "hub-A",
+      "native-A",
+      "gen-1",
+      "running",
+      "turn-1",
+    );
+    const bindingAGen2 = makeBinding(
+      "hub-A",
+      "native-A",
+      "gen-2",
+      "running",
+      "turn-2",
+    );
+    const approvalGen2 = {
+      approval_id: `approval-${"2".repeat(64)}`,
+      hub_session_id: "hub-A",
+      host_generation: "gen-2",
+      turn_id: "turn-2",
+      can_approve: true,
+      can_decline: true,
+      tool_name: "Write",
+    };
+
+    // seq=1: gen-1 ready
+    store.receive(
+      owner,
+      runner,
+      1,
+      makeReady("gen-1", [bindingAGen1]),
+      "gen-1",
+    );
+
+    // Two gen-1 commands: one already receipted under gen-1, one still unreceipted
+    const receiptedGen1Cmd: RemoteCommand = {
+      hub_session_id: "hub-A",
+      host_generation: "gen-1",
+      client_cmd_id: "cmd-detach-gen1-receipted",
+      command: { action: "detach_session" },
+    };
+    const unreceiptedGen1Cmd: RemoteCommand = {
+      hub_session_id: "hub-A",
+      host_generation: "gen-1",
+      client_cmd_id: "cmd-detach-gen1-unreceipted",
+      command: { action: "detach_session" },
+    };
+    store.submit(owner, runner, receiptedGen1Cmd);
+    store.submit(owner, runner, unreceiptedGen1Cmd);
+
+    // seq=2: initial gen-1 receipt for cmd-detach-gen1-receipted
+    store.receive(
+      owner,
+      runner,
+      2,
+      {
+        type: "receipt",
+        receipt: {
+          client_cmd_id: receiptedGen1Cmd.client_cmd_id,
+          hub_session_id: "hub-A",
+          status: "accepted",
+          code: null,
+          result: { detached: true },
+        },
+      },
+      "gen-1",
+    );
+
+    // seq=3: runner reconnects as gen-2 with 1 pending approval on hub-A
+    store.receive(
+      owner,
+      runner,
+      3,
+      makeReady("gen-2", [bindingAGen2], [approvalGen2]),
+      "gen-2",
+    );
+
+    const eventsBefore = store.events(owner, 0, runner).length;
+    assert.equal(
+      (store.runnerHello(owner, runner)?.pending_approvals as unknown[]).length,
+      1,
+    );
+    assert.equal(
+      pendingApprovals(
+        store.events(owner, 0, runner) as unknown as RemoteEvent[],
+        "hub-A",
+      ).length,
+      1,
+    );
+
+    let notifyCount = 0;
+    const unsubscribe = store.onChange(() => {
+      notifyCount += 1;
+    });
+    try {
+      // seq=4: late gen-1 receipt for already-receipted detach_session command
+      const res4 = store.receiveBatch(
+        owner,
+        runner,
+        [
+          {
+            seq: 4,
+            payload: {
+              type: "receipt",
+              receipt: {
+                client_cmd_id: receiptedGen1Cmd.client_cmd_id,
+                hub_session_id: "hub-A",
+                status: "accepted",
+                code: null,
+                result: { detached: true },
+              },
+            },
+          },
+        ],
+        "gen-2",
+      );
+      assert.deepEqual(res4, [{ ackSeq: 4, committed: false }]);
+      assert.equal(store.events(owner, 0, runner).length, eventsBefore);
+      assert.equal(notifyCount, 0);
+      assert.equal(store.watermarks(runner).received, 4);
+      assert.equal(
+        (store.runnerHello(owner, runner)?.pending_approvals as unknown[])
+          .length,
+        1,
+      );
+      assert.equal(
+        pendingApprovals(
+          store.events(owner, 0, runner) as unknown as RemoteEvent[],
+          "hub-A",
+        ).length,
+        1,
+      );
+
+      // seq=5: late gen-1 receipt for unreceipted detach_session command
+      const res5 = store.receiveBatch(
+        owner,
+        runner,
+        [
+          {
+            seq: 5,
+            payload: {
+              type: "receipt",
+              receipt: {
+                client_cmd_id: unreceiptedGen1Cmd.client_cmd_id,
+                hub_session_id: "hub-A",
+                status: "accepted",
+                code: null,
+                result: { detached: true },
+              },
+            },
+          },
+        ],
+        "gen-2",
+      );
+      assert.deepEqual(res5, [{ ackSeq: 5, committed: false }]);
+      assert.equal(store.events(owner, 0, runner).length, eventsBefore);
+      assert.equal(notifyCount, 0);
+      assert.equal(store.watermarks(runner).received, 5);
+      assert.equal(
+        store.existingCommandInfo(owner, runner, unreceiptedGen1Cmd)?.receipted,
+        false,
+        "stale gen-1 receipt must not update remote_commands",
+      );
+      assert.equal(
+        store.session(owner, runner, "hub-A")?.host_generation,
+        "gen-2",
+      );
+      assert.equal(
+        (store.runnerHello(owner, runner)?.pending_approvals as unknown[])
+          .length,
+        1,
+      );
+      assert.equal(
+        pendingApprovals(
+          store.events(owner, 0, runner) as unknown as RemoteEvent[],
+          "hub-A",
+        ).length,
+        1,
+      );
+
+      // Malformed/conflicting receipts on stale commands still throw before drop
+      assert.throws(
+        () =>
+          store.receiveBatch(
+            owner,
+            runner,
+            [
+              {
+                seq: 6,
+                payload: {
+                  type: "receipt",
+                  receipt: {
+                    client_cmd_id: unreceiptedGen1Cmd.client_cmd_id,
+                    hub_session_id: "hub-WRONG",
+                    status: "accepted",
+                    code: null,
+                    result: null,
+                  },
+                },
+              },
+            ],
+            "gen-2",
+          ),
+        /receipt_session_conflict/u,
+      );
+      assert.throws(
+        () =>
+          store.receiveBatch(
+            owner,
+            runner,
+            [
+              {
+                seq: 6,
+                payload: {
+                  type: "receipt",
+                  receipt: {
+                    client_cmd_id: unreceiptedGen1Cmd.client_cmd_id,
+                    hub_session_id: "hub-A",
+                    status: "accepted",
+                    code: null,
+                    result: {
+                      binding: makeBinding(
+                        "hub-OTHER",
+                        "native-OTHER",
+                        "gen-1",
+                        "idle",
+                        null,
+                      ),
+                    },
+                  },
+                },
+              },
+            ],
+            "gen-2",
+          ),
+        /binding_conflict/u,
+      );
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    store.close();
+  }
+});
+
+test("persists receipts for legacy commands without host_generation when activeGeneration is set", () => {
+  const store = new RemoteContentStore(":memory:");
+  try {
+    const bindingAGen2 = makeBinding(
+      "hub-A",
+      "native-A",
+      "gen-2",
+      "idle",
+      null,
+    );
+    store.receive(
+      owner,
+      runner,
+      1,
+      makeReady("gen-2", [bindingAGen2]),
+      "gen-2",
+    );
+
+    const legacyCmd = {
+      hub_session_id: "hub-A",
+      client_cmd_id: "cmd-legacy-no-gen",
+      command: { action: "send_prompt", text: "hello" },
+    } as unknown as RemoteCommand;
+    store.submit(owner, runner, legacyCmd);
+
+    const eventsBefore = store.events(owner, 0, runner).length;
+    let notifyCount = 0;
+    const unsubscribe = store.onChange(() => {
+      notifyCount += 1;
+    });
+    try {
+      const res = store.receiveBatch(
+        owner,
+        runner,
+        [
+          {
+            seq: 2,
+            payload: {
+              type: "receipt",
+              receipt: {
+                client_cmd_id: legacyCmd.client_cmd_id,
+                hub_session_id: "hub-A",
+                status: "accepted",
+                code: null,
+                result: null,
+              },
+            },
+          },
+        ],
+        "gen-2",
+      );
+      assert.deepEqual(res, [{ ackSeq: 2, committed: true }]);
+      assert.equal(store.events(owner, 0, runner).length, eventsBefore + 1);
+      assert.equal(notifyCount, 1);
+      assert.equal(
+        store.existingCommandInfo(owner, runner, legacyCmd)?.receipted,
+        true,
+      );
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    store.close();
   }
 });
