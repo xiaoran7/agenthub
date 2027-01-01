@@ -7,6 +7,7 @@ import { DevelopmentIdentityAuthenticator } from "../src/auth.js";
 import { createGatewayApp } from "../src/app.js";
 import { RemoteContentStore } from "../src/remote-store.js";
 import { MAX_EVENTS_PAGE_BYTES } from "../src/remote-store-events-page.js";
+import { InMemoryGatewayStore } from "../src/store.js";
 
 const owner = "owner-qa-fixes";
 const runner = "dev_" + "e".repeat(32);
@@ -597,5 +598,399 @@ test("detach_session accepted receipt clears runner_hello pending approvals and 
     ]);
   } finally {
     store.close();
+  }
+});
+
+function makePluginStatus(pluginId: string, status = "idle") {
+  return {
+    type: "plugin_status",
+    plugin_id: pluginId,
+    runtime_status: status,
+  };
+}
+
+test("SQLite cold-read preserves host_lost and ready before plugin_status across postNull, preNull, and empty-session paths (parity with hot ring)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-cold-null-hub-"));
+  const dbPath = join(dir, "remote.db");
+  const gen = "host-1";
+  const ws = "ws-proj0-0000000000000000";
+
+  const collectEvents = async (
+    app: ReturnType<typeof createGatewayApp>,
+    url: string,
+  ) => {
+    const res = await app.inject({
+      method: "GET",
+      url,
+      headers: { "x-user-id": owner },
+    });
+    assert.equal(res.statusCode, 200);
+    return res.json() as {
+      events: Array<{ cursor: number; payload: Record<string, unknown> }>;
+      has_more?: boolean;
+      events_has_more?: boolean;
+    };
+  };
+
+  try {
+    // Scenario 1A (postNull): session event -> host_lost -> plugin_status
+    {
+      const dbA = join(dir, "scenario-1a.db");
+      const hotStore = new RemoteContentStore(dbA);
+      const hotApp = createGatewayApp({
+        authenticator: new DevelopmentIdentityAuthenticator(),
+        remoteContent: hotStore,
+      });
+      let hotRes: Awaited<ReturnType<typeof collectEvents>>;
+      try {
+        hotStore.register(owner, runner);
+        hotStore.receive(
+          owner,
+          runner,
+          1,
+          makeReady({ host_generation: gen }),
+          gen,
+        );
+        hotStore.receive(
+          owner,
+          runner,
+          2,
+          {
+            type: "event",
+            event: {
+              event_id: "ev-1a-1",
+              host_generation: gen,
+              hub_session_id: "hub-1a",
+              provider_session_id: "native-1a",
+              kind: "item/completed",
+              raw: {
+                params: {
+                  item: { id: "u1", type: "userMessage", text: "run tool" },
+                },
+              },
+            },
+          },
+          gen,
+        );
+        hotStore.receive(
+          owner,
+          runner,
+          3,
+          { type: "host_lost", host_generation: gen, reason: "exit" },
+          gen,
+        );
+        hotStore.receive(owner, runner, 4, makePluginStatus("plugin-a"), gen);
+        hotRes = await collectEvents(
+          hotApp,
+          `/v3/remote/events?runner=${runner}&hub=hub-1a&after=0&limit=100`,
+        );
+      } finally {
+        await hotApp.close();
+      }
+
+      const coldStore = new RemoteContentStore(dbA);
+      const coldApp = createGatewayApp({
+        authenticator: new DevelopmentIdentityAuthenticator(),
+        remoteContent: coldStore,
+      });
+      try {
+        const coldRes = await collectEvents(
+          coldApp,
+          `/v3/remote/events?runner=${runner}&hub=hub-1a&after=0&limit=100`,
+        );
+        assert.deepEqual(
+          coldRes.events.map((e) => e.payload.type),
+          ["ready", "event", "host_lost", "plugin_status"],
+        );
+        assert.deepEqual(coldRes.events, hotRes.events);
+      } finally {
+        await coldApp.close();
+      }
+    }
+
+    // Scenario 1B (preNull): ready(with pending_approvals) -> plugin_status -> history/snapshot
+    {
+      const dbB = join(dir, "scenario-1b.db");
+      const gatewayStore = new InMemoryGatewayStore();
+      await gatewayStore.registerDevice(owner, runner, "pk-test");
+      const hotStore = new RemoteContentStore(dbB);
+      const hotApp = createGatewayApp({
+        store: gatewayStore,
+        authenticator: new DevelopmentIdentityAuthenticator(),
+        remoteContent: hotStore,
+      });
+      const appr = makeApproval("b", "hub-1b", gen);
+      const binding = {
+        hub_session_id: "hub-1b",
+        provider_session_id: "native-1b",
+        workspace_path: ws,
+        host_generation: gen,
+        control_connected: true,
+        execution_state: "running",
+        current_turn_id: "turn-1",
+      };
+      let hotEvents: Awaited<ReturnType<typeof collectEvents>>;
+      let hotInclude: Awaited<ReturnType<typeof collectEvents>>;
+      try {
+        hotStore.register(owner, runner);
+        hotStore.receive(
+          owner,
+          runner,
+          1,
+          makeReady({
+            host_generation: gen,
+            sessions: [binding],
+            pending_approvals: [appr],
+          }),
+          gen,
+        );
+        hotStore.receive(owner, runner, 2, makePluginStatus("plugin-b"), gen);
+        hotStore.receive(
+          owner,
+          runner,
+          3,
+          {
+            type: "event",
+            event: {
+              event_id: "ev-1b-snap",
+              host_generation: gen,
+              hub_session_id: "hub-1b",
+              provider_session_id: "native-1b",
+              kind: "history/snapshot",
+              raw: {
+                params: {
+                  items: [{ role: "user", text: "hello" }],
+                },
+              },
+            },
+          },
+          gen,
+        );
+        hotEvents = await collectEvents(
+          hotApp,
+          `/v3/remote/events?runner=${runner}&hub=hub-1b&after=0&limit=100`,
+        );
+        hotInclude = await collectEvents(
+          hotApp,
+          `/v3/remote/sessions/${runner}/hub-1b?include_events=1`,
+        );
+      } finally {
+        await hotApp.close();
+      }
+
+      const coldStore = new RemoteContentStore(dbB);
+      const coldApp = createGatewayApp({
+        store: gatewayStore,
+        authenticator: new DevelopmentIdentityAuthenticator(),
+        remoteContent: coldStore,
+      });
+      try {
+        const coldEvents = await collectEvents(
+          coldApp,
+          `/v3/remote/events?runner=${runner}&hub=hub-1b&after=0&limit=100`,
+        );
+        const coldInclude = await collectEvents(
+          coldApp,
+          `/v3/remote/sessions/${runner}/hub-1b?include_events=1`,
+        );
+        assert.deepEqual(
+          coldEvents.events.map((e) => e.payload.type),
+          ["ready", "plugin_status", "event"],
+        );
+        assert.deepEqual(coldEvents.events[0]?.payload.pending_approvals, [
+          appr,
+        ]);
+        assert.deepEqual(coldEvents.events, hotEvents.events);
+        assert.deepEqual(coldInclude.events, hotInclude.events);
+      } finally {
+        await coldApp.close();
+      }
+    }
+
+    // Scenario 1C (no session rows): host_lost -> plugin_status
+    {
+      const hotStore = new RemoteContentStore(dbPath);
+      const hotApp = createGatewayApp({
+        authenticator: new DevelopmentIdentityAuthenticator(),
+        remoteContent: hotStore,
+      });
+      let hotRes: Awaited<ReturnType<typeof collectEvents>>;
+      try {
+        hotStore.register(owner, runner);
+        hotStore.receive(
+          owner,
+          runner,
+          1,
+          { type: "host_lost", host_generation: gen, reason: "exit" },
+          gen,
+        );
+        hotStore.receive(owner, runner, 2, makePluginStatus("plugin-c"), gen);
+        hotRes = await collectEvents(
+          hotApp,
+          `/v3/remote/events?runner=${runner}&hub=hub-empty&after=0&limit=100`,
+        );
+      } finally {
+        await hotApp.close();
+      }
+
+      const coldStore = new RemoteContentStore(dbPath);
+      const coldApp = createGatewayApp({
+        authenticator: new DevelopmentIdentityAuthenticator(),
+        remoteContent: coldStore,
+      });
+      try {
+        const coldRes = await collectEvents(
+          coldApp,
+          `/v3/remote/events?runner=${runner}&hub=hub-empty&after=0&limit=100`,
+        );
+        assert.deepEqual(
+          coldRes.events.map((e) => e.payload.type),
+          ["host_lost", "plugin_status"],
+        );
+        assert.deepEqual(coldRes.events, hotRes.events);
+      } finally {
+        await coldApp.close();
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SQLite cold-read paginates high-density plugin_status without dropping rows when preNull hits boundedLimit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agenthub-cold-dense-null-"));
+  const dbPath = join(dir, "remote.db");
+  const gen = "host-1";
+
+  const drainPages = async (app: ReturnType<typeof createGatewayApp>) => {
+    const all: Array<{ cursor: number; payload: Record<string, unknown> }> = [];
+    const pageHasMore: boolean[] = [];
+    let after = 0;
+    for (let i = 0; i < 20; i += 1) {
+      const res = await app.inject({
+        method: "GET",
+        url: `/v3/remote/events?runner=${runner}&hub=hub-dense&after=${after}&limit=3`,
+        headers: { "x-user-id": owner },
+      });
+      assert.equal(res.statusCode, 200);
+      const body = res.json() as {
+        events: Array<{ cursor: number; payload: Record<string, unknown> }>;
+        has_more?: boolean;
+      };
+      if (body.events.length === 0) break;
+      pageHasMore.push(Boolean(body.has_more));
+      for (const ev of body.events) {
+        assert.ok(ev.cursor > after, "cursors must strictly increase");
+        all.push(ev);
+        after = ev.cursor;
+      }
+      if (!body.has_more && body.events.length < 3) break;
+    }
+    return { all, pageHasMore };
+  };
+
+  try {
+    const hotStore = new RemoteContentStore(dbPath);
+    const hotApp = createGatewayApp({
+      authenticator: new DevelopmentIdentityAuthenticator(),
+      remoteContent: hotStore,
+    });
+    let hotResult: Awaited<ReturnType<typeof drainPages>>;
+    try {
+      hotStore.register(owner, runner);
+      let seq = 0;
+      for (let i = 0; i < 3; i += 1) {
+        hotStore.receive(
+          owner,
+          runner,
+          ++seq,
+          makeReady({ host_generation: gen }),
+          gen,
+        );
+      }
+      for (let i = 1; i <= 5; i += 1) {
+        hotStore.receive(
+          owner,
+          runner,
+          ++seq,
+          makePluginStatus(`pre-${i}`),
+          gen,
+        );
+      }
+      for (let i = 1; i <= 2; i += 1) {
+        hotStore.receive(
+          owner,
+          runner,
+          ++seq,
+          {
+            type: "event",
+            event: {
+              event_id: `ev-dense-${i}`,
+              host_generation: gen,
+              hub_session_id: "hub-dense",
+              provider_session_id: "native-dense",
+              kind: "item/agentMessage/delta",
+              raw: { params: { itemId: `m-${i}`, delta: `chunk-${i}` } },
+            },
+          },
+          gen,
+        );
+      }
+      for (let i = 1; i <= 4; i += 1) {
+        hotStore.receive(
+          owner,
+          runner,
+          ++seq,
+          makePluginStatus(`post-${i}`),
+          gen,
+        );
+      }
+      hotResult = await drainPages(hotApp);
+    } finally {
+      await hotApp.close();
+    }
+
+    const coldStore = new RemoteContentStore(dbPath);
+    const coldApp = createGatewayApp({
+      authenticator: new DevelopmentIdentityAuthenticator(),
+      remoteContent: coldStore,
+    });
+    try {
+      const coldResult = await drainPages(coldApp);
+      assert.equal(
+        coldResult.pageHasMore[0],
+        true,
+        "first page should set has_more when preNull hits boundedLimit",
+      );
+      assert.deepEqual(coldResult.all, hotResult.all);
+      // 1 collapsed ready + 5 pre plugin_status + 2 session events + 4 post plugin_status = 12
+      assert.equal(coldResult.all.length, 12);
+      assert.equal(coldResult.all[0]?.cursor, 3);
+      assert.deepEqual(
+        coldResult.all.map((e) =>
+          e.payload.type === "plugin_status"
+            ? `plugin:${String(e.payload.plugin_id)}`
+            : String(e.payload.type),
+        ),
+        [
+          "ready",
+          "plugin:pre-1",
+          "plugin:pre-2",
+          "plugin:pre-3",
+          "plugin:pre-4",
+          "plugin:pre-5",
+          "event",
+          "event",
+          "plugin:post-1",
+          "plugin:post-2",
+          "plugin:post-3",
+          "plugin:post-4",
+        ],
+      );
+    } finally {
+      await coldApp.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

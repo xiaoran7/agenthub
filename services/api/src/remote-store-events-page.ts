@@ -251,6 +251,75 @@ function applyRowByteBudget(
   return { rows: out, hasMore };
 }
 
+interface CollapsedNullHubRangeResult {
+  rows: RawEventRow[];
+  capped: boolean;
+}
+
+function queryCollapsedNullHubRangeInSqlite(
+  stmt: (sql: string) => StatementSync,
+  owner: string,
+  runner: string,
+  afterId: number,
+  beforeId: number | undefined,
+  limit: number,
+): CollapsedNullHubRangeResult {
+  if (beforeId !== undefined && beforeId <= afterId + 1) {
+    return { rows: [], capped: false };
+  }
+  const statement =
+    beforeId !== undefined
+      ? stmt(
+          `SELECT id,runner,payload FROM remote_events
+             WHERE owner=? AND runner=? AND hub IS NULL AND id>? AND id<?
+             ORDER BY id ASC`,
+        )
+      : stmt(
+          `SELECT id,runner,payload FROM remote_events
+             WHERE owner=? AND runner=? AND hub IS NULL AND id>?
+             ORDER BY id ASC`,
+        );
+  const iter = (
+    beforeId !== undefined
+      ? statement.iterate(owner, runner, afterId, beforeId)
+      : statement.iterate(owner, runner, afterId)
+  ) as IterableIterator<RawEventRow>;
+
+  const rows: RawEventRow[] = [];
+  let pendingReady: RawEventRow | null = null;
+  let capped = false;
+
+  for (const row of iter) {
+    if (rows.length >= limit) {
+      capped = true;
+      break;
+    }
+    if (isReadyPayloadJson(row.payload)) {
+      pendingReady = row;
+      continue;
+    }
+    if (pendingReady !== null) {
+      rows.push(pendingReady);
+      pendingReady = null;
+      if (rows.length >= limit) {
+        capped = true;
+        break;
+      }
+    }
+    rows.push(row);
+  }
+
+  if (pendingReady !== null) {
+    if (rows.length < limit) {
+      rows.push(pendingReady);
+    } else {
+      capped = true;
+    }
+  }
+
+  return { rows, capped };
+}
+
 export function queryRemoteEventsRawPageInSqlite(
   stmt: (sql: string) => StatementSync,
   owner: string,
@@ -269,59 +338,68 @@ export function queryRemoteEventsRawPageInSqlite(
     ).all(owner, runner, hub, after, boundedLimit) as unknown as RawEventRow[];
 
     if (sessionRows.length === 0) {
-      const latestNull = stmt(
-        `SELECT id,runner,payload FROM remote_events
-           WHERE owner=? AND runner=? AND hub IS NULL AND id>?
-           ORDER BY id DESC LIMIT 1`,
-      ).get(owner, runner, after) as unknown as RawEventRow | undefined;
-      if (!latestNull) return { rows: [], hasMore: false };
-      return applyRowByteBudget([latestNull], boundedLimit, maxBytes);
+      const { rows: nullRows, capped } = queryCollapsedNullHubRangeInSqlite(
+        stmt,
+        owner,
+        runner,
+        after,
+        undefined,
+        boundedLimit,
+      );
+      if (nullRows.length === 0) return { rows: [], hasMore: false };
+      const result = applyRowByteBudget(nullRows, boundedLimit, maxBytes);
+      return { rows: result.rows, hasMore: result.hasMore || capped };
     }
 
     const firstId = Number(sessionRows[0]!.id);
     const lastId = Number(sessionRows[sessionRows.length - 1]!.id);
-    const preNull = stmt(
-      `SELECT id,runner,payload FROM remote_events
-         WHERE owner=? AND runner=? AND hub IS NULL AND id>? AND id<?
-         ORDER BY id DESC LIMIT 1`,
-    ).get(owner, runner, after, firstId) as unknown as RawEventRow | undefined;
+    const { rows: preNull, capped: preCapped } =
+      queryCollapsedNullHubRangeInSqlite(
+        stmt,
+        owner,
+        runner,
+        after,
+        firstId,
+        boundedLimit,
+      );
+    if (preCapped) {
+      const result = applyRowByteBudget(preNull, boundedLimit, maxBytes);
+      return { rows: result.rows, hasMore: true };
+    }
 
-    const midNull =
-      lastId > firstId
-        ? (stmt(
-            `SELECT id,runner,payload FROM remote_events
-               WHERE owner=? AND runner=? AND hub IS NULL AND id>? AND id<?
-               ORDER BY id LIMIT ?`,
-          ).all(
-            owner,
-            runner,
-            firstId,
-            lastId,
-            boundedLimit,
-          ) as unknown as RawEventRow[])
-        : [];
+    const { rows: midNull, capped: midCapped } =
+      queryCollapsedNullHubRangeInSqlite(
+        stmt,
+        owner,
+        runner,
+        firstId,
+        lastId,
+        boundedLimit,
+      );
 
-    const midCapped = midNull.length >= boundedLimit;
     const cutoffId = midCapped
       ? Number(midNull[midNull.length - 1]!.id)
       : Number.MAX_SAFE_INTEGER;
 
-    const postNull =
+    const { rows: postNull, capped: postCapped } =
       !midCapped && sessionRows.length < boundedLimit
-        ? (stmt(
-            `SELECT id,runner,payload FROM remote_events
-               WHERE owner=? AND runner=? AND hub IS NULL AND id>?
-               ORDER BY id DESC LIMIT 1`,
-          ).get(owner, runner, lastId) as unknown as RawEventRow | undefined)
-        : undefined;
+        ? queryCollapsedNullHubRangeInSqlite(
+            stmt,
+            owner,
+            runner,
+            lastId,
+            undefined,
+            boundedLimit,
+          )
+        : { rows: [] as RawEventRow[], capped: false };
 
     const merged: RawEventRow[] = [];
-    if (preNull) merged.push(preNull);
+    for (const row of preNull) merged.push(row);
     for (const row of sessionRows) {
       if (Number(row.id) <= cutoffId) merged.push(row);
     }
     for (const row of midNull) merged.push(row);
-    if (postNull) merged.push(postNull);
+    for (const row of postNull) merged.push(row);
     merged.sort((a, b) => Number(a.id) - Number(b.id));
 
     const sessionHitLimit = sessionRows.length >= boundedLimit;
@@ -329,10 +407,13 @@ export function queryRemoteEventsRawPageInSqlite(
       collapseConsecutiveReadyRows(merged),
     );
     const result = applyRowByteBudget(collapsed, boundedLimit, maxBytes);
-    if ((midCapped || sessionHitLimit) && result.rows.length < boundedLimit) {
-      return { rows: result.rows, hasMore: true };
-    }
-    return result;
+    const hasMore =
+      result.hasMore ||
+      midCapped ||
+      postCapped ||
+      sessionHitLimit ||
+      collapsed.length > result.rows.length;
+    return { rows: result.rows, hasMore };
   }
 
   const rows = (runner !== undefined
